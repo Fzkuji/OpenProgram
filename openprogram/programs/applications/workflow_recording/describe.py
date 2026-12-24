@@ -11,10 +11,10 @@ import re
 from pathlib import Path
 from typing import Any
 
-from .page_events import action_of
-from .session import NOT_STEPS
+from openprogram.state.store.recordings import NOT_STEPS, TAG
 
-TAG = "recorded-demonstration"
+from .page_events import action_of
+
 MAX_MODEL_IMAGES = 12
 MAX_LINES = 400
 

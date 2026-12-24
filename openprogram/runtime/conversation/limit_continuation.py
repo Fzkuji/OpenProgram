@@ -249,7 +249,7 @@ def _tell_channel(session_id: str, shown: dict) -> None:
         from openprogram.runtime import channel_link
         from openprogram.runtime.conversation import bound_reply
         target = bound_reply.reply_target(session_id)
-        line = channel_link.limit_line(shown) if target is not None else ""
+        line = channel_link.limit_line(shown, (target.channel, target.account_id, target.peer_id)) if target is not None else ""
         if line:
             bound_reply.run_for_recipient(
                 target.channel, target.account_id, target.peer_id,

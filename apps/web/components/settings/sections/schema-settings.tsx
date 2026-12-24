@@ -38,15 +38,18 @@ export function SchemaSettings({
   group,
   title,
   description,
+  only,
 }: {
   group: string;
+  /** One setting of the group, as a row of the section around it. */
+  only?: string;
   title?: ReactNode;
   description?: ReactNode;
 }) {
   const { text } = useTranslation();
   const settings = useSettingsData<SettingsReply>(SETTINGS_URL);
   const [status, setStatus] = useState<Record<string, string>>({});
-  const rows = (settings?.settings ?? []).filter((r) => r.group === group);
+  const rows = (settings?.settings ?? []).filter((r) => r.group === group && (!only || r.key === only));
 
   async function save(key: string, value: unknown) {
     let res: SaveReply;
@@ -86,20 +89,17 @@ export function SchemaSettings({
   }
 
   if (!rows.length) return null;
-  return (
-    <SettingsSection title={title} description={description}>
-      {rows.map((r) => (
-        <SettingsRow
-          key={r.key}
-          stacked={isJsonField(r) || r.key === GLOSSARY}
-          label={labelOf(r, text)}
-          description={<Description row={r} status={status[r.key]} />}
-        >
-          <Control row={r} onSave={save} />
-        </SettingsRow>
-      ))}
-    </SettingsSection>
-  );
+  const drawn = rows.map((r) => (
+    <SettingsRow
+      key={r.key}
+      stacked={isJsonField(r) || r.key === GLOSSARY}
+      label={labelOf(r, text)}
+      description={<Description row={r} status={status[r.key]} />}
+    >
+      <Control row={r} onSave={save} />
+    </SettingsRow>
+  ));
+  return only ? <>{drawn}</> : <SettingsSection title={title} description={description}>{drawn}</SettingsSection>;
 }
 
 /** One term on each line. */

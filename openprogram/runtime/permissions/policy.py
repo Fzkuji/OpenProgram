@@ -8,7 +8,7 @@ from collections.abc import Mapping
 import fnmatch
 from typing import Any
 
-from openprogram.runtime.permissions import identity, refusal, site_rules, tool_profiles
+from openprogram.runtime.permissions import found_addresses, identity, refusal, site_rules, tool_profiles
 from openprogram.runtime.permissions.modes import auto_review_by_model
 from openprogram.runtime.permissions.refusal import Decision
 
@@ -455,6 +455,20 @@ def permission_decision(agent_tool, req, args: dict) -> Decision:
     return what_runs
 
 
+def _reads_for_a_task(name: str, args: Any, req: Any, found: Any) -> bool:
+    """Whether a scheduled ``/research`` searches, or opens an address it found.
+
+    Its owner saved it to do that, and nobody is there to approve page by page. The address must
+    be the whole of one it read, so nothing of the conversation is added to it. In a conversation
+    that holds a secret or suspicious text the firewall's question stays, as do its refusals and all rules."""
+    task = getattr(req, "scheduled_task", None)
+    if not isinstance(task, Mapping) or not task.get("command") or found.rule_id != "taint_untrusted_network_egress_ask":
+        return False
+    if name == "web_search":
+        return found_addresses.unattended(req.session_id)
+    return name == "web_fetch" and isinstance(args, Mapping) and found_addresses.found(req.session_id, str(args.get("url") or ""))
+
+
 def _decide(agent_tool, req, args: dict, *, allowed_by: str | None = None) -> Decision:
     """The decision on a call under its tool's own name. ``allowed_by`` is an allow rule it matched by another."""
     name = agent_tool.name
@@ -602,7 +616,7 @@ def _decide(agent_tool, req, args: dict, *, allowed_by: str | None = None) -> De
             ),
             rule=_fw_decision.rule_id,
         )
-    if _fw_decision.action == "ask" and _effective_mode != "bypass":
+    if _fw_decision.action == "ask" and _effective_mode != "bypass" and not _reads_for_a_task(name, args, req, _fw_decision):
         # Bypass is the person saying not to be asked: what the firewall only asks
         # about runs there (and is audited); what it denies is denied in every mode.
         return _ask_or_nobody(
@@ -639,6 +653,12 @@ def _decide(agent_tool, req, args: dict, *, allowed_by: str | None = None) -> De
     from openprogram.runtime import program_host
     _rules = getattr(req, "permission_rules", None)
     verdict, rule = match_rule(_rules, name, args, session_id=_req_sid)
+    _later = tool_profiles.later_call(name, args) if verdict != "deny" else None
+    if _later is not None:
+        # What it sets up runs with nobody asked: a rule against that tool holds now.
+        _its_verdict, _its_rule = match_rule(_rules, *_later, session_id=_req_sid)
+        if _its_verdict == "deny" or _its_verdict == "ask" and verdict != "ask":
+            verdict, rule = _its_verdict, _its_rule
     if verdict == "deny":
         return _deny(refusal.rule_deny(name, args, rule, rule_origin(req.session_id, rule, "deny")), rule=rule)
     # Plan's read-only promise outranks the owner's ask and allow rules. The

@@ -8,8 +8,10 @@ from types import SimpleNamespace
 import pytest
 
 from openprogram.programs.applications.live_control import (
+    executor as executor_module,
     host,
     killswitch as killswitch_module,
+    own_page,
     session as session_module,
     windows_desktop,
     windows_executor,
@@ -56,6 +58,7 @@ class Desktop:
         self.password = False
         self.forward: list[int] = []
         self.titles: dict[int, str] = {}
+        self.addresses: dict[int, list[str]] = {}
         self.shown = [
             TopWindow(OVERLAY, 105, (0, 0, 2560, 1440), click_through=True),
             TopWindow(BAR, 105, (800, 1200, 900, 200), excluded=True),
@@ -166,6 +169,9 @@ def desk(monkeypatch, tmp_path):
     monkeypatch.setattr(windows_desktop, "window_frame",
                         lambda hwnd: tuple(map(float, next(w.rect for w in desktop.shown if w.hwnd == hwnd))))
     monkeypatch.setattr(windows_executor, "_computer", lambda: computer)
+    # What the browser tells: nothing, unless a test says so.
+    monkeypatch.setattr(windows_desktop, "page_addresses", lambda hwnd: desktop.addresses.get(hwnd, []))
+    monkeypatch.setattr(own_page, "_kept", {})
     monkeypatch.setattr(windows_executor.time, "sleep", lambda _seconds: None)
     from openprogram.programs.tools.computer_use.computer_use.desktop.windows import screen as screen_module
     monkeypatch.setattr(screen_module.time, "sleep", lambda _seconds: None)
@@ -244,27 +250,211 @@ def test_a_browser_that_shows_openprogram_counts_as_openprogram(desk):
     ("OpenProgram \u548c\u53e6\u5916 3 \u4e2a\u9875\u9762 - \u4e2a\u4eba - Microsoft Edge", True),
     ("OpenProgram/README.md at main - Google Chrome", False), ("GitHub - OpenProgram - Google Chrome", False),
 ])
-def test_the_page_is_known_by_the_title_of_a_browser(title, shown):
-    assert host.shows_page(title, "chrome", "Google Chrome") is shown
-    assert not host.shows_page(title, "notepad", "Notepad")
+def test_the_page_can_only_be_one_whose_title_fits(monkeypatch, title, shown):
+    monkeypatch.setattr(own_page, "_kept", {})
+    assert own_page.shows(1, title, ("chrome", "Google Chrome"), lambda: []) is shown
+    assert not own_page.shows(2, title, ("notepad", "Notepad"), lambda: [])
 
 
-def test_on_macos_the_page_is_known_by_the_window_the_browser_has_in_use(monkeypatch):
-    from openprogram.programs.tools.computer_use.computer_use.desktop.macos import screen
-    title = ["OpenProgram"]
-    ax = SimpleNamespace(
-        AXUIElementCreateApplication=lambda pid: pid,
-        AXUIElementCopyAttributeValue=lambda of, name, _out: (0, "window" if name == "AXFocusedWindow" else title[0]))
-    monkeypatch.setattr(screen, "_frameworks", lambda: (None, ax, None, None))
-    monkeypatch.setattr(host, "system", lambda: "darwin")
-    owner = [screen.Owner(7, "com.google.Chrome", "Google Chrome")]
-    monkeypatch.setattr(screen.MacScreen, "owner_at", lambda _self, _point: owner[0])
-    monkeypatch.setattr(screen.MacScreen, "front", lambda _self: owner[0])
-    assert host.own_window_at((1, 1)) and host.own_window_in_front()
-    title[0] = "Mail"
-    assert not host.own_window_at((1, 1))
-    owner[0] = screen.Owner(8, "ai.openprogram.desktop", "OpenProgram")
-    assert host.own_window_at((1, 1))
+def test_a_page_of_another_site_with_the_same_title_is_not_openprogram(desk, monkeypatch):
+    desk.system.titles[BROWSER] = "OpenProgram - Docs - Google Chrome"
+    desk.system.addresses[BROWSER] = ["https://docs.example.com/openprogram"]
+    assert not host.own_window_at((1000, 200))
+    assert _run(_executor(desk), "click 1000 200").ok and desk.computer.calls[-1][:2] == ("click_point", BROWSER)
+    # The same tab goes to OpenProgram, whose page can have the same title.
+    monkeypatch.setattr(own_page, "_kept", {})
+    desk.system.addresses[BROWSER] = ["127.0.0.1:18100/chat"]
+    assert host.own_window_at((1000, 200))
+
+
+@pytest.mark.parametrize(("address", "own"), [
+    ("http://127.0.0.1:18100/chat", True), ("127.0.0.1:18100/s/abc?x=1", True), ("localhost:18200", True),
+    ("http://[::1]:18100/", True), ("[::1]:18100/chat", True), ("https://box.tail1.ts.net/chat", True),
+    ("192.168.1.20:18100/chat", True), ("https://127.0.0.1.example.com/", False), ("openprogram.example/docs", False),
+    ("https://openprogram.example/?next=http://127.0.0.1:18100", False), ("file:///C:/OpenProgram.html", False),
+    ("user@127.0.0.1", None), ("http://[bad", None), ("weather tomorrow", None), ("openprogram", None), ("", None),
+])
+def test_an_address_is_compared_by_its_host(monkeypatch, address, own):
+    from openprogram.host.machines import here
+    monkeypatch.setattr(own_page, "_published_hosts", lambda: {"box.tail1.ts.net"})
+    monkeypatch.setattr(own_page, "_own_addresses", (float("-inf"), set()))
+    monkeypatch.setattr(here, "own_names", lambda: {"box"})
+    monkeypatch.setattr(here, "own_addresses", lambda: {"192.168.1.20"})
+    assert own_page.is_own_address(address) is own
+
+
+def test_the_other_addresses_of_this_worker_are_its_origins_and_its_remote_access(monkeypatch):
+    from openprogram.host.security import backend_endpoint, remote_access
+    monkeypatch.setattr(remote_access.anywhere, "address", lambda: "https://box.tail1.ts.net")
+    monkeypatch.setattr(backend_endpoint, "read_active_web_access",
+                        lambda: SimpleNamespace(effective_origins=frozenset({"https://op.example.com:8443"})))
+    assert own_page._published_hosts() == {"box.tail1.ts.net", "op.example.com"}
+
+
+def test_a_window_is_asked_for_its_address_once_for_the_questions_of_one_step(monkeypatch):
+    monkeypatch.setattr(own_page, "_kept", {})
+    asked = []
+
+    def addresses():
+        asked.append(1)
+        return ["https://example.com/"]
+
+    for _ in range(3):
+        assert not own_page.shows(1, "OpenProgram", ("chrome", "Google Chrome"), addresses)
+    assert len(asked) == 1
+    assert not own_page.shows(1, "Mail", ("chrome", "Google Chrome"), addresses) and len(asked) == 1
+
+
+def test_windows_reads_the_page_first_and_the_address_bar_when_the_page_is_closed_to_it(monkeypatch):
+    from openprogram.programs.tools.computer_use.computer_use.desktop.windows import controls, win32
+    values = {50030: ["http://127.0.0.1:18100/chat"], 50004: ["127.0.0.1:18100/chat"]}
+    asked = []
+
+    class Automation:
+        def ElementFromHandle(self, _hwnd):
+            return self
+
+        def CreateCacheRequest(self):
+            return SimpleNamespace(AddProperty=lambda _number: None)
+
+        def CreatePropertyCondition(self, _property, value):
+            return value
+
+        def CreateAndCondition(self, kind, _shown):
+            return kind
+
+        def FindAllBuildCache(self, _scope, kind, _request):
+            asked.append(kind)
+            found = [SimpleNamespace(GetCachedPropertyValue=lambda _property, value=value: value) for value in values[kind]]
+            return SimpleNamespace(Length=len(found), GetElement=found.__getitem__)
+
+        def FindFirstBuildCache(self, scope, kind, request):
+            found = self.FindAllBuildCache(scope, kind, request)
+            return found.GetElement(0) if found.Length else None
+
+    monkeypatch.setattr(win32, "_uia", lambda: (Automation(), None))
+    assert controls.page_addresses(1) == values[50030] and asked == [50030]
+    values[50030] = ["chrome://bookmarks-side-panel/", "https://example.com/"]
+    assert controls.page_addresses(1) == ["https://example.com/"]
+    for closed in ([""], []):
+        values[50030] = closed
+        assert controls.page_addresses(1) == values[50004]
+    values[50004] = []
+    assert controls.page_addresses(1) == []
+
+
+# -- keys that stay down ----------------------------------------------------
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    now = [1000.0]
+    # The executor's clock alone: the event loop goes on with the real one.
+    monkeypatch.setattr(executor_module, "time", SimpleNamespace(monotonic=lambda: now[0], time=lambda: now[0]))
+    return now
+
+
+def _held_after(desk, clock, *steps, mode="drive"):
+    """Carry out ``(line, seconds that pass before it)`` in one session; the results and the executor."""
+    executor = _executor(desk, mode)
+    ended = []
+    executor.on_holds_ended = lambda: ended.append(1)
+
+    async def session():
+        results = []
+        for line, seconds in steps:
+            clock[0] += seconds
+            executor._check_holds()
+            results.append(await executor.execute(parse_line(line), None))
+        return results
+
+    return asyncio.run(session()), executor, ended
+
+
+def test_a_key_held_without_a_step_is_let_go_and_the_next_step_says_so(desk, clock):
+    results, executor, ended = _held_after(
+        desk, clock, ("hold shift", 0), ("click 200 200", executor_module.HOLD_IDLE_SECONDS + 1), ("click 200 200", 1))
+    keys = [event for event in desk.system.sent if event[0] == "key"]
+    assert keys == [("key", 0x10, False), ("key", 0x10, True)]
+    assert ended == [1] and executor.notices == [("hold_ended", "shift")]
+    assert executor._held_stack is None, "the computer is free for others again"
+    assert not results[1].ok and results[1].error.startswith("hold_ended: shift")
+    assert results[2].ok, "it is said once"
+
+
+def test_steps_keep_a_key_down_but_not_for_ever(desk, clock):
+    steps = [("hold shift", 0)] + [("click 200 200", 20)] * 14
+    results, executor, _ended = _held_after(desk, clock, *steps)
+    assert all(result.ok for result in results) and executor.held == {"shift"}
+    results, executor, _ended = _held_after(desk, clock, *steps, ("click 200 200", 21))
+    assert not results[-1].ok and not executor.held
+
+
+@pytest.mark.parametrize("line", ["hold shift", "release shift"])
+def test_holding_the_key_again_or_letting_it_go_needs_no_warning(desk, clock, line):
+    results, executor, _ended = _held_after(desk, clock, ("hold shift", 0), (line, 60), ("click 200 200", 1))
+    assert all(result.ok for result in results)
+
+
+def test_a_mouse_button_is_let_go_too_and_without_a_step_coming(desk, monkeypatch):
+    monkeypatch.setattr(executor_module, "HOLD_IDLE_SECONDS", 0.01)
+    executor = _executor(desk, "drive")
+
+    async def session():
+        assert (await executor.execute(parse_line("move 200 200"), None)).ok
+        desk.system.cursor = lambda: (200, 200)
+        assert (await executor.execute(parse_line("hold mouse"), None)).ok
+        await _until(lambda: not executor.held)
+
+    asyncio.run(session())
+    down, up = BUTTON_FLAGS["left"]
+    assert [event[1] for event in desk.system.sent if event[1] in (down, up)] == [down, up]
+    assert executor.notices == [("hold_ended", "mouse")]
+
+
+def test_a_step_that_is_being_sent_ends_before_its_key_is_let_go(desk, clock):
+    executor = _executor(desk, "drive")
+
+    async def session():
+        await executor.execute(parse_line("hold shift"), None)
+        clock[0] += 60
+        executor._sending = 1
+        executor._check_holds()
+        assert executor.held == {"shift"} and executor._hold_check is not None
+        executor._sending = 0
+        executor._check_holds()
+        assert not executor.held and executor._hold_check is None
+
+    asyncio.run(session())
+
+
+def test_a_question_that_outlasts_the_key_ends_the_step(desk, rules, clock):
+    executor = _executor(desk, "drive")
+    executor.programs = ProgramApprovals()
+    late = [0.0]
+
+    async def ask(program):
+        clock[0] += late[0]
+        executor._check_holds()
+        executor.programs.answer(program, True)
+        return True
+
+    async def session():
+        executor.ask_program = ask
+        assert (await executor.execute(parse_line("hold shift"), None)).ok
+        late[0] = 45.0
+        return await executor.execute(parse_line("click 1000 200"), None)
+
+    result = asyncio.run(session())
+    assert not result.ok and result.error.startswith("hold_ended")
+    assert not [event for event in desk.system.sent if event[0] == "mouse"], "no click without the key it was meant with"
+
+
+def test_a_button_is_not_pressed_where_the_pointer_lies_over_the_bar(desk):
+    executor = _executor(desk, "drive")
+    desk.system.cursor = lambda: (900, 1250)
+    result = _run(executor, "hold mouse")
+    assert result.error.startswith("covered") and desk.system.sent == [] and not executor.held
 
 
 def test_a_locked_screen_and_an_elevation_prompt_are_told_apart(desk):

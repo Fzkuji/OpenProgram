@@ -117,7 +117,7 @@ def test_stop_never_starts_a_new_generation(monkeypatch) -> None:
 @pytest.mark.parametrize(("status", "text"), [
     (ExecutionStatus.CANCELLING, "已停止。"),
     (ExecutionStatus.CANCELLED, "已停止。"),
-    (ExecutionStatus.COMPLETED, "(empty reply)"),
+    (ExecutionStatus.COMPLETED, "（回复为空）"),
 ])
 def test_a_stopped_turn_with_no_text_says_it_stopped(status, text) -> None:
     store = SimpleNamespace(get_execution=lambda _id: SimpleNamespace(status=status))
@@ -147,10 +147,10 @@ def test_a_limited_conversation_says_when_it_goes_on_and_takes_continue(monkeypa
     for text in ("/continue", "/continue cancel", "/continue later"):
         channel._dispatch_and_reply(_direct(text))
     assert asked == [("ask", SESSION, "r"), ("cancel", SESSION, "r")]
-    assert "已取消自动继续" in channel.sent[1][1] and channel.sent[2][1] == _limits.USAGE
+    assert "已取消自动继续" in channel.sent[1][1] and channel.sent[2][1] == _limits.usage()
     monkeypatch.setattr(limit_continuation, "latest", lambda _session: None)
     channel._dispatch_and_reply(_direct("/continue"))
-    assert channel.sent[-1][1] == _limits.NOTHING_TO_CONTINUE
+    assert channel.sent[-1][1] == _limits.nothing_to_continue()
 
 
 def test_pull_requests_answers_for_the_conversation_of_the_chat(monkeypatch) -> None:

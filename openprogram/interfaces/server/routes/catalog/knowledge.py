@@ -16,7 +16,8 @@ Endpoints, all for the owner alone:
   POST   /api/knowledge/{id}/files                    ?name, body = a file of the browser, kept in the collection
   POST   /api/knowledge/{id}/notes                    {text, title}
   GET    /api/knowledge/{id}/notes/{source}
-  PUT    /api/knowledge/{id}/notes/{source}           {text, title}
+  PUT    /api/knowledge/{id}/notes/{source}           {text, title, version}: ``note_changed`` when the note is
+                                                      no longer the ``version`` that was read
   GET    /api/knowledge/{id}/documents                ?source&problems&text&offset: what was read
   GET    /api/knowledge/{id}/documents/{document}     its passages
   POST   /api/knowledge/{id}/update                   reads what is new; DELETE ends that
@@ -46,7 +47,7 @@ updates = on_use("openprogram.operations.knowledge_updates")
 
 _HEADERS = {"Cache-Control": "no-store"}
 _STATUS = {"not_found": 404, "source_not_found": 404, "document_not_found": 404, "conversation_not_found": 404,
-           "branch_not_found": 409, "name_taken": 409, "disk_full": 507}
+           "branch_not_found": 409, "name_taken": 409, "note_changed": 409, "disk_full": 507}
 #: The largest file taken from a browser: what the reader takes at most.
 MOST_UPLOAD = 200 * 1024 * 1024
 _PAGE = 100
@@ -120,20 +121,13 @@ def _note(collection_id: str, body: dict[str, Any], source_id: str = "") -> dict
     text, title = str(body.get("text") or ""), body.get("title")
     title = title if isinstance(title, str) else None
     if source_id:
-        item, source = store.change_note(collection_id, source_id, text, title=title)
+        version = body.get("version")
+        item, source = store.change_note(collection_id, source_id, text, title=title,
+                                         version=version if isinstance(version, str) else None)
     else:
         item, source = store.add_note(collection_id, text, title=title or "")
     updates.update_soon([item.id])
     return {**_view(item), "source": source.id}
-
-
-def _read_note(collection_id: str, source_id: str) -> dict[str, Any]:
-    from openprogram.state.knowledge.collections import KnowledgeError
-
-    source = store.get(collection_id).source(source_id)
-    if source is None or source.kind != store.NOTE:
-        raise KnowledgeError("source_not_found", "There is no such note in this collection.")
-    return {"id": source.id, "title": source.title, "text": store.note_path(collection_id, source_id).read_text(encoding="utf-8")}
 
 
 def _remove_source(collection_id: str, source_id: str) -> dict[str, Any]:
@@ -327,7 +321,7 @@ def register(app) -> None:
 
     @app.get("/api/knowledge/{collection}/notes/{source}")
     def read_note(collection: str, source: str, request: Request):
-        return refuse_limited(request) or _answer(lambda: _read_note(collection, source))
+        return refuse_limited(request) or _answer(lambda: store.read_note(collection, source))
 
     @app.put("/api/knowledge/{collection}/notes/{source}")
     async def change_note(collection: str, source: str, request: Request):

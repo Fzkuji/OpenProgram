@@ -13,6 +13,7 @@ import sys
 import urllib.parse
 from typing import Any
 
+from openprogram.host.language import current, tr
 from openprogram.interfaces.cli import terminal
 from openprogram.interfaces.cli.commands._output import emit_error, emit_json
 from openprogram.interfaces.cli.commands.conversations import session_receipts
@@ -111,44 +112,47 @@ class Sheet:
         parts = [pen.bold(pen.fit(title, self.title)) if bold else pen.fit(title, self.title)]
         parts += [pen.dim(pen.fit(project, self.project))] if self.project else []
         parts += [pen.dim(pen.fit(agent, self.agent))] if self.agent else []
-        return f"{mark} {' '.join(parts)} {pen.dim(last.rjust(4))}  {pen.dim(sid)}".rstrip()
+        return f"{mark} {' '.join(parts)} {pen.dim(pen.fit(last, 4, right=True))}  {pen.dim(sid)}".rstrip()
 
     def heading(self) -> str:
         pen = self.pen
-        names = [pen.fit("title", self.title)]
-        names += [pen.fit("project", self.project)] if self.project else []
+        names = [pen.fit(tr("title", "标题"), self.title)]
+        names += [pen.fit(tr("project", "项目"), self.project)] if self.project else []
         names += [pen.fit("agent", self.agent)] if self.agent else []
-        return f"  {' '.join(names)} {'last'.rjust(4)}  id"
+        return f"  {' '.join(names)} {tr('last', '最近')}  id"
 
     def row(self, row: dict) -> str:
         pen = self.pen
         last, sid = terminal.ago(row["updated_at"], pen.now), self.shorts[row["id"]]
         if pen.words:
-            about = [row["title"], row["project"], last, f"id {sid}", "archived" if row.get("archived") else ""]
+            about = [row["title"], row["project"], last, f"id {sid}", tr("archived", "已归档") if row.get("archived") else ""]
             return f"{pen.mark(row['state'])} " + ", ".join(part for part in about if part)
         line = self._line(pen.mark(row["state"]), row["title"], row["project"], agent_name(row.get("agent")), last, sid,
                           bold=row["state"] in ("needs_input", "failed"))
         # In a pipe the short id stays the last word of the line.
-        return line + (pen.dim("  archived") if row.get("archived") and not self.piped else "")
+        return line + (pen.dim(tr("  archived", "  已归档")) if row.get("archived") and not self.piped else "")
 
 
 def _head(pen: terminal.Style, counts: dict[str, int], show: str, narrow: bool, live: bool) -> list[str]:
-    running = f"{pen.mark('working')} {counts['running']}" + ("" if narrow else " running")
-    needy = f"{pen.mark('needs_input')} {counts['attention']}" + ("" if narrow else " need you" if counts["attention"] != 1 else " needs you")
+    running = f"{pen.mark('working')} {counts['running']}" + ("" if narrow else tr(" running", " 个正在运行"))
+    needy = f"{pen.mark('needs_input')} {counts['attention']}" + (
+        "" if narrow else tr(" need you" if counts["attention"] != 1 else " needs you", " 个等待你处理"))
     if pen.words:
-        return [f"{counts['total']} conversations, {counts['running']} running, {counts['attention']} need you."]
+        return [tr(f"{counts['total']} conversations, {counts['running']} running, {counts['attention']} need you.",
+                   f"{counts['total']} 个会话，{counts['running']} 个正在运行，{counts['attention']} 个等待你处理。")]
     if show == "running":
-        head = [f"{pen.mark('working')} {counts['running']} running"]
+        head = [f"{pen.mark('working')} {counts['running']}{tr(' running', ' 个正在运行')}"]
     elif show == "attention":
-        head = [needy if not narrow else f"{pen.mark('needs_input')} {counts['attention']} need you"]
+        head = [needy if not narrow else f"{pen.mark('needs_input')} {counts['attention']}{tr(' need you', ' 个等待你处理')}"]
     else:
-        noun = "chats" if narrow else "conversation" if counts["total"] == 1 else "conversations"
+        noun = tr("chats" if narrow else "conversation" if counts["total"] == 1 else "conversations", "个会话")
         head = [f"{pen.bold(str(counts['total']))} {noun}"]
         head += [running] if counts["running"] else []
         head += [needy] if counts["attention"] else []
     lines = [("  " if narrow else "   ").join(head)]
     if not live:
-        lines.append(pen.dim("OpenProgram is not running: what runs now is not known."))
+        lines.append(pen.dim(tr("OpenProgram is not running: what runs now is not known.",
+                                "OpenProgram 未运行：不知道现在有哪些会话在运行。")))
     return lines
 
 
@@ -162,6 +166,8 @@ def _page(text: str, total: int) -> None:
     import subprocess
 
     prompt = f"%lt-%lb of {text.count(chr(10)) + 1} lines   Space\\: next   /\\: search   q\\: leave"
+    if current() == "zh":
+        prompt = f"%lt-%lb / {text.count(chr(10)) + 1} 行   空格\\: 下一页   /\\: 搜索   q\\: 退出"
     try:
         subprocess.run([less, "-RFX", "-P", prompt], input=text.encode("utf-8"), check=False,
                        env={**os.environ, "LESSCHARSET": "utf-8", "LESS": ""})
@@ -182,7 +188,7 @@ def _cmd_chat_sessions(
 ) -> int:
     """List conversations: the recent ones, or every one with ``scope="all"``."""
     if limit is not None and limit < 0:
-        return emit_error("--limit cannot be negative", as_json=as_json, code=2)
+        return emit_error(tr("--limit cannot be negative", "--limit 不能为负数"), as_json=as_json, code=2)
     # A stored conversation that cannot be read logs a warning; over a list it is noise.
     logging.disable(logging.WARNING)
     try:
@@ -212,7 +218,7 @@ def _cmd_chat_sessions(
     hidden = len(rows) - len(shown)
     if hidden:
         more = "--limit 0" if filtered or scope == "archived" else "--all"
-        lines += ["", f"{pen.dim(f'  {hidden} more:')} {pen.bold(more)}"]
+        lines += ["", f"{pen.dim(tr(f'  {hidden} more:', f'  还有 {hidden} 个：'))} {pen.bold(more)}"]
     text = "\n".join(lines)
     if size or pen.words:
         print(text)
@@ -232,18 +238,18 @@ def _shorts(shown: list[str]) -> dict[str, str]:
 def _nothing(scope: str, show: str, query: str | None, filtered: bool) -> None:
     pen = terminal.style(sys.stdout)
     if query:
-        print(f'No conversation matches "{query}".')
+        print(tr(f'No conversation matches "{query}".', f"没有会话匹配“{query}”。"))
     elif show == "running":
-        print("Nothing is running.")
+        print(tr("Nothing is running.", "没有正在运行的会话。"))
     elif show == "attention":
-        print("Nothing needs you.")
+        print(tr("Nothing needs you.", "没有等待你处理的会话。"))
     elif scope == "archived":
-        print("No archived conversations.")
+        print(tr("No archived conversations.", "没有已归档的会话。"))
     elif filtered:
-        print("No conversation matches.")
+        print(tr("No conversation matches.", "没有匹配的会话。"))
     else:
-        print("No conversations yet.")
-        print(pen.hint('openprogram -p "What does this project do?"'))
+        print(tr("No conversations yet.", "还没有会话。"))
+        print(pen.hint(tr('openprogram -p "What does this project do?"', 'openprogram -p "这个项目是做什么的？"')))
 
 
 def _as_json(payload: dict[str, Any], show: str, limit: int | None) -> int:

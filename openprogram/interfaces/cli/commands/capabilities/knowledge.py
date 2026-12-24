@@ -10,6 +10,7 @@ import os
 import sys
 from typing import Any
 
+from openprogram.host.language import said, tr
 from openprogram.interfaces.cli.commands._output import emit_error, emit_json
 
 
@@ -24,24 +25,28 @@ def _update(item: Any, *, every: bool = False, as_json: bool = False) -> int:
     from openprogram.interfaces.cli.terminal import Live
     from openprogram.operations import knowledge_updates as updates
     from openprogram.programs.tools.knowledge.collections.command import progress_text, show
+    from openprogram.programs.tools.knowledge.collections.reasons import reason_text
     from openprogram.state.knowledge import collections as store
 
     if not item.sources and not _view(item)["documents"]:
         if as_json:
             emit_json(_view(item))
         else:
-            print(f"{item.name} has no sources yet. openprogram knowledge add \"{item.name}\" FILE|FOLDER|URL adds some.")
+            print(tr(f"{item.name} has no sources yet. openprogram knowledge add \"{item.name}\" FILE|FOLDER|URL adds some.",
+                     f"{item.name} 还没有来源。添加：openprogram knowledge add \"{item.name}\" 文件|文件夹|网址"))
         return 0
     try:
         with Live(stream=sys.stderr) as live:
             outcome = updates.update_and_wait(
                 item.id, every=every, progress=lambda now: live.show(f"{item.name}: {progress_text(now)}", timed=False))
     except KeyboardInterrupt:
-        print(f"Stopped. What was read of {item.name} can be searched; openprogram knowledge update \"{item.name}\" "
-              "reads the rest.", file=sys.stderr)
+        print(tr(f"Stopped. What was read of {item.name} can be searched; openprogram knowledge update \"{item.name}\" "
+                 "reads the rest.",
+                 f"已停止。{item.name} 中已读取的内容可以搜索；openprogram knowledge update \"{item.name}\" 读取其余内容。"),
+              file=sys.stderr)
         return 130
     if error := outcome.get("error"):
-        return emit_error(f"{item.name} was not updated: {error['message']}")
+        return emit_error(tr(f"{item.name} was not updated: {error['message']}", f"没有更新 {item.name}：{reason_text(error['message'])}"))
     item = store.get(item.id)
     if as_json:
         emit_json({**_view(item), "outcome": outcome})
@@ -60,13 +65,14 @@ def _list(args) -> int:
                                                      for item in gone], "unreadable": lost})
         return 0
     if not items:
-        print("There is no knowledge collection yet. openprogram knowledge add NAME FILE|FOLDER|URL makes one.")
+        print(tr("There is no knowledge collection yet. openprogram knowledge add NAME FILE|FOLDER|URL makes one.",
+                 "还没有知识库。新建：openprogram knowledge add 名称 文件|文件夹|网址"))
     for item in items:
         print(line_of(item))
     if gone:
-        print("\nRemoved, can be restored: " + ", ".join(item.name for item in gone))
+        print("\n" + tr("Removed, can be restored: ", "已移除，可以恢复：") + ", ".join(item.name for item in gone))
     if lost:
-        print("\nThese collections cannot be read: " + ", ".join(lost), file=sys.stderr)
+        print("\n" + tr("These collections cannot be read: ", "无法读取这些知识库：") + ", ".join(lost), file=sys.stderr)
     return 0
 
 
@@ -100,11 +106,12 @@ def _note(args) -> int:
     from openprogram.state.knowledge import collections as store
 
     if args.text is None and sys.stdin.isatty():
-        print("Write the note, and end it with Ctrl+Z and Enter:" if os.name == "nt" else "Write the note, and end it with Ctrl+D:",
+        print(tr("Write the note, and end it with Ctrl+Z and Enter:", "输入笔记，以 Ctrl+Z 加回车结束：") if os.name == "nt" else
+              tr("Write the note, and end it with Ctrl+D:", "输入笔记，以 Ctrl+D 结束："),
               file=sys.stderr)
     text = args.text if args.text is not None else sys.stdin.read()
     if not text.strip():
-        raise store.KnowledgeError("note_empty", "A note needs text.")
+        raise store.KnowledgeError("note_empty", "A note needs text.", zh="笔记没有内容。")
     try:
         item = store.find(args.name)
     except store.KnowledgeError:
@@ -162,7 +169,8 @@ def _members(kind: str, names: list[str] | None) -> list[str] | None:
             or one[2] and os.path.normcase(one[2]) == folder]
         if len(found) != 1:
             raise KnowledgeError("not_found", f"There {'are several' if found else 'is no'} "
-                                 f"{'project' if kind == 'projects' else 'Agent'}{'s' if found else ''} named {name!r}.")
+                                 f"{'project' if kind == 'projects' else 'Agent'}{'s' if found else ''} named {name!r}.",
+                                 zh=f"{'有多个' if found else '没有'}名为 {name!r} 的{'项目' if kind == 'projects' else ' Agent'}。")
         ids += found
     return ids
 
@@ -184,33 +192,36 @@ def _remove(args) -> int:
     from openprogram.state.knowledge import collections as store
 
     if args.forever:
-        print(f"Deleted {store.delete_removed(args.name).name} for good.")
+        name = store.delete_removed(args.name).name
+        print(tr(f"Deleted {name} for good.", f"已永久删除 {name}。"))
         return 0
     item = store.find(args.name)
     if args.source:
         source_id = source_of(item, args.source)
         if not args.yes and (warning := only_copy(item, source_id)):
             try:
-                said = input(f"{warning} Delete it? [y/N] ") if sys.stdin.isatty() else None
+                answer = input(warning + tr(" Delete it? [y/N] ", "是否删除？[y/N] ")) if sys.stdin.isatty() else None
             except EOFError:
-                said = None
-            if said is None:
-                return emit_error(f"{warning} --yes does so.")
-            if said.strip().lower() not in ("y", "yes"):
+                answer = None
+            if answer is None:
+                return emit_error(warning + tr(" --yes does so.", "确认删除请加 --yes。"))
+            if answer.strip().lower() not in ("y", "yes"):
                 return 1
         item, source = store.remove_source(item.id, source_id)
-        print(f"Took {source.title or source.target} out of {item.name}.")
+        print(tr(f"Took {source.title or source.target} out of {item.name}.", f"已从 {item.name} 移除 {source.title or source.target}。"))
         return _update(item)
     store.remove(item.id)
-    print(f"Removed {item.name}. Your files are not touched. openprogram knowledge restore \"{item.name}\" brings it back "
-          f"within {store.KEPT_DAYS} days.")
+    print(tr(f"Removed {item.name}. Your files are not touched. openprogram knowledge restore \"{item.name}\" brings it back "
+             f"within {store.KEPT_DAYS} days.",
+             f"已移除 {item.name}，你的文件不受影响。{store.KEPT_DAYS} 天内可以恢复：openprogram knowledge restore \"{item.name}\""))
     return 0
 
 
 def _restore(args) -> int:
     from openprogram.state.knowledge import collections as store
 
-    print(f"{store.restore(args.name).name} is back.")
+    name = store.restore(args.name).name
+    print(tr(f"{name} is back.", f"已恢复 {name}。"))
     return 0
 
 
@@ -228,7 +239,7 @@ def run(args) -> int:
     try:
         return handler(args)
     except (KnowledgeError, OSError) as error:
-        return emit_error(str(error))
+        return emit_error(said(error))
 
 
 __all__ = ["run"]

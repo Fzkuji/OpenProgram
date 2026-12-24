@@ -15,6 +15,7 @@ import { readFile } from 'fs/promises';
 import http from 'http';
 import https from 'https';
 import { join } from 'path';
+import { language } from '../i18n.js';
 import { tuiStateDir } from './stateDir.js';
 
 export function backendBase(): string {
@@ -68,7 +69,8 @@ export async function renewBackendToken(): Promise<void> {
 export function backendAuthHeaders(): Record<string, string> {
   const token = backendToken();
   if (!token) return {};
-  const headers: Record<string, string> = { Authorization: `Bearer ${token}` };
+  // The Worker answers in this interface's language.
+  const headers: Record<string, string> = { Authorization: `Bearer ${token}`, 'Accept-Language': language() };
   const origin = process.env.OPENPROGRAM_BACKEND_ORIGIN;
   if (origin) headers.Origin = origin;
   return headers;

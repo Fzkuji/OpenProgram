@@ -34,7 +34,19 @@
 <tr><th scope="row"><code translate="no">execution_terminal</code></th><td>记录停止</td></tr>
 </tbody>
 </table>
-<p>监听器只在研究轮次运行期间存在。Goal 的检查、定时检查和更新步骤不绑定到研究。</p>
+<p>监听器只在研究轮次运行期间存在。Goal 的检查、定时检查、更新步骤和其他定时任务的运行不绑定到研究。</p>
+<h2 id="unattended">定时任务的运行</h2>
+<p>以 <code translate="no">/research</code> 开头的任务提示词由 <code translate="no">research/unattended.py</code> 处理，它注册为轮次钩子 <code translate="no">task_command</code>；Scheduler 不了解这个命令。</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">时刻</th><th scope="col">处理</th></tr></thead>
+<tbody>
+<tr><th scope="row">保存任务</th><td><code translate="no">check</code> 拒绝无法运行的文字：没有问题、控制用的词、<code translate="no">--plan</code>、超过一次运行可用的分钟数</td></tr>
+<tr><th scope="row">运行开始</th><td><code translate="no">begin</code> 结束上一次运行在任务分支上留下的未完成研究，并创建一项不审阅计划、不提问的研究。运行的消息就是研究的消息，事件附在其后</td></tr>
+<tr><th scope="row">轮次</th><td>记录中写有任务，因此钩子只绑定这个后台轮次。它的说明是系统提示词的一部分（<code translate="no">turn_prompt</code>）。门控拒绝启动辅助 Agent：定时运行的辅助 Agent 在 Worker 进程中工作，本次运行的来源登记和上限管不到那里</td></tr>
+<tr><th scope="row">阅读</th><td>数据流防火墙本来会对搜索返回的每个地址询问。<code translate="no">policy._reads_for_a_task</code> 允许这次运行搜索，并打开与读到的某个地址完全相同的地址；运行保存这些地址，并通过 <code translate="no">permissions/found_addresses.py</code> 回答。附加了任何内容的地址、事件中带查询参数的地址、含有机密的对话以及所有规则，按通常方式处理</td></tr>
+<tr><th scope="row">运行结束</th><td><code translate="no">run_finish.conclude</code> 向 <code translate="no">outcome</code> 取得结果：附有 Word 报告（由对话保存）的消息，或没有报告的原因。由重启或用量限额之后继续的运行也是如此</td></tr>
+</tbody>
+</table>
 <h2 id="sources">什么算作来源</h2>
 <p>来源由程序编号，不由模型编号。同一网页无论从哪个链接打开都是一个来源：片段标识、跟踪参数和末尾的斜杠不计入。</p>
 <table class="stack fixed">

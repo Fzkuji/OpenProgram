@@ -126,7 +126,7 @@ Both read the new file again and raise an error, without a file, when something 
 
 ## Translate a document
 
-Use the tool `translate_document`, or `openprogram translate FILE --to LANGUAGE` where you do not have it. It keeps layout, pictures and formulas, uses the user's glossary and writes a new file. Do not translate a whole document yourself. For a part of one, translate the text and use `places.change`.
+Use the tool `translate_document`, or `openprogram translate FILE --to LANGUAGE` where you do not have it. It keeps layout, pictures and formulas, uses the user's glossary and writes a new file. In a workbook it also translates the names of the sheets with every reference to them, and the answer lists the new names. Do not translate a whole document yourself. For a part of one, translate the text and use `places.change`.
 
 ## Change an existing file
 

@@ -88,7 +88,7 @@ test("put aside, the notice comes back for another file", async () => {
 
 test("the outside agent of the chat is asked about, and that it does not start is said", async () => {
   api.settings = { harness: "opencode", provider: "opencode-harness" };
-  api.shown = review({ folder: "/engine", pending: [file("opencode.json", { kind: "settings" })] });
+  api.shown = review({ folder: "/engine", starts: false, pending: [file("opencode.json", { kind: "settings" })] });
   const view = await open(h(FolderTrustNotice));
   try {
     assert.match(api.asked, /engine=opencode-harness/);
@@ -193,12 +193,22 @@ test("/trust says why the files cannot be read, and reads them again", async () 
   } finally { api.fails = false; await view.unmount(); }
 });
 
-test("which files keep an outside agent from starting", async () => {
-  const { refusesToStart } = await import("../../lib/projects/folder-trust.ts");
-  assert.equal(refusesToStart("codex-harness", [file("AGENTS.md"), file("conductor.json", { kind: "setup" })]), false);
-  assert.equal(refusesToStart("codex-harness", [file("pkg/.codex/config.toml", { kind: "settings" })]), true);
-  assert.equal(refusesToStart("codex-harness", [file("skills/a/SKILL.md", { kind: "skill" })]), false);
-  assert.equal(refusesToStart("gemini-cli-harness", [file(".openprogram/commands/a.md", { kind: "command" })]), false);
-  assert.equal(refusesToStart("gemini-cli-harness", [file("AGENTS.md")]), true);
-  assert.equal(refusesToStart("claude-code-harness", [file("AGENTS.md")]), false);
+test("a script says what names it, and a folder on another computer where it is", async () => {
+  api.settings = { harness: "claude-code", provider: "claude-code-harness" };
+  api.shown = review({ folder: "/srv/app", computer: "The box", engine: "claude-code-harness", partial: true, starts: true,
+    pending: [file("hooks/a.sh", { kind: "script", named_by: [".claude/settings.json"] })] });
+  const view = await open(h(FolderTrustNotice));
+  try {
+    assert.doesNotMatch(view.container.textContent, /does not start/);
+    await press(view, "Review Files");
+    assert.match(view.container.textContent, /Script that is run · named by \.claude\/settings\.json, not used without it/);
+    assert.match(view.container.textContent, /\/srv\/app on The box/);
+    assert.match(view.container.textContent, /too large to be looked through/);
+    api.after = review({ folder: "/srv/app", computer: "The box" });
+    await press(view, "Never Use Them");
+  } finally { await view.unmount(); api.settings = {}; }
+  const { reviewWords } = await import("../../lib/projects/folder-trust.ts");
+  const words = (value) => reviewWords(value, (en) => en);
+  assert.match(words(review({ computer: "The box" })), /when an outside agent works there/);
+  assert.match(words(review({ computer: "The box", engine: "claude-code-harness" })), /no such files/);
 });

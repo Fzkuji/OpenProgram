@@ -106,6 +106,30 @@ def test_valid_office_host_assets_are_public_and_manifest_bound(boundary_app):
     assert "set-cookie" not in response.headers
 
 
+def test_the_selection_plugin_is_served_beside_the_pack_on_the_editors_origin(boundary_app):
+    import re
+
+    from openprogram.programs.applications.office_editor import host
+
+    app, _ = boundary_app
+    with TestClient(app, base_url="http://127.0.0.1:18100", client=("127.0.0.1", 50000)) as client:
+        offered = client.get("/api/documents/office-host?session_id=abc", headers={
+            "origin": "http://127.0.0.1:18100", "authorization": "Bearer " + app.auth_state.token}).json()["selection"]
+        office = {"host": "host-abc.office.localhost:18100"}
+        config = client.get(offered["configUrl"], headers=office)
+        folder = offered["configUrl"].removesuffix("config.json")
+        page = client.get(folder + config.json()["variations"][0]["url"] + "?lang=en", headers=office)
+        script = client.get(folder + re.search(r'src="([^"]+)"', page.text)[1], headers=office)
+        assert client.get(folder + "README.md", headers=office).status_code == 404
+        assert client.get(offered["configUrl"]).status_code != 200, "only the editor's origin has it"
+    assert [response.status_code for response in (config, page, script)] == [200, 200, 200]
+    # The three places that name the plugin agree, or the editor never lets it speak.
+    assert offered["plugin"] == config.json()["guid"] == host.SELECTION_PLUGIN and f'"{host.SELECTION_PLUGIN}"' in script.text
+    assert script.headers["content-type"].startswith("text/javascript") and page.headers["content-type"].startswith("text/html")
+    assert "script-src 'self'" in page.headers["content-security-policy"] and "'self' http://127.0.0.1:18100" in page.headers["content-security-policy"]
+    assert script.headers["cache-control"] == "no-store", "an update of the App changes it while the pack stays"
+
+
 @pytest.mark.parametrize("path", ("wasm/x2t/x2t.wasm", "web-apps/apps/api/documents/api.js"))
 def test_an_asset_arrives_byte_for_byte(boundary_app, path):
     app, pack = boundary_app

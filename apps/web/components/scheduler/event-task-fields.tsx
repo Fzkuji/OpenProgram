@@ -163,8 +163,9 @@ export function EventTaskFields({ event, cron, sources, failed, onEvent, onCron,
       </label>
       <label>{text("File names (optional)", "文件名（可选）")}<Input value={event.pattern ?? ""} placeholder="*.pdf, *.docx" onChange={(e) => change({ pattern: e.target.value })} /></label>
       <Check checked={!!event.subfolders} onChange={(subfolders) => change({ subfolders })} label={text("Include subfolders", "包含子文件夹")} />
-      <p className={styles.calendarNote}>{text("Have results saved in another folder, or name the files it waits for: a new file here can start the task again.",
-        "请将结果保存到其他文件夹，或限定文件名：此处的新文件可能再次触发任务。")}</p>
+      <Check checked={!!event.task_files} onChange={(task_files) => change({ task_files })} label={text("Also files that recurring, one-time and webhook tasks save", "也包括周期任务、单次任务和 webhook 任务保存的文件")} />
+      <p className={styles.calendarNote}>{text("Files that this task and other tasks waiting for events save here start nothing. A command can write a file without a trace of who did it: have results saved in another folder, or name the files it waits for.",
+        "此任务以及其他等待事件的任务保存在这里的文件不会启动运行。命令写入的文件可能无法判断来源：请将结果保存到其他文件夹，或限定文件名。")}</p>
     </>}
 
     {event.kind === "page" && <label>{text("Address", "网址")}<Input type="url" inputMode="url" value={event.url ?? ""} placeholder="https://example.com/news" onChange={(e) => change({ url: e.target.value })} /></label>}

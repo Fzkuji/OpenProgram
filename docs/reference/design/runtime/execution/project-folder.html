@@ -10,7 +10,7 @@
 <tbody>
 <tr><th scope="row"><code translate="no">project-commands.json</code>, <code translate="no">folders</code></th><td>The project's folder in the main checkout, so all worktrees share it</td><td>The command that prepares a new worktree and whether it runs by itself, the person's commands, the hidden offers</td></tr>
 <tr><th scope="row"><code translate="no">project-commands.json</code>, <code translate="no">runs</code></th><td>The folder a command ran in</td><td>The id of the last process of each command, for the 300 folders used last</td></tr>
-<tr><th scope="row"><code translate="no">folder-trust.json</code></th><td>The top of the main checkout, or the project's folder outside Git</td><td><code translate="no">ask</code>, <code translate="no">all</code> or <code translate="no">off</code>; the SHA-256 of each text agreed to, and of each one left out; files met during a turn that the look through the folder does not find</td></tr>
+<tr><th scope="row"><code translate="no">folder-trust.json</code></th><td>The top of the main checkout, or the project's folder outside Git; for a folder on another machine <code translate="no">&lt;machine id&gt;:&lt;folder&gt;</code></td><td><code translate="no">ask</code>, <code translate="no">all</code> or <code translate="no">off</code>; the SHA-256 of each text agreed to, and of each one left out; files met during a turn that the look through the folder does not find</td></tr>
 </tbody>
 </table>
 <p>Both are a <code translate="no">KeptDocument</code>: reads come from memory while the file is the same, changes start from the file under a lock between processes, and the replaced file stays as <code translate="no">.bak</code>. Windows read again on the topics <code translate="no">project_commands</code> and <code translate="no">folder_trust</code>; the command line writes the same files, which the Worker watches.</p>
@@ -37,9 +37,10 @@
 <tr><th scope="row">Setup files of other agents</th><td>Offer no command that prepares a worktree; they keep no outside agent from starting</td></tr>
 <tr><th scope="row">OpenProgram's own reads with Git (<code translate="no">git_programs.reading</code>)</th><td>Start no monitor, filter or external diff of <code translate="no">.git/config</code>, and do not look into a submodule whose own configuration names one</td></tr>
 <tr><th scope="row"><code translate="no">.openprogram/settings.json</code> from earlier versions</th><td>Read only in a folder used before the review existed: it can allow commands</td></tr>
-<tr><th scope="row">Claude Code</th><td>Starts with <code translate="no">--setting-sources user --strict-mcp-config</code>, and starts again once agreed</td></tr>
+<tr><th scope="row">Claude Code</th><td>Starts with <code translate="no">--setting-sources user --strict-mcp-config</code>, and starts again once agreed. Instruction files of installed packages and those the look did not reach are named in its setting <code translate="no">claudeMdExcludes</code></td></tr>
 <tr><th scope="row">Codex</th><td>Starts without instruction files; refuses the turn while its settings or skills wait</td></tr>
-<tr><th scope="row">Other outside agents</th><td>The turn is refused with the names of the files (<code translate="no">ExternalTurn._check_folder</code>)</td></tr>
+<tr><th scope="row">Other outside agents</th><td>The turn is refused with the names of the files (<code translate="no">harnesses.folder_files.require</code>), which <code translate="no">ExternalTurn</code> asks for the folder of the conversation and an engine for the folder it resumes a session in</td></tr>
+<tr><th scope="row">An agent started outside a conversation (a comment on an artifact, importing a conversation over ACP)</th><td>The same, in a folder that OpenProgram has a record of (<code translate="no">folder_trust.refused_elsewhere</code>); in another one the person ran the agent themselves</td></tr>
 </tbody>
 </table>
 <ul>
@@ -47,5 +48,8 @@
 <li>Agreement is to a text, not to a name. Line ends do not count, and the last twelve texts of a file stay agreed to, because two branches can hold two versions.</li>
 <li>A linked worktree counts as its main checkout only when both sides name each other; a <code translate="no">.git</code> file alone could point anywhere.</li>
 <li>A file of any size is in the review, as its reader has no limit; one longer than 4 MB is shown in part. At most 200 files are asked about at once, the others after them.</li>
+<li>The places of each reader are in <code translate="no">steering_places</code>. <code translate="no">folder_look</code> goes through the folders below level by level, 1,500 ordinary ones in 2 seconds, then 1,500 others in 1 second, and says where it stopped. OpenProgram's own loop needs only the first part, as it asks about a file when a turn reaches it.</li>
+<li><code translate="no">named_files</code> reads the scripts and imports out of a file's text. They are entries of the same record. A file takes effect only while every script that it names is agreed to, so <code translate="no">folder_trust.allows</code> reads those scripts as well.</li>
+<li><code translate="no">host.machines.folder_trust</code> does the same on another machine with one shell command, two when a file names one that was not named before, and keeps what it found for ten seconds, which covers the steps of one turn. A record holds a mark of the connection: another computer under the same machine id is asked about anew.</li>
 <li>Files of the home folder itself, and a script that uses the framework on its own, are not asked about.</li>
 </ul>

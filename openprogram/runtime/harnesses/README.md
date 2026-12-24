@@ -14,6 +14,7 @@ it does, asks the person its approvals and keeps the record.
 - **`archive_sync.py`** — Propagate OpenProgram archive/unarchive changes back to supported external harnesses
 - **`capabilities.py`** — The capabilities an external engine actually supplies to a conversation
 - **`execution.py`** — Admission and dispatch for the selected external conversation engine
+- **`folder_files.py`** — The files of a folder that an outside agent reads by itself, before it is started or continued there
 - **`handoff.py`** — Which harness thread a turn continues, and the turns that thread has not seen
 - **`host_tools.py`** — OpenProgram's tools for the conversation an outside agent runs, given to that agent
 - **`launch.py`** — How an outside agent's program is started, its message among the arguments

@@ -21,7 +21,7 @@ INTERNAL_COMMANDS = {
     'add_channel_account', 'remove_channel_account', 'start_channel_login',
     'add_binding', 'remove_binding', 'update_harness',
     'execution.wait.answer', 'revision.approve', 'follow_up_answer',
-    'application_windows', 'framework_interface_register', 'framework_interface_result',
+    'application_windows', 'client_language', 'framework_interface_register', 'framework_interface_result',
 }
 
 

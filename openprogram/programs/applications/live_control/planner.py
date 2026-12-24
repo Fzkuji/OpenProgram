@@ -32,7 +32,7 @@ drag X1 Y1 X2 Y2
 scroll X Y DX DY                    |  scroll #ID DX DY  (DY > 0 scrolls down by about DY pixels)
 type "text"               (types into the focused field; \\n for newline)
 press KEY[+KEY]           (e.g. press cmd+l, press return, press cmd+shift+t)
-hold KEY | release KEY    (modifiers only, release what you hold)
+hold KEY | release KEY    (modifiers only; release what you hold, 30 s without a step lets it go)
 hold mouse [left|right|middle] | release mouse
 wait MS                   (max 10000)
 inspect X Y W H           (zoom into a region; you get it next turn)

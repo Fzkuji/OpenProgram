@@ -217,11 +217,37 @@ _LIVE = frozenset({
 _STOPPING = frozenset({ExecutionStatus.PAUSING, ExecutionStatus.CANCELLING})
 
 
+def _request_of(store, execution_id) -> dict:
+    payload = store.get_agent_turn_input(execution_id) or {}
+    return payload.get("request") or {}
+
+
+def _own_branch(store, execution) -> str | None:
+    """The branch of a compared model's turn, which runs beside the turns on
+    every other branch: only this one supersedes it or holds it back."""
+    request = _request_of(store, execution.execution_id)
+    return request.get("branch_id") if request.get("compare") else None
+
+
+def _on_another_branch(store, execution_id, branch_id: str) -> bool:
+    """Whether a run, or the run that started it, names a branch other than ``branch_id``."""
+    seen = set()
+    while execution_id and execution_id not in seen:
+        seen.add(execution_id)
+        named = _request_of(store, execution_id).get("branch_id")
+        if named:
+            return named != branch_id
+        execution = store.get_execution(execution_id)
+        execution_id = execution.parent_execution_id if execution is not None else None
+    return False
+
+
 def _superseded(store, execution, interrupted_at) -> bool:
     """Whether the user began another turn of the conversation after ``interrupted_at``.
 
     Check-ins and scheduled runs sit beside the conversation, so one of those
-    starting says nothing about the user having moved on.
+    starting says nothing about the user having moved on; nor does the new
+    turn a restart started for another run it interrupted.
     """
     if not execution.session_id:
         return False
@@ -233,7 +259,13 @@ def _superseded(store, execution, interrupted_at) -> bool:
             and (row["parent_execution_id"] or "") != execution.execution_id
             and row["created_at"] > interrupted_at,
         )
-    return any(not _part_of_automatic_work(store, row["execution_id"]) for row in later)
+    branch_id = _own_branch(store, execution) if later else None
+    return any(
+        not _part_of_automatic_work(store, row["execution_id"])
+        and not _request_of(store, row["execution_id"]).get("restart_resume")
+        and not (branch_id and _on_another_branch(store, row["execution_id"], branch_id))
+        for row in later
+    )
 
 
 def _conversation_is_busy(store, execution) -> bool:
@@ -242,12 +274,15 @@ def _conversation_is_busy(store, execution) -> bool:
     A run's own ancestors never count: they are what it is working for, and a
     resumed parent must not hold back its own child. Nor does a turn stopping
     with no process left to finish stopping, or one awaiting reconciliation.
+    Compared models answer beside each other, also after a restart.
     """
     own = {execution.execution_id} | {a.execution_id for a in _ancestors(store, execution)}
+    branch_id = _own_branch(store, execution)
     return any(
         other.execution_id not in own
         and other.status in _LIVE
         and not (other.status in _STOPPING and not process_owner_may_be_alive(other.owner_lease))
+        and not (branch_id and _on_another_branch(store, other.execution_id, branch_id))
         for other in store.list_nonterminal(session_id=execution.session_id)
     )
 
@@ -269,10 +304,11 @@ def conversation_settling(store, session_id) -> bool:
     with closing(store._connect()) as connection:
         own = [row["execution_id"] for row in connection.rows("executions", session_id=session_id)]
         asked = {row["execution_id"] for row in connection.rows("execution_events", execution_id=own, kind=_REQUEST)}
-    return any(_undecided(store, store.get_execution(execution_id)) for execution_id in asked)
+    return any(undecided(store, store.get_execution(execution_id)) for execution_id in asked)
 
 
-def _undecided(store, execution) -> bool:
+def undecided(store, execution) -> bool:
+    """Whether a restart has still to decide if this interrupted run goes on."""
     if execution is None or execution.current_attempt_id:
         return False
     intents = _open_intents(store, execution)
@@ -352,8 +388,7 @@ def _is_scheduled_run(store, execution) -> bool:
 
 
 def _speaker(store, execution_id) -> object:
-    payload = store.get_agent_turn_input(execution_id) or {}
-    return (payload.get("request") or {}).get("speaker_id")
+    return _request_of(store, execution_id).get("speaker_id")
 
 
 def _part_of_automatic_work(store, execution_id) -> bool:
@@ -554,7 +589,7 @@ def reconcile(runner) -> None:
     waiting = set(getattr(runner, "_restart_undecided_sessions", ()))
     for execution_id in ids:
         execution = store.get_execution(execution_id)
-        if _undecided(store, execution):
+        if undecided(store, execution):
             waiting.add(execution.session_id)
     try:
         _decide(runner, store, ids)

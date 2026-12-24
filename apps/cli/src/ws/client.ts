@@ -2,6 +2,7 @@ import WebSocket from 'ws';
 import { createHistoryFragmentDecoder } from '../../../web/lib/chat/transcript/model/history-fragments.ts';
 import type { WireTurn } from '../../../web/lib/chat/transcript/model/history-window.ts';
 import type { Since, TranscriptUpdate, Window } from '../../../web/lib/chat/transcript/model/wire-types.generated.ts';
+import { language } from '../i18n.js';
 import { backendAuthHeaders, isBackendUrl, renewBackendToken } from '../utils/backend.js';
 import type {
   CancelRequestCommand,
@@ -248,6 +249,8 @@ interface LocalCommandReply extends TurnFrame {
   type: 'local_command';
   command?: string;
   content?: string;
+  /** Beside `content` in a notice that goes to every client; a reply is in this client's language. */
+  content_zh?: string;
 }
 
 export interface ContextStats extends TurnFrame {
@@ -539,7 +542,7 @@ type WorktreeReply = { worktree_id?: string; status?: string };
 
 export interface ControlReplies {
   session_rename_result: { session_id: string; title?: string; status: string };
-  session_delete_result: { session_id: string; status: 'deleted' | 'failed' };
+  session_delete_result: { session_id: string; status: 'deleted' | 'failed'; error_code?: string };
   session_moved: { session_id: string; project_id: string; ok: boolean };
   sandbox_changed: {
     session_id: string; branch_id?: string; sandbox?: boolean; sandbox_source?: string;
@@ -696,6 +699,8 @@ export class BackendClient {
   // When the current connection was last heard, and last asked to answer.
   private heardAt = 0;
   private pingedAt = 0;
+  /** The language this connection's Worker answers in: the one of the handshake, or named by a later command. */
+  private told = language();
 
   constructor(url: string) {
     this.url = url;
@@ -723,6 +728,7 @@ export class BackendClient {
       isBackendUrl(this.url) ? { headers: backendAuthHeaders() } : undefined,
     );
     this.ws = socket;
+    this.told = language();
     const fragments = createHistoryFragmentDecoder();
     const heard = () => { this.heardAt = Date.now(); };
     socket.on('ping', heard);
@@ -787,11 +793,20 @@ export class BackendClient {
     for (const l of this.listeners) l(parsed as WsEnvelope);
   }
 
+  /** A command as it is sent. One that follows a change of the interface's language names it for this connection. */
+  private frame(req: WsRequest): string {
+    const now = language();
+    // An execution command takes no other fields; the next command tells it.
+    if (now === this.told || String((req as { action?: unknown }).action ?? '').startsWith('execution.')) return JSON.stringify(req);
+    this.told = now;
+    return JSON.stringify({ ...req, language: now });
+  }
+
   /** Chat admission and session controls never enter the transport reconnect queue. */
   sendNow(req: WsRequest): boolean {
     if (this.state !== 'connected' || !this.ws || this.ws.readyState !== WebSocket.OPEN) return false;
     try {
-      this.ws.send(JSON.stringify(req));
+      this.ws.send(this.frame(req));
       return true;
     } catch {
       return false;
@@ -824,7 +839,7 @@ export class BackendClient {
       return;
     }
     if (req.action === 'load_session') this.load = 'awaited';
-    this.ws.send(JSON.stringify(req));
+    this.ws.send(this.frame(req));
   }
 
   private trackExecutionCursor(frame: Record<string, unknown>): void {

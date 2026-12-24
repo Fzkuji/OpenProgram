@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 import os
 import re
 from pathlib import Path
@@ -16,6 +17,9 @@ from openprogram.host._platform.filesystem import filesystem_path
 from openprogram.state.store.document_history import (
     DocumentHistory, DocumentHistoryError, MAX_BYTES, resolve_document,
 )
+
+#: What the ONLYOFFICE editor tells about its selection: at most 2000 paragraphs and those around them.
+MAX_SELECTION_BYTES = 4 * 1024 * 1024
 
 
 def _error(exc: DocumentHistoryError) -> JSONResponse:
@@ -264,22 +268,40 @@ def register(app):
     async def get_office_preview(path: str, project_id: str = "", session_id: str = "", looks: bool = False):
         def load_preview():
             from .office_fallback import extract_office_preview
-            if project_id:
-                from openprogram.interfaces.server.websocket_actions.files.remote import content
-                there = _on_its_machine(project_id, lambda remote: content(remote, path)[0])
-                if there is not None:
-                    return extract_office_preview(there, path, looks=looks)
-                target, _ = resolve_document(project_id, path)
-            else:
-                from openprogram.state import attachments
-                target = attachments.resolve_session_attachment(
-                    path, session_id or None, attachments.readable_roots(session_id or None),
-                    allow_missing=True,
-                )
-                if target is None:
-                    raise HTTPException(status_code=403, detail="path not allowed")
-            return extract_office_preview(target, looks=looks)
+            return extract_office_preview(_office_source(project_id, path, session_id), path, looks=looks)
         return await _office_preview(load_preview)
+
+    def _office_source(project_id: str, path: str, session_id: str) -> Path | bytes:
+        """The file of a document, or its bytes when it is on another machine."""
+        if project_id:
+            from openprogram.interfaces.server.websocket_actions.files.remote import content
+            there = _on_its_machine(project_id, lambda remote: content(remote, path)[0])
+            return there if there is not None else resolve_document(project_id, path)[0]
+        from openprogram.state import attachments
+        target = attachments.resolve_session_attachment(
+            path, session_id or None, attachments.readable_roots(session_id or None),
+            allow_missing=True,
+        )
+        if target is None:
+            raise HTTPException(status_code=403, detail="path not allowed")
+        return target
+
+    @router.post("/api/documents/office-place")
+    async def post_office_place(request: Request, path: str, project_id: str = "", session_id: str = ""):
+        """The places of the file that the selection sent, one of the ONLYOFFICE editor, may be. Changes nothing."""
+        try:
+            selection = json.loads(await _raw_body(request, MAX_SELECTION_BYTES))
+            if not isinstance(selection, dict):
+                raise ValueError("a selection is an object")
+        except DocumentHistoryError as exc:
+            return _error(exc)
+        except ValueError:
+            return _error(DocumentHistoryError("invalid selection", "INVALID_REQUEST"))
+
+        def look_up():
+            from .office_fallback import find_office_place
+            return find_office_place(_office_source(project_id, path, session_id), path, selection)
+        return await _office_preview(look_up)
 
     @router.post("/api/documents/office-preview")
     async def post_office_preview(request: Request, path: str, looks: bool = False):

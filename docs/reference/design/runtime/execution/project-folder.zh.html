@@ -10,7 +10,7 @@
 <tbody>
 <tr><th scope="row"><code translate="no">project-commands.json</code>，<code translate="no">folders</code></th><td>项目在主检出中的文件夹，因此所有 worktree 共用</td><td>准备新 worktree 的命令及是否自动运行、用户自己的命令、隐藏的命令</td></tr>
 <tr><th scope="row"><code translate="no">project-commands.json</code>，<code translate="no">runs</code></th><td>命令运行所在的文件夹</td><td>每条命令最近一个进程的 id，保留最近使用的 300 个文件夹</td></tr>
-<tr><th scope="row"><code translate="no">folder-trust.json</code></th><td>主检出的顶层；不在 Git 中时为项目的文件夹</td><td><code translate="no">ask</code>、<code translate="no">all</code> 或 <code translate="no">off</code>；每份已同意文本和每份被排除文本的 SHA-256；在回合中遇到而遍历文件夹未找到的文件</td></tr>
+<tr><th scope="row"><code translate="no">folder-trust.json</code></th><td>主检出的顶层；不在 Git 中时为项目的文件夹；另一台机器上的文件夹为 <code translate="no">&lt;machine id&gt;:&lt;folder&gt;</code></td><td><code translate="no">ask</code>、<code translate="no">all</code> 或 <code translate="no">off</code>；每份已同意文本和每份被排除文本的 SHA-256；在回合中遇到而遍历文件夹未找到的文件</td></tr>
 </tbody>
 </table>
 <p>两者都是 <code translate="no">KeptDocument</code>：文件未变时从内存读取；更改在进程间的锁内从文件当前内容开始；被替换的文件保留为 <code translate="no">.bak</code>。窗口收到主题 <code translate="no">project_commands</code> 和 <code translate="no">folder_trust</code> 时重新读取；命令行写入相同的文件，由 Worker 监视。</p>
@@ -37,9 +37,10 @@
 <tr><th scope="row">其他智能体的设置文件</th><td>不提供准备 worktree 的命令；它们不会阻止外部智能体启动</td></tr>
 <tr><th scope="row">OpenProgram 自己用 Git 进行的读取（<code translate="no">git_programs.reading</code>）</th><td>不启动 <code translate="no">.git/config</code> 中的监视程序、过滤器或外部差异程序，子模块自己的配置指定了这类程序时，也不检查该子模块内部</td></tr>
 <tr><th scope="row">早期版本的 <code translate="no">.openprogram/settings.json</code></th><td>只在此功能推出之前已使用的文件夹中读取：它可以允许命令</td></tr>
-<tr><th scope="row">Claude Code</th><td>以 <code translate="no">--setting-sources user --strict-mcp-config</code> 启动，同意后重新启动</td></tr>
+<tr><th scope="row">Claude Code</th><td>以 <code translate="no">--setting-sources user --strict-mcp-config</code> 启动，同意后重新启动。已安装的包中的指令文件，以及未查找到的部分，写入它的设置 <code translate="no">claudeMdExcludes</code></td></tr>
 <tr><th scope="row">Codex</th><td>不带指令文件启动；设置或技能等待查看时拒绝该回合</td></tr>
-<tr><th scope="row">其他外部智能体</th><td>拒绝该回合并列出文件名（<code translate="no">ExternalTurn._check_folder</code>）</td></tr>
+<tr><th scope="row">其他外部智能体</th><td>拒绝该回合并列出文件名（<code translate="no">harnesses.folder_files.require</code>）：<code translate="no">ExternalTurn</code> 针对会话的文件夹查询，引擎针对它恢复会话所在的文件夹查询</td></tr>
+<tr><th scope="row">在会话之外启动的智能体（对 artifact 的评论、通过 ACP 导入对话）</th><td>相同，但仅限 OpenProgram 有记录的文件夹（<code translate="no">folder_trust.refused_elsewhere</code>）；在其他文件夹中，是用户自己运行了该智能体</td></tr>
 </tbody>
 </table>
 <ul>
@@ -47,5 +48,8 @@
 <li>同意针对文本，而不是文件名。换行符的差异不计；每个文件最近十二份已同意的文本保持有效，因为两个分支可以有两个版本。</li>
 <li>只有双方互相指向时，链接的 worktree 才算作其主检出；单独一个 <code translate="no">.git</code> 文件可以指向任何位置。</li>
 <li>任何大小的文件都会列入查看，因为读取它的一方没有大小限制；超过 4 MB 的文件只显示一部分。一次最多询问 200 个文件，其余文件随后询问。</li>
+<li>每个读取方的位置定义在 <code translate="no">steering_places</code> 中。<code translate="no">folder_look</code> 逐层遍历下级文件夹：先在 2 秒内遍历 1,500 个普通文件夹，再在 1 秒内遍历 1,500 个其他文件夹，并给出停止的位置。OpenProgram 自身的循环只需要第一部分，因为回合遇到文件时才会询问。</li>
+<li><code translate="no">named_files</code> 从文件文本中读取脚本和导入的文件。它们是同一条记录中的条目。只有引用的每个脚本都已同意，文件才会生效，因此 <code translate="no">folder_trust.allows</code> 也会读取这些脚本。</li>
+<li><code translate="no">host.machines.folder_trust</code> 在另一台机器上用一条 shell 命令完成同样的工作；文件引用了此前未引用过的文件时用两条。结果保留十秒，覆盖一个回合的各个步骤。记录中保存连接的标记：同一机器 id 下换成另一台电脑时会重新询问。</li>
 <li>主目录本身的文件，以及独立使用框架的脚本，不会询问。</li>
 </ul>

@@ -189,6 +189,8 @@ class Search(Derived):
             "SELECT id FROM node WHERE n=?", (known.last,)).fetchone() != (known.last_id,))
         if known is not None and not anew and (known.stamp, known.after) == (stamp, _ALL):
             return known, None
+        if reading.item(db, "field", "arriving"):
+            return known, None      # it is looked at once it is complete
         if reading.item(db, "field", "private"):
             # No word of a private conversation is indexed; the cursor alone says it was looked at.
             return known, _Page(id, False, [], [], False, (stamp, _ALL, last, last_id), True)

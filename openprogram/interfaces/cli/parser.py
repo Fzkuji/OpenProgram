@@ -7,6 +7,8 @@ mixing its structure with dispatch logic.
 
 import argparse
 
+from openprogram.host.language import current
+
 
 def _add_provider_args(parser):
     """Add --provider and --model arguments to a subcommand parser."""
@@ -107,6 +109,21 @@ class _OpenProgramArgumentParser(argparse.ArgumentParser):
             self.exit(2)
         super()._check_value(action, value)
 
+    def _get_formatter(self):
+        formatter = super()._get_formatter()
+        if current() != "zh":
+            return formatter
+        from openprogram.interfaces.cli.help_language import fit_formatter
+
+        return fit_formatter(formatter)
+
+    def format_help(self):
+        if current() != "zh":
+            return super().format_help()
+        from openprogram.interfaces.cli.help_language import help_in_chinese
+
+        return help_in_chinese(self, super().format_help)
+
     def error(self, message):
         from openprogram.interfaces.cli.usage import refuse
 
@@ -156,6 +173,7 @@ def _create_root_parser() -> argparse.ArgumentParser:
             "    remote-access   configure Same Wi-Fi and Anywhere remote access\n"
             "    share           links to a conversation or a page, served by this computer\n"
             "    config          view / change settings\n"
+            "    language        language of the command line and the terminal: auto, en, zh\n"
             "    permissions     explain, test, and apply permission rule presets\n"
             "    recordings      record, replay, inspect, and prune provider calls\n"
             "    ports           show / set the web UI ports\n"
@@ -919,6 +937,16 @@ def _add_storage_commands(sub):
     p_clear = verbs.add_parser("clear", help="Delete one kind of data, after a question that says what is lost")
     p_clear.add_argument("name", help="Its name in the list of `openprogram storage`, such as caches")
     p_clear.add_argument("-y", "--yes", action="store_true", help="Do not ask")
+    p_recordings = verbs.add_parser(
+        "recordings", help="List the tasks you recorded, newest first, or delete one",
+        description="Tasks shown once or recorded for a workflow, with the conversations that show them. One that waits "
+                    "is used on the Routines tab of the Skills page.")
+    p_recordings.add_argument("--unused", action="store_true", help="Only those that no conversation shows")
+    p_recordings.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="Print JSON")
+    p_recording_delete = p_recordings.add_subparsers(dest="recordings_action", metavar="verb").add_parser(
+        "delete", help="Delete one recording with its pictures, after a question")
+    p_recording_delete.add_argument("id", help="Its ID in the list")
+    p_recording_delete.add_argument("-y", "--yes", action="store_true", help="Do not ask")
     for verb in (p_conversations,):
         verb.add_argument("--measure", action="store_true", default=argparse.SUPPRESS,
                           help="Measure now, also when the last sizes are recent")
@@ -939,6 +967,16 @@ def _add_storage_commands(sub):
 
 def _add_gitlab_command(sub):
     """Add ``gitlab``: the servers whose merge requests are shown, and the sign-in at each."""
+    p_language = sub.add_parser(
+        "language", help="Show or choose the language of the command line and the terminal interface",
+        description="Show or choose the language of the command line and the terminal interface. Chat channels use it where "
+                    "a message does not tell its language. For one start: OPENPROGRAM_LANG=zh openprogram status. Output "
+                    "that goes into a file or another program, and every --json answer, stay English.",
+    )
+    p_language.add_argument("language", nargs="?", choices=["auto", "en", "zh"],
+                            help="auto follows the computer; without it the language in use is shown")
+    p_language.add_argument("--json", action="store_true", help="Emit JSON")
+
     p_gitlab = sub.add_parser(
         "gitlab", help="GitLab servers for merge requests: sign in, add your own server, read a job's log",
         description="Merge requests of gitlab.com and of your own GitLab servers appear in the git menu, on the phone "

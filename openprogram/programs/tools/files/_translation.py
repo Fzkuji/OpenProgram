@@ -16,6 +16,7 @@ import contextvars
 from dataclasses import dataclass, field
 import hashlib
 import json
+import logging
 import os
 from pathlib import Path
 import re
@@ -25,6 +26,8 @@ import tempfile
 import threading
 import time
 from typing import Any
+
+_log = logging.getLogger(__name__)
 
 SUFFIXES = frozenset({".docx", ".docm", ".dotx", ".dotm", ".xlsx", ".xlsm", ".xltx", ".xltm", ".pptx", ".pptm", ".potx", ".potm", ".ppsx", ".ppsm", ".pdf"})
 #: The characters and the texts of one request, and the requests at the same time.
@@ -428,6 +431,8 @@ def parts_of(texts: list[str]) -> list[list[str]]:
 def _kept(source: str, language: str, glossary: dict[str, str]) -> Path:
     from openprogram.state.paths import get_state_dir
 
+    if source.startswith(":"):  # on this computer, where Windows takes "c:\\Report.docx" for the same file
+        source = os.path.normcase(source)
     key = json.dumps([source, language, sorted(glossary.items())], ensure_ascii=False)
     return get_state_dir() / "translations" / f"{hashlib.sha256(key.encode('utf-8', 'surrogatepass')).hexdigest()[:32]}.json"
 
@@ -457,24 +462,54 @@ _RUNNING_LOCK = threading.Lock()
 
 @contextlib.contextmanager
 def _only_one(kept: Path, name: str) -> Iterator[None]:
-    """Refuses a second translation of the same file into the same language while one runs: both would be paid for."""
+    """Refuses a second translation of the same file into the same language while one runs: both would be paid for.
+
+    The lock beside ``kept`` refuses that of another process, such as the
+    command line while the Worker translates. The system frees it when its
+    process ends, so a translation that was cut off holds nobody back.
+    """
     with _RUNNING_LOCK:
         if kept in _RUNNING:
             raise TranslationError(f"This file is being translated into {name} already. Wait for it, or stop it first.")
         _RUNNING.add(kept)
     try:
-        yield
+        with _file_lock(kept.with_suffix(".lock"), name):
+            yield
     finally:
         with _RUNNING_LOCK:
             _RUNNING.discard(kept)
+
+
+@contextlib.contextmanager
+def _file_lock(path: Path, name: str) -> Iterator[None]:
+    from openprogram.host._platform.locking import LOCK_EX, LOCK_NB, LOCK_UN, flock
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "ab") as handle:
+        try:
+            flock(handle.fileno(), LOCK_EX | LOCK_NB)
+        except BlockingIOError as exc:
+            raise TranslationError(
+                f"This file is being translated into {name} already, by another OpenProgram process (the App or the command line). "
+                "Wait for it, or stop it there: what it has done is kept, and this request then goes on from it.") from exc
+        except OSError:  # a file system without locks
+            _log.warning("%s cannot be locked: the same translation in another process is not noticed", path, exc_info=True)
+            yield
+            return
+        try:
+            os.utime(path)  # not one of the old ones that are removed
+            yield
+        finally:
+            flock(handle.fileno(), LOCK_UN)
 
 
 def _forget_old(folder: Path) -> None:
     limit = time.time() - KEPT_DAYS * 86400
     try:
         for entry in os.scandir(folder):
-            if entry.name.endswith(".json") and entry.stat().st_mtime < limit:
-                os.unlink(entry.path)
+            if entry.name.endswith((".json", ".lock")) and entry.stat().st_mtime < limit:
+                with contextlib.suppress(PermissionError):  # Windows: open in another process
+                    os.unlink(entry.path)
     except OSError:
         return
 

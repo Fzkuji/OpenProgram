@@ -563,6 +563,11 @@ export function handleDomainSlash(line: string, ctx: DomainSlashContext): boolea
       const target = rest[0] || ctx.currentConversation;
       if (!target) { ctx.pushSystem(tr('Usage: /delete [session_id]', '用法：/delete [session_id]')); return true; }
       requestControl(ctx, '/delete', { action: 'delete_session', session_id: target }, data => {
+        if (data.error_code === 'disk_full') {
+          ctx.pushSystem(tr('The disk is full and this conversation is in use, so it was not deleted. Clear something with /storage, then try again.',
+            '磁盘已满，且该会话正在使用，因此没有删除。请先用 /storage 清理一些内容，再试一次。'));
+          return;
+        }
         if (data.status !== 'deleted') { ctx.pushSystem(tr(`/delete failed for session ${target}.`, `会话 ${target} 的 /delete 失败。`)); return; }
         if (target === ctx.currentConversation) ctx.resetConversation?.();
         ctx.pushSystem(tr(`Deleted session ${target}.`, `已删除会话 ${target}。`));

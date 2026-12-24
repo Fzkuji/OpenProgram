@@ -259,3 +259,11 @@
 </tbody></table>
 </details>
 <p class="note">Plain Python <code translate="no">execute(...)</code> calls keep their string results.</p>
+<h2 id="unreadable-arguments">When the model writes a call wrongly</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Arguments of the call</th><th scope="col">What happens</th></tr></thead>
+<tbody>
+<tr><th scope="row">No valid JSON, but with only one possible meaning</th><td>Repaired, and the tool runs: <a href="../reference/design/runtime/reliability/agent-loop-guards.html#unreadable-arguments">what is repaired</a></td></tr>
+<tr><th scope="row">Anything else, such as an unescaped quote inside a file's text</th><td>The tool does not run. Its card in the chat shows as failed, with what the model wrote around the place where reading stopped. The model reads the same and makes the call again; you need do nothing</td></tr>
+<tr><th scope="row">Keys and passwords in that text</th><td>Replaced by <code translate="no">[secret removed]</code></td></tr>
+</tbody></table>

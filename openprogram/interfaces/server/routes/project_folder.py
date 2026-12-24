@@ -8,7 +8,9 @@
 
 The folder is that of the conversation ``session_id``, with its worktree; of
 the project ``project_id`` while the chat was not sent yet; or ``path``, for a
-client that was started in a folder. Both are the owner's: the first starts
+client that was started in a folder. The files of a folder on another machine
+count for an outside agent that works there, and are read through the machine's
+connection. Both are the owner's: the first starts
 commands on this computer, the second decides what may take effect by itself.
 Open windows read again on the topics ``project_commands`` and
 ``folder_trust``; a run ends with a change of ``processes``
@@ -74,6 +76,19 @@ def folder_of(session_id: str = "", project_id: str = "", path: str = "") -> str
 
         return get_default_workdir()
     raise _Refused(400, "invalid", "session_id, project_id or path is needed")
+
+
+def machine_of(session_id: str = "", project_id: str = "") -> tuple[Any, str]:
+    """``(machine, folder there)`` for a folder that is not on this computer, else ``(None, "")``."""
+    from openprogram.host.machines.folder_trust import place_of
+    from openprogram.state.store.project.project_store import get_project, project_for_session
+
+    project = None
+    if session_id:
+        from openprogram.runtime.context.session_database import default_db
+
+        project = project_for_session(session_id) if default_db().is_created(session_id) else None
+    return place_of(project or (get_project(project_id) if project_id else None)) or (None, "")
 
 
 def engine_of(session_id: str, given: str = "") -> str:
@@ -175,10 +190,27 @@ def _change_commands(body: dict[str, Any]) -> dict[str, Any]:
     return {**_commands_view(folder), **answer}
 
 
-def _review(folder: str, engine: str, file: str = "") -> dict[str, Any]:
-    if not folder:
+def _review_of(session_id: str, project_id: str, path: str, engine: str) -> folder_trust.Review | None:
+    """The review of the folder a request is about; ``None`` where OpenProgram runs no outside agent."""
+    machine, there = machine_of(session_id, project_id)
+    if machine is not None:
+        from openprogram.host.machines import folder_trust as elsewhere
+        from openprogram.runtime.harnesses.machine import METHODS
+
+        if machine.method not in METHODS:
+            return None
+        try:
+            return elsewhere.review(machine, there, engine)
+        except ConnectionError as exc:
+            raise _Refused(503, "unreachable", f"{machine.name} does not answer: {exc}", machine.name) from exc
+    folder = folder_of(session_id, project_id, path)
+    return folder_trust.review(folder, engine) if folder else None
+
+
+def _review(session_id: str, project_id: str, path: str, engine: str, file: str = "") -> dict[str, Any]:
+    review = _review_of(session_id, project_id, path, engine_of(session_id, engine))
+    if review is None:
         return {"folder": "", "state": "all", "by": "", "pending": [], "agreed": [], "declined": []}
-    review = folder_trust.review(folder, engine)
     if not file:
         return review.public()
     found = next((item for item in review.pending if item.path == file), None)
@@ -188,17 +220,25 @@ def _review(folder: str, engine: str, file: str = "") -> dict[str, Any]:
 
 
 def _decide(body: dict[str, Any]) -> dict[str, Any]:
-    session_id = _text(body, "session_id")
-    folder = folder_of(session_id, _text(body, "project_id"), _text(body, "path"))
-    if not folder:
-        raise _Refused(409, "other_machine", "The folder is on another machine.")
+    about = _text(body, "session_id"), _text(body, "project_id"), _text(body, "path")
     files, declined = body.get("files"), body.get("declined")
     for given in (files, declined):
         if given is not None and not (isinstance(given, dict) and all(
                 isinstance(key, str) and isinstance(value, str) for key, value in given.items())):
             raise ValueError("files and declined are {path: sha256}")
-    folder_trust.decide(folder, _text(body, "answer"), files, declined)
-    return _review(folder, engine_of(session_id, _text(body, "engine")))
+    machine, there = machine_of(*about[:2])
+    if machine is not None:
+        from openprogram.host.machines import folder_trust as elsewhere
+
+        try:
+            elsewhere.decide(machine, there, _text(body, "answer"), files, declined)
+        except ConnectionError as exc:
+            raise _Refused(503, "unreachable", f"{machine.name} does not answer: {exc}", machine.name) from exc
+    elif folder := folder_of(*about):
+        folder_trust.decide(folder, _text(body, "answer"), files, declined)
+    else:
+        raise _Refused(409, "other_machine", "The machine of this folder is not there any more.")
+    return _review(*about, _text(body, "engine"))
 
 
 def _carried_out(work, *args: Any) -> tuple[int, dict[str, Any]]:
@@ -257,7 +297,7 @@ def register(app) -> None:
                                engine: str = "", file: str = ""):
         _, refused = require_owner_route(request, "projects:read")
         return refused or await answer(
-            lambda: _review(folder_of(session_id, project_id, path), engine_of(session_id, engine), file))
+            lambda: _review(session_id, project_id, path, engine, file))
 
     @router.post("/api/folder-trust")
     async def post_folder_trust(request: Request):

@@ -79,6 +79,28 @@ it('moves the conversation to the one computer there is, and says how far it is'
   } finally { view.unmount(); }
 });
 
+it('says when a move left the conversation on both computers', async () => {
+  const done = { id: 'm1', session_id: 's1', machine_id: 'laptop', name: 'Laptop', title: 'Trip', way: 'there', state: 'done', stage: 'done', done: 2, total: 2, new_session_id: 's2', archived: false, files_changed: true };
+  let moves = [done, { ...done, id: 'm0', used_again: true }];
+  workerRoutes({
+    'GET /api/own-computers': () => ({ computers: [laptop()], runs: [], moves }),
+    'POST /api/own-computers/moves/plan': { title: 'Trip', refused: null, notes: [], choices: [{ how: 'none' }] },
+  });
+  const { view, sendText } = interactive('s1');
+  try {
+    await sendText('/continue-on');
+    await view.settle();
+    expect(screen(view)).toMatch(/files changed meanwhile and did not go along.*Move it once more/s);
+    expect(screen(view)).not.toContain('Bring it back');
+    await view.type(KEYS.escape);
+    moves = [{ ...done, id: 'm0', used_again: true }];
+    await sendText('/continue-on');
+    await view.settle();
+    await view.settle();
+    expect(screen(view)).toContain('Only the conversation');
+  } finally { view.unmount(); }
+});
+
 it('brings a conversation back, with the files that were chosen', async () => {
   const done = { id: 'm1', session_id: 's1', machine_id: 'laptop', name: 'Laptop', title: 'Trip', way: 'there', state: 'done', stage: 'done', done: 2, total: 2, new_session_id: 's2', archived: true };
   const worker = workerRoutes({

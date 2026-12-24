@@ -17,6 +17,7 @@ from typing import Any, NamedTuple
 
 from openprogram.host._platform.filesystem import read_json_or_none
 from openprogram.host._platform.processes import process_start_token, process_started_as
+from openprogram.state.store import recordings
 from openprogram.state.store.record import reading
 from openprogram.state.store.record.database import (
     Busy, Damaged, Database, Deleted, NeedsNewer, StoreError, Transaction)
@@ -36,7 +37,7 @@ _log = logging.getLogger(__name__)
 RULE = 3
 #: The fields of a conversation a list shows or filters by, besides those with a column of their own.
 SHOWN = ("channel", "account_id", "peer_display", "peer_id", "group", "sort_at", "sort_since", "agent_trial",
-         "harness", "model_override", "external_archive_sync", "private", "private_of")
+         "harness", "model_override", "external_archive_sync", "private", "private_of", "arriving")
 _FIELDS = ("title", "project", "agent_id", "source", "created", "updated", "archived", "pinned", "unread", "status",
            "removed", "branch", "imported_from", *SHOWN)
 #: The followed sources, as a space of a record.
@@ -135,13 +136,14 @@ def _facts_of(record: Record, db: sqlite3.Connection, since: int) -> _Facts:
     stamp = stamp_of(db)
     sources = reading.items(db, SOURCES)
     named = db.execute(f"SELECT space, key, value FROM item INDEXED BY {'item_changed' if since else 'sqlite_autoindex_item_1'} "
-                       f"WHERE changed>? AND space IN ('clean',?,{','.join('?' * len(UNFINISHED))})",
-                       (since, DOCUMENT, *UNFINISHED)).fetchall()
+                       f"WHERE changed>? AND space IN ('clean',?,?,{','.join('?' * len(UNFINISHED))})",
+                       (since, DOCUMENT, recordings.SPACE, *UNFINISHED)).fetchall()
     rows = [(space, key, reading.json_cell(cell)) for space, key, cell in named if space in UNFINISHED]
     unfinished = {(space, key): is_unfinished(space, value) for space, key, value in rows}
     unfinished |= {(space, request): False for space, _key, value in rows if (request := answered(space, value)) is not None}
     documents = {key: None if (text := reading.json_cell(cell)) is None else is_open(key, text)
                  for space, key, cell in named if space == DOCUMENT and key in NAMED}
+    documents |= recordings.documents_of(db, (key for space, key, _cell in named if space == recordings.SPACE))
     return _Facts(id, None if fields.get("removed") else row_of(record, db, id, fields, sources, stamp), stamp,
                   [key for space, key, cell in named if space == EXECUTIONS and cell is not None], unfinished, documents, sources,
                   any(space == "clean" for space, _key, _cell in named))
@@ -196,7 +198,7 @@ class Catalog(Derived):
     APPLICATION = 0x4F504341    # OPCA
     STEPS = (f"""
 {STATE};
--- One row for each conversation. `listed` is 0 for a draft and a private one; a row that is gone keeps its id for a while.
+-- One row for each conversation. `listed` is 0 for a draft, a private one and one that is not complete yet; a row that is gone keeps its id for a while.
 CREATE TABLE conversation(
   id TEXT PRIMARY KEY, project TEXT, agent TEXT, source TEXT, title TEXT, preview TEXT, created INTEGER, updated INTEGER,
   archived INTEGER, pinned INTEGER, unread INTEGER, status TEXT, messages INTEGER, more TEXT, size INTEGER,
@@ -224,6 +226,7 @@ CREATE TABLE project(id TEXT PRIMARY KEY, facts TEXT NOT NULL) WITHOUT ROWID
 CREATE TABLE unfinished(conversation TEXT, space TEXT, key TEXT, PRIMARY KEY(conversation, space, key)) WITHOUT ROWID;
 
 -- Which conversations have one of the documents `documents.py` names, and whether something in it is left to do.
+-- The demonstrations a conversation shows are here too (`recordings.document`).
 CREATE TABLE document(conversation TEXT, name TEXT, open INTEGER, PRIMARY KEY(conversation, name)) WITHOUT ROWID;
 CREATE INDEX document_named ON document(name, open)
 """)
@@ -358,7 +361,7 @@ CREATE INDEX document_named ON document(name, open)
         names = (*COLUMNS, "listed", "gone", "changed")
         w.sql(f"INSERT INTO conversation({','.join(names)}) VALUES({','.join('?' * len(names))}) "
               f"ON CONFLICT(id) DO UPDATE SET {','.join(f'{name}=excluded.{name}' for name in names[1:])}",
-              (*facts.row, int(created is not None and not _is_private(facts.row)), 0, w.stamp))
+              (*facts.row, int(created is not None and not _is_kept_out(facts.row)), 0, w.stamp))
         return True
 
     @staticmethod
@@ -563,6 +566,11 @@ CREATE INDEX document_named ON document(name, open)
             "SELECT conversation FROM document WHERE name=? AND open>=? UNION "
             "SELECT conversation FROM open WHERE process<>? ORDER BY 1", (name, int(open), this_process()))])
 
+    def showing_recording(self, id: str) -> list[str]:
+        """The conversations with a message that shows this demonstration."""
+        return self.ask(lambda db: [conversation for conversation, in db.execute(
+            "SELECT conversation FROM document WHERE name=? ORDER BY 1", (recordings.document(id),))])
+
     def renew_older_rows(self) -> list[str]:
         """Compare the conversations whose row an older ``RULE`` made: it may say nothing of a document they have.
 
@@ -655,8 +663,9 @@ def _listed(**asked: Any) -> tuple[str, list[Any]]:
     return " AND ".join(["listed=1", *(f"{column}=?" for column in asked)]), list(asked.values())
 
 
-def _is_private(row: tuple[Any, ...]) -> bool:
-    return bool((loads(row[COLUMNS.index("more")]) or {}).get("private"))
+def _is_kept_out(row: tuple[Any, ...]) -> bool:
+    more = loads(row[COLUMNS.index("more")]) or {}
+    return bool(more.get("private") or more.get("arriving"))
 
 
 def _conversation(row: tuple[Any, ...]) -> Conversation:

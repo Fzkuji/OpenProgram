@@ -83,6 +83,15 @@ def test_a_note_is_kept_in_the_collection_and_goes_with_its_source():
     assert note.title == "The lift" and path.read_text(encoding="utf-8") == "# The lift\n\nIt is broken.\n"
     item, changed = store.change_note(item.id, note.id, "It works.", title="Lift")
     assert (changed.id, changed.title, path.read_text(encoding="utf-8")) == (note.id, "Lift", "It works.\n")
+    read = store.read_note(item.id, note.id)
+    store.change_note(item.id, note.id, "It works again.", version=read["version"])
+    _refused("note_changed", store.change_note, item.id, note.id, "Another text", version=read["version"])
+    # The same text sent twice is no conflict; a changed title alone is one.
+    store.change_note(item.id, note.id, "It works again.", version=read["version"])
+    read = store.read_note(item.id, note.id)
+    store.change_note(item.id, note.id, "It works again.", title="Lifts", version=read["version"])
+    _refused("note_changed", store.change_note, item.id, note.id, "Mine", version=read["version"])
+    assert (store.read_note(item.id, note.id)["title"], path.read_text(encoding="utf-8")) == ("Lifts", "It works again.\n")
     _refused("note_empty", store.add_note, item.id, " \n")
     _refused("note_empty", store.change_note, item.id, note.id, "")
     assert store.is_kept(item.id, changed)

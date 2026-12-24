@@ -86,6 +86,7 @@ def add_core_domain_commands(sub) -> tuple[argparse.ArgumentParser, ...]:
     p_proj_trust.add_argument("--only", action="append", default=None, metavar="FILE",
                               help="With --yes: use this file (repeatable) and leave the others out")
     p_proj_trust.add_argument("--agent", default="", metavar="HARNESS", help="Also the files an outside agent reads there, such as claude-code or codex")
+    p_proj_trust.add_argument("--machine", default="", metavar="ID", help="The folder is on this machine, where the agent of --agent works")
     p_proj_trust.add_argument("--json", action="store_true", help="Emit JSON")
 
     # ---- harnesses ---------------------------------------------------------

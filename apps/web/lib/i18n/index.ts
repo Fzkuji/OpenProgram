@@ -42,11 +42,29 @@ function readStored(): Locale {
 
 let current: Locale = "en";
 
+/** The Worker reads the page's language from this cookie, with every request, and answers in it
+ *  (interfaces/server/client_language.py). app/layout.tsx writes it on every load. */
+function keepCookie(locale: Locale): void {
+  document.cookie = `${STORAGE_KEY}=${locale}; path=/; max-age=31536000; samesite=lax`;
+}
+
+/** The language the page is shown in, also before its first component has drawn. */
+export function pageLocale(): Locale {
+  return readStored();
+}
+
+/** Calls back when the language is changed; returns the stop. */
+export function onLocaleChange(listener: (next: Locale) => void): () => void {
+  subscribers.add(listener);
+  return () => { subscribers.delete(listener); };
+}
+
 export function setLocale(next: Locale): void {
   if (next === current) return;
   current = next;
   if (typeof window !== "undefined") {
     localStorage.setItem(STORAGE_KEY, next);
+    keepCookie(next);
     document.documentElement.setAttribute("lang", next === "zh" ? "zh-CN" : "en");
   }
   subscribers.forEach((s) => s(next));

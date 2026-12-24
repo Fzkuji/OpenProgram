@@ -21,7 +21,7 @@ interface Computer { id: string; name: string; enabled: boolean; on: boolean; ki
 interface Run { id: string; name: string; at: number; undone: boolean; sent: number; fetched: number; from_there: boolean }
 interface Move {
   id: string; session_id: string; machine_id?: string; name: string; title: string; way: string; state: string; stage: string; done: number; total: number;
-  message?: string | null; message_zh?: string | null; new_session_id?: string; archived?: boolean;
+  message?: string | null; message_zh?: string | null; new_session_id?: string; archived?: boolean; files_changed?: boolean; used_again?: boolean;
   project?: { folder?: string; ignored?: { kept?: string[] } } | null;
 }
 interface State { computers: Computer[]; runs: Run[]; moves: Move[] }
@@ -59,6 +59,11 @@ export function moveText(move: Move): string {
   };
   if (move.state === 'running') {
     return `${stage[move.stage] ?? move.stage}${move.stage === 'sending' && move.total ? ` ${Math.floor(100 * move.done / move.total)}%` : ''}`;
+  }
+  if (move.state === 'done' && move.archived === false) {
+    return move.files_changed
+      ? tr("done; the project's files changed meanwhile and did not go along, so it is on both computers now", '已完成；期间项目文件又有改动且未随之移动，因此两台电脑上各有一份')
+      : tr('done; it went on where it was meanwhile, so it is on both computers now', '已完成；期间原会话又有新消息，因此两台电脑上各有一份');
   }
   return {
     done: tr('done', '已完成'), cancelled: tr('cancelled', '已取消'),
@@ -100,7 +105,7 @@ export function ComputersPanel({ client, sessionId, say, close, moving = false }
       : <PanelNote title={title} lines={[tr(`${returning.name} is not paired any more. Pair it again in the web page: Settings > Devices.`, `${returning.name} 不再配对。请在网页中重新配对：设置 > 设备。`)]} onClose={() => setReturning(null)} />;
   }
   // The conversation is on its way: how far it is, or why it stopped. Used here again, it can go anew.
-  const move = sessionId ? data.moves.find((one) => one.session_id === sessionId && one.state !== 'cancelled' && !(one.state === 'done' && !one.archived)) : undefined;
+  const move = sessionId ? data.moves.find((one) => one.session_id === sessionId && one.state !== 'cancelled' && !(one.state === 'done' && (one.archived === undefined || one.used_again))) : undefined;
   if (moving && move && !(chosen && chosen.what === 'move')) return <MoveView move={move} say={say} close={close} reload={reload} again={() => setChosen({ id: '', what: 'move' })} bringBack={() => setReturning(move)} />;
   const computer = computers.find((one) => one.id === chosen?.id) ?? (computers.length === 1 && (moving || chosen) ? computers[0] : undefined);
   const back = () => (moving && computers.length === 1 ? close() : setChosen(null));
@@ -286,7 +291,7 @@ function MoveView({ move, say, close, reload, again, bringBack }: {
   const items: PickerItem<'close' | 'again' | 'cancel' | 'stay' | 'anew' | 'back'>[] = [
     { label: tr('Close', '关闭'), value: 'close' },
     ...(move.state === 'failed' || move.state === 'interrupted' ? [{ label: tr('Try again', '重试'), value: 'again' as const }] : []),
-    ...(move.state === 'done'
+    ...(move.state === 'done' && !move.archived ? [{ label: tr('Move it once more', '再次移动'), value: 'anew' as const }] : move.state === 'done'
       ? [{ label: tr('Bring it back', '移回这台电脑'), description: tr(`with what was added on ${move.name}`, `包括在 ${move.name} 上新增的内容`), value: 'back' as const },
         { label: tr('Use the copy here after all', '仍使用这里的副本'), description: tr('the one there stays', '那台电脑上的保留'), value: 'stay' as const },
         { label: tr('Move it once more', '再次移动'), value: 'anew' as const }]

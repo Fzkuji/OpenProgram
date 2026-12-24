@@ -57,7 +57,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Optional
 
-from openprogram.runtime.harnesses import handoff, launch, split_ref, steering, turn_files
+from openprogram.runtime.harnesses import folder_files, handoff, launch, split_ref, steering, turn_files
 from openprogram.runtime.harnesses.antigravity import agy, client
 
 _log = logging.getLogger(__name__)
@@ -567,8 +567,9 @@ class AntigravityTurn:
                            if isinstance(r, dict) and r.get("thread_id") == plan.thread_id), {})
             imported = (db.get_session(self.req.session_id) or {}).get("imported_from") or {}
             folder = record.get("cwd") or (imported.get("cwd") if isinstance(imported, dict) else None)
-            if folder and os.path.isdir(str(folder)):
+            if folder and os.path.isdir(str(folder)) and str(folder) != self.cwd:
                 self.cwd = str(folder)
+                folder_files.require(PROVIDER, LABEL, self.cwd, resumed=True)
             missed = plan.missed
         else:
             missed = list(self.history) if plan.action == "fork" else plan.missed

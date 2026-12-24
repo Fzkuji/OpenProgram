@@ -755,6 +755,11 @@ def create_app(*, owner_auth=None, port: int = 18100):
 
     from fastapi import FastAPI
 
+    from openprogram.host.language import use_for_process
+
+    # A Worker started from a terminal serves everybody: each request says its own language.
+    use_for_process("")
+
     async def _capture_loop():
         global _loop
         _loop = asyncio.get_running_loop()
@@ -1315,9 +1320,13 @@ def create_app(*, owner_auth=None, port: int = 18100):
                 share_listener = None
                 if (get_state_dir() / "shares" / "shares.json").is_file():
                     from openprogram.interfaces.server import share_listener
-                return lan_listener, wsl_listener, run_remote_machines, share_listener
+                go_on = None
+                arriving = get_state_dir() / "own-computers" / "arriving"
+                if arriving.is_dir() and any(arriving.iterdir()):
+                    from openprogram.operations.own_computers.arrivals import go_on
+                return lan_listener, wsl_listener, run_remote_machines, share_listener, go_on
 
-            lan_listener, wsl_listener, run_remote_machines, share_listener = await asyncio.to_thread(load)
+            lan_listener, wsl_listener, run_remote_machines, share_listener, go_on = await asyncio.to_thread(load)
             if checkpoint_stop.is_set():
                 return
             bg_tasks.append(asyncio.create_task(run_remote_machines(checkpoint_stop)))
@@ -1329,6 +1338,10 @@ def create_app(*, owner_auth=None, port: int = 18100):
                 # Shared links open again after a restart.
                 from openprogram.host._platform.asyncio import run_in_background
                 run_in_background(share_listener.apply(port), what="opening the shared links")
+            if go_on is not None:
+                # A conversation from another computer that was being put together when the last Worker ended.
+                from openprogram.host._platform.asyncio import run_in_background
+                run_in_background(asyncio.to_thread(go_on), what="completing a moved conversation")
             started_listeners["wsl"] = wsl_listener
             if _app.state.owner_auth is not None:
                 # WSL distros under NAT reach the gateway at Windows' address on the WSL network
@@ -1512,9 +1525,11 @@ def create_app(*, owner_auth=None, port: int = 18100):
         office=office_editor,
     )
     # Replies over 100 ms go to the local performance log and Prometheus HTTP metrics.
+    from openprogram.interfaces.server.client_language import ClientLanguageMiddleware
     from openprogram.interfaces.server.server_runtime.slow_replies import SlowReplyMiddleware
     from openprogram.interfaces.server.routes.settings.system import InflightDrainMiddleware, get_drain_state
 
+    app.add_middleware(ClientLanguageMiddleware)
     app.add_middleware(SlowReplyMiddleware)
     app.add_middleware(InflightDrainMiddleware, drain_state=get_drain_state())
 

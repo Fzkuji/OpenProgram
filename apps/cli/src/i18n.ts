@@ -1,5 +1,8 @@
 import { useSyncExternalStore } from 'react';
-import { readCliConfig, writeCliConfig } from './utils/cliConfig.js';
+import { readFileSync } from 'fs';
+import { join } from 'path';
+import { readCliConfig } from './utils/cliConfig.js';
+import { tuiStateDir } from './utils/stateDir.js';
 
 /**
  * The language of the terminal interface: English or Chinese.
@@ -9,7 +12,11 @@ import { readCliConfig, writeCliConfig } from './utils/cliConfig.js';
  * lists the texts that have no translation. A constant that holds text is a
  * getter, so that it follows a change of the language.
  *
- * What an agent, a tool or the Worker wrote stays in its own language.
+ * Which one holds: `OPENPROGRAM_LANG` for one start, else the setting
+ * `interface.language`, which the command line shares, else the computer's.
+ * `utils/languageSetting.ts` writes the setting. The Worker is told the
+ * language with every connection and answers in it; what an agent or a tool
+ * wrote stays in its own.
  */
 export type Language = 'en' | 'zh';
 export type LanguageSetting = Language | 'auto';
@@ -31,28 +38,49 @@ export function systemLanguage(env: NodeJS.ProcessEnv = process.env): Language {
   return asLanguage(Intl.DateTimeFormat().resolvedOptions().locale) ?? 'en';
 }
 
-const stored = (): LanguageSetting => asLanguage(readCliConfig().language) ?? 'auto';
+/** The setting on disk. What an earlier version kept for this interface alone counts until the setting is written. */
+function stored(): LanguageSetting {
+  try {
+    const saved = JSON.parse(readFileSync(join(tuiStateDir(), 'config.json'), 'utf8'))?.interface?.language as unknown;
+    if (typeof saved === 'string') return asLanguage(saved) ?? 'auto';
+  } catch { /* no config yet, or one the Worker reports */ }
+  return asLanguage(readCliConfig().language) ?? 'auto';
+}
+
+/** The language named for this start alone. */
+const named = (): Language | undefined =>
+  asLanguage(process.env['OPENPROGRAM_LANG']) ?? asLanguage(process.env['OPENPROGRAM_LANGUAGE']);
 
 let setting: LanguageSetting | undefined;
 let current: Language | undefined;
+let chosenHere = false;
 const listeners = new Set<() => void>();
 
 const resolve = (): Language => {
-  // For one start: OPENPROGRAM_LANGUAGE=zh openprogram
-  const once = asLanguage(process.env['OPENPROGRAM_LANGUAGE']);
-  setting ??= once ?? stored();
+  setting ??= named() ?? stored();
   return setting === 'auto' ? systemLanguage() : setting;
 };
 
 export const language = (): Language => (current ??= resolve());
 export const languageSetting = (): LanguageSetting => { language(); return setting ?? 'auto'; };
 
-/** Changes the language now, and for the next starts. */
-export function setLanguage(next: LanguageSetting): void {
+function hold(next: LanguageSetting): void {
   setting = next;
   current = next === 'auto' ? systemLanguage() : next;
-  writeCliConfig({ language: next === 'auto' ? undefined : next });
   listeners.forEach((listener) => listener());
+}
+
+/** Changes the language of this interface now. */
+export function setLanguage(next: LanguageSetting): void {
+  chosenHere = true;
+  hold(next);
+}
+
+/** Takes the setting the Worker reports, unless this start was given its own language. */
+export function followLanguage(value: unknown): void {
+  if (named() && !chosenHere) return;
+  const next = asLanguage(typeof value === 'string' ? value : undefined) ?? stored();
+  if (next !== languageSetting()) hold(next);
 }
 
 const subscribe = (listener: () => void) => {

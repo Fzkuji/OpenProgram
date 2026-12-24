@@ -229,7 +229,7 @@ def test_unknown_sender_never_reaches_dispatch(monkeypatch) -> None:
     ch._dispatch_and_reply(_msg())
     assert called == []                       # agent never ran
     assert len(ch.sent) == 1                  # pairing instructions sent
-    assert "pairing code" in ch.sent[0][1].lower()
+    assert "配对码" in ch.sent[0][1]
 
 
 def test_unpaired_group_message_is_not_recorded(monkeypatch) -> None:

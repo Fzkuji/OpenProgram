@@ -18,9 +18,10 @@ from openprogram.runtime.execution.control import RuntimeControlService
 from openprogram.runtime.execution.driver import DriverRegistry
 from openprogram.runtime.execution.run_control import reset_current_execution_id, set_current_execution_id
 from openprogram.runtime.execution.waits import DurableWaitStore
-from openprogram.runtime.permissions.approvals import secure_input
+from openprogram.runtime.permissions.approvals import secure_input, secure_relay
 from openprogram.runtime.permissions.approvals.secure_input import NotFilled
 from openprogram.runtime.permissions.authority import owner_authority
+from openprogram.state import backend_adapter
 from tests.component.execution.control.test_durable_waits import _active_execution
 from tests.support.wire_frames import check_frame
 
@@ -225,11 +226,78 @@ def test_a_run_that_changes_while_the_form_is_filled_in_still_takes_the_answer(r
     assert asked.outcome().status == "filled"
 
 
-def test_a_form_of_a_process_that_ended_is_not_filled_in(run):
+def _in_another_process(run, tmp_path, monkeypatch) -> None:
+    """The routes answer as those of a second Worker, that has the stores and not the form."""
+    monkeypatch.setenv("OPENPROGRAM_DISTRIBUTED_CONTROL_PLANE", "1")
+    monkeypatch.setattr(backend_adapter, "_DEFAULT_ADAPTER", backend_adapter.LocalSQLiteStateAdapter(run.tmp / "state_adapter.db"))
+    submit = secure_input.submit
+
+    def elsewhere(*args, **named):
+        with monkeypatch.context() as patched:
+            patched.setattr(secure_input, "_forms", {})
+            submit(*args, **named)
+    monkeypatch.setattr(secure_input, "submit", elsewhere)
+
+
+def test_a_form_of_another_worker_is_filled_in_there(run, tmp_path, monkeypatch):
+    _in_another_process(run, tmp_path, monkeypatch)
+    typed, stored = [], []
+    write = backend_adapter.LocalSQLiteStateAdapter.cas
+    monkeypatch.setattr(backend_adapter.LocalSQLiteStateAdapter, "cas",
+                        lambda self, space, key, expected, value, **more: (stored.append(value), write(self, space, key, expected, value, **more))[1])
+    refusals = [NotFilled("secure_input_too_long", "at most 6")]
+
+    def deliver(values):
+        if refusals:
+            raise refusals.pop()
+        typed.append(values)
+    asked = Asked(run, deliver)
+    wrong = asked.post({"f1": SECRET, "f2": "x"})
+    assert wrong.json()["command"]["rejection_code"] == "secure_input_incomplete"
+    assert asked.post({"f1": SECRET}).json()["command"]["rejection_code"] == "secure_input_too_long"
+    reply = asked.post({"f1": SECRET})
+    assert reply.status_code == 200, reply.text
+    assert asked.outcome().status == "filled" and typed == [{"f1": SECRET}]
+    # What was stored on the way is sealed, and one length whatever was typed.
+    assert len(stored) == 3 and len({len(value) for value in stored}) == 1
+    nowhere(run, SECRET, reply.text)
+
+
+def test_a_form_nobody_has_any_more_is_said_to_be_over(run, tmp_path, monkeypatch):
+    """The other process ended a moment ago: its key is still there, and what is sent to it is taken back."""
+    _in_another_process(run, tmp_path, monkeypatch)
+    monkeypatch.setattr(secure_relay, "_TAKE_SECONDS", 0.5)
+    monkeypatch.setattr(secure_relay.Receiver, "_take", lambda *_more: None)
+    asked = Asked(run, lambda values: None)
+    store = backend_adapter.get_state_backend_adapter()
+    key = f"{asked.frame['id']}/key"
+    deadline = time.monotonic() + 20
+    while store.get("secure-input", key) is None:
+        assert time.monotonic() < deadline
+        time.sleep(0.01)
+    with monkeypatch.context() as patched:
+        real = store.get
+        patched.setattr(store, "get", lambda space, name: None if name.endswith("/sent") else real(space, name))
+        refused = asked.post({"f1": SECRET})
+    assert refused.json()["command"]["rejection_code"] == "secure_input_unavailable"
+    assert store.get("secure-input", f"{asked.frame['id']}/sent") is None
+    nowhere(run, SECRET, refused.text)
+    asked.result.cancel()
+    secure_input._forms[asked.frame["id"]].closed = "over"
+    assert asked.outcome().status == "closed"
+    deadline = time.monotonic() + 20
+    while store.get("secure-input", key) is not None:
+        assert time.monotonic() < deadline, "the key goes with its form"
+        time.sleep(0.01)
+
+
+def test_a_form_of_a_process_that_ended_is_not_filled_in(run, monkeypatch):
     """After the Worker started again nothing holds the page, whatever the record says."""
     asked = Asked(run, lambda values: None)
     form = secure_input._forms.pop(asked.frame["id"])
-    refused = asked.post({"f1": SECRET})
+    with monkeypatch.context() as patched:
+        patched.setattr(secure_relay, "send", lambda *_args: None)
+        refused = asked.post({"f1": SECRET})
     assert refused.json()["command"]["rejection_code"] == "secure_input_unavailable"
     secure_input._forms[asked.frame["id"]] = form
     asked.post({"f1": SECRET})

@@ -1,15 +1,29 @@
 <title>修改和翻译文档</title>
 <meta name="description" content="在文档中指出一个段落、单元格、一页幻灯片或 PDF 中的文字并请求修改；把整份 Word、PowerPoint、Excel 或 PDF 文件翻译成一个新文件。">
-<meta name="covers" content="openprogram/programs/tools/files/translate_document.py openprogram/programs/tools/files/_translation.py openprogram/extensions/skills/builtin/office-files/scripts/places.py openprogram/extensions/skills/builtin/office-files/scripts/pdf_places.py openprogram/interfaces/cli/commands/capabilities/translate.py apps/web/components/files/surfaces/document-requests.tsx apps/web/components/files/surfaces/translate-dialog.tsx apps/web/components/files/preview/place-picker.tsx apps/web/components/files/preview/place-request.tsx apps/web/components/files/preview/pdf-requests.tsx">
+<meta name="covers" content="openprogram/programs/tools/files/translate_document.py openprogram/programs/tools/files/_translation.py openprogram/extensions/skills/builtin/office-files/scripts/places.py openprogram/extensions/skills/builtin/office-files/scripts/pdf_places.py openprogram/interfaces/cli/commands/capabilities/translate.py apps/web/components/files/surfaces/document-requests.tsx apps/web/components/files/surfaces/translate-dialog.tsx apps/web/components/files/preview/place-picker.tsx apps/web/components/files/preview/place-request.tsx apps/web/components/files/preview/pdf-requests.tsx apps/web/components/files/surfaces/editor-place.tsx apps/web/components/files/surfaces/pointed-place.tsx apps/web/lib/documents/editor-selection.ts openprogram/programs/applications/office_editor/selection/selection.js openprogram/programs/tools/files/_office_lookup.py">
 <h1>修改和翻译文档</h1>
 <p>在 App 或浏览器中打开 Word、PowerPoint、Excel 或 PDF 文件，在具体位置说明要改什么，或翻译整份文件。不需要 Microsoft Office，也不会启动它。</p>
 <h2 id="change">请求修改某一处</h2>
 <ol class="step-list">
 <li>打开文件：从文件列表、回复中的链接或附件打开。</li>
-<li>点击工具栏中的<strong>请求修改</strong>。文件内容会以不带版式的形式显示；你在编辑器中的修改会先保存。PDF 则留在原页面上。</li>
-<li>选中位置，点击旁边的<strong>请求修改</strong>，写下要改什么。</li>
+<li>在 ONLYOFFICE 编辑器中选中文字、单元格或形状，或把光标放到一个段落中，再点击工具栏中的<strong>请求修改</strong>。PDF 则选中文字，点击旁边的按钮。</li>
+<li>输入框在文档上方打开，并写明位置。写下要改什么。</li>
 <li>点击<strong>发送</strong>，或点击<strong>加入消息</strong>，收集多处修改后一起发送。</li>
 </ol>
+<p>编辑器中的修改会先保存。然后在保存后的文件中查找选中的内容，只有能确定的位置才会直接采用：</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">选中的内容</th><th scope="col">结果</th></tr></thead>
+<tbody>
+<tr><th scope="row">只符合一处</th><td>请求针对该处。点击<strong>选择其他位置</strong>会打开可选取的内容</td></tr>
+<tr><th scope="row">符合多处，或一处但不能确定</th><td>列出这些位置及其前后的内容，由你选择</td></tr>
+<tr><th scope="row">是图片，或幻灯片上的整个形状</th><td>形状中的文字与其他文字一样查找。图片没有自己的位置，所以提供整页幻灯片</td></tr>
+<tr><th scope="row">没有找到，或符合超过八处</th><td>在其附近打开可选取的内容，由你在那里选择</td></tr>
+<tr><th scope="row">还没有选中或点击过任何内容</th><td>打开可选取的内容</td></tr>
+</tbody>
+</table>
+<p>输入框打开时不能编辑文档；按 <kbd>Esc</kbd> 或再次点击按钮即可关闭。文件无法保存，或被其他程序修改时，不会发送请求，窗口会说明原因。</p>
+<h3 id="content">在内容中选取</h3>
+<p>没有 ONLYOFFICE 时，以及在手机或其他电脑上，文件以不带版式的形式显示内容，在那里选中位置：点击旁边的<strong>请求修改</strong>。</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">文档</th><th scope="col">可以选中什么</th></tr></thead>
 <tbody>
@@ -49,8 +63,10 @@
 <tr><th scope="row">模型</th><td>对话所用的模型；命令行，以及在 Claude Code 等其他 Agent 程序中运行的对话，使用上次用过的模型。文档的文字会发给它，回答会写明是哪个模型</td></tr>
 <tr><th scope="row">长文档</th><td>分成多个部分翻译，同时进行几个。对话中的步骤显示完成的百分比</td></tr>
 <tr><th scope="row">停止、失败或重启</th><td>已翻译的内容会保留，再次提出同样的请求会接着翻译；只是新文件无法写入时也一样。新文件完成后删除，否则在 14 天后由下一次翻译删除</td></tr>
+<tr><th scope="row">重复请求</th><td>一个文件正在翻译为某种语言时，相同的第二次请求会被拒绝，App 与命令行之间也是如此，因此只付费一次</td></tr>
 <tr><th scope="row">同一术语用同一译法</th><td>较长的文档会先找出反复出现的术语，并在全文使用。结果中会列出它们</td></tr>
 <tr><th scope="row">你自己的术语</th><td><strong>设置 → 通用 → 文档</strong>，或对话框中的输入框：<code translate="no">Umsatz = 营业收入</code>，每行一条。它们优先于自动找出的术语</td></tr>
+<tr><th scope="row">工作表的名称</th><td>会翻译，文件中引用它们的公式、图表、已定义名称、数据透视表和链接随之更改。结果中会列出新名称。名称最多 31 个字符，更长的译文会缩短</td></tr>
 <tr><th scope="row">有内容没有翻译</th><td>回答会列出每一段没有翻译的文字和原因</td></tr>
 </tbody>
 </table>
@@ -63,7 +79,8 @@
 <tr><th scope="row">作者禁止修改的 PDF</th><td>不修改其中的文字。可以翻译成新的 Word 文件</td></tr>
 <tr><th scope="row">数字签名</th><td>对修改后或翻译后的文件无效，回答会说明。<strong>撤销</strong>会恢复已签名的文件</td></tr>
 <tr><th scope="row">PDF 中更长的文字</th><td>必须放得进原来的位置：段落会重新排版，字号最多缩小五分之一。放不下时不会写入文件，Agent 会说明</td></tr>
-<tr><th scope="row">工作表的名称</th><td>保持不变，因为公式和其他文件会引用它们。图片中的文字也保持不变</td></tr>
+<tr><th scope="row">用文本查找工作表的工作簿</th><td>文件含有宏，或含有以文本接收工作表名称的函数，例如 <code translate="no">INDIRECT(A2&amp;"!B2")</code> 时，所有工作表的名称保持不变，结果会指出是哪个公式。工作簿的结构受保护时也保持不变。其余内容照常翻译。在 Excel 中重命名工作表时，请检查该公式</td></tr>
+<tr><th scope="row">图片中的文字</th><td>保持不变</td></tr>
 <tr><th scope="row">翻译后的换行和分页</th><td>需要更多空间的语言会使其移动。请通读新文件</td></tr>
 <tr><th scope="row">终端界面</th><td>不显示文档，所以不能在那里选中位置。请用文字说明；<code translate="no">/translate</code> 可以使用</td></tr>
 </tbody>

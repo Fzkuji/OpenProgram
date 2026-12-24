@@ -649,7 +649,7 @@ export function ScheduledTasks({ header, onCountChange }: {
               </label>
             )}
             {(editingTask ? typeof editingTask.prompt === "string" : form.type !== "event" || form.body === "prompt") && <>
-            <label>{text("Task prompt", "任务提示")}<Textarea className="resize-y" value={form.prompt} onChange={(event) => setForm({ ...form, prompt: event.target.value })} rows={4} /></label>
+            <label>{text("Task prompt", "任务提示")}<Textarea className="resize-y" value={form.prompt} placeholder={text("What the agent should do. /research <question> writes a report with sources.", "Agent 要做的事。/research <问题> 会写出带来源的研究报告。")} onChange={(event) => setForm({ ...form, prompt: event.target.value })} rows={4} /></label>
             <label>{text("Memory context (optional)", "记忆上下文（可选）")}<SimpleSelect label={text("Memory context", "记忆上下文")} className="w-full max-w-none" contentClassName="max-w-[min(520px,90vw)]" value={form.memoryId} onValueChange={(value) => setForm({ ...form, memoryId: value })} options={[
               { value: "", label: text("No Memory reference", "不引用记忆") },
               ...(unlistedRef && !memoryRefs.some((ref) => ref.memory_id === unlistedRef)

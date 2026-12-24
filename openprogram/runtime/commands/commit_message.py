@@ -8,6 +8,7 @@ from typing import Any
 import logging
 
 from openprogram.host._platform.process_ownership import run_with_deadline
+from openprogram.host.language import tr
 
 _log = logging.getLogger(__name__)
 
@@ -77,7 +78,7 @@ def commit_message_builtin_handler(
     try:
         status = _git(cwd, "status", "--short", "--untracked-files=all")
         if not status.strip():
-            return {"text": "No Git changes to describe."}
+            return {"text": tr("No Git changes to describe.", "没有需要描述的 Git 更改。")}
 
         diff = _git(cwd, "diff", "--cached", "--no-ext-diff", "--no-textconv", "--")
         scope = "staged changes"
@@ -85,13 +86,14 @@ def commit_message_builtin_handler(
             diff = _git(cwd, "diff", "--no-ext-diff", "--no-textconv", "--")
             scope = "unstaged changes"
     except (OSError, RuntimeError, subprocess.TimeoutExpired) as exc:
-        return {"text": f"Commit message generation failed: {exc}"}
+        return {"text": tr(f"Commit message generation failed: {exc}", f"无法生成提交说明：{exc}")}
 
     from openprogram.models.providers.streaming.background_llm import build_background_llm
 
     llm = build_background_llm(call_kind="tool")
     if llm is None:
-        return {"text": "Commit message generation unavailable: no model has been used yet."}
+        return {"text": tr("Commit message generation unavailable: no model has been used yet.",
+                           "无法生成提交说明：还没有使用过任何模型。")}
 
     status = _truncate(status, _MAX_STATUS_CHARS, "status")
     system = (
@@ -105,5 +107,6 @@ def commit_message_builtin_handler(
     try:
         candidate = str(llm(system, user) or "").strip()
     except Exception as exc:  # noqa: BLE001 - return a command result, do not crash the host
-        return {"text": f"Commit message generation failed: {type(exc).__name__}: {exc}"}
-    return {"text": candidate or "Commit message generation returned an empty response."}
+        return {"text": tr(f"Commit message generation failed: {type(exc).__name__}: {exc}",
+                           f"无法生成提交说明：{type(exc).__name__}: {exc}")}
+    return {"text": candidate or tr("Commit message generation returned an empty response.", "模型返回了空的提交说明。")}

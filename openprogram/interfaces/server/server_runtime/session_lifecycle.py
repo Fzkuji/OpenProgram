@@ -113,7 +113,9 @@ def _stop_session_work(session_id: str, *, reason: str) -> list[str]:
     from openprogram.runtime.execution.run_control.cancellation import (
         _cancel_canonical_execution,
     )
+    from openprogram.state import disk_reserve
 
+    disk_reserve.use()      # on a full disk the cancels are written with the space kept for deleting
     cancelled: list[str] = []
     try:
         store = default_store()

@@ -83,6 +83,7 @@ WS_READ_ACTIONS = frozenset({
     "replay_frames",
     "attach_session",
     "changes_since",
+    "client_language",
     "compare_options",
     "compare_state",
     "computer_use_apps",

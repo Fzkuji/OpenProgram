@@ -8,6 +8,7 @@ import json
 import threading
 import uuid
 
+from openprogram.host._platform.disk_space import is_disk_full
 from openprogram.interfaces.server.server_runtime import private_chats
 from openprogram.state.store.session.conversation_work import run_for_conversation
 
@@ -47,7 +48,7 @@ async def handle_delete_session(ws, cmd: dict):
     request_id = safe_operation_metadata(cmd.get("request_id"))
     if "request_id" in cmd and not (request_id or "").strip():
         raise OperationError("invalid_request", scope="session")
-    status = "failed"
+    status, reason = "failed", {}
     if cmd.get("unless_open") is True and isinstance(session_id, str) and private_chats.is_open(session_id, beside=ws):
         # Its tab was closed in one window; another window still shows it.
         status = "open"
@@ -56,6 +57,8 @@ async def handle_delete_session(ws, cmd: dict):
             await delete_session_now(session_id)
         except Exception as exc:
             _s._log(f"[delete_session] {session_id}: {type(exc).__name__}")
+            if is_disk_full(exc):
+                reason = {"error_code": "disk_full"}
             if not request_id:
                 # Callers without receipts can only reconcile from the list.
                 await handle_list_sessions(ws, {})
@@ -67,7 +70,7 @@ async def handle_delete_session(ws, cmd: dict):
                 "type": "session_delete_result",
                 "data": {"action": "delete_session", "request_id": request_id,
                          "session_id": session_id if isinstance(session_id, str) else None,
-                         "status": status},
+                         "status": status, **reason},
             }))
         except Exception:
             _s._log("[delete_session] reply not delivered")

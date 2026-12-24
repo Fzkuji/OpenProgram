@@ -4,6 +4,7 @@ from __future__ import annotations
 import ctypes
 import time
 
+from ..cross_platform import held_input
 from .delivery import check_accepted, check_stopped
 from .win32 import _EXTENDED_VKS, _STATE, _thread
 from . import win32
@@ -91,8 +92,20 @@ class _INPUT(ctypes.Structure):
     _fields_ = [("type", ctypes.c_ulong), ("u", _U)]
 
 
-# MOUSEEVENTF_LEFTUP, RIGHTUP and MIDDLEUP.
+# The MOUSEEVENTF flags that press and let go of each button.
+_BUTTONS = (("left", 0x2, 0x4), ("right", 0x8, 0x10), ("middle", 0x20, 0x40))
 _BUTTON_UP = 0x4 | 0x10 | 0x40
+
+
+def held_changes(event: _INPUT) -> list[tuple[str, bool]]:
+    """The keys and buttons an event presses or lets go of, as :mod:`held_input` takes them."""
+    if event.type != 1:
+        flags = event.mi.dwFlags
+        return [(f"button {name}", bool(flags & up)) for name, down, up in _BUTTONS if flags & (down | up)]
+    if event.ki.dwFlags & 0x4:  # KEYEVENTF_UNICODE: a character without a key, down and up in one call
+        return []
+    vk = event.ki.wVk
+    return [(f"key {vk}" + (" extended" if vk in _EXTENDED_VKS else ""), bool(event.ki.dwFlags & 0x2))]
 
 
 def _releases(event: _INPUT) -> bool:
@@ -108,7 +121,9 @@ def _send(inputs: list[_INPUT]) -> None:
     for event in inputs:
         (event.ki if event.type == 1 else event.mi).dwExtraInfo = INPUT_TAG
     array = (_INPUT * len(inputs))(*inputs)
-    check_accepted(int(win32._user32().SendInput(len(inputs), array, ctypes.sizeof(_INPUT))), len(inputs))
+    user32 = win32._user32()
+    with held_input.sending((change for event in inputs for change in held_changes(event)), through=user32):
+        check_accepted(int(user32.SendInput(len(inputs), array, ctypes.sizeof(_INPUT))), len(inputs))
 
 
 def _send_key(vk: int, up: bool) -> None:

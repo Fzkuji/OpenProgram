@@ -51,9 +51,10 @@ const store={currentSessionId:'s',executionUpdateOrders:{},conversations:{},head
   acceptExecutionUpdate(id,seq,status,sid,ids){const d=decideExecutionUpdateOrder(orders[id],seq,status,sid,ids);if(d.next)orders[id]=d.next;return d.accepted;},
   setRunningTaskFor(sid,task){store.runningTasks[sid]=task;},setAdditionalWorkingDirs(){},setComposerSettings(){},dequeueDecision(){},enqueueDecision(){},
 };
-let mobile=null;let held=null;let cleanup;const loaded=[];const connections=[];
+let localeChanged=null;let mobile=null;let held=null;let cleanup;const loaded=[];const connections=[];
 const attentionRequests=[];let inDesktopApp=false;
 globalThis.__wsFixture={exports:{
+  pageLocale:()=> 'zh', onLocaleChange:listener=>{localeChanged=listener;return ()=>{localeChanged=null;};},
   useEffect:fn=>{cleanup=fn();}, setSocket:s=>{held=s;}, getSocket:()=>held,
   useSessionStore:{getState:()=>store}, asOneWrite:work=>work(), useSendQueue:{getState:()=>({queues:{}})},
   waitForOwnerAuthBootstrap:async()=>{},loadProgramsMeta:async()=>{},
@@ -113,6 +114,19 @@ test('a busy worker on this computer keeps its connection when the page returns 
       assert.equal(connection.readyState,3,'a connection silent for the whole deadline is replaced');
     }finally{leavePage();}
   }
+});
+
+test('the page names its language as it connects and when it is changed, until it is left',async()=>{
+  const connection=await returnToPage('127.0.0.1');
+  try{
+    assert.deepEqual(connection.sent[0],{action:'framework_interface_register',window_id:'test-window',language:'zh'});
+    localeChanged('en');
+    assert.deepEqual(connection.sent.at(-1),{action:'client_language',language:'en'});
+    const before=connection.sent.length;connection.readyState=0;localeChanged('zh');
+    assert.equal(connection.sent.length,before,'a connection that is not open tells it as it opens');
+    connection.readyState=1;
+  }finally{leavePage();}
+  assert.equal(localeChanged,null);
 });
 
 test('returning again before the deadline does not postpone the replacement of a silent connection',async()=>{

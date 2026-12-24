@@ -8,13 +8,10 @@ when it is used, so nothing of the other system is loaded.
 """
 from __future__ import annotations
 
-import re
 import sys
 from typing import Any
 
-# What a browser names a window that shows OpenProgram's page: the page's title, with the number of other tabs in
-# Edge, then the name of the browser.
-_PAGE_TITLE = re.compile(r"OpenProgram(?:\s\D{1,20}\d+\s\D{1,20})?(?:\s+[-\u2013\u2014]\s|$)")
+from . import own_page
 
 
 def system() -> str:
@@ -60,29 +57,6 @@ def executor(**options: Any):
     return LiveExecutor(**options)
 
 
-def shows_page(title: str, *program: str) -> bool:
-    """Whether a window with this title, of this program, is a browser that shows OpenProgram's page."""
-    if not _PAGE_TITLE.match(title):
-        return False
-    from openprogram.programs.tools.computer_use.computer_use.providers.window.provider import _is_browser_app
-    return _is_browser_app(*program)
-
-
-def _mac_owner_shows_openprogram(owner: Any) -> bool:
-    if owner is None:
-        return False
-    if owner.own:
-        return True
-    from openprogram.programs.tools.computer_use.computer_use.desktop.macos.screen import _frameworks
-    _, ax, _, _ = _frameworks()
-    code, window = ax.AXUIElementCopyAttributeValue(
-        ax.AXUIElementCreateApplication(owner.pid), "AXFocusedWindow", None)
-    if code != 0 or window is None:
-        return False
-    code, title = ax.AXUIElementCopyAttributeValue(window, "AXTitle", None)
-    return code == 0 and shows_page(str(title or ""), owner.bundle, owner.name)
-
-
 def own_window_at(point: tuple[float, float]) -> bool:
     """Whether a click at ``point`` lands in a window that shows OpenProgram."""
     if windows():
@@ -90,7 +64,8 @@ def own_window_at(point: tuple[float, float]) -> bool:
         driver = windows_desktop.screen()
         return windows_desktop.own_window(driver, driver.window_at(point))
     from openprogram.programs.tools.computer_use.computer_use.desktop.macos.screen import MacScreen
-    return _mac_owner_shows_openprogram(MacScreen().owner_at(point))
+    owner = MacScreen().owner_at(point)
+    return owner is not None and (owner.own or own_page.mac_page_at(point, owner))
 
 
 def own_window_in_front() -> bool:
@@ -100,7 +75,8 @@ def own_window_in_front() -> bool:
         driver = windows_desktop.screen()
         return windows_desktop.own_window(driver, driver.front_window())
     from openprogram.programs.tools.computer_use.computer_use.desktop.macos.screen import MacScreen
-    return _mac_owner_shows_openprogram(MacScreen().front())
+    owner = MacScreen().front()
+    return owner is not None and (owner.own or own_page.mac_page_in_use(owner))
 
 
 def display_frame(display_id: int | None, target_app: str | None) -> tuple[float, float, float, float] | None:
@@ -112,4 +88,4 @@ def display_frame(display_id: int | None, target_app: str | None) -> tuple[float
 
 
 __all__ = ["check_access", "display_frame", "executor", "own_window_at", "own_window_in_front", "screen_held",
-           "shows_page", "support", "system", "windows"]
+           "support", "system", "windows"]

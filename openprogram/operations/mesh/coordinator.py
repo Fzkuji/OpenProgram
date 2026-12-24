@@ -325,8 +325,8 @@ class MeshCoordinator:
                 raise PermissionError("forwarded file path outside local mesh project workdirs")
 
             await asyncio.to_thread(_check_forwarded_file_allowed)
-        elif method in {"GET", "HEAD"} or raw_path == "/api/documents/office-preview":
-            # The preview's POST carries the bytes of an earlier version and changes nothing.
+        elif method in {"GET", "HEAD"} or raw_path in ("/api/documents/office-preview", "/api/documents/office-place"):
+            # The preview's POST carries the bytes of an earlier version, the other one what is selected; both change nothing.
             if "read_projects" not in peer.permissions and "read_files" not in peer.permissions:
                 raise PermissionError("peer lacks read permission for forwarded GET")
         elif raw_path.startswith("/api/documents/"):

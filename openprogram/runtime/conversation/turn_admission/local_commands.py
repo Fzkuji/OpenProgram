@@ -14,6 +14,8 @@ import threading
 from dataclasses import dataclass
 from typing import Any, Callable, Mapping
 
+from openprogram.host.language import said, tr
+
 
 @dataclass
 class LocalOutcome:
@@ -59,7 +61,7 @@ def run(resolved, session_id: str, *, branch_id: str | None = None, scoped: bool
     try:
         out = resolved.local_handler(context, resolved.raw_args) or {}
     except Exception as exc:  # noqa: BLE001 - answered, not raised
-        out = {"text": f"/{resolved.command_name} failed: {type(exc).__name__}: {exc}"}
+        out = {"text": tr(f"/{resolved.command_name} failed: ", f"/{resolved.command_name} 失败：") + f"{type(exc).__name__}: {said(exc)}"}
     invoke = out.get("invoke")
     send_text = out.get("send_text")
     return LocalOutcome(

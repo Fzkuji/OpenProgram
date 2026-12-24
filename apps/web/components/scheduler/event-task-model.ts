@@ -26,6 +26,8 @@ export interface TaskEvent {
   path?: string;
   pattern?: string;
   subfolders?: boolean;
+  /** Also files that recurring, one-time and webhook tasks save. */
+  task_files?: boolean;
   url?: string;
   repository?: string;
   events?: string[];
@@ -189,7 +191,7 @@ export function activityWords(row: EventActivity, text: Text): string {
     case "started": return row.count > 1
       ? text(`Started a run for ${row.count} events`, `为 ${row.count} 个事件启动了运行`)
       : row.en ? text("Run started by hand", "手动启动了运行") : text("Started a run", "启动了运行");
-    case "passed": return row.title ? text("Did not fit", "不符合条件") : text(`${row.count} more did not fit`, `另有 ${row.count} 个不符合条件`);
+    case "passed": return row.title ? text("Started nothing", "未启动运行") : text(`${row.count} more started nothing`, `另有 ${row.count} 个未启动运行`);
     case "held": return text("Waiting to run", "等待运行") + count;
     case "dropped": return text(`Left out ${row.count}`, `略去 ${row.count} 个`);
     case "refused": return text("Run could not start", "无法启动运行") + count;

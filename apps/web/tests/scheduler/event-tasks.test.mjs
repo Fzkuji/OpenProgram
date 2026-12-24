@@ -20,6 +20,7 @@ installLoader({
   },
 });
 installDom();
+globalThis.getComputedStyle = () => ({ getPropertyValue: () => "", display: "block" });
 
 const { createElement: h } = await import("react");
 const { ScheduledTasks } = await import("../../components/scheduler/scheduler-page.tsx");
@@ -81,6 +82,8 @@ test("an event task is tested and created from the form", async () => {
   assert.equal(button("Test").disabled, true);
   await view.act(async () => { setValue(field("Folder"), "/in"); });
   await view.act(async () => { setValue(field("File names"), "*.pdf"); });
+  assert.match(document.body.textContent, /other tasks waiting for events save here start nothing/);
+  await view.act(async () => { button("Also files that recurring, one-time and webhook tasks save").click(); });
   await view.act(async () => { button("Test").click(); await settle(); });
   assert.match(document.body.textContent, /Fits bill\.pdf/);
   assert.match(document.body.textContent, /note\.txt — the name does not fit/);
@@ -91,7 +94,7 @@ test("an event task is tested and created from the form", async () => {
   await view.act(async () => { button("Create").click(); await settle(); });
   const [, , sent] = calls.find(([method, url]) => method === "POST" && url === "/api/scheduler/tasks");
   // Without a title it is named after what it waits for.
-  assert.deepEqual(sent, { title: "New file in /in · *.pdf", type: "event", reminder: "A bill came", event: { kind: "folder", path: "/in", pattern: "*.pdf" }, cron: "" });
+  assert.deepEqual(sent, { title: "New file in /in · *.pdf", type: "event", reminder: "A bill came", event: { kind: "folder", path: "/in", pattern: "*.pdf", task_files: true }, cron: "" });
   assert.match(document.body.textContent, /New file in \/in · \*\.pdf/);
 });
 
@@ -112,7 +115,7 @@ test("the task's window lists what started it and why something did not, and che
   assert.match(document.body.textContent, /1 waiting/);
   await view.act(async () => { [...document.querySelectorAll("button, [role=button]")].find((el) => el.textContent.includes("Bills")).click(); await settle(); });
   const text = document.body.textContent;
-  for (const said of [/Started a run for 2 events/, /a\.pdf; b\.pdf/, /note\.txt — the name does not fit/, /Check failed \(3 times\)/, /2 of 12 runs this hour/]) assert.match(text, said);
+  for (const said of [/Started a run for 2 events/, /a\.pdf; b\.pdf/, /Started nothing/, /note\.txt — the name does not fit/, /Check failed \(3 times\)/, /2 of 12 runs this hour/]) assert.match(text, said);
   await view.act(async () => { button("Check now").click(); await settle(); });
   assert.match(document.body.textContent, /Nothing new\./);
   answer = [400, { error: { message: "The previous run has not finished.", message_zh: "x" } }];

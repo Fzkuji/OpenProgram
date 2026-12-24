@@ -17,6 +17,7 @@ away with the program.
 - **`clearing.py`** — Removing one category: only what its question names, and nothing that is in use
 - **`limits.py`** — What is kept within a limit without being asked: logs, preview pictures and code indexes
 - **`measure.py`** — The Utility host's job ``storage.measure``: what each category takes, and each conversation
+- **`recordings.py`** — The recorded tasks on the disk, with the conversations that show them, and deleting one
 - **`report.py`** — The last measurement, the conversations by size and the space the disk has left
 - **`uninstall.py`** — ``openprogram uninstall``: the program goes, the data only when the person says so
 

@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import sqlite3
 import threading
 import time
 from pathlib import Path
@@ -56,7 +57,15 @@ def is_private(session_id: str) -> bool:
     from openprogram.runtime.context.session_database import default_db
 
     try:
-        return bool((default_db().get_session(session_id) or {}).get("private"))
+        try:
+            return bool((default_db().get_session(session_id) or {}).get("private"))
+        except (sqlite3.Error, OSError):
+            # A full disk has no room for the journal of a read; a conversation at rest is read without one.
+            from openprogram.state.store.record import open_record
+            from openprogram.state.store.record.reading import item
+
+            record = open_record(session_id, root=default_db().conversations_path)
+            return bool(record.visit(lambda db: item(db, "field", "private")))
     except Exception:  # noqa: BLE001 - a conversation that cannot be read is deleted as any other
         _log.warning("whether %s is private was not read", session_id, exc_info=True)
         return False

@@ -18,6 +18,7 @@ from ._office import (
     Cell,
     Document,
     Extras,
+    Picture,
     Sheet,
     Slide,
     Unreadable,
@@ -155,6 +156,20 @@ class _Reader:
                 found.append(f"[image: {label or _attr(node, 'name')}]" if label or _attr(node, "name") else "[image]")
         return found
 
+    def pictures(self, element: ET.Element) -> tuple[Picture, ...]:
+        """The pictures the file holds itself in ``element``, in their order, each once."""
+        found: dict[Picture, None] = {}
+        for frame in _all(element, "frame"):
+            held = [posixpath.normpath(_attr(node, "href")) for node in frame if _name(node) == "image"]
+            # A drawing is there a second time as a picture of points, and a chart with a picture of itself.
+            drawn = [part for part in held if not part.lower().endswith(".svg")] or held
+            found |= {Picture(part): None for part in drawn
+                      if part in self.package.archive.NameToInfo and not part.startswith("ObjectReplacements/")}
+        return tuple(found)
+
+    def member(self, part: str) -> bytes:
+        return self.package.member(part)
+
     def _chart(self, part: str) -> str:
         # The body's part for charts has the same local name as the chart in it.
         chart = next((node for node in _all(self.package.tree(f"{part}/content.xml"), "chart") if _child(node, "chart") is None), None)
@@ -184,16 +199,19 @@ class _Reader:
                     heading = 1
                 text = self.text(node).strip(" ").rstrip()
                 if text:
-                    out.append(Block(text, heading))
+                    out.append(Block(text, heading, pictures=self.pictures(node)))
             elif name == "list":
                 own = _attr(node, "style-name") or style
                 if level == 0 and _attr(node, "continue-numbering") != "true" and not _attr(node, "continue-list"):
                     self.counts.pop(own, None)
                 out += self._list(node, own, level + 1)
             elif name == "table":
-                out.append(Block(rows=self.rows(node)))
+                out.append(Block(rows=self.rows(node), pictures=self.pictures(node)))
             elif name == "frame":
-                out += [Block(text) for text in self.frame(node)]
+                found = [Block(text) for text in self.frame(node)]
+                if found:
+                    found[-1].pictures = self.pictures(node)
+                out += found
             elif name == "annotation":
                 self._comment(node)
             elif name not in self._SKIPPED:
@@ -270,7 +288,7 @@ class _Text(_Reader):
             notes += [f"[page {kind}] {text}" for text in dict.fromkeys(texts) if text]
         if self.tracked:
             notes.append("[the document has tracked changes; the text above reads as if all are accepted]")
-        return Document("OpenDocument text", blocks, notes)
+        return Document("OpenDocument text", blocks, notes, member=self.package.member)
 
 
 class _Sheets(_Reader):
@@ -340,11 +358,13 @@ class _Sheets(_Reader):
                     found.merged.append((number + 1, column + 1, number + high, column + wide))
                 found.comments += [(number + 1, column + 1, one_line(self.said(note))) for note in cell if _name(note) == "annotation"]
                 found.charts += [(number + 1, column + 1, text) for frame in cell if _name(frame) == "frame" for text in self.frame(frame)]
+                found.pictures += [(number + 1, picture) for picture in self.pictures(cell)]
                 column += max(1, _number(_attr(cell, "number-columns-repeated"), 1))
             number += max(1, _number(_attr(row, "number-rows-repeated"), 1))
         for shapes in _children(self.tables[key]):
             if _name(shapes) == "shapes":
                 found.charts += [(1, 1, text) for frame in _all(shapes, "frame") for text in self.frame(frame)]
+                found.pictures += [(1, picture) for picture in self.pictures(shapes)]
         return found
 
 
@@ -377,7 +397,8 @@ class _Pages(_Reader):
                          for box in frame if _name(box) == "text-box" for block in self.blocks(box))
         hidden = any(_attr(_child(style, "drawing-page-properties"), "visibility") == "hidden"
                      for style in self._based(_attr(page, "style-name")))
-        return Slide(blocks, said, hidden)
+        shown = [picture for node in page if _name(node) != "notes" for picture in self.pictures(node)]
+        return Slide(blocks, said, hidden, pictures=tuple(dict.fromkeys(shown)))
 
     def _shapes(self, element: ET.Element) -> list[Block]:
         out: list[Block] = []

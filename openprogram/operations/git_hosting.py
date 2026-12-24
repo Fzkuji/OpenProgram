@@ -23,6 +23,7 @@ from typing import Any
 from urllib.parse import urlencode, urlsplit
 
 from openprogram.state.worktree import git_hosts, gitlab_api
+from openprogram.host.language import tr
 from openprogram.state.worktree.folder_git import FolderGitError
 from openprogram.state.worktree.git_hosts import GitHost, GitLabServer
 
@@ -105,14 +106,15 @@ def _ask_whether_gitlab(server: GitLabServer) -> None:
 def _checked_certificate(text: object) -> bytes:
     data = text.strip().encode("utf-8") + b"\n" if isinstance(text, str) else b""
     if len(data) > _MAX_CERTIFICATE:
-        raise FolderGitError("the certificate is too long", code="certificate")
+        raise FolderGitError(tr("the certificate is too long", "证书过长"), code="certificate")
     try:
         ssl.create_default_context().load_verify_locations(cadata=data.decode("ascii"))
     except (ssl.SSLError, ValueError) as exc:
-        raise FolderGitError("a certificate in PEM form is required: it begins with -----BEGIN CERTIFICATE-----",
+        raise FolderGitError(tr("a certificate in PEM form is required: it begins with -----BEGIN CERTIFICATE-----",
+                                "需要 PEM 格式的证书：它以 -----BEGIN CERTIFICATE----- 开头"),
                              code="certificate") from exc
     if b"PRIVATE KEY" in data:
-        raise FolderGitError("this file also holds a private key; give the certificate alone", code="certificate")
+        raise FolderGitError(tr("this file also holds a private key; give the certificate alone", "这个文件还包含私钥，请只提供证书"), code="certificate")
     return data
 
 
@@ -194,7 +196,7 @@ def sign_in(address: object, token: object) -> dict[str, Any]:
     server = _server(address)
     given = token.strip() if isinstance(token, str) else ""
     if not given or len(given) > 4000 or any(not 32 < ord(char) < 127 for char in given):
-        raise FolderGitError("an access token is required", code="token")
+        raise FolderGitError(tr("an access token is required", "需要访问令牌"), code="token")
     about = _account(server, gitlab_api.SignIn("token", given))
     if server.address != git_hosts.GITLAB_COM:
         git_hosts.add_server(server.address)

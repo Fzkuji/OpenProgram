@@ -42,7 +42,7 @@ SHARED_SETTINGS = (
     "agent.", "auto_model.", "compare.", "computer_use.ask_on_sensitive_pages", "computer_use.refuse_password_fields",
     "computer_use.refused_apps", "context.", "documents.", "editor.", "execution.auto_resume_window_seconds",
     "execution.code_change_policy", "execution.file_snapshots", "execution.instant_steer",
-    "execution.trash_retention_days", "hooks", "interface.view", "knowledge.", "limits.", "live_control.", "memory.", "model_fallback.", "models.",
+    "execution.trash_retention_days", "hooks", "interface.language", "interface.view", "knowledge.", "limits.", "live_control.", "memory.", "model_fallback.", "models.",
     "privacy.", "projects.", "research.", "search.", "security.injection_keywords_escalate", "sessions.", "tools.", "tts.",
     "voice.language",
 )

@@ -84,12 +84,12 @@
 <tr><th scope="row"><code translate="no">/routine</code> <code translate="no">/routine save</code></th><td>把这个对话的工作存成 <a href="../capabilities/routines.zh.html">routine</a>；列出、运行、定时、导出、导入和删除</td></tr>
 <tr><th scope="row"><code translate="no">/import</code> <code translate="no">/backup</code></th><td>导入<a href="../reference/session-import.zh.html">其他智能体应用</a>的配置：<code translate="no">Space</code> 勾选一项，<code translate="no">→</code> 显示它的内容；用 <code translate="no">/import undo</code> 撤销；创建、恢复或删除<a href="../server/backup.zh.html">备份</a>，查看或取消正在进行的备份，查看上次备份失败的原因。恢复会重启 OpenProgram，终端重新连接后说明结果</td></tr>
 <tr><th scope="row"><code translate="no">/computers</code> <code translate="no">/continue-on</code></th><td>在<a href="your-computers.html">你的多台电脑</a>上使用相同配置，撤销一次改动；在另一台电脑上继续此会话，显示移动进度，并可移回</td></tr>
-<tr><th scope="row"><code translate="no">/storage</code></th><td>按类别显示<a href="../server/storage.zh.html">磁盘占用</a>，确认后清除，并按大小列出会话，可以归档或删除</td></tr>
+<tr><th scope="row"><code translate="no">/storage</code></th><td>按类别显示<a href="../server/storage.zh.html">磁盘占用</a>，确认后清除，按大小列出会话，可以归档或删除，并列出你录制的任务，可以发送或删除</td></tr>
 <tr><th scope="row"><code translate="no">/hooks</code> <code translate="no">/hooks on|off|remove N</code></th><td>列出在对话事件中运行的 <a href="../capabilities/hooks.zh.html">hook</a>，启用、停用或移除其中一个</td></tr>
 <tr><th scope="row"><code translate="no">/share</code></th><td>用这台电脑提供的<a href="share-by-link.zh.html">链接</a>分享会话；列出、更新、更改和结束链接</td></tr>
 <tr><th scope="row"><code translate="no">/export [FILE|html|pdf]</code> <code translate="no">/copy</code></th><td>把会话导出为 Markdown，或按名称导出为 HTML、PDF；复制回复</td></tr>
 <tr><th scope="row"><code translate="no">/config</code> <code translate="no">/theme</code> <code translate="no">/bell</code></th><td>设置、主题、提示音</td></tr>
-<tr><th scope="row"><code translate="no">/language [en|zh|auto]</code></th><td>此终端界面使用英文或中文。默认的 <code translate="no">auto</code> 跟随电脑的语言。见<a href="#language">语言</a></td></tr>
+<tr><th scope="row"><code translate="no">/language [en|zh|auto]</code></th><td>终端界面和命令行使用英文或中文。默认的 <code translate="no">auto</code> 跟随电脑的语言。见<a href="#language">语言</a></td></tr>
 <tr><th scope="row"><code translate="no">/scheduler</code> <code translate="no">/scheduler enable|disable ID</code> <code translate="no">/scheduler events|check|run ID</code></th><td><a href="../capabilities/reminders.zh.html">定时任务</a>：列出、启用或停用；对<a href="../capabilities/event-triggers.zh.html#event-tasks">由事件启动</a>的任务，查看由什么启动、立即检查、立即运行</td></tr>
 <tr><th scope="row"><code translate="no">/doctor</code></th><td>健康检查</td></tr>
 <tr><th scope="row"><code translate="no">/terminal-setup [apply]</code></th><td>列出这个终端要让 Shift+Enter 换行需要改什么；加 <code translate="no">apply</code> 才真正修改</td></tr>
@@ -114,8 +114,8 @@
 </tbody>
 </table>
 <h2 id="language">语言</h2>
-<p>终端界面有英文和中文。<code translate="no">/language</code> 或 <code translate="no">/config</code> 中的一行可立即切换，并在下次启动时保持。只用于一次启动：<code translate="no">OPENPROGRAM_LANGUAGE=zh openprogram tui</code>。它与网页的语言分开设置。</p>
-<p class="note">命令、按键名称，以及 Agent、工具和 MCP 服务器写出的内容保持原样。<code translate="no">openprogram</code> 命令行，以及用于不支持完整输入的终端的简易聊天，使用英文；Worker 的部分错误信息也是英文。</p>
+<p>终端界面有英文和中文。<code translate="no">/language</code>、<code translate="no">/config</code> 中的一行或 <code translate="no">openprogram language zh</code> 可立即切换，对<a href="cli.zh.html#language">命令行</a>同样有效，并在下次启动时保持。只用于一次启动：<code translate="no">OPENPROGRAM_LANG=zh openprogram tui</code>。每个浏览器和手机 App 各自保存自己的语言。</p>
+<p class="note">命令、按键名称，以及 Agent、工具和 MCP 服务器写出的内容保持原样。</p>
 <h2 id="elsewhere">终端里没有的功能</h2>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">功能</th><th scope="col">原因和替代方式</th></tr></thead>

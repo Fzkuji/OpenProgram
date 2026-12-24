@@ -22,6 +22,7 @@ back from there.
 - **`store.py`** — The Scheduler's task store: where tasks are kept, and the signed spec each one runs
 - **`task_activity.py`** — What a conversation's scheduled tasks did, for its Activity panel
 - **`task_branch.py`** — The branch a scheduled task works on
+- **`task_files.py`** — Which new files of a watched folder were saved by runs of scheduled tasks
 - **`task_runs.py`** — What each run of a scheduled task came to
 - **`time_limits.py`** — How long an unattended run may go on before it is stopped
 - **`worker.py`** — Scheduler worker for one-time, recurring, and monitor tasks

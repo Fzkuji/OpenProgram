@@ -624,6 +624,7 @@ TAB_SECTIONS: dict[str, list[tuple[str, str, list[str]]]] = {
             "reference/design/ui/settings/settings-collapsible-columns.html",
             "reference/design/ui/keybindings.html",
             "reference/design/ui/interface-view.html",
+            "reference/design/ui/reader-language.html",
         ]),
         ('UI · Workspace and sidebar', '界面 · 工作区与侧栏', [
             "reference/design/ui/workspace/integrated-terminal.html",

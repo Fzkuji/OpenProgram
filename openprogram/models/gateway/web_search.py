@@ -150,6 +150,8 @@ class SearchCall:
                                      is_error=error, timestamp=cv.now_ms())
         if n > ROUNDS:
             return result("No more searches: answer with what was found.", True), None
+        if call.unreadable is not None:
+            return result(call.unreadable.reading_error, True), None
         query = str((call.arguments or {}).get("query") or "").strip()
         if not query:
             return result("query is empty", True), None

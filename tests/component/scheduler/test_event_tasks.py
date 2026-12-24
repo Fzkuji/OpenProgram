@@ -263,20 +263,224 @@ def test_files_that_come_now_and_then_are_not_slowed_down(env):
     assert started == 9
 
 
-def test_a_file_the_run_saved_itself_starts_nothing(env, monkeypatch):
-    from openprogram.state.store.snapshot.checkpoint import store as checkpoints
+def _saves(env, task, name, turn="run_reply", observed=False):
+    """A turn of the task's run saves a file in the folder, as the edit tools and the shell record it."""
+    from openprogram.state.store.session.session_store import default_store
+    from openprogram.state.store.snapshot.checkpoint.store import CheckpointStore
 
+    journal = CheckpointStore(default_store()._session_dir(task["execution"]["session_id"]))
+    path = env["tmp"] / name
+    if observed:
+        journal.record_external_mutation(turn, str(path), before_bytes=None, after_bytes=b"x", observed=True)
+        path.write_text("x")
+        return
+    journal.backup_before_edit(turn, str(path))
+    path.write_text("x")
+    journal.commit_after_edit(turn, str(path))
+
+
+def _ended(env, task, tip="run_reply", status=task_runs.RESULT):
+    task_runs.record(task["id"], status, "done", tip=tip, now=env["clock"].now)
+
+
+def _reasons(task):
+    return [(row["title"], row["en"]) for row in event_tasks.view(service.get_task(task["id"]))["activity"] if row["what"] == "passed"]
+
+
+def test_a_file_the_run_saved_itself_starts_nothing(env):
     task = _task(env)
     _tick_look(env, task)
     env["found"] = ["5@a.pdf"]
     assert _tick_look(env, task) == 1
-    path = env["tmp"] / "summary.md"
-    monkeypatch.setattr(checkpoints.CheckpointStore, "list_mutations", lambda self, turn: [{"path": str(path)}] if turn == "tip" else [])
-    task_runs.record(task["id"], task_runs.RESULT, "done", tip="tip", now=env["clock"].now + 20)
-    env["found"] = ["5@a.pdf", "6@summary.md", "7@from-outside.pdf"]
+    _saves(env, task, "summary.md")
+    _saves(env, task, "converted.md", observed=True)
+    _ended(env, task)
+    env["found"] = ["5@a.pdf", "6@summary.md", "6@converted.md", "7@from-outside.pdf"]
     assert _tick_look(env, task) == 1 and env["runs"][-1]["titles"] == ["7@from-outside.pdf"]
-    rows = event_tasks.view(service.get_task(task["id"]))["activity"]
-    assert [(row["title"], row["en"]) for row in rows if row["what"] == "passed"] == [("6@summary.md", "this task's own run saved it")]
+    assert sorted(_reasons(task)) == [("6@converted.md", "it appeared while a command of this task's own run went on"),
+                                      ("6@summary.md", "this task's own run saved it")]
+
+
+def test_two_tasks_that_watch_one_folder_do_not_start_each_other(env):
+    first, second = _task(env, title="Names files"), _task(env, title="Writes summaries")
+    _tick_look(env, first)
+    _tick_look(env, second)
+    env["found"] = ["5@a.pdf"]
+    assert _tick_look(env, first) == 1 == _tick_look(env, second)
+    _saves(env, second, "summary.md")
+    _ended(env, second)
+    env["found"] = ["5@a.pdf", "6@summary.md"]
+    assert not _tick_look(env, first) and not _tick_look(env, second) and len(env["runs"]) == 2
+    assert _reasons(first) == [("6@summary.md", "the task “Writes summaries” saved it")]
+    assert "由任务" in next(row["zh"] for row in event_tasks.view(service.get_task(first["id"]))["activity"] if row["what"] == "passed")
+    # Somebody puts another file there under the same name: it was changed after the run.
+    env["found"] = ["5@a.pdf"]
+    _tick_look(env, first)
+    env["found"] = ["5@a.pdf", f"{int(env['clock'].now + 50) * 10 ** 9}@summary.md"]
+    assert _tick_look(env, first) == 1
+
+
+def test_files_of_a_run_that_goes_on_and_of_its_agents_are_known(env, monkeypatch):
+    from openprogram.runtime.scheduler import task_branch
+    from openprogram.state.store.session.session_store import default_store
+    from openprogram.state.store.snapshot.checkpoint.prompt_checkpoints import PromptCheckpoints
+
+    task, other = _task(env), _task(env, title="Reports", task_type="recurring", cron="0 8 * * *", event=None)
+    monkeypatch.setattr(task_branch, "bound_tip", lambda session, task_id: "asked" if task_id == other["id"] else None)
+    _tick_look(env, task)
+    points = PromptCheckpoints(default_store()._session_dir(other["execution"]["session_id"]))
+    points.capture("asked", "asked_reply")
+    points.bind_turn("helper", ["asked_reply"])
+    _saves(env, other, "own.md", turn="asked_reply")
+    _saves(env, other, "helpers.md", turn="helper")
+    env["found"] = ["own.md", "helpers.md"]
+    assert not _tick_look(env, task)
+    assert {title for title, _why in _reasons(task)} == {"own.md", "helpers.md"}
+    assert all("switched off here" in why for _title, why in _reasons(task))
+
+
+def test_files_of_tasks_run_by_the_clock_start_a_task_that_asks_for_them(env):
+    clock = _task(env, title="Reports", task_type="recurring", cron="0 8 * * *", event=None)
+    other = _task(env, title="Sorts files")
+    task = _task(env, event={"kind": "folder", "path": str(env["tmp"]), "task_files": True})
+    assert task["event"]["task_files"] is True and "task_files" not in sources.looked_at(task["event"])
+    _tick_look(env, task)
+    for writer, name in ((clock, "report.md"), (other, "sorted.md")):
+        _saves(env, writer, name)
+        _ended(env, writer)
+    env["found"] = ["report.md", "sorted.md"]
+    assert _tick_look(env, task) == 1 and env["runs"][-1]["titles"] == ["report.md"]
+    assert _reasons(task) == [("sorted.md", "the task “Sorts files” saved it")]
+
+
+def test_tasks_whose_commands_write_files_for_each_other_are_slowed_down(env):
+    first, second = _task(env), _task(env)
+    _tick_look(env, first)
+    _tick_look(env, second)
+    started = 0
+    for number in range(40):  # every run leaves a file that nothing records, which the other one finds
+        env["found"] = [*env["found"], str(number)]
+        started += bool(_tick_look(env, first if number % 2 else second))
+    assert 3 <= started <= 12
+    said = [row["en"] for task in (first, second) for row in event_tasks.view(service.get_task(task["id"]))["activity"] if row["what"] == "held"]
+    assert any("another one started each other" in line for line in said)
+
+
+def test_one_task_that_feeds_another_is_not_slowed_down(env):
+    feeds, fed = _task(env, event={"kind": "folder", "path": str(env["tmp"] / "in")}), _task(env)
+
+
+    def looks(task, folder, count):
+        env["found"] = [f"{folder}{number}" for number in range(count)]
+        return bool(_tick_look(env, task))
+
+    assert not looks(feeds, "in", 0) and not looks(fed, "out", 0)
+    for count in range(1, 10):
+        assert looks(feeds, "in", count) and looks(fed, "out", count)
+        for task in (feeds, fed):
+            _ended(env, task, tip=None)
+        env["clock"].now += 600
+        assert not looks(feeds, "in", count) and not looks(fed, "out", count)
+    assert not any(row["what"] == "held" for task in (feeds, fed) for row in event_tasks.view(service.get_task(task["id"]))["activity"])
+
+
+def test_files_a_woken_agent_saves_start_nothing(env, monkeypatch):
+    from openprogram.runtime.conversation.turn_admission import owner_turn
+    from openprogram.runtime.scheduler import reminders
+
+    monkeypatch.setattr(store, "_origin_session", lambda: ("s", "main"))
+    task, turns = _task(env, prompt=None, reminder="Sort it", wake=True), []
+    _tick_look(env, task)
+    monkeypatch.setattr(owner_turn, "start_owner_turn_when_free", lambda *args, msg_id, **more: turns.append(msg_id) or "run")
+    reminders._wake({"session_id": "s", "agent_id": "main", "task_id": task["id"], "message": "Sort it", "fired_at": env["clock"].now,
+                     "event": {"source": "folder", "text": "New file: a"}}, {"agent_id": "main"})
+    _saves(env, task, "sorted.md", turn=f"{turns[0]}_reply")
+    env["found"] = ["sorted.md"]
+    assert not _tick_look(env, task) and _reasons(task) == [("sorted.md", "this task's own run saved it")]
+
+
+@pytest.fixture
+def mailbox(env, monkeypatch):
+    """A connected service whose tool lists mail, and the owner's permission rules."""
+    from openprogram.models.gateway.mcp import port
+    from openprogram.runtime.permissions import rule
+    from openprogram.runtime.permissions.modes import PermissionRules
+
+    rules, asked = PermissionRules(), []
+
+    async def call(server, tool, arguments):
+        asked.append(tool)
+        return {"structuredContent": [{"id": str(len(asked)), "subject": "Rent"}]}
+
+    monkeypatch.setitem(port._behaviours, "hub_servers", lambda: [
+        {"name": "gmail", "title": "", "tools": [{"name": "list_mail", "inputSchema": {}}]}])
+    monkeypatch.setitem(port._behaviours, "call_tool", call)
+    monkeypatch.setattr(rule, "load_merged_rules", lambda session_id, **_more: rules)
+    monkeypatch.setattr(sources, "check", lambda event, seen, now: sources._module(event).check(event, seen, now))
+    return SimpleNamespace(rules=rules, asked=asked, event={"kind": "mail", "service": {"server": "gmail", "tool": "list_mail"}})
+
+
+def test_a_deny_rule_for_a_services_tool_holds_when_a_task_is_saved_and_at_each_look(env, mailbox):
+    from openprogram.runtime.scheduler.event_sources import EventError
+
+    mailbox.rules.deny.append("gmail__*")
+    with pytest.raises(EventError, match="deny rule gmail__\\*") as refused:
+        _task(env, event=mailbox.event)
+    assert "拒绝规则" in refused.value.zh and not service.list_tasks()
+    assert "deny rule" in event_tasks.attempt(mailbox.event)["error"][0]
+    mailbox.rules.deny.clear()
+    task = _task(env, event=mailbox.event)
+    _look(env, task)
+    assert _look(env, task)["started_now"] == 1 and len(mailbox.asked) == 2
+    mailbox.rules.deny.append("gmail__list_mail")  # the owner forbids it later
+    state = _look(env, task)
+    assert "deny rule gmail__list_mail" in state["error"][0] and state["activity"][0]["what"] == "failed" and len(mailbox.asked) == 2
+    with pytest.raises(SourceError, match="deny rule"):
+        event_tasks.run_newest(service.get_task(task["id"]))
+    with pytest.raises(EventError, match="deny rule"):
+        service.update_task(task["id"], {"event": {**mailbox.event, "subject": "Rent"}})
+    assert service.update_task(task["id"], {"enabled": False})["enabled"] is False  # it can still be paused
+    assert len(mailbox.asked) == 2
+
+
+@pytest.mark.parametrize("mode", ["ask", "acceptEdits", "plan", "auto", "bypass"])
+def test_a_scheduler_call_is_decided_by_the_rules_for_the_tool_it_names(env, mailbox, mode):
+    from openprogram.runtime.agent.turns.request import TurnRequest
+    from openprogram.runtime.permissions.authority import local_owner_authority
+    from openprogram.runtime.permissions.modes import PermissionRules
+    from openprogram.runtime.permissions.policy import permission_decision
+
+    call = {"action": "create", "prompt": "p", "event": mailbox.event}
+
+    def decided(rules, args=call, name="scheduler"):
+        request = TurnRequest(session_id="s", user_text="x", agent_id="main", source="web", permission_mode=mode,
+                              permission_rules=rules, **local_owner_authority())
+        return permission_decision(SimpleNamespace(name=name), request, args)
+
+    deny = PermissionRules(deny=["gmail__list_mail"])
+    for name in ("scheduler", "cron"):
+        refused = decided(deny, name=name)
+        assert (refused.outcome, refused.rule) == ("deny", "gmail__list_mail")
+    assert decided(deny, {"action": "try", "event": mailbox.event}).outcome == "deny"
+    assert decided(deny, {"action": "list"}).rule is None
+    if mode != "plan":  # Plan mode refuses the call before a question
+        asked = decided(PermissionRules(ask=["gmail__*"], allow=["scheduler"]))
+        assert (asked.outcome, asked.rule) == ("ask", "gmail__*")
+
+
+def test_a_prompt_that_is_a_command_is_checked_when_it_is_saved(env):
+    task = _task(env, prompt="/research --minutes 20 Who sent this file?")
+    for prompt, said in (("/research", "Write the question"), ("/deep-research start", "Write the question"),
+                         ("/research --plan Trams?", "nobody there to approve"), ("/research --minutes 600 Trams?", "100 minutes at most"),
+                         ("/research --speed 3 Trams?", "Unknown option")):
+        with pytest.raises(ValueError, match=said) as refused:
+            _task(env, prompt=prompt)
+        assert refused.value.zh != str(refused.value)
+        with pytest.raises(ValueError, match=said):
+            service.update_task(task["id"], {"prompt": prompt})
+    with pytest.raises(ValueError, match="A reminder cannot run /research"):
+        _task(env, prompt=None, reminder="/research Trams?", wake=True)
+    assert _task(env, prompt="/researchers wanted: read it")["prompt"].startswith("/researchers")
 
 
 def test_pausing_and_resuming_begins_anew(env):
@@ -301,7 +505,7 @@ def test_a_gap_is_said_and_old_events_start_nothing(env, monkeypatch):
     _look(env, task)
     old = env["clock"].now
     monkeypatch.setattr(sources, "check", lambda event, seen, now: Reading(seen=[], items=[
-        Item("old", "old", "x", at=old - 8 * 86400), Item("new", "new", "x", at=now - 60)]))
+        Item("1@old", "old", "x", at=old - 8 * 86400), Item("1@new", "new", "x", at=now - 60)]))
     state = _look(env, task, minutes=600)
     whats = [row["what"] for row in state["activity"]]
     assert whats == ["started", "passed", "gap", "baseline"] and env["runs"][0]["titles"] == ["new"]

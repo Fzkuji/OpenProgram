@@ -29,6 +29,8 @@ test("scanned pages: how far the reader is, and why pictures give no text", () =
   assert.equal(progressText({ phase: "reading", done: 0, total: 2, file: "a.pdf", page: 4, pages: 30 }, en), "Reading 1 of 2, page 4 of 30");
   assert.equal(reasonText("3 of its 9 pages are pictures without text: text recognition needs tesseract, which is not installed", zh),
     "9 页中有 3 页是没有文字的图片：文字识别需要 tesseract，此电脑没有安装");
+  assert.equal(reasonText("the text in 2 of its 1002 pictures is not searched: the text of 1000 pictures is recognized at most", zh),
+    "1002 张图片中有 2 张的文字不会被搜索：最多识别 1000 张图片的文字");
   assert.equal(reasonText("it is a picture: the text recognition of macOS cannot be used", zh), "这是图片：无法使用 macOS 的文字识别");
   assert.equal(reasonText("it is not an Office file, or it is damaged", zh), "不是 Office 文件，或文件已损坏");
 });

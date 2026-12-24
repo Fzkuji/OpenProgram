@@ -10,6 +10,7 @@ import { Confirm } from '../../../ui/Confirm.js';
 import { errorText, plainText, useLoaded, workerJson } from '../../../utils/workerApi.js';
 import { sizeText } from './BackupPanel.js';
 import { PanelNote, elapsedText, type PanelProps } from './panel.js';
+import { RecordingsList, type SendsRecording } from './RecordingsList.js';
 import { diskLine, type Disk } from '../useLowDisk.js';
 import { tr } from '../../../i18n.js';
 
@@ -22,7 +23,7 @@ interface Storage {
 }
 interface Conversation { id: string; title: string; bytes: number; archived: boolean }
 interface Conversations { rows: Conversation[]; next: number | null; total: number }
-type Choice = 'measure' | 'cancel' | 'conversations' | Category;
+type Choice = 'measure' | 'cancel' | 'conversations' | 'recordings' | Category;
 
 const LONG_MS = 20 * 60_000;
 const FOLLOW_MS = 1000;
@@ -113,10 +114,10 @@ function ConversationsBySize({ say, close, back }: Pick<PanelProps, 'say' | 'clo
   );
 }
 
-export function StoragePanel({ say, close }: PanelProps) {
+export function StoragePanel({ say, close, sendRecording }: PanelProps & { sendRecording: SendsRecording }) {
   const { data, error, loading, reload } = useLoaded((signal) => workerJson<Storage>('/api/storage', { signal }));
   const [chosen, setChosen] = useState<Category | null>(null);
-  const [showing, setShowing] = useState<'kinds' | 'conversations'>('kinds');
+  const [showing, setShowing] = useState<'kinds' | 'conversations' | 'recordings'>('kinds');
   const [working, setWorking] = useState('');
   const asked = useRef(false);
   const measure = () => {
@@ -143,6 +144,7 @@ export function StoragePanel({ say, close }: PanelProps) {
       : <PanelNote title={tr("Storage", '存储')} lines={[tr('Loading…', '正在加载…')]} onClose={close} />;
   }
   if (showing === 'conversations') return <ConversationsBySize say={say} close={close} back={() => { setShowing('kinds'); reload(); }} />;
+  if (showing === 'recordings') return <RecordingsList say={say} close={close} send={sendRecording} back={() => { setShowing('kinds'); reload(); }} />;
   if (data.measured_at === null) {
     if (data.failed && !running) return <PanelNote title={tr("Storage", '存储')} tone="error" lines={[failureText(data.failed)]} onClose={close} onRetry={measure} />;
     if (!running && asked.current && !loading) return <PanelNote title={tr("Storage", '存储')} lines={[tr('Nothing has been measured yet.', '尚未统计。')]} onClose={close} onRetry={measure} />;
@@ -186,6 +188,7 @@ export function StoragePanel({ say, close }: PanelProps) {
       value: one,
     })),
     ...(data.conversations ? [{ label: tr('Conversations by size', '按大小排列的会话'), description: tr('archive or delete single ones', '归档或删除单个会话'), value: 'conversations' as const }] : []),
+    { label: tr('Recordings of tasks', '任务录制'), description: tr('use or delete single ones', '使用或删除单个录制'), value: 'recordings' as const },
     ...(running
       ? [{ label: tr('Stop measuring', '停止统计'), description: measuringText(running), value: 'cancel' as const }]
       : [{ label: tr('Measure again', '重新统计'), description: data.failed ? failureText(data.failed) : [
@@ -200,7 +203,7 @@ export function StoragePanel({ say, close }: PanelProps) {
       items={items}
       labelShare={0.6}
       onSelect={({ value }) => {
-        if (value === 'measure') measure(); else if (value === 'cancel') cancel(); else if (value === 'conversations') setShowing('conversations');
+        if (value === 'measure') measure(); else if (value === 'cancel') cancel(); else if (value === 'conversations' || value === 'recordings') setShowing(value);
         else setChosen(value);
       }}
       onCancel={close}

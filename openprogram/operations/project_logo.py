@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 from urllib.parse import quote
 
+from openprogram.host.language import tr
 from openprogram.state.user import config as state_config
 from openprogram.state.paths import get_config_path, get_state_dir
 from openprogram.state.store.project import project_store
@@ -420,7 +421,8 @@ def _download_image_bytes(url: str) -> bytes:
             for chunk in response.iter_bytes():
                 chunks.extend(chunk)
                 if len(chunks) > project_store.MAX_LOGO_BYTES:
-                    raise ProjectLogoError("INVALID_IMAGE", "downloaded logo exceeds size limit", 502)
+                    raise ProjectLogoError("INVALID_IMAGE", tr("downloaded logo exceeds size limit",
+                                                               "下载的图标超过大小上限"), 502)
             return bytes(chunks)
 
 
@@ -432,7 +434,7 @@ def _select_model(model: str | None) -> str:
         if known_ids and requested not in known_ids:
             raise ProjectLogoError(
                 "INVALID_MODEL",
-                f"Image model {requested!r} is not configured or enabled.",
+                tr(f"Image model {requested!r} is not configured or enabled.", f"图像模型 {requested!r} 没有配置或启用。"),
                 400,
             )
         return requested
@@ -440,7 +442,7 @@ def _select_model(model: str | None) -> str:
     if not picked:
         raise ProjectLogoError(
             "NO_IMAGE_MODEL",
-            "No text-to-image model is configured in OpenProgram.",
+            tr("No text-to-image model is configured in OpenProgram.", "OpenProgram 中没有配置文生图模型。"),
             400,
         )
     return picked
@@ -468,13 +470,13 @@ async def generate_project_logo(
     """Generate and persist a unified flat-style logo for ``project_id``."""
     project = await asyncio.to_thread(project_store.get_project, project_id)
     if project is None:
-        raise ProjectLogoError("UNKNOWN_PROJECT", f"Unknown project: {project_id}", 404)
+        raise ProjectLogoError("UNKNOWN_PROJECT", tr(f"Unknown project: {project_id}", f"没有项目 {project_id}"), 404)
     chosen_model = await asyncio.to_thread(_select_model, model)
 
     if not _claim_in_flight(project_id):
         raise ProjectLogoError(
             "ALREADY_GENERATING",
-            f"Logo generation is already running for project {project.name!r}.",
+            tr(f"Logo generation is already running for project {project.name!r}.", f"正在为项目 {project.name!r} 生成图标。"),
             409,
         )
 
@@ -512,18 +514,21 @@ async def generate_project_logo(
             try:
                 raw = base64.b64decode(first["b64_json"])
             except ValueError as exc:
-                raise ProjectLogoError("INVALID_IMAGE", f"Invalid base64 image data: {exc}", 502) from exc
+                raise ProjectLogoError("INVALID_IMAGE", tr(f"Invalid base64 image data: {exc}",
+                                                           f"图像的 base64 数据无效：{exc}"), 502) from exc
         elif first.get("url"):
             try:
                 raw = await asyncio.to_thread(_download_image_bytes, str(first["url"]))
             except ProjectLogoError:
                 raise
             except Exception as exc:  # noqa: BLE001
-                raise ProjectLogoError("GENERATION_FAILED", f"Could not download generated logo: {exc}", 502) from exc
+                raise ProjectLogoError("GENERATION_FAILED", tr(f"Could not download generated logo: {exc}",
+                                                               f"无法下载生成的图标：{exc}"), 502) from exc
 
         mime = sniff_image_mime(raw) if raw else None
         if mime is None:
-            raise ProjectLogoError("INVALID_IMAGE", "Generated image was empty or in an unsupported format.", 502)
+            raise ProjectLogoError("INVALID_IMAGE", tr("Generated image was empty or in an unsupported format.",
+                                                       "生成的图像为空，或格式不受支持。"), 502)
 
         updated = await asyncio.to_thread(project_store.set_project_logo, project_id, raw, mime)
         return {

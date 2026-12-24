@@ -1,0 +1,22 @@
+{
+  "name": "OpenProgram selection",
+  "guid": "asc.{7C1D0E52-3B6A-4E0B-9C55-2D5D1F6B8A31}",
+  "version": "1.0.0",
+  "variations": [
+    {
+      "description": "Tells OpenProgram what is selected in the document.",
+      "url": "index.html",
+      "type": "system",
+      "isSystem": true,
+      "isViewer": true,
+      "isDisplayedInViewer": false,
+      "isVisual": false,
+      "isModal": false,
+      "isInsideMode": false,
+      "EditorsSupport": ["word", "cell", "slide"],
+      "initDataType": "none",
+      "initData": "",
+      "buttons": []
+    }
+  ]
+}

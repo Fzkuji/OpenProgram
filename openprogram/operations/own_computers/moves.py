@@ -298,25 +298,41 @@ def _carry(move: dict[str, Any], stop: threading.Event) -> dict[str, Any]:
         step("arriving", done=move["total"], finishing=True)
         if going:
             try:
-                arrived = other.ask("POST", f"/arrivals/{move_id}/finish", {}, seconds=_WORK_SECONDS)
+                # Asked again it answers the same, and a computer that started again meanwhile goes on.
+                arrived = _again(stop, lambda: other.ask("POST", f"/arrivals/{move_id}/finish", {}, seconds=_WORK_SECONDS))
             except Away as exc:
                 if exc.code not in ("offline", "no_answer"):
                     _save(move, finishing=False)
                 raise
         else:
             arrived = arrivals.finish(move_id)
-        # From here on it is there: the rest only marks the one that was left.
-        _save(move, arrived=arrived, new_session_id=arrived["session_id"], project=arrived.get("project"), stage="leaving")
+        # From here on it is there: the rest only marks the one that was left. An earlier try may have brought the
+        # files as they were then: with others here now, both conversations stay.
+        tree = (offer.get("packed") or {}).get("tree")
+        _note_arrived(move, arrived, changed=bool(tree and arrived.get("tree") and arrived["tree"] != tree))
     to = move["new_session_id"]
+    last = -1 if move.get("files_changed") else int(move["arrived"].get("last") or -1)
     if going:
-        left = departures.left(move_id, session_id, to=to, computer=other.name, machine_id=move["machine_id"],
-                               last_there=int(move["arrived"].get("last") or -1))
+        left = departures.left(move_id, session_id, to=to, computer=other.name, machine_id=move["machine_id"], last_there=last)
         departures.answers.conversations_changed([to], machine_id=move["machine_id"])
     else:
         # It is here, so there is nothing to stop any more.
         left = _again(threading.Event(), lambda: other.ask("POST", f"/departures/{move_id}/left", {
-            "session_id": session_id, "to": to, "computer": here.own_name(), "last_there": int(move["arrived"].get("last") or -1)}))
+            "session_id": session_id, "to": to, "computer": here.own_name(), "last_there": last}))
     return {"state": DONE, "stage": "done", "archived": bool(left.get("archived"))}
+
+
+def _note_arrived(move: dict[str, Any], arrived: Mapping[str, Any], *, changed: bool = False) -> None:
+    _save(move, arrived=arrived, new_session_id=arrived["session_id"], project=arrived.get("project"), stage="leaving",
+          files_changed=changed)
+
+
+def arrived_here(move_id: str, arrived: Mapping[str, Any]) -> None:
+    """A conversation this computer was fetching is complete after all: mark the one it came from."""
+    move = kept.move(move_id)
+    if move is not None and move["way"] == HERE and move["state"] not in (DONE, CANCELLED) and not move.get("arrived"):
+        _note_arrived(move, arrived)
+        in_background(move_id)
 
 
 def _again(stop: threading.Event, ask: Any) -> Any:
@@ -408,4 +424,4 @@ def of(session_ids: Iterable[str]) -> list[dict[str, Any]]:
     return [move for move in recent() if move["session_id"] in wanted or move.get("new_session_id") in wanted]
 
 
-__all__ = ["HERE", "NONE", "THERE", "cancel", "carry", "in_background", "of", "plan", "recent", "start"]
+__all__ = ["HERE", "NONE", "THERE", "arrived_here", "cancel", "carry", "in_background", "of", "plan", "recent", "start"]

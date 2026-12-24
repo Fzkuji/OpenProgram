@@ -92,6 +92,27 @@ def test_default_permissions_preview_an_earlier_version_by_its_bytes(mesh_docume
     assert result["status"] == 200 and b"Hello" in base64.b64decode(result["body_b64"])
 
 
+def test_default_permissions_look_up_a_selected_place(mesh_documents):
+    app, coordinator, store, root = mesh_documents
+    import json
+    import zipfile
+
+    space = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+    with zipfile.ZipFile(root / "a.docx", "w") as archive:
+        archive.writestr("word/document.xml", f'<w:document xmlns:w="{space}"><w:body><w:p><w:r><w:t>One</w:t></w:r></w:p></w:body></w:document>')
+    query = (("project_id", "p1"), ("path", "a.docx"))
+
+    def look_up(body: bytes):
+        result = forward(coordinator, paired(store), app, "POST", "/api/documents/office-place", query=query, body=body)
+        return result["status"], json.loads(base64.b64decode(result["body_b64"]))
+
+    status, found = look_up(json.dumps({"paragraphs": ["One"], "before": [], "after": []}).encode())
+    assert status == 200 and [place["place"] for place in found["places"]] == ["p1"] and found["certain"]
+    assert found["revision"] == digest((root / "a.docx").read_bytes())
+    for wrong in (b"[]", b"{", b"\xff"):
+        assert look_up(wrong)[0] == 400
+
+
 def test_default_permissions_still_read_a_document(mesh_documents):
     app, coordinator, store, _ = mesh_documents
     result = forward(coordinator, paired(store), app, "GET", "/api/documents/history", query=CONTENT_QUERY)

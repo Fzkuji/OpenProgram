@@ -181,11 +181,25 @@ class LiveEvent:
     call_id: str = ""
     name: str = ""
     arguments: dict[str, Any] = field(default_factory=dict)
+    #: Of a tool call whose arguments could not be read: what the model is told. The call is not run.
+    unreadable: str = ""
     text: str = ""
     audio_pcm: bytes = b""
     role: str = ""
     item_id: str = ""
     content_index: int = 0
+
+
+def call_event(call_id: str, name: str, written: Any, *, item_id: str) -> LiveEvent:
+    """The event of a tool call whose arguments the model wrote as ``written``."""
+    from openprogram.models.providers.streams.tool_arguments import read_tool_arguments
+
+    read = read_tool_arguments(written)
+    return LiveEvent(
+        kind="tool_call", call_id=call_id, name=name, arguments=read.arguments,
+        unreadable=read.unreadable.reading_error if read.unreadable is not None else "",
+        role="assistant", item_id=item_id,
+    )
 
 
 class RealtimeBackend(Protocol):
@@ -618,20 +632,8 @@ class GatewayRealtimeBackend:
             elif mtype == "response.output_item.done":
                 item = msg.get("item")
                 if isinstance(item, dict) and item.get("type") == "function_call":
-                    args_raw = item.get("arguments")
-                    if isinstance(args_raw, dict):
-                        args = args_raw
-                    else:
-                        try:
-                            args = json.loads(args_raw or "{}")
-                        except ValueError:
-                            args = {}
-                    yield LiveEvent(
-                        kind="tool_call",
-                        call_id=str(item.get("call_id") or ""),
-                        name=str(item.get("name") or ""),
-                        arguments=args if isinstance(args, dict) else {},
-                        role="assistant",
+                    yield call_event(
+                        str(item.get("call_id") or ""), str(item.get("name") or ""), item.get("arguments"),
                         item_id=str(item.get("id") or ""),
                     )
             elif mtype in ("response.output_audio.delta", "response.audio.delta") and msg.get("delta"):
@@ -1159,6 +1161,12 @@ class RealtimeLiveSession:
                 continue
             start_interrupt = self._interrupt
             conn_gen = self._conn_gen
+            if ev.unreadable:
+                try:
+                    await self.backend.send_tool_result(ev.call_id, {"ok": False, "error": ev.unreadable})
+                except Exception:
+                    _log.debug("send_tool_result of an unreadable call failed", exc_info=True)
+                continue
             self._last_tool_t = time.monotonic()
             self._executing_tool = True
             self._wake_frame.set()

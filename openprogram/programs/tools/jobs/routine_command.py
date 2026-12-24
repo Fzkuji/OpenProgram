@@ -12,6 +12,8 @@ import os
 from pathlib import Path
 from typing import Any
 
+from openprogram.host.language import said, tr
+
 USAGE = """\
 /routine                          the saved routines
 /routine save [notes]             save the work of this conversation as a routine
@@ -23,8 +25,22 @@ USAGE = """\
 /routine import FILE [--save]     show a shared routine; --save keeps it
 /routine remove NAME"""
 
+USAGE_ZH = """\
+/routine                          已保存的 routine
+/routine save [说明]              把这个会话中的工作保存为 routine
+/routine run 名称 [输入=值 …]
+/routine show 名称
+/routine schedule 名称 "CRON" [输入=值 …]   例如 "0 9 * * 1"；off 取消定时
+/routine undo 名称                撤销最近一次修改
+/routine export 名称 [文件]
+/routine import 文件 [--save]     显示别人分享的 routine；--save 保存它
+/routine remove 名称"""
+
 EMPTY = ("No routine is saved yet. After a piece of work in a conversation, /routine save writes down its inputs, steps "
          "and checks, so that it can be run again with other inputs.")
+
+EMPTY_ZH = ("还没有保存的 routine。在会话中完成一项工作后，/routine save 会记下它的输入、步骤和检查，"
+            "以后可以用别的输入再次运行。")
 
 SAVE = """\
 Save the work done in this conversation as a routine, so that it can be repeated with other inputs{notes}.
@@ -50,7 +66,8 @@ def pairs(words: list[str]) -> dict[str, str]:
     for word in words:
         key, equals, value = word.partition("=")
         if not equals or not key:
-            raise RoutineError(f"{word!r} is not input=value. Put a value with spaces in quotes: input=\"two words\".")
+            raise RoutineError(f"{word!r} is not input=value. Put a value with spaces in quotes: input=\"two words\".",
+                               zh=f"{word!r} 不是 输入=值 的写法。值中有空格时请加引号：输入=\"two words\"。")
         values[key] = value
     return values
 
@@ -72,14 +89,16 @@ def summary(saved: Any, *, command: str = "/routine") -> str:
     """:func:`body_of`, how to run the routine, its schedule and its file."""
     from openprogram.extensions.skills import routines
 
-    lines = [body_of(saved.routine), "", f"Run it: {example(saved, command=command)}"]
+    lines = [body_of(saved.routine), "", tr("Run it: ", "运行：") + example(saved, command=command)]
     if task := routines.schedule_of(saved):
         values = ", ".join(f"{key}={value}" for key, value in task["inputs"].items())
-        lines.append(f"Scheduled: {task['cron']}{f' with {values}' if values else ''}"
-                     f"{'' if task['enabled'] else ' (paused)'}")
+        lines.append(tr(f"Scheduled: {task['cron']}{f' with {values}' if values else ''}"
+                        f"{'' if task['enabled'] else ' (paused)'}",
+                        f"定时：{task['cron']}{f'，{values}' if values else ''}{'' if task['enabled'] else '（已暂停）'}"))
     if found := routines.secrets_in(saved.text):
-        lines.append(f"It holds what looks like a secret ({', '.join(found)}). Take it out before you share the file.")
-    lines.append(f"File: {saved.path}")
+        lines.append(tr(f"It holds what looks like a secret ({', '.join(found)}). Take it out before you share the file.",
+                        f"其中有疑似密钥或密码的内容（{'、'.join(found)}）。分享文件之前请先去掉。"))
+    lines.append(tr(f"File: {saved.path}", f"文件：{saved.path}"))
     return "\n".join(lines)
 
 
@@ -105,7 +124,8 @@ def write_file(saved: Any, path: Path) -> None:
         with open(path, "x", encoding="utf-8", newline="") as handle:
             handle.write(routines.file_text(saved))
     except FileExistsError:
-        raise routines.RoutineError(f"{path} is there already; name another file.", "exists") from None
+        raise routines.RoutineError(f"{path} is there already; name another file.", "exists",
+                                    zh=f"{path} 已存在，请换一个文件名。") from None
 
 
 def read_shared(path: Path) -> str:
@@ -116,29 +136,36 @@ def read_shared(path: Path) -> str:
     try:
         if path.stat().st_size > routines.MAX_FILE_BYTES:
             raise routines.RoutineError(
-                f"{path} is larger than {routines.MAX_FILE_BYTES // 1024} KB, which no routine is.", "file")
+                f"{path} is larger than {routines.MAX_FILE_BYTES // 1024} KB, which no routine is.", "file",
+                zh=f"{path} 超过 {routines.MAX_FILE_BYTES // 1024} KB，不是 routine 文件。")
         return read_text(path)
     except (OSError, UnicodeError) as exc:
-        raise routines.RoutineError(f"{path} cannot be read: {exc}", "file") from exc
+        raise routines.RoutineError(f"{path} cannot be read: {exc}", "file", zh=f"无法读取 {path}：{exc}") from exc
 
 
 def scheduled(saved: Any, words: list[str], *, command: str = "/routine") -> str:
     """Set, show (no ``words``) or end (``off``) a routine's schedule; says what holds then."""
     from openprogram.extensions.skills import routines
 
+    title = saved.routine.title
     if [word.lower() for word in words] == ["off"]:
         gone = routines.unschedule(saved, by="/routine schedule")
-        return f"{saved.routine.title} is no longer scheduled." if gone else f"{saved.routine.title} has no schedule."
+        return (tr(f"{title} is no longer scheduled.", f"已取消 {title} 的定时。") if gone
+                else tr(f"{title} has no schedule.", f"{title} 没有定时。"))
     if not words:
         task = routines.schedule_of(saved)
         if task is None:
-            return f'{saved.routine.title} has no schedule. Set one: {command} schedule {saved.leaf} "0 9 * * 1"'
-        return f"{saved.routine.title} runs on `{task['cron']}`{'' if task['enabled'] else ' (paused)'}."
+            return tr(f'{title} has no schedule. Set one: {command} schedule {saved.leaf} "0 9 * * 1"',
+                      f'{title} 没有定时。设置：{command} schedule {saved.leaf} "0 9 * * 1"')
+        return tr(f"{title} runs on `{task['cron']}`{'' if task['enabled'] else ' (paused)'}.",
+                  f"{title} 按 `{task['cron']}` 运行{'' if task['enabled'] else '（已暂停）'}。")
     _, task = routines.schedule(saved, words[0], pairs(words[1:]))
     when = routines.next_run(str(task["cron"]))
-    upcoming = f" Next run: {when:%a %Y-%m-%d %H:%M %Z}." if when else ""
-    return (f"{saved.routine.title} runs on `{task['cron']}`, each time in a conversation of its own.{upcoming} "
-            f"Pause or change it on Tasks > Scheduled; {command} schedule {saved.leaf} off ends it.")
+    upcoming = tr(f" Next run: {when:%a %Y-%m-%d %H:%M %Z}.", f"下次运行：{when:%Y-%m-%d %H:%M %Z}。") if when else ""
+    return tr(f"{title} runs on `{task['cron']}`, each time in a conversation of its own.{upcoming} "
+              f"Pause or change it on Tasks > Scheduled; {command} schedule {saved.leaf} off ends it.",
+              f"{title} 按 `{task['cron']}` 运行，每次使用一个新会话。{upcoming}"
+              f"可以在“任务 > 定时”中暂停或更改；{command} schedule {saved.leaf} off 取消定时。")
 
 
 def preview(text: str, file: str) -> str:
@@ -148,16 +175,20 @@ def preview(text: str, file: str) -> str:
     routine, _front = routines.read_file(text, file=file)
     parts = [body_of(routine)]
     if routine.unread:
-        more = f" and {len(routine.unread) - 5} more" if len(routine.unread) > 5 else ""
-        parts.append(f"These lines have no place in a routine and are not saved: {'; '.join(routine.unread[:5])}{more}.")
+        beyond, shown = len(routine.unread) - 5, "; ".join(routine.unread[:5])
+        parts.append(tr(f"These lines have no place in a routine and are not saved: {shown}{f' and {beyond} more' if beyond > 0 else ''}.",
+                        f"这些行不属于 routine 的内容，不会保存：{shown}{f'，以及另外 {beyond} 行' if beyond > 0 else ''}。"))
     if hidden := routines.without_hidden(text)[1]:
-        parts.append(f"The file has {hidden} characters that are not visible. They are taken out.")
-    return "\n\n".join([*parts, "Not saved yet. The agent does what a routine says, so read it first; then keep it with "])
+        parts.append(tr(f"The file has {hidden} characters that are not visible. They are taken out.",
+                        f"文件中有 {hidden} 个不可见字符，会被去掉。"))
+    return "\n\n".join([*parts, tr("Not saved yet. The agent does what a routine says, so read it first; then keep it with ",
+                                   "尚未保存。Agent 会照 routine 的内容执行，请先阅读，然后用这条命令保存：")])
 
 
 def undone(saved: Any, *, command: str = "/routine") -> str:
-    return (f"{saved.routine.title} is as it was before its last change. {command} undo {saved.leaf} again returns the "
-            "change.")
+    return tr(f"{saved.routine.title} is as it was before its last change. {command} undo {saved.leaf} again returns the "
+              "change.",
+              f"{saved.routine.title} 已恢复到最近一次修改之前。再次运行 {command} undo {saved.leaf} 可以恢复这次修改。")
 
 
 def _import(words: list[str], base: str) -> str:
@@ -166,12 +197,12 @@ def _import(words: list[str], base: str) -> str:
     keep = "--save" in words
     names = [word for word in words if word != "--save"]
     if len(names) != 1:
-        return USAGE
+        return tr(USAGE, USAGE_ZH)
     path = Path(base, os.path.expanduser(names[0]))
     text = read_shared(path)
     if keep:
         saved = routines.import_file(text, file=path.name)
-        return f"Saved {saved.routine.title}. Run it: {example(saved)}"
+        return tr(f"Saved {saved.routine.title}. Run it: ", f"已保存 {saved.routine.title}。运行：") + example(saved)
     return f"{preview(text, path.name)}/routine import \"{names[0]}\" --save"
 
 
@@ -185,27 +216,29 @@ def routine_handler(session_ctx: dict[str, Any], raw_args: str) -> dict[str, str
     verb = verb.lower()
     if verb == "save":
         return {"send_text": save_message(rest)}
-    owners = "Only the owner of this computer can see and change its routines."
+    owners = tr("Only the owner of this computer can see and change its routines.", "只有这台电脑的所有者可以查看和更改 routine。")
+    usage = tr(USAGE, USAGE_ZH)
     if context.get("scoped") and verb != "run":
         return {"text": owners}
     try:
         words = split_words(rest)
         if verb in ("", "list"):
             found = routines.saved_routines()
-            return {"text": f"{routines.titles(found)}\n\n{USAGE}" if found else f"{EMPTY}\n\n{USAGE}"}
+            return {"text": f"{routines.titles(found) if found else tr(EMPTY, EMPTY_ZH)}\n\n{usage}"}
         if verb == "import":
             return {"text": _import(words, _folder(session_id))}
         if verb not in ("run", "show", "schedule", "undo", "export", "remove") or not words:
-            return {"text": USAGE}
+            return {"text": usage}
         if context.get("scoped") and routines.named(words[0]) is None:
             # Which routines there are is the owner's to say.
-            return {"text": f"There is no routine {routines.one_line(words[0])!r}."}
+            name = routines.one_line(words[0])
+            return {"text": tr(f"There is no routine {name!r}.", f"没有名为 {name!r} 的 routine。")}
         saved = routines.found(words[0])
         if verb == "run":
             try:
                 return {"send_text": routines.run_request(saved, pairs(words[1:]))}
             except routines.RoutineError as exc:
-                return {"text": f"{exc}\n\n{example(saved)}"}
+                return {"text": f"{said(exc)}\n\n{example(saved)}"}
         if verb == "show":
             return {"text": summary(saved)}
         if verb == "schedule":
@@ -216,13 +249,15 @@ def routine_handler(session_ctx: dict[str, Any], raw_args: str) -> dict[str, str
             path = target_file(words[1] if len(words) > 1 else "", saved, _folder(session_id))
             write_file(saved, path)
             found = routines.secrets_in(saved.text)
-            warning = f" It holds what looks like a secret ({', '.join(found)})." if found else ""
-            return {"text": f"Wrote {path}.{warning} Its schedule is not in it."}
+            warning = tr(f" It holds what looks like a secret ({', '.join(found)}).",
+                         f"其中有疑似密钥或密码的内容（{'、'.join(found)}）。") if found else ""
+            return {"text": tr(f"Wrote {path}.{warning} Its schedule is not in it.", f"已写入 {path}。{warning}文件中不包含定时。")}
         gone = routines.remove(saved.leaf)
-        return {"text": f"Removed {gone.routine.title}{' and its schedule' if gone.task_id else ''}."}
+        return {"text": tr(f"Removed {gone.routine.title}{' and its schedule' if gone.task_id else ''}.",
+                           f"已移除 {gone.routine.title}{'及其定时' if gone.task_id else ''}。")}
     except (routines.RoutineError, OSError, ValueError) as exc:
-        return {"text": str(exc)}
+        return {"text": said(exc)}
 
 
-__all__ = ["EMPTY", "SAVE", "USAGE", "body_of", "example", "pairs", "read_shared", "routine_handler", "save_message",
+__all__ = ["EMPTY", "EMPTY_ZH", "SAVE", "USAGE", "body_of", "example", "pairs", "read_shared", "routine_handler", "save_message",
            "preview", "scheduled", "summary", "target_file", "undone", "write_file"]

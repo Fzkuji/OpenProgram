@@ -75,6 +75,7 @@ openprogram config set ui.web_port 8101</code></pre>
 <table class="stack">
 <thead><tr><th scope="col">变量</th><th scope="col">用途</th><th scope="col">代码</th></tr></thead>
 <tbody>
+<tr><th scope="row"><code translate="no">OPENPROGRAM_LANG</code></th><td><code translate="no">en</code> 或 <code translate="no">zh</code>，只用于<a href="../interfaces/cli.zh.html#language">命令行</a>或终端界面的一次启动，优先于 <code translate="no">interface.language</code></td><td><code translate="no">openprogram/host/language.py</code></td></tr>
 <tr><th scope="row"><code translate="no">OPENPROGRAM_PROFILE</code></th><td>等同 <code translate="no">--profile</code>；<code translate="no">~/.openprogram-&lt;name&gt;/</code></td><td><code translate="no">openprogram/state/paths.py</code></td></tr>
 <tr><th scope="row"><code translate="no">OPENPROGRAM_WORKDIR</code></th><td>agent 默认工作目录，优先于 <code translate="no">default_workdir</code></td><td><code translate="no">openprogram/state/paths.py</code></td></tr>
 </tbody>

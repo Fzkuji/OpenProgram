@@ -307,6 +307,13 @@ def _tool_repeat_key(name: str, args: Any) -> str:
     return failure_policy.repeat_key(name, args)
 
 
+def _counted_as(call: GuardedToolCall) -> str:
+    """The key the failures of ``call`` are counted under. Unreadable arguments
+    are not the empty ones that stand in for them."""
+    unreadable = call.tool_call.unreadable
+    return _tool_repeat_key(call.tool_call.name, call.checked if unreadable is None else unreadable.reading_error)
+
+
 _TOOL_NAME_ALIASES = {"Bash": "bash", "Read": "read", "ToolSearch": "tool_search"}
 
 
@@ -683,7 +690,7 @@ async def _dispatch_tool_calls(
             "call": call,
             "sent": sent,
             "asked": False,
-            "fail_key": _tool_repeat_key(tool_call.name, call.checked),
+            "fail_key": _counted_as(call),
             "task_effect": task_effect,
             "task_note": task_note,
             "dag_expose": dag_expose,
@@ -741,7 +748,7 @@ async def _dispatch_tool_calls(
             if call.rewritten:
                 meta["sent"] = call.tool_call
                 _look_at_effect(meta)
-                meta["fail_key"] = _tool_repeat_key(call.tool_call.name, call.checked)
+                meta["fail_key"] = _counted_as(call)
                 _read_streak(meta)
         return not call.denied and not call.stopped
 

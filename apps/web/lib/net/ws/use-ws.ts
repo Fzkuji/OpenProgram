@@ -10,7 +10,7 @@ import { HISTORY_PROTOCOL, beginHistoryConnection } from "@/lib/chat/history/ses
 import { clearAdmissionObservations } from "@/lib/chat/send/chat-admission";
 import { showToast } from "@/lib/format-utils/toast";
 import { interfaceWindowId } from "@/lib/framework/connection";
-import { translateText } from "@/lib/i18n";
+import { onLocaleChange, pageLocale, translateText } from "@/lib/i18n";
 import { callMobile, mobileBridge } from "@/lib/mobile/bridge";
 import { cachedSessionList, restoreCachedSessionList } from "@/lib/mobile/session-list-cache";
 import { ownerAuthJustBootstrapped, waitForOwnerAuthBootstrap } from "@/lib/net/auth/owner-auth-bootstrap";
@@ -62,6 +62,11 @@ export function useWS(): void {
     let connectionAbort: AbortController | null = null;
     let hasConnectedOnce = false;
     let releaseConnection: (() => boolean) | undefined;
+
+    // The Worker's sentences follow the page when its language is changed.
+    const stopLanguage = onLocaleChange((language) => {
+      if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ action: "client_language", language }));
+    });
 
     function owns(connection: WebSocket | null): connection is WebSocket {
       return !stopped && connection !== null && socket === connection && getSocket() === connection;
@@ -301,7 +306,7 @@ export function useWS(): void {
         beginHistoryConnection();
         hasConnectedOnce = true;
         authNoticeShown = false;
-        socket?.send(JSON.stringify({ action: "framework_interface_register", window_id: interfaceWindowId() }));
+        socket?.send(JSON.stringify({ action: "framework_interface_register", window_id: interfaceWindowId(), language: pageLocale() }));
         invalidateChannelAccountsCache();
         showConnection();
         window.dispatchEvent(new CustomEvent("op:browser-connection", { detail: { connected: true } }));
@@ -538,6 +543,7 @@ export function useWS(): void {
       if (stopped) return;
       stopped = true;
       if (disposeOwner === dispose) disposeOwner = undefined;
+      stopLanguage();
       connectionAbort?.abort();
       if (reconnectTimer) clearTimeout(reconnectTimer);
       clearInterval(keepalive);

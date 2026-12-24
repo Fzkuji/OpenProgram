@@ -36,6 +36,7 @@
 </tbody>
 </table>
 <p>状态、时间、token 和费用不重复存储：<code translate="no">comparison.state</code> 从这些列的消息、运行和用量中读取，与对话长度无关。被重启中断的运行会延续到继续它的轮次：该轮次的回复、文本和用量都属于这一列。不在此对话中的回复状态为 <code translate="no">gone</code>。</p>
+<p><a href="../reliability/goal-and-recovery.zh.html">重启</a>之后，无论是由新轮次继续，还是从最后记录的步骤继续，各列都同时进行：只有本列自己分支上的轮次才会阻止或取代它。重启决定不再继续的列显示为已中断，<code translate="no">compare_retry</code> 会结束它暂停的运行。</p>
 
 <h2 id="actions">动作</h2>
 <table class="stack fixed">

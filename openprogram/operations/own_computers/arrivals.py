@@ -4,14 +4,21 @@ Everything of a move lies in ``own-computers/arriving/<move>/`` until it is
 finished. Parts are written where the last one ended, so a broken transfer
 goes on. Finishing answers the same when it is asked again, because the
 answer can get lost on its way.
+
+The process can end in the middle of finishing. ``making.json`` says how far
+it was, and until the last step the conversation is in no list. The next
+Worker goes on with it (:func:`go_on`), or whoever asks to finish it again.
 """
 from __future__ import annotations
 
 import hashlib
 import logging
+import os
 import threading
 import time
+import uuid
 from collections.abc import Mapping
+from contextlib import suppress
 from pathlib import Path
 from typing import Any, Optional
 
@@ -24,8 +31,10 @@ from .departures import CannotGo, FORGOTTEN_SECONDS
 
 _log = logging.getLogger(__name__)
 _OFFER, _RESULT = "offer.json", "result.json"
-#: The conversation a finish has begun to make, until its result is written.
+#: How far a finish is, until its result is written: the conversation, the worktree it began, the project that is in
+#: place, and which process does it.
 _MAKING = "making.json"
+_PROCESS = uuid.uuid4().hex
 _FILES = {conversation.FILE, project_files.BUNDLE, project_files.IGNORED_FILE}
 _finishing = threading.Lock()
 
@@ -50,7 +59,7 @@ def _folder(move_id: str) -> Path:
 
 def begin(offer: Mapping[str, Any], choice: Optional[Mapping[str, Any]], computer: str) -> dict[str, int]:
     """Take on a move. ``choice`` is where its project goes. Returns what is here of each file already."""
-    kept.forget_old("arriving", FORGOTTEN_SECONDS)
+    kept.forget_old("arriving", FORGOTTEN_SECONDS, _forget_begun)
     folder = _folder(str(offer.get("id")))
     files = offer.get("files")
     if not isinstance(files, dict) or not set(files) <= _FILES or conversation.FILE not in files:
@@ -64,6 +73,8 @@ def begin(offer: Mapping[str, Any], choice: Optional[Mapping[str, Any]], compute
     before = read_json_or_none(folder / _OFFER)
     if folder.exists() and (not isinstance(before, dict) or before["offer"].get("files") != files):
         with _finishing:
+            if _finish_placed(folder) is not None:
+                return {name: int(file["size"]) for name, file in files.items()}
             _forget_begun(folder)
             remove_tree(folder)
     folder.mkdir(exist_ok=True)
@@ -106,16 +117,71 @@ def drop(move_id: str) -> Optional[dict[str, Any]]:
         if isinstance(done, dict):
             return done
         if folder.exists():
+            if (done := _finish_placed(folder)) is not None:
+                return done
             _forget_begun(folder)
             remove_tree(folder)
     return None
 
 
+def _begun(folder: Path) -> dict[str, Any]:
+    found = read_json_or_none(folder / _MAKING)
+    return found if isinstance(found, dict) and not (folder / _RESULT).exists() else {}
+
+
+def _is_complete(begun: Mapping[str, Any]) -> bool:
+    """Whether the conversation has everything, so that only the result was not written."""
+    session_id = begun.get("session_id")
+    return bool(session_id) and isinstance(conversation.field(str(session_id), conversation.FROM), dict)
+
+
 def _forget_begun(folder: Path) -> None:
-    """Remove the conversation of a finish that ended with the process, half made."""
-    begun = read_json_or_none(folder / _MAKING)
-    if isinstance(begun, dict):
-        conversation.remove(str(begun["session_id"]))
+    """Remove what a finish that ended with the process had begun."""
+    begun = _begun(folder)
+    if not begun or _is_complete(begun):
+        return
+    conversation.remove(str(begun["session_id"]))
+    if begun.get("worktree") and not begun.get("project"):
+        project_files.forget_worktree(begun["worktree"])
+
+
+def _finish_placed(folder: Path) -> Optional[dict[str, Any]]:
+    """The files of the project were in place when the process ended, and are not taken away again: only the rest of
+    that move can be done. None when it was not so far, or it cannot be done."""
+    begun = _begun(folder)
+    if not begun.get("project") and not _is_complete(begun):
+        return None
+    try:
+        result = _finish(folder.name)
+    except Exception:  # noqa: BLE001 - the move begins anew, or is given up
+        _log.warning("the move %s could not be completed", folder.name, exc_info=True)
+        return None
+    _tell(result)
+    return result
+
+
+def go_on() -> None:
+    """Complete what a process that ended had begun to make here; once, so that nothing it fails at is tried at each
+    start. After that it waits for the person, who can try again on the computer that works."""
+    from openprogram.host._platform.processes import process_alive
+
+    kept.forget_old("arriving", FORGOTTEN_SECONDS, _forget_begun)
+    for folder in sorted(kept.folder("arriving").iterdir()):
+        with _finishing:    # the other computer may ask for it at the same moment
+            begun = _begun(folder) if kept.is_id(folder.name) else {}
+            process = begun.get("process")
+            if (not begun or begun.get("went_on") or begun.get("failed") or begun.get("run") == _PROCESS
+                    or isinstance(process, int) and process != os.getpid() and process_alive(process)):
+                continue
+            kept.write_json(folder / _MAKING, {**begun, "went_on": True})
+            try:
+                result = _finish(folder.name)
+            except Exception:  # noqa: BLE001 - said to the person who tries again
+                _log.warning("the move %s could not be completed", folder.name, exc_info=True)
+                continue
+        _tell(result)
+        from . import moves
+        moves.arrived_here(folder.name, result)
 
 
 def finish(move_id: str) -> dict[str, Any]:
@@ -125,17 +191,27 @@ def finish(move_id: str) -> dict[str, Any]:
         done = read_json_or_none(folder / _RESULT)
         if isinstance(done, dict):
             return done
-        stated = _stated(move_id)
-        offer, choice = stated["offer"], stated["choice"]
-        for name, file in offer["files"].items():
-            if _digest(folder / name) != file["sha256"]:
-                (folder / name).unlink(missing_ok=True)
-                raise CannotGo("damaged", "A file arrived damaged. Try again.")
-        result = _make(move_id, folder, offer, choice, stated.get("computer") or "")
-        kept.write_json(folder / _RESULT, result)
-        for name in offer["files"]:
-            (folder / name).unlink(missing_ok=True)
+        result = _finish(move_id)
+    _tell(result)
+    return result
+
+
+def _tell(result: Mapping[str, Any]) -> None:
     answers.conversations_changed([result["session_id"]], removed=[result["replaced"]] if result["replaced"] else [])
+
+
+def _finish(move_id: str) -> dict[str, Any]:
+    folder = _folder(move_id)
+    stated = _stated(move_id)
+    offer, choice = stated["offer"], stated["choice"]
+    for name, file in offer["files"].items():
+        if _digest(folder / name) != file["sha256"]:
+            (folder / name).unlink(missing_ok=True)
+            raise CannotGo("damaged", "A file arrived damaged. Try again.")
+    result = _make(move_id, folder, offer, choice, stated.get("computer") or "")
+    kept.write_json(folder / _RESULT, result)
+    for name in offer["files"]:
+        (folder / name).unlink(missing_ok=True)
     return result
 
 
@@ -148,26 +224,40 @@ def _digest(path: Path) -> str:
 
 
 def _make(move_id: str, folder: Path, offer: Mapping[str, Any], choice: Optional[Mapping[str, Any]], computer: str) -> dict[str, Any]:
-    begun = read_json_or_none(folder / _MAKING)
-    before = begun if isinstance(begun, dict) else {}
-    if isinstance(conversation.field(str(before.get("session_id")), conversation.FROM), dict):
+    begun = _begun(folder)
+    session_id = str(begun.get("session_id") or "")
+    if _is_complete(begun):
         # Only the note that it is complete was not written any more.
-        return _result(offer, before["session_id"], before.get("project"))
-    _forget_begun(folder)
-    session_id = conversation.new_id()
-    kept.write_json(folder / _MAKING, {**before, "session_id": session_id})
-    conversation.unpack(folder / conversation.FILE, session_id)
+        return _result(offer, session_id, begun.get("project"))
+    if not session_id or not conversation.field(session_id, conversation.ARRIVING):
+        # A process that ended in the middle of the conversation left nothing of it that can be used.
+        conversation.remove(session_id)
+        session_id = conversation.new_id()
+    if begun.get("worktree") and not begun.get("project"):
+        project_files.forget_worktree(begun["worktree"])
+    at = {"session_id": session_id, "project": begun.get("project"), "completed": begun.get("completed"),
+          "went_on": begun.get("went_on"), "process": os.getpid(), "run": _PROCESS}
+
+    def note(**facts: Any) -> None:
+        at.update(facts)
+        kept.write_json(folder / _MAKING, at)
+    note()
     try:
+        if session_id != begun.get("session_id"):
+            conversation.unpack(folder / conversation.FILE, session_id)
         conversation.fit(session_id, conversation.lacking(offer.get("uses") or {}))
-        project = before.get("project")     # placed by a finish that ended before the conversation was complete
-        if project is None and choice and offer.get("packed"):
+        project = at["project"]     # placed by a finish that ended before the conversation was complete
+        if choice and offer.get("packed"):
             # Last of what can fail: the files that are placed are not taken away again.
             bundle, ignored = folder / project_files.BUNDLE, folder / project_files.IGNORED_FILE
-            project = project_files.place(choice, offer["project"], offer["packed"], bundle if bundle.is_file() else None,
-                                          name=move_id, session_id=session_id, computer=computer,
-                                          ignored=ignored if ignored.is_file() else None)
-            kept.write_json(folder / _MAKING, {"session_id": session_id, "project": project})
-            _trust_again(offer["project"].get("trusted"), project, offer["packed"])
+            again = project is not None
+            if project is None:
+                project = project_files.place(choice, offer["project"], offer["packed"], bundle if bundle.is_file() else None,
+                                              name=move_id, session_id=session_id, computer=computer, scratch=folder, note=note)
+            if not at["completed"]:
+                project = project_files.complete(project, ignored if ignored.is_file() else None, session_id, again=again)
+                _trust_again(offer["project"].get("trusted"), project, offer["packed"])
+                note(project=project, completed=True)
         db = conversation.store()
         from openprogram.state.store.project.project_store import DEFAULT_PROJECT_ID
         origin = {"computer": computer, "session_id": offer["session_id"], "at": time.time()}
@@ -176,16 +266,20 @@ def _make(move_id: str, folder: Path, offer: Mapping[str, Any], choice: Optional
             origin["project"] = {"project_id": offer["project"].get("project_id") or "", "tree": offer["packed"]["tree"]}
         conversation.tell_the_model(session_id, _told(offer, project, computer))
         db.update_session(session_id, project_id=project["project_id"] if project else DEFAULT_PROJECT_ID, unread=False,
-                          **{conversation.FROM: origin})
+                          **{conversation.FROM: origin, conversation.ARRIVING: False})
     except BaseException:
-        conversation.remove(session_id)
+        if at["project"] is None:
+            conversation.remove(session_id)
+        with suppress(OSError):
+            note(failed=True)
         raise
     return _result(offer, session_id, project)
 
 
 def _result(offer: Mapping[str, Any], session_id: str, project: Optional[Mapping[str, Any]]) -> dict[str, Any]:
-    """``last`` is the last message that is here, by the count of the computer it came from."""
+    """``last`` is the last message that is here, by the count of the computer it came from, and ``tree`` its files."""
     return {"session_id": session_id, "title": offer.get("title") or "", "project": project, "last": offer.get("last"),
+            "tree": (offer.get("packed") or {}).get("tree"),
             "lacking": conversation.lacking(offer.get("uses") or {}), "replaced": _replace(offer["session_id"], session_id)}
 
 
@@ -251,4 +345,4 @@ def _told(offer: Mapping[str, Any], project: Optional[Mapping[str, Any]], comput
     return "\n".join(lines)
 
 
-__all__ = ["begin", "drop", "finish", "have", "look", "write_part"]
+__all__ = ["begin", "drop", "finish", "go_on", "have", "look", "write_part"]

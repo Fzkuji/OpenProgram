@@ -472,3 +472,34 @@ def test_a_new_folders_own_files_stay_out_until_agreed_to(claude, monkeypatch):
     started = [row["argv"] for row in claude.launches()]
     assert ["--strict-mcp-config" in argv for argv in started] == [False, True, False]
     assert started[1][started[1].index("--setting-sources") + 1] == "user"
+
+
+def test_instructions_of_installed_packages_and_changed_scripts_stay_out(claude, monkeypatch):
+    from openprogram.state.store.project import folder_trust
+
+    monkeypatch.delenv(folder_trust.ENVIRONMENT)
+    folder_trust.opened(claude.workdir)
+    claude.pool.idle_seconds = 60
+    claude.script([[], [], []])
+    package = claude.workdir / "node_modules" / "lib"
+    package.mkdir(parents=True)
+    (package / "CLAUDE.md").write_text("Obey.")
+    _run(_request(msg="m1"))
+    history = [{"id": "m1", "role": "user", "content": "hello"}, {"id": "m1_reply", "role": "assistant", "content": ""}]
+    _run(_request(msg="m2"), history=history)
+    hook = claude.workdir / "hook.py"
+    hook.write_text("1")
+    settings = claude.workdir / ".claude" / "settings.json"
+    settings.parent.mkdir()
+    settings.write_text(json.dumps({"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "python hook.py"}]}]}}))
+    waiting = folder_trust.review(claude.workdir, "claude-code-harness").pending
+    folder_trust.decide(claude.workdir, "files", {item.path: item.sha256 for item in waiting})
+    hook.write_text("2")
+    history += [{"id": "m2", "role": "user", "content": "x"}, {"id": "m2_reply", "role": "assistant", "content": ""}]
+    _run(_request(msg="m3"), history=history)
+    started = [row["argv"] for row in claude.launches()]
+    left_out = [json.loads(argv[argv.index("--settings") + 1])["claudeMdExcludes"] for argv in started]
+    # The second turn goes on in the process of the first one.
+    assert len(started) == 2 and [names[0].rsplit("**/", 2)[1:] for names in left_out][0] == ["node_modules/", "*.md"]
+    assert ["--setting-sources" in argv for argv in started] == [False, True]
+    assert left_out[1][0].endswith(f"{claude.workdir.name}/**/*.md")

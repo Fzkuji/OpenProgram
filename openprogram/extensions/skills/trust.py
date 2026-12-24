@@ -9,7 +9,8 @@ A pin names one text by its SHA-256. Three kinds of source have them:
   opening, on installing or in the ``warn`` mode below. No pin is needed in a
   folder the person trusts as a whole, nor for a text they agreed to in the
   review of a folder's files (``folder_trust``); trusting a skill on the
-  Skills page answers that review too.
+  Skills page answers that review too. The scripts of the folder that the text
+  names are agreed to with it: a changed one takes the skill away as well.
 * ``remote-cache`` — pinned when it is installed or updated, which the
   person asks for; one installed before pins existed is pinned as it is
   first opened.
@@ -58,6 +59,9 @@ def refusal(skill: Any, sha256: str, *, first_opening: bool = False) -> str | No
         if pin.sha256 != sha256:
             return (f"skill {skill.name!r} changed since it was trusted; "
                     "the person can read it and trust it again on the Skills page")
+        if folder_trust.scripts_changed(skill.path):
+            return (f"a script of the skill {skill.name!r} changed since it was trusted; "
+                    "the person can read it and trust the skill again on the Skills page")
         return None
     ok, reason = store.verify_pin(
         "skill", key, sha256,

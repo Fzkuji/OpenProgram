@@ -37,6 +37,8 @@ from collections import deque
 from contextlib import contextmanager
 from dataclasses import dataclass
 
+from openprogram.host.language import tr
+
 HISTORY_LIMIT = 50
 TURN_LIMIT = 10
 TURN_WINDOW_SECONDS = 60.0
@@ -52,20 +54,30 @@ GROUP_USER_KEYS = {"full": "group_full_access", "chat": "group_chat_only"}
 COMMANDS = ("/new", "/reset", "/activation", "/memory", "/answer", "/decline",
             "/stop", "/continue", "/pull-requests", "/routine", "/research", "/deep-research", "/help")
 
-HELP_TEXT = "\n".join((
-    "可用命令：",
-    "/stop 停止正在进行的任务",
-    "/continue 继续被用量限制打断的对话，/continue cancel 取消自动继续",
-    "/pull-requests 查看仓库的拉取请求，或开关一个拉取请求的自动修复",
-    "/routine 查看保存的 routine，/routine run 名称 运行一个，/routine save 把这次的工作保存下来",
-    "/research 问题 深度研究（也可写 /deep-research）：先给出计划，/research start 开始，/research report 显示报告，/research help 列出全部用法",
-    "/new 或 /reset 开始新对话",
-    "/activation 查看或切换群里的回应方式（仅群聊）",
-    "/memory 查看或收窄这个群的记忆（仅群聊）",
-    "/answer <问题编号> <选项> 回答提问或审批",
-    "/decline <问题编号> 拒绝提问或审批",
-    "/help 显示这份列表",
-))
+_HELP = (
+    ("Commands:", "可用命令："),
+    ("/stop stops the work in progress", "/stop 停止正在进行的任务"),
+    ("/continue goes on with a conversation that a usage limit interrupted, /continue cancel cancels that",
+     "/continue 继续被用量限制打断的对话，/continue cancel 取消自动继续"),
+    ("/pull-requests lists the repository's pull requests, or switches the automatic repair of one",
+     "/pull-requests 查看仓库的拉取请求，或开关一个拉取请求的自动修复"),
+    ("/routine lists the saved routines, /routine run NAME runs one, /routine save keeps this work as one",
+     "/routine 查看保存的 routine，/routine run 名称 运行一个，/routine save 把这次的工作保存下来"),
+    ("/research QUESTION researches in depth (also /deep-research): a plan comes first, /research start starts it, "
+     "/research report shows the report, /research help lists all uses",
+     "/research 问题 深度研究（也可写 /deep-research）：先给出计划，/research start 开始，/research report 显示报告，/research help 列出全部用法"),
+    ("/new or /reset starts a new conversation", "/new 或 /reset 开始新对话"),
+    ("/activation shows or changes when a group is answered (groups only)", "/activation 查看或切换群里的回应方式（仅群聊）"),
+    ("/memory shows or limits this group's use of Memory (groups only)", "/memory 查看或收窄这个群的记忆（仅群聊）"),
+    ("/answer <question id> <choice> answers a question or an approval", "/answer <问题编号> <选项> 回答提问或审批"),
+    ("/decline <question id> declines one", "/decline <问题编号> 拒绝提问或审批"),
+    ("/help shows this list", "/help 显示这份列表"),
+)
+
+
+def help_text() -> str:
+    return "\n".join(tr(*line) for line in _HELP)
+
 
 PENDING_HEADER = "[earlier messages in this chat]"
 #: ambient 房间里没点名机器人的消息, 文本第一行是这个.

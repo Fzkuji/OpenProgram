@@ -430,6 +430,8 @@ export interface RecordingSummary {
   duration_ms: number;
   images: number;
   end_reason?: string;
+  /** It was taken from the list of recordings, which keeps it when it is taken out of the message. */
+  saved?: boolean;
 }
 
 export interface DesktopRecordingApi {

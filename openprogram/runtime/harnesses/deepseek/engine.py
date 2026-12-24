@@ -25,7 +25,7 @@ import threading
 import time
 from typing import Any, Optional
 
-from openprogram.runtime.harnesses import handoff, split_ref, turn_files
+from openprogram.runtime.harnesses import folder_files, handoff, split_ref, turn_files
 from openprogram.runtime.harnesses.codex.client import AppServer, AppServerError
 from openprogram.runtime.harnesses.deepseek import client
 from openprogram.runtime.harnesses.machine import id_of
@@ -306,6 +306,9 @@ class DshTurn:
                         raise
                     # Still open here: the turn goes on in it rather than in a new session.
                     _log.info("%s session %s not reloaded (%s)", self.label, session_id, exc)
+            if cwd != self._workdir():
+                # The conversation's folder was asked about before the turn (``execution.ExternalTurn``).
+                folder_files.require(self.provider, self.label, cwd, self.machine, resumed=True)
             if fresh or session_id not in loaded:
                 try:
                     answer = server.request(self.resume_method, {"sessionId": session_id, "cwd": cwd,

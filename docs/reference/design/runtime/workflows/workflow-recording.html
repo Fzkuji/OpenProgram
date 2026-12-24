@@ -7,7 +7,7 @@
 <ol>
 <li>Composer <strong>+ → Record a workflow</strong>. A dialog explains what is recorded and offers a microphone switch and device. <strong>Start</strong>.</li>
 <li>A floating bar stays on top: elapsed time, steps, microphone, <strong>Done</strong>, <strong>Discard</strong>. It warns thirty seconds before the limit.</li>
-<li><strong>Done</strong> returns to the conversation with a chip: “Recorded demonstration · 12 steps · 48.3 s · 9 images”. The user may add a sentence; removing the chip deletes nothing on disk.</li>
+<li><strong>Done</strong> returns to the conversation with a chip: “Recorded demonstration · 12 steps · 48.3 s · 9 images”. The user may add a sentence; removing the chip deletes the recording after a question.</li>
 <li>In the sent message the chip becomes a card that expands into steps with thumbnails.</li>
 <li>With no other request, the agent asks about ambiguity, writes the workflow, runs <code translate="no">openprogram programs check</code>, and summarizes steps, inputs and assumptions.</li>
 </ol>
@@ -138,6 +138,8 @@
 <tr><th scope="row"><code translate="no">GET /api/recordings/{id}</code></th><td>State, elapsed, step and image counts</td></tr>
 <tr><th scope="row"><code translate="no">POST …/{id}/stop</code></th><td>Summary for the chip</td></tr>
 <tr><th scope="row"><code translate="no">POST …/{id}/discard</code></th><td>Stops and deletes; also one that ended, as when it is removed from the composer</td></tr>
+<tr><th scope="row"><code translate="no">GET /api/storage/recordings</code></th><td>All on the disk with the conversations that show each, or with <code translate="no">unused</code> those nobody shows. For the owner, on any device, also while the application is off. See <a href="../reliability/storage.html#recordings">Storage</a></td></tr>
+<tr><th scope="row"><code translate="no">POST /api/storage/recordings/{id}/delete</code></th><td>Deletes one that ended; <code translate="no">409</code> while it goes on</td></tr>
 <tr><th scope="row"><code translate="no">POST …/{id}/narration</code> <code translate="no">{t, text}</code></th><td>Appends <code translate="no">say</code></td></tr>
 <tr><th scope="row"><code translate="no">POST …/{id}/steps</code> <code translate="no">{events, image}</code></th><td>Steps of a <code translate="no">browser</code> recording, at most 100, with a JPEG in Base64</td></tr>
 <tr><th scope="row"><code translate="no">GET …/{id}/steps</code></th><td>Step lines with screenshot names</td></tr>

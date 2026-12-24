@@ -28,7 +28,7 @@ description: 一行说明什么时候该用它——模型靠这句话做匹配�
 <tr><th scope="row">项目</th><td><code translate="no">&lt;project&gt;/skills/</code>，给该项目的对话用；命令行用当前所在文件夹</td></tr>
 </tbody></table>
 <h3 id="project-skills">随项目而来的技能</h3>
-<p>项目的技能由写这个仓库的人编写，所以在你信任它之前，Agent 用不到它。从该项目的对话打开<strong>技能</strong>，点<strong>阅读并信任</strong>，读过原文后点<strong>信任这个技能</strong>。首次打开的文件夹，<a href="folder-trust.zh.html">查看其中的文件</a>时也会询问它的技能。</p>
+<p>项目的技能由写这个仓库的人编写，所以在你信任它之前，Agent 用不到它。从该项目的对话打开<strong>技能</strong>，点<strong>阅读并信任</strong>，读过原文后点<strong>信任这个技能</strong>。首次打开的文件夹，<a href="folder-trust.zh.html">查看其中的文件</a>时也会询问它的技能。技能正文引用的脚本有改动时，该技能会重新等待你信任。</p>
 <p>在终端里，在项目文件夹中运行 <code translate="no">openprogram skills trust &lt;name&gt;</code>。文件变化后（例如拉取之后），技能重新等待你的信任。<code translate="no">SKILL.md</code> 旁边的文件不检查。</p>
 <h3 id="built-in-skills">内置技能：Office 文件</h3>
 <p><code translate="no">office-files</code> 生成 Word、Excel、PowerPoint 和 PDF 文件：直接要一份报告、工作簿、演示文稿或 PDF。它的脚本不需要安装任何东西，能写 Word 的标题、列表、表格和页码，Excel 的公式、数字格式和图表，PowerPoint 的版式、图表和演讲者备注。</p>

@@ -23,7 +23,9 @@
 <tr><th scope="row">等待中的事件</th><td>新条目写入 <code translate="no">&lt;id&gt;.waiting.json</code>，一次运行最多取 20 个、24,000 个字符。上一次运行未结束、超过每小时上限或运行被拒绝时继续等待。最多 50 个</td></tr>
 <tr><th scope="row">聊天</th><td><code translate="no">Channel._tell_event_tasks</code> 在渠道的访问检查之后交出消息；不按间隔查询</td></tr>
 <tr><th scope="row">已连接的服务</th><td>只有声明了 <code translate="no">readOnlyHint</code> 或名称表明是读取的工具才会被调用。参数中的 <code translate="no">{now}</code>、<code translate="no">{now+24h}</code> 和 <code translate="no">{today}</code> 替换为调用时的时间</td></tr>
-<tr><th scope="row">触发自己任务的运行</th><td>对于运行期间发现的文件，<code translate="no">_not_by_own_runs</code> 读取该任务最近三次运行记录的文件更改。对于文件夹和仓库，<code translate="no">_chain_after</code> 还会统计只发现上一次运行期间内容、且都出自同一人的连续运行；从第三次起，<code translate="no">_chain_pause</code> 让下一次运行依次等待 5、10、20、40、60 分钟。<strong>立即检查</strong>不受此等待影响</td></tr>
+<tr><th scope="row">针对该工具的规则</th><td>保存任务、<code translate="no">try</code> 和每次检查都会调用 <code translate="no">event_sources.refuse_denied</code>：设置、项目或对话中的拒绝规则如果指明该工具（使用 Agent 调用它时的名称），就会阻止操作；无法读取规则时也会阻止。调用 <code translate="no">scheduler</code> 工具时通过 <code translate="no">ToolProfile.later_call</code> 指明该工具，因此拒绝规则和询问规则先于权限模式作出决定</td></tr>
+<tr><th scope="row">由任务保存的文件</th><td>启动运行之前，<code translate="no">task_files.saved_by_tasks</code> 在所有任务的轮次自上次检查以来记录的文件更改中查找新文件：已结束的运行、正在进行或已被停止的运行（通过任务的分支）、它们启动的 Agent，以及唤醒提醒的轮次。在该记录之后更改的文件属于其他来源。事件中的 <code translate="no">task_files</code> 允许由既非事件、也非 <code translate="no">watch</code> 启动的任务保存的文件，它们无法形成循环</td></tr>
+<tr><th scope="row">无法察觉的互相触发</th><td>命令写入其他位置时没有记录。对于文件夹和仓库，<code translate="no">_chain_after</code> 统计只发现上一次运行期间内容、且都出自同一人的连续运行。上一次运行可以是该任务自己的，也可以是同类的另一个事件任务的（<code translate="no">_linked</code>），此时接着对方的计数继续；因此只向另一个任务提供文件、而不从它获得文件的任务，不会使计数超过一。从第三次起，<code translate="no">_chain_pause</code> 让下一次运行依次等待 5、10、20、40、60 分钟。<strong>立即检查</strong>不受此等待影响</td></tr>
 <tr><th scope="row">权限</th><td>轮次带有 <code translate="no">automation="event"</code>，因此 <code translate="no">identity.outside_text</code> 拒绝破坏性删除和页面脚本，其子 Agent 也一样。<code translate="no">note_outside_text</code> 把事件写入会话的污点记录，供 Auto 模式读取。被监控的文件夹是该轮次的工作文件夹之一</td></tr>
 <tr><th scope="row">较早的版本</th><td>间隔保存为 <code translate="no">look_cron</code>：没有事件任务的版本会运行任何带 <code translate="no">cron</code> 的条目，因此退回该版本后任务保持静止</td></tr>
 <tr><th scope="row">失败</th><td>每种失败都有英文和中文说明。连续第三次通过运行失败的通知告知；之后检查间隔拉长，最长一小时</td></tr>
@@ -71,7 +73,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">主体类型</th><th scope="col">传递方式</th></tr></thead>
 <tbody>
-<tr><th scope="row">prompt</th><td><code translate="no">event_note</code> 把文本放进 <code translate="no">&lt;event source="…" trust="untrusted"&gt;</code>，转义其中的 <code translate="no">&lt;/event&gt;</code>，并附一行说明它是数据。普通非交互调度轮次（<code translate="no">source="scheduler"</code>，会话的权限模式）：需要审批的调用被拒绝。</td></tr>
+<tr><th scope="row">prompt</th><td><code translate="no">event_note</code> 把文本放进 <code translate="no">&lt;event source="…" trust="untrusted"&gt;</code>，转义其中的 <code translate="no">&lt;/event&gt;</code>，并附一行说明它是数据。普通非交互调度轮次（<code translate="no">source="scheduler"</code>，会话的权限模式）：需要审批的调用被拒绝。以 <code translate="no">/research</code> 开头的提示词作为<a href="../runtime/programs/research.zh.html#unattended">无人值守的研究</a>运行。</td></tr>
 <tr><th scope="row">reminder</th><td><code translate="no">reminders.fire</code> 把 <code translate="no">event</code> 加进 <code translate="no">reminder.fired</code>。唤醒型提醒写明来源并带同样的说明；<code translate="no">_wake</code> 调用 <code translate="no">start_owner_turn</code>，审批在该会话中等待。</td></tr>
 <tr><th scope="row">command</th><td>环境变量：<code translate="no">OPENPROGRAM_EVENT</code>、<code translate="no">OPENPROGRAM_EVENT_SOURCE</code></td></tr>
 </tbody>
@@ -86,7 +88,7 @@
 <tr><th scope="row">任务类型、<code translate="no">watch</code>、钩子密钥</th><td><code translate="no">openprogram/runtime/scheduler/service.py</code></td></tr>
 <tr><th scope="row">签名规格</th><td><code translate="no">openprogram/programs/tools/jobs/cron/cron.py</code></td></tr>
 <tr><th scope="row">检查、传递</th><td><code translate="no">openprogram/runtime/scheduler/worker.py</code></td></tr>
-<tr><th scope="row">事件任务</th><td><code translate="no">openprogram/runtime/scheduler/event_tasks.py</code>、<code translate="no">openprogram/runtime/scheduler/event_sources/</code>、<code translate="no">openprogram/state/event_accounts.py</code>、<code translate="no">openprogram/interfaces/server/routes/execution/event_tasks.py</code>、<code translate="no">apps/web/components/scheduler/event-task-*.ts(x)</code></td></tr>
+<tr><th scope="row">事件任务</th><td><code translate="no">openprogram/runtime/scheduler/event_tasks.py</code>、<code translate="no">openprogram/runtime/scheduler/task_files.py</code>、<code translate="no">openprogram/runtime/scheduler/event_sources/</code>、<code translate="no">openprogram/state/event_accounts.py</code>、<code translate="no">openprogram/interfaces/server/routes/execution/event_tasks.py</code>、<code translate="no">apps/web/components/scheduler/event-task-*.ts(x)</code></td></tr>
 <tr><th scope="row">Webhook 校验、限流</th><td><code translate="no">openprogram/runtime/scheduler/hooks.py</code></td></tr>
 <tr><th scope="row">路由</th><td><code translate="no">openprogram/interfaces/server/routes/execution/scheduler.py</code></td></tr>
 <tr><th scope="row">免登录</th><td><code translate="no">openprogram/interfaces/server/owner_auth.py</code></td></tr>

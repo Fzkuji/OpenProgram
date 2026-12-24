@@ -7,7 +7,8 @@
 marked ``<1>...</1>``, and a picture, a field or a note ``<2/>``; a
 translation has the same marks where they belong in its own order.
 ``translated.json`` maps each text to its translation. Styles, layout,
-pictures, formulas and numbers stay as they are.
+pictures, formulas and numbers stay as they are. The names of sheets are
+translated with every reference to them, or stay when that is not safe.
 """
 from __future__ import annotations
 
@@ -27,6 +28,7 @@ import paragraphs
 import places
 import recalculate
 from recalculate import _relations
+import sheet_names
 
 _LETTER = re.compile(r"[^\W\d_]")
 #: What is the same in every language: an address, a file's name, a code without small letters such as ``SKU-123``.
@@ -252,6 +254,7 @@ class _Workbook(_File):
         self.book = cells.Book(self.parts)
 
     def go(self, say: Callable[[str], str | None], language: str) -> None:
+        titles = self.titles(say)
         self.words(say)
         for part in [name for name in self.parts if re.fullmatch(r"xl/(?:drawings/drawing|charts/chart)[^/]*\.xml", name)]:
             self.drawn(part, say)
@@ -268,6 +271,29 @@ class _Workbook(_File):
         if language.split("-")[0] in _RIGHT_TO_LEFT:
             for part in self.book.sheets.values():
                 self.parts[part] = re.sub(r"<((?:\w+:)?)sheetView\b(?![^<>]*rightToLeft)", r'<\1sheetView rightToLeft="1"', decoded(self.parts[part])).encode("utf-8")
+        self.parts = sheet_names.rename(self.parts, self.book.main, titles)
+
+    def titles(self, say: Callable[[str], str | None]) -> dict[str, str]:
+        """The names of the sheets with their new ones; empty when they must stay."""
+        old = [name for name in sheet_names.names(self.parts, self.book.main) if wanted(name)]
+        why = sheet_names.kept_because(self.parts, self.book.main) if old else ""
+        if why:
+            self.remarks.append(f"The names of the sheets stay as they are: {why}.")
+            return {}
+        said = {name: new for name in old if (new := say(_plain(name))) is not None}
+        # A name that stays is not free for another sheet.
+        taken = {name.casefold() for name in sheet_names.names(self.parts, self.book.main) if name not in said}
+        found: dict[str, str] = {}
+        for name, new in said.items():
+            text = " ".join(paragraphs.unmarked(new).split())
+            found[name] = sheet_names.name_from(text, name, taken)
+            taken.add(found[name].casefold())
+        changed = {name: new for name, new in found.items() if name != new}
+        if changed:
+            shown = [f"{name} = {new}" for name, new in list(changed.items())[:20]]
+            more = f"; and {len(changed) - 20} more" if len(changed) > 20 else ""
+            self.remarks.append(f"New names of sheets, also in the formulas, charts and links of the file: {'; '.join(shown)}{more}.")
+        return changed
 
     def threads(self, part: str, say: Callable[[str], str | None]) -> None:
         """The comments of Excel 365. One that names a person keeps its language: the name is found by its position."""
@@ -460,7 +486,8 @@ def put(source: str | Path, target: str | Path, translated: dict[str, str], lang
         changed, _done, _count = recalculate.filled(parts)
         parts = {**parts, **changed}
         now = _numbers(parts)
-        wrong = [place for place, value in before.items() if place in now and now[place] != value]
+        called = {part: title for title, part in cells.Book(parts).sheets.items()}
+        wrong = [f"{called[part]}!{ref}" for (part, ref), value in before.items() if (part, ref) in now and now[part, ref] != value]
         if wrong:
             file.remarks.append(f"{len(wrong)} formula{'s have' if len(wrong) > 1 else ' has'} another result than before ({', '.join(wrong[:8])}): "
                                 "they compare with words that are translated now; look at them.")
@@ -470,20 +497,20 @@ def put(source: str | Path, target: str | Path, translated: dict[str, str], lang
     return {"put": len(done), "left": left, "remarks": list(dict.fromkeys(file.remarks))}
 
 
-def _numbers(parts: dict[str, bytes]) -> dict[str, float]:
-    """The results of the formulas that are numbers, by their cell."""
+def _numbers(parts: dict[str, bytes]) -> dict[tuple[str, str], float | str]:
+    """The results of the formulas that are numbers, by the part of their sheet and their cell."""
     changed, _done, _count = recalculate.filled(parts)
     parts = {**parts, **changed}
     book = cells.Book(parts)
     out = {}
-    for title, part in book.sheets.items():
+    for part in book.sheets.values():
         for match in recalculate._CELL.finditer(decoded(parts[part])):
             if recalculate._FORMULA.search(match["held"] or "") and recalculate._given(match["given"], "t") in ("", "n", "e") \
                     and (value := recalculate._VALUE.search(match["held"])):
                 try:
-                    out[f"{title}!{recalculate._given(match['given'], 'r')}"] = round(float(value[1]), 9)
+                    out[part, recalculate._given(match["given"], "r")] = round(float(value[1]), 9)
                 except ValueError:
-                    out[f"{title}!{recalculate._given(match['given'], 'r')}"] = value[1]
+                    out[part, recalculate._given(match["given"], "r")] = value[1]
     return out
 
 

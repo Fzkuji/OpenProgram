@@ -296,7 +296,7 @@ def _wake(payload: dict[str, Any], session: dict[str, Any]) -> None:
     automation = "reminder"
     if payload.get("event"):
         from openprogram.runtime.permissions.identity import FROM_EVENT
-        from openprogram.runtime.scheduler import event_sources, worker
+        from openprogram.runtime.scheduler import event_sources, event_tasks, worker
 
         worker.note_outside_text(session_id, payload["event"])
         if payload["event"].get("source") in event_sources.KINDS:
@@ -307,6 +307,8 @@ def _wake(payload: dict[str, Any], session: dict[str, Any]) -> None:
         return bool(current and not current.get("archived") and _origin_allows_wake(payload))
 
     owner = uuid.uuid4().hex
+    if automation != "reminder":
+        event_tasks.note_wake(payload["task_id"], owner)
     with pending_wake(session_id, owner, allowed) as give_up:
         started = start_owner_turn_when_free(
             session_id, str(session.get("agent_id") or payload["agent_id"]), wake_text(payload),

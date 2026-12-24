@@ -25,7 +25,7 @@ from openprogram.programs.tools.computer_use.computer_use.desktop.cross_platform
     hidden_from_capture,
 )
 
-from . import host
+from . import host, own_page
 from .frames import Frame
 from .macos_capture import read_refused_apps
 
@@ -300,8 +300,16 @@ def _default_active_window(frame: Frame | None, target_app: str | None = None) -
         _, _, cg, _ = _frameworks()
         rows = list(cg.CGWindowListCopyWindowInfo(cg.kCGWindowListOptionOnScreenOnly, cg.kCGNullWindowID) or [])
         chosen = None
+        # While OpenProgram's page is in front in a browser, the user works in the window below it, as on Windows.
+        below_page = not target_app and own_page.mac_page_in_use(front)
         for row in rows:
-            if int(row.get("kCGWindowOwnerPID", -1)) != pid:
+            if below_page:
+                owner = screen_backend()._owner(int(row.get("kCGWindowOwnerPID", -1)))
+                if owner.own or own_page.mac_page_titled(
+                        owner.pid, str(row.get("kCGWindowName") or ""), owner.bundle, owner.name):
+                    continue
+                pid, bundle, app_name = owner.pid, owner.bundle, owner.name
+            elif int(row.get("kCGWindowOwnerPID", -1)) != pid:
                 continue
             if int(row.get("kCGWindowLayer", 0) or 0) != 0:
                 continue

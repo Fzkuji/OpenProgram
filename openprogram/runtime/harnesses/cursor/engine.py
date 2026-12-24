@@ -31,7 +31,7 @@ import threading
 import time
 from typing import Any, Optional
 
-from openprogram.runtime.harnesses import handoff, launch, split_ref, turn_files
+from openprogram.runtime.harnesses import folder_files, handoff, launch, split_ref, turn_files
 from openprogram.runtime.harnesses.cursor import client
 
 _log = logging.getLogger(__name__)
@@ -205,8 +205,9 @@ class CursorTurn:
             imported = (db.get_session(self.req.session_id) or {}).get("imported_from") or {}
             # A chat is found only from the folder it was made in.
             folder = record.get("cwd") or (imported.get("cwd") if isinstance(imported, dict) else None)
-            if folder and os.path.isdir(str(folder)):
+            if folder and os.path.isdir(str(folder)) and str(folder) != cwd:
                 cwd = str(folder)
+                folder_files.require(PROVIDER, LABEL, cwd, resumed=True)
             chat_id, missed, created = str(plan.thread_id), plan.missed, False
         else:
             chat_id, missed, created = None, list(self.history) if plan.action == "fork" else plan.missed, True

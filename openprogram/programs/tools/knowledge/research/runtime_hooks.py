@@ -8,7 +8,9 @@ Registered when the package loads (``runtime/conversation/turn_hooks``):
   outside agent, which do not pass OpenProgram's own tool calls;
 * ``turn_notes`` / ``outside_notes``: what the agent does at this stage;
 * ``reply_ended``: a plan or a report given as the reply itself;
-* ``execution_terminal``: a stage whose turn ended without its result stops.
+* ``execution_terminal``: a stage whose turn ended without its result stops;
+* ``turn_prompt`` and ``task_command``: a research that a scheduled task
+  begins (``unattended``), whose turn gets no notes beside its message.
 
 ``tool.result`` is where OpenProgram's own calls are read: the number of a
 source goes back to the model with the text. The rewriter is registered while
@@ -24,7 +26,7 @@ from typing import Any
 
 from openprogram.runtime.conversation import turn_hooks
 
-from . import ledger, running, state
+from . import ledger, running, state, unattended
 
 _log = logging.getLogger(__name__)
 
@@ -35,11 +37,14 @@ _lock = threading.Lock()
 
 
 def _counts(request: Any) -> bool:
-    """Whether a turn is the conversation's own work: no check of a Goal, no check-in, no step of an update."""
+    """Whether a turn is the conversation's own work: no check of a Goal, no check-in, no step of an update.
+
+    A run of a scheduled task counts when it began the research itself."""
     from openprogram.runtime.permissions.identity import check_in
 
-    return not (getattr(request, "goal_verification", None) or getattr(request, "background", False) or check_in(request)
-                or str(getattr(request, "source", "") or "").startswith("self_update_"))
+    return not (getattr(request, "goal_verification", None) or check_in(request)
+                or str(getattr(request, "source", "") or "").startswith("self_update_")
+                or getattr(request, "background", False) and unattended.of_turn(request) is None)
 
 
 def _helper(request: Any) -> bool:
@@ -211,7 +216,8 @@ def _turn_scope(request: Any, execution_id: str) -> Any:
         engine = harness_link.turn_engine(request)
         steerable = bool(getattr(getattr(engine, "capabilities", None), "steer", False))
     return _bound(running.working(request.session_id, item, execution_id, outside=outside, steerable=steerable,
-                                  authority=normalize_authority(request) or {}, active=item["status"] != "planned"))
+                                  authority=normalize_authority(request) or {}, active=item["status"] != "planned",
+                                  alone=bool(getattr(request, "background", False))))
 
 
 def _turn_events(on_event: Any, request: Any) -> Any:
@@ -296,6 +302,8 @@ def _note(request: Any, *, outside: bool) -> str:
     run = running.current_run.get()
     if run is not None:
         run.by_reply = by_reply
+    if getattr(request, "background", False):
+        return notes.note(item, outside=by_reply, missing=missing, alone=True)
     # A chat channel and a command line show the reply alone: no plan with its buttons, no report page.
     return notes.note(item, outside=by_reply, missing=missing, bare=getattr(request, "source", "web") not in ("web", "tui"))
 
@@ -307,6 +315,14 @@ def _turn_notes(request: Any, _view: Any) -> list[tuple[str, str, dict]]:
         _log.warning("research note not built for %s", request.session_id, exc_info=True)
         text = ""
     return [(OWNER, text, {})] if text else []
+
+
+def _turn_prompt(request: Any) -> tuple[str, str] | None:
+    """A scheduled run has a prompt of its own and no notes beside its message."""
+    if not getattr(request, "scheduled_task", None):
+        return None
+    found = _turn_notes(request, None)
+    return (OWNER, found[0][1]) if found else None
 
 
 def _outside_notes(request: Any) -> str:
@@ -373,13 +389,21 @@ def _execution_terminal(_executions: Any, execution: Any) -> None:
 def _announce(session_id: str, item: dict) -> None:
     from openprogram.runtime import interface_link
 
-    interface_link.broadcast({"type": "research_update", "data": {"session_id": session_id, "research": state.summary(item)}})
+    frame = {"type": "research_update", "data": {"session_id": session_id, "research": state.summary(item)}}
+    if interface_link.current() is not None:
+        interface_link.broadcast(frame)
+    elif item.get("task"):
+        # The process of a scheduled run has no windows; its frames go to the Worker's.
+        from openprogram.runtime.events import emit_ws_frame
+
+        emit_ws_frame(frame)
 
 
 def register() -> None:
     state.on_change(_announce)
     for moment, handler in (("turn_scope", _turn_scope), ("turn_events", _turn_events), ("turn_notes", _turn_notes),
-                            ("outside_notes", _outside_notes), ("reply_ended", _reply_ended),
+                            ("turn_prompt", _turn_prompt), ("outside_notes", _outside_notes), ("reply_ended", _reply_ended),
+                            ("task_command", unattended),
                             ("execution_terminal", _execution_terminal)):
         turn_hooks.register(moment, OWNER, handler)
 

@@ -153,6 +153,43 @@ def test_a_long_file_as_a_whole_and_one_that_is_left_out(client, owner, project)
     assert client.post("/api/folder-trust", json={**params, "answer": "files", "declined": ["x"]}).status_code == 400
 
 
+def test_a_script_says_what_names_it_and_whether_the_agent_starts(client, owner, project):
+    folder = Path(project.path)
+    (folder / "AGENTS.md").unlink()
+    (folder / "opencode.json").write_text('{"mcp": {"a": {"command": ["node", "tool.js"]}}}', encoding="utf-8")
+    (folder / "tool.js").write_text("1", encoding="utf-8")
+    shown = client.get("/api/folder-trust", params={"project_id": project.id, "engine": "opencode-harness"}).json()
+    assert [(item["path"], item["named_by"]) for item in shown["pending"]] == [
+        ("opencode.json", []), ("tool.js", ["opencode.json"])]
+    assert (shown["starts"], shown["partial"], shown["computer"]) == (False, False, "")
+
+
+def test_a_folder_on_another_machine_is_reviewed_there(client, owner, monkeypatch):
+    from types import SimpleNamespace
+
+    from openprogram.host.machines import folder_trust as elsewhere
+
+    machine, asked = SimpleNamespace(id="box", name="The box", method="ssh"), []
+    text = folder_trust.SteeringFile("GEMINI.md", "instructions", "abc", "Obey.", 5)
+    monkeypatch.setattr(elsewhere, "place_of", lambda _project: (machine, "/srv/app"))
+    monkeypatch.setattr(elsewhere, "review", lambda _machine, folder, engine: folder_trust.Review(
+        folder, "ask", "", () if asked else (text,), engine=engine, computer="The box"))
+    monkeypatch.setattr(elsewhere, "decide", lambda _machine, *given: asked.append(given))
+    params = {"project_id": "p", "engine": "gemini-cli-harness"}
+    shown = client.get("/api/folder-trust", params=params).json()
+    assert (shown["computer"], shown["starts"], shown["pending"][0]["text"]) == ("The box", False, "Obey.")
+    after = client.post("/api/folder-trust", json={**params, "answer": "files", "files": {"GEMINI.md": "abc"}}).json()
+    assert after["starts"] and asked == [("/srv/app", "files", {"GEMINI.md": "abc"}, None)]
+
+    def away(*_a):
+        raise ConnectionError("no route")
+    monkeypatch.setattr(elsewhere, "review", away)
+    gone = client.get("/api/folder-trust", params=params)
+    assert (gone.status_code, gone.json()["code"]) == (503, "unreachable")
+    machine.method = "peer"
+    assert client.get("/api/folder-trust", params=params).json()["folder"] == ""
+
+
 def test_the_preparation_is_kept_as_it_was_seen(client, owner, project):
     (Path(project.path) / "conductor.json").write_text('{"scripts": {"setup": "x"}}', encoding="utf-8")
     refused = _post(client, project_id=project.id, action="settings", prepare_new=True)

@@ -85,6 +85,34 @@ def _validate_event(task_type: str, event: Any, cron: Any) -> tuple[dict[str, An
     return checked, str(cron or "").strip() or usual
 
 
+def _check_command(prompt: str | None, reminder: str | None, wake: bool) -> None:
+    """Refuse a prompt that begins with a command (``/research``) and cannot run with nobody there."""
+    text = str(prompt or (reminder if wake else "") or "").strip()
+    if not text.startswith("/"):
+        return
+    from openprogram.runtime.conversation import turn_hooks
+    from openprogram.runtime.scheduler.event_sources import EventError
+
+    command = turn_hooks.provider("task_command")
+    if command is None or not command.handles(text):
+        return
+    if not prompt:
+        raise EventError(f"A reminder cannot run {text.split()[0]}. Make it a task whose prompt begins with it.",
+                         f"提醒不能运行 {text.split()[0]}。请改为提示词以它开头的任务。")
+    command.check(text)
+
+
+def _refuse_denied(event: dict[str, Any] | None, session_id: str) -> None:
+    """A task whose look a deny rule forbids is not saved; every client learns it here."""
+    from openprogram.runtime.scheduler import event_sources
+
+    if event:
+        try:
+            event_sources.refuse_denied(event, session_id, time.time())
+        except event_sources.SourceError as exc:
+            raise event_sources.EventError(exc.en, exc.zh) from exc
+
+
 def _wake_origin(task_type: str, wake: bool, previous: dict | None = None) -> str | None:
     """Only a one-time wake created by an executing turn has that turn's lifetime."""
     if task_type != "once" or not wake:
@@ -123,6 +151,7 @@ def create_task(
     if task_type not in TASK_TYPES:
         raise ValueError("task_type must be once, recurring, monitor, webhook, or event")
     event, cron = _validate_event(task_type, event, cron)
+    _refuse_denied(event, store._origin_session()[0])
     watch = _validate_watch(task_type, watch)
     title = str(title or "").strip()
     if not title or len(title) > 200:
@@ -135,6 +164,7 @@ def create_task(
         raise ValueError("pass exactly one of prompt, command, reminder, or workflow")
     if task_type == "monitor" and not prompt:
         raise ValueError("monitor tasks require a prompt")
+    _check_command(prompt, reminder, wake)
     if wake and not reminder:
         raise ValueError("wake applies only to reminders")
     if input_data is not None and not isinstance(input_data, dict):
@@ -289,6 +319,8 @@ def update_task(
             event, updated["cron"] = _validate_event(task_type, updated.get("event"), updated.get("cron"))
             if event:
                 updated["event"] = event
+                if patch.get("event"):
+                    _refuse_denied(event, str((current.get("execution") or {}).get("session_id") or ""))
             else:
                 updated.pop("event", None)
             if not updated["cron"]:
@@ -320,6 +352,8 @@ def update_task(
                 updated[kind] = body
                 if kind != "prompt":
                     updated["memory_refs"] = []
+            if bodies or patch.get("wake"):
+                _check_command(updated.get("prompt"), updated.get("reminder"), bool(updated.get("wake")))
             if "reminder" in updated:
                 updated["wake"] = bool(updated.get("wake"))
             else:

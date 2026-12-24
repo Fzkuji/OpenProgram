@@ -1837,6 +1837,17 @@ SETTINGS: list[SettingSpec] = [
                 "MAL 模式，输入框上显示 NORMAL/INSERT 标签。/vim 打开或关闭。",
     ),
     SettingSpec(
+        key="interface.language", path=("interface", "language"), group="Interface",
+        label="Language of the command line and terminal", widget="enum", apply=APPLY_LIVE,
+        default="auto", choices=lambda: ["auto", "en", "zh"],
+        choice_labels={"auto": ("Automatic", "自动"), "en": ("English", "English"), "zh": ("中文", "中文")},
+        help="Of the command line, the terminal interface, and chat channels where a message does not tell its "
+             "language. Automatic follows this computer. The web page and the phone App have their own choice.",
+        label_zh="命令行和终端界面的语言",
+        help_zh="用于命令行、终端界面，以及无法从消息判断语言的聊天渠道。自动：跟随这台电脑的语言。"
+                "网页和手机 App 各有自己的语言选项。",
+    ),
+    SettingSpec(
         key="interface.view", path=("interface", "view"), group="Interface",
         label="View", widget="enum", apply=APPLY_LIVE,
         default="full", choices=lambda: ["full", "simple"],

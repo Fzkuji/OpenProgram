@@ -60,7 +60,6 @@ from openprogram.programs.tools.planning.goal.state import (  # noqa: F401
     save_goal,
 )
 from openprogram.programs.tools.planning.goal.notices import (  # noqa: F401
-    _TERMINAL_LABELS,
     _emit_goal_notice,
 )
 from openprogram.programs.tools.planning.goal.execution import (  # noqa: F401

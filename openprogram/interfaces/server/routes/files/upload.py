@@ -38,7 +38,9 @@ _READ_ON_BYTES = 16 * 1024 * 1024
 
 
 def _fail(status: int, code: str, message: str) -> JSONResponse:
-    return JSONResponse({"ok": False, "code": code, "error_code": code, "error": message},
+    from openprogram.interfaces.server.websocket_actions.files.reasons import in_reader_language
+
+    return JSONResponse({"ok": False, "code": code, "error_code": code, "error": in_reader_language(message)},
                         status_code=status)
 
 

@@ -74,6 +74,10 @@ export interface Move {
   new_session_id?: string;
   /** False: it went on where it was meanwhile, so it is on both. */
   archived?: boolean;
+  /** The files changed after they were sent, in a move that a restart completed. */
+  files_changed?: boolean;
+  /** The person went on with the copy it came from after all. */
+  used_again?: boolean;
   project?: { name: string; folder: string; how: string; branch?: string; ignored?: { written: string[]; kept: string[] } } | null;
 }
 /** To the paired computer, or from there to this one. */

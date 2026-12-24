@@ -9,6 +9,7 @@ import asyncio
 import json
 
 from openprogram.host import runtime_facts
+from openprogram.interfaces.server import client_language
 
 
 async def _windows():
@@ -72,6 +73,7 @@ async def application_windows(ws, cmd: dict):
 ACTIONS = {
     'application_windows': application_windows,
     'changes_since': changes_since,
+    'client_language': client_language.changed,
     'framework_interface_register': register_window,
     'framework_interface_result': result,
     'reminder_shown': reminder_shown,

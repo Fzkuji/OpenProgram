@@ -161,6 +161,7 @@ export function GeneralSection() {
             label={t("general.language")}
           />
         </SettingsRow>
+        <SchemaSettings group="Interface" only="interface.language" />
 
         <InterfaceSettings />
         <SettingsRow

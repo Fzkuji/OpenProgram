@@ -33,9 +33,9 @@
 <thead class="sr"><tr><th scope="col">Source</th><th scope="col">Place a passage names</th></tr></thead>
 <tbody>
 <tr><th scope="row">PDF</th><td>Page. The text of scanned pages is recognized on your computer.</td></tr>
-<tr><th scope="row">PowerPoint and OpenDocument presentations</th><td>Slide</td></tr>
-<tr><th scope="row">Excel and OpenDocument spreadsheets</th><td>Sheet and rows; each passage starts with the header row</td></tr>
-<tr><th scope="row">Word and OpenDocument text, EPUB, Jupyter notebooks</th><td>Heading, chapter or cell</td></tr>
+<tr><th scope="row">PowerPoint and OpenDocument presentations</th><td>Slide, with the text in its pictures</td></tr>
+<tr><th scope="row">Excel and OpenDocument spreadsheets</th><td>Sheet and rows; each passage starts with the header row. The text in pictures has the row the picture begins at</td></tr>
+<tr><th scope="row">Word and OpenDocument text, EPUB, Jupyter notebooks</th><td>Heading, chapter or cell. In Word and OpenDocument files the text in a picture is found at the line of the picture</td></tr>
 <tr><th scope="row">Markdown, plain text, code, CSV</th><td>Lines. UTF-8, UTF-16, GB 18030, Big5, Shift JIS and other encodings are recognised.</td></tr>
 <tr><th scope="row">PNG, JPEG, WebP, BMP, GIF and TIFF pictures you add as files</th><td>No place; their text is recognized on your computer</td></tr>
 <tr><th scope="row">Web pages</th><td>Address. The page is fetched by itself, without the pages it links to.</td></tr>
@@ -65,7 +65,16 @@
 <tr><th scope="row">Linux</th><td><code translate="no">tesseract</code> with its language packs, when it is installed</td></tr>
 </tbody>
 </table>
-<p class="note">A document of more than 1,000 scanned pages is recognized up to there. After you add a language, select <strong>Update</strong> to read these documents again.</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Picture in an Office file</th><th scope="col">What is read</th></tr></thead>
+<tbody>
+<tr><th scope="row">In a Word, PowerPoint, Excel or OpenDocument file</th><td>Its text, as the picture is shown there: turned, and without the part that is cut off. The same picture is read once</td></tr>
+<tr><th scope="row">Smaller than 200 × 200 pixels, in a page header or in a slide layout</th><td>Nothing: these are logos and decoration</td></tr>
+<tr><th scope="row">Drawing (EMF, WMF)</th><td>Nothing. A document with a drawing of more than 5 × 5 cm is listed under <strong>Not fully read</strong></td></tr>
+<tr><th scope="row">In a .doc, .xls, .ppt or .rtf file</th><td>Nothing. Save the file in the present format</td></tr>
+</tbody>
+</table>
+<p class="note">A document of more than 1,000 scanned pages or pictures is recognized up to there. After you add a language, select <strong>Update</strong> to read these documents again.</p>
 <h2 id="choose">Choose what a conversation searches</h2>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Where</th><th scope="col">Effect</th></tr></thead>
@@ -81,6 +90,13 @@
 <p>A link in the reply opens the file beside the chat: a PDF at the page, text at the line, a presentation or a workbook at the slide or the sheet and row, a notebook at the cell. ONLYOFFICE opens a file at its start; the bar over it names the slide or the row. For a kind of file without a viewer, such as EPUB, the bar names the chapter.</p>
 <h2 id="keep-a-reply">Keep a reply</h2>
 <p><strong>Add to a collection</strong> under a reply saves it as a note, which you can edit first. In a chat, <code translate="no">/knowledge note NAME</code> without text saves the last reply.</p>
+<p>When a note changes in another window while you edit it, both texts are shown, and nothing is replaced until you choose:</p>
+<dl class="pairs">
+<dt>Keep both</dt><dd>Saves your text as a new note</dd>
+<dt>Replace it with mine</dt><dd>Saves your text in its place</dd>
+<dt>Go on with this text</dt><dd>Takes the other text into the editor. <strong>Back to my text</strong> brings yours back</dd>
+</dl>
+<p>If the note or its collection was removed meanwhile, your text can be saved as a new note.</p>
 <h2 id="updates">Updates</h2>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">When</th><th scope="col">What happens</th></tr></thead>

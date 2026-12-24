@@ -27,7 +27,7 @@ const OFFER_HEIGHT = 36;
 
 /** What is offered for the picked place: a button beside it, and from there the field for the request. The text
  *  typed stays while another place is picked. */
-export function PlaceRequest({ at, anchor, bounds, writing, onWriting, onDone, range, onClosed, requests }: {
+export function PlaceRequest({ at, anchor, bounds, writing, onWriting, onDone, range, onClosed, elsewhere, requests }: {
   at: PickedPlace | null;
   /** Where the place is on the screen now. */
   anchor: () => DOMRect | null;
@@ -41,6 +41,8 @@ export function PlaceRequest({ at, anchor, bounds, writing, onWriting, onDone, r
   range?: { waiting: boolean; start: () => void };
   /** The field was closed and nothing else took the focus. */
   onClosed?: () => void;
+  /** Leaves this place for another one. */
+  elsewhere?: () => void;
   requests: DocumentRequests;
 }) {
   const { text } = useTranslation();
@@ -110,7 +112,8 @@ export function PlaceRequest({ at, anchor, bounds, writing, onWriting, onDone, r
         <p className="m-0 text-fs-xs text-(--text-muted)">{chat
           ? chat.title ? text(`Goes to “${chat.title}”.`, `发送到“${chat.title}”。`) : text("Goes to the open conversation.", "发送到当前打开的对话。")
           : text("No conversation is open. The request opens in a new one, ready to send.", "没有打开的对话。请求会放进一个新对话，等你发送。")}</p>
-        <div className="flex justify-end gap-2">
+        <div className="flex flex-wrap justify-end gap-2">
+          {elsewhere ? <Button type="button" variant="ghost" size="sm" className="mr-auto" onClick={elsewhere}>{text("Another place", "选择其他位置")}</Button> : null}
           {chat ? <Button type="button" variant="elevated" size="sm" disabled={busy || !request.trim()} onClick={() => void submit("add")}
             data-tip={text("Collect several changes in the message box, then send them together", "先把多处修改放进输入框，再一起发送")}>
             {text("Add to message", "加入消息")}</Button> : null}

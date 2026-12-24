@@ -15,6 +15,9 @@
   margin: 0; max-height: 5.5em; overflow: auto; padding-inline-start: 8px; border-inline-start: 2px solid var(--border-light);
   font-size: var(--fs-xs); color: var(--text-secondary); white-space: pre-wrap; overflow-wrap: anywhere;
 }
+/* A place among several that fit: what it says, and what stands beside it. */
+.candidate, .beside { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; font-size: var(--fs-xs); color: var(--text-secondary); overflow-wrap: anywhere; }
+.beside { -webkit-line-clamp: 1; color: var(--text-muted); }
 
 .changed { background: color-mix(in srgb, var(--accent-green) 14%, transparent); box-shadow: -3px 0 0 var(--accent-green); }
 td.changed { box-shadow: inset 0 0 0 1px var(--accent-green); }

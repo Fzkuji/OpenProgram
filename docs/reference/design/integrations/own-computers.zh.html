@@ -64,7 +64,16 @@
   <li class="flow-end"><strong>归档</strong><small>来源归档，并注明新的位置</small></li>
 </ol>
 <p>只有在另一方确认之后，来源才会归档。重复执行完成步骤会得到相同结果，因此丢失的响应可以再次请求；取消时也会询问，会话已到达时拒绝取消。</p>
-<p>完成步骤随进程中断时留下的半成品由下一次执行移除。如果消息或文件有改动，重试时会重新打包。如果来源期间有新消息，则不归档，并在结果中说明。</p>
+<p>随进程中断的完成步骤会继续：在 Worker 下次启动之后（<code translate="no">arrivals.go_on</code>，仅当 <code translate="no">arriving</code> 中仍有内容时），或在再次请求时；项目就位之后，取消也会使它继续。<code translate="no">making.json</code> 记录进行到哪一步。</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">中断时机</th><th scope="col">下一次执行的处理</th></tr></thead>
+<tbody>
+<tr><th scope="row">正在生成会话</th><td>重新生成。会话在最后一步之前带有字段 <code translate="no">arriving</code>，不出现在任何列表和搜索中</td></tr>
+<tr><th scope="row">正在放置项目</th><td>移除已开始创建、尚未告知任何人的新文件夹或 worktree，然后重新创建。对于只需前进的项目，如果文件已是传来的内容，则视为已放置</td></tr>
+<tr><th scope="row">项目已就位</th><td>保留文件夹，完成其余步骤</td></tr>
+</tbody>
+</table>
+<p>对同一次移动，Worker 只自动执行一次；失败后等待重试。如果消息或文件有改动，重试时会重新打包，除非项目已经就位。如果来源期间有新消息或文件有变化，则不归档，并在结果中说明。</p>
 
 <h3 id="conversation">会话</h3>
 <table class="stack fixed">

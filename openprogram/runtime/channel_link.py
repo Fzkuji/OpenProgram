@@ -109,8 +109,9 @@ class ChannelLink(Protocol):
     def flatten_tables(self, text: str) -> str:
         """``text`` with each Markdown table written one line per row."""
 
-    def limit_line(self, view: dict[str, Any]) -> str:
-        """Whether and when a conversation that a usage limit ended goes on, as the chat says it
+    def limit_line(self, view: dict[str, Any], chat: tuple[str, str, str]) -> str:
+        """Whether and when a conversation that a usage limit ended goes on, as ``chat`` says it: the
+        channel, account and recipient, whose language it is told in
         (``view`` as ``limit_continuation.view`` gives it, or with the state ``ended`` for a
         continued turn that failed for another reason)."""
 
@@ -192,8 +193,8 @@ def flatten_tables(text: str) -> str:
     return str(require().flatten_tables(text))
 
 
-def limit_line(view: dict[str, Any]) -> str:
-    return str(require().limit_line(view))
+def limit_line(view: dict[str, Any], chat: tuple[str, str, str]) -> str:
+    return str(require().limit_line(view, chat))
 
 
 __all__ = [

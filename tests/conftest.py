@@ -116,6 +116,17 @@ def _other_computers_stay_in_their_test():
 
 
 @pytest.fixture(autouse=True)
+def _no_language_of_an_earlier_command():
+    """A command run in this process chooses the process's language; the next test begins without one."""
+    import sys
+
+    yield
+    language = sys.modules.get("openprogram.host.language")
+    if language is not None:
+        language.use_for_process("")
+
+
+@pytest.fixture(autouse=True)
 def _no_system_notifications(monkeypatch):
     """No test pops a real notification or leaves a report's waiting thread;
     yields the real functions for the tests of them."""

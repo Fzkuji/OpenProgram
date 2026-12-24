@@ -120,5 +120,6 @@ def test_only_the_owner_reaches_the_routes(state):
     for method, path in (
         ("GET", "/api/storage"), ("GET", "/api/storage/disk"), ("POST", "/api/storage/measure"),
         ("POST", "/api/storage/measure/cancel"), ("GET", "/api/storage/conversations"), ("POST", "/api/storage/logs/clear"),
+        ("GET", "/api/storage/recordings"), ("POST", "/api/storage/recordings/abc/delete"),
     ):
         assert client.request(method, path).status_code == 403, path

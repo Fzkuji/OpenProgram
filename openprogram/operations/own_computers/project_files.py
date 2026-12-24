@@ -24,7 +24,7 @@ import re
 import shutil
 import stat
 import zipfile
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from pathlib import Path, PurePosixPath
 from typing import Any, Optional
 from urllib.parse import urlsplit, urlunsplit
@@ -311,8 +311,10 @@ def pack_ignored(folder: str | Path, names: Iterable[str], out: Path) -> str:
     return IGNORED_FILE
 
 
-def _place_ignored(top: str | Path, package: Path) -> dict[str, list[str]]:
-    """Write the files of ``package`` below ``top`` where none is; which were written, and which were there already."""
+def _place_ignored(top: str | Path, package: Path, *, again: bool = False) -> dict[str, list[str]]:
+    """Write the files of ``package`` below ``top`` where none is; which were written, and which were there already.
+    ``again``: one that is there with the same content was written by the try that ended."""
+    from openprogram.host._platform.filesystem import publish_new_file
     from .items import Refused, _names_allowed
 
     written, there = [], []
@@ -323,9 +325,23 @@ def _place_ignored(top: str | Path, package: Path) -> dict[str, list[str]]:
                 if ".git" in PurePosixPath(name.lower()).parts or entry.file_size > MAX_IGNORED_BYTES:
                     raise Refused("bad_name")
                 path = _names_allowed(Path(top), name)
+                content = packed.read(entry)
+                if again and path.is_file() and path.read_bytes() == content:
+                    written.append(name)
+                    continue
+                if os.path.lexists(path):
+                    raise FileExistsError(name)
                 path.parent.mkdir(parents=True, exist_ok=True)
-                with open(path, "xb") as out:
-                    out.write(packed.read(entry))
+                part = package.with_name("ignored-part")    # whole, or not there, when the process ends
+                part.write_bytes(content)
+                if part.stat().st_dev != path.parent.stat().st_dev:
+                    beside = path.with_name(f".{path.name}.openprogram-part")
+                    shutil.move(part, beside)
+                    part = beside
+                try:
+                    publish_new_file(part, path)
+                finally:
+                    part.unlink(missing_ok=True)
                 written.append(name)
             except (Refused, OSError):
                 there.append(name)
@@ -424,8 +440,10 @@ def _fetch(top: str | Path, bundle: Optional[Path], packed: Mapping[str, Any], n
     """Bring both commits into the repository under names of their own; the two names."""
     head, work = f"refs/openprogram/moves/{name}/head", f"refs/openprogram/moves/{name}/work"
     if bundle is not None:
+        # Git leaves a name out of a bundle when its commit is one the package need not have: that commit is here.
+        came = {line.partition(" ")[2] for line in _ok(top, "bundle", "list-heads", str(bundle), env=env).splitlines()}
         _ok(top, "fetch", "-q", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", str(bundle),
-            f"+{_HEAD}:{head}", f"+{_WORK}:{work}", env=env, timeout=_SECONDS)
+            *(f"+{name}:{ref}" for name, ref in ((_HEAD, head), (_WORK, work)) if name in came), env=env, timeout=_SECONDS)
     for ref, commit in ((head, packed["head"]), (work, packed["work"])):
         if not _COMMIT.fullmatch(str(commit)):
             raise NotPlaced("git", "the package names no commit")
@@ -458,15 +476,49 @@ def _branch_name(top: str | Path, wanted: str) -> str:
 
 
 def place(choice: Mapping[str, Any], facts: Mapping[str, Any], packed: Mapping[str, Any], bundle: Optional[Path],
-          *, name: str, session_id: str, computer: str, ignored: Optional[Path] = None) -> dict[str, Any]:
-    """Put the files where ``choice`` says: ``how`` is ``forward``, ``worktree`` or ``new``.
+          *, name: str, session_id: str, computer: str, scratch: Path,
+          note: Callable[..., None] = lambda **_facts: None) -> dict[str, Any]:
+    """Put the files where ``choice`` says: ``how`` is ``forward``, ``worktree`` or ``new``. :func:`complete` does the rest.
 
-    Returns the project's id, the folder and how it was done. When it fails nothing of it stays.
+    Returns the project's id, the folder and how it was done. When it fails nothing of it stays. ``note`` keeps what the
+    next try needs when the process ends: ``worktree`` before one is made (:func:`forget_worktree`), and ``project``,
+    the answer, as soon as it holds. ``scratch`` is a folder for the time of the work.
     """
-    placed = _placed(choice, facts, packed, bundle, name=name, session_id=session_id, computer=computer)
-    if ignored is not None:
-        placed["ignored"] = _place_ignored(_top(placed["folder"]) or placed["folder"], ignored)
+    placed = _placed(choice, facts, packed, bundle, name=name, session_id=session_id, computer=computer, scratch=scratch, note=note)
+    note(project=placed)
     return placed
+
+
+def complete(placed: Mapping[str, Any], ignored: Optional[Path], session_id: str, *, again: bool = False) -> dict[str, Any]:
+    """What a placed project gets besides its files. It can be done ``again`` when the process ended meanwhile."""
+    folder = placed["folder"]
+    top = Path(_top(folder) or folder)
+    if placed["how"] == "new":
+        (top / ".git" / _UNFINISHED).unlink(missing_ok=True)
+    came = {"ignored": _place_ignored(top, ignored, again=again)} if ignored is not None else {}
+    if placed["how"] == "worktree":
+        from openprogram.host.project_commands import prepare_new
+        from openprogram.runtime.execution.run_control import as_conversation
+
+        as_conversation(session_id, lambda: prepare_new(folder))
+    return {**placed, **came}
+
+
+def forget_worktree(begun: Mapping[str, str]) -> None:
+    """Remove the worktree of a try that ended before its files were in it. Nobody was told of it."""
+    from openprogram.state.worktree.manager import get_manager
+
+    path, top, branch = begun["path"], begun["top"], begun["branch"]
+    if not Path(path).exists():
+        return
+    known = next((one for one in get_manager().list_worktrees() if one.worktree_path == path), None)
+    if known is not None:
+        get_manager().discard_worktree(known.id, force=True)
+    else:
+        _git(top, "worktree", "remove", "--force", path)
+        _git(top, "branch", "-D", branch)
+    _remove(Path(path))
+    _git(top, "worktree", "prune")
 
 
 def brought(folder: str, packed: Mapping[str, Any]) -> tuple[Path, set[str]]:
@@ -477,7 +529,7 @@ def brought(folder: str, packed: Mapping[str, Any]) -> tuple[Path, set[str]]:
 
 
 def _placed(choice: Mapping[str, Any], facts: Mapping[str, Any], packed: Mapping[str, Any], bundle: Optional[Path],
-            *, name: str, session_id: str, computer: str) -> dict[str, Any]:
+            *, name: str, session_id: str, computer: str, scratch: Path, note: Callable[..., None]) -> dict[str, Any]:
     how = choice.get("how")
     if how == "new":
         return _new(str(choice.get("path") or ""), facts, packed, bundle, name)
@@ -487,13 +539,19 @@ def _placed(choice: Mapping[str, Any], facts: Mapping[str, Any], packed: Mapping
     if project is None or not Path(project.path).is_dir():
         raise NotPlaced("project_gone", "The project is no longer on that computer.")
     if how == "forward" and choice.get("tree"):
-        return _forward_plain(project, packed, bundle, name, str(choice["tree"]))
+        return _forward_plain(project, packed, bundle, name, str(choice["tree"]), scratch)
     top = _top(project.path)
     if not top:
         raise NotPlaced("project_gone", f"{project.path} has no Git repository any more.")
     try:
         head, work = _fetch(top, bundle, packed, name)
-        if how == "forward":
+        if how == "forward" and _are_there(top, packed, scratch):
+            # An earlier try ended after it had written them; the index may still hold them as staged.
+            if _asked(top, "write-tree") == packed["tree"] != _asked(top, "rev-parse", "HEAD^{tree}"):
+                _ok(top, "read-tree", "HEAD", timeout=_SECONDS)
+                _git(top, "update-index", "-q", "--refresh", timeout=_SECONDS)
+            folder = Path(project.path)
+        elif how == "forward":
             if (_asked(top, "status", "--porcelain") or _asked(top, "symbolic-ref", "-q", "--short", "HEAD") != facts.get("branch")
                     or _git(top, "merge-base", "--is-ancestor", "HEAD", head)[0]):
                 raise NotPlaced("changed", f"{project.name} was changed on that computer meanwhile. Choose again.")
@@ -501,20 +559,34 @@ def _placed(choice: Mapping[str, Any], facts: Mapping[str, Any], packed: Mapping
             _lay_out(top, packed, work)
             folder = Path(project.path)
         else:
-            folder = _worktree(top, project, facts, packed, head, work, session_id, computer)
+            folder = _worktree(top, project, facts, packed, head, work, session_id, computer, name, note)
         return {"project_id": project.id, "name": project.name, "folder": str(folder), "how": how,
                 "branch": _asked(folder if folder.is_dir() else top, "symbolic-ref", "-q", "--short", "HEAD")}
     finally:
         _forget(top, name)
 
 
+def _are_there(top: str, packed: Mapping[str, Any], scratch: Path) -> bool:
+    """Whether the folder is at the commit that came, with the uncommitted files that came and no others."""
+    if _asked(top, "rev-parse", "-q", "--verify", "HEAD^{commit}") != packed["head"] or not packed.get("tree"):
+        return False
+    own = scratch / "git-there"
+    try:
+        return _tree(top, _own_repository(top, own), str(packed["head"])) == packed["tree"]
+    finally:
+        _remove(own)
+
+
 def _worktree(top: str, project: Any, facts: Mapping[str, Any], packed: Mapping[str, Any], head: str, work: str,
-              session_id: str, computer: str) -> Path:
-    from openprogram.state.worktree.manager import WorktreeError, get_manager
+              session_id: str, computer: str, name: str, note: Callable[..., None]) -> Path:
+    from openprogram.state.worktree.manager import WorktreeError, get_manager, worktrees_root
 
     branch = _branch_name(top, f"{facts.get('branch') or project.name}-from-{computer or 'another-computer'}")
+    path = _free_name(worktrees_root(), f"move-{name}")
+    note(worktree={"path": str(path), "top": str(top), "branch": branch})
     try:
-        made = get_manager().create_worktree(top, branch_name=branch, base_ref=head, label=project.name, parent_session=session_id)
+        made = get_manager().create_worktree(top, branch_name=branch, base_ref=head, label=project.name, parent_session=session_id,
+                                             destination=str(path))
     except WorktreeError as exc:
         raise NotPlaced("git", str(exc)) from exc
     try:
@@ -522,22 +594,21 @@ def _worktree(top: str, project: Any, facts: Mapping[str, Any], packed: Mapping[
     except BaseException:
         get_manager().discard_worktree(made.id, force=True)
         raise
-    from openprogram.host.project_commands import prepare_new
-    from openprogram.runtime.execution.run_control import as_conversation
-
-    as_conversation(session_id, lambda: prepare_new(made.worktree_path))
     return Path(made.worktree_path)
 
 
-def _forward_plain(project: Any, packed: Mapping[str, Any], bundle: Optional[Path], name: str, tree: str) -> dict[str, Any]:
+def _forward_plain(project: Any, packed: Mapping[str, Any], bundle: Optional[Path], name: str, tree: str,
+                   scratch: Path) -> dict[str, Any]:
     """Bring a folder without Git forward, when it still has the files that were taken from it."""
-    own = Path(bundle.parent if bundle is not None else project.path) / f"git-{name}"
+    own = scratch / f"git-{name}"
     env = _own_repository(project.path, own, borrow=False)
     try:
         _head, work = _fetch(project.path, bundle, packed, name, env)
-        if _tree(project.path, env, "") != tree:
+        now = _tree(project.path, env, "")
+        if now not in (tree, packed["tree"]):
             raise NotPlaced("changed", f"The files in {project.path} were changed meanwhile. Choose a new folder.")
-        _ok(project.path, "read-tree", "-m", "-u", tree, work, env=env, timeout=_SECONDS)
+        if now != packed["tree"]:   # else a try that ended has written them
+            _ok(project.path, "read-tree", "-m", "-u", tree, work, env=env, timeout=_SECONDS)
     finally:
         _remove(own)
     return {"project_id": project.id, "name": project.name, "folder": project.path, "how": "forward", "branch": ""}
@@ -577,8 +648,8 @@ def _new(path: str, facts: Mapping[str, Any], packed: Mapping[str, Any], bundle:
         works_in = (folder / inside).resolve()
         if not works_in.is_dir() or not works_in.is_relative_to(folder.resolve()):
             works_in = folder
+        # The mark stays until the caller has noted that the folder is complete.
         project = project_store.resolve_project(works_in, name=None)
-        (folder / ".git" / _UNFINISHED).unlink()
     except BaseException:
         _remove(folder)
         if was_there:
@@ -587,5 +658,5 @@ def _new(path: str, facts: Mapping[str, Any], packed: Mapping[str, Any], bundle:
     return {"project_id": project.id, "name": project.name, "folder": str(works_in), "how": "new", "branch": branch}
 
 
-__all__ = ["BUNDLE", "IGNORED_FILE", "MAX_BYTES", "NotPlaced", "brought", "can_go_forward", "describe", "new_place", "pack",
+__all__ = ["BUNDLE", "IGNORED_FILE", "MAX_BYTES", "NotPlaced", "brought", "can_go_forward", "complete", "describe", "forget_worktree", "new_place", "pack",
            "pack_ignored", "place", "places"]

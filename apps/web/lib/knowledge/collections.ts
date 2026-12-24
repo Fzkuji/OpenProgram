@@ -51,6 +51,8 @@ export interface Collection {
   not_read: number;
   size: number;
   checked_at: number;
+  /** When a source or a field last changed. */
+  updated_at?: number;
   sources: KnowledgeSource[];
 }
 
@@ -94,10 +96,12 @@ export const addSources = (id: string, targets: string[]) => send<Collection>(at
 export const removeSource = (id: string, source: string) =>
   send<Collection>(at(id, `/sources/${encodeURIComponent(source)}`), "DELETE");
 export const addNote = (id: string, text: string, title = "") => send<Collection & { source: string }>(at(id, "/notes"), "POST", { text, title });
+/** `version` names what was read; a change made from an older one is refused with `note_changed`. */
+export interface Note { id: string; title: string; text: string; version: string }
 export const readNote = (id: string, source: string) =>
-  jsonFetch<{ id: string; title: string; text: string }>(at(id, `/notes/${encodeURIComponent(source)}`));
-export const changeNote = (id: string, source: string, text: string, title: string) =>
-  send<Collection>(at(id, `/notes/${encodeURIComponent(source)}`), "PUT", { text, title });
+  jsonFetch<Note>(at(id, `/notes/${encodeURIComponent(source)}`));
+export const changeNote = (id: string, source: string, text: string, title: string, version?: string) =>
+  send<Collection>(at(id, `/notes/${encodeURIComponent(source)}`), "PUT", { text, title, version });
 export const updateCollection = (id: string) => send<Collection>(at(id, "/update"), "POST");
 export const cancelUpdate = (id: string) => send<{ cancelled: boolean }>(at(id, "/update"), "DELETE");
 /** A file the browser has no path for: its bytes go into the collection. */
@@ -137,8 +141,8 @@ function recognizer(reason: string): string {
   if (reason.startsWith("the text recognition of macOS")) return "无法使用 macOS 的文字识别";
   if (reason.startsWith("text recognition needs tesseract")) return "文字识别需要 tesseract，此电脑没有安装";
   if (reason.startsWith("they are stored")) return "图片的存储格式无法解码";
-  const most = /^the text of (\d+) pages/.exec(reason);
-  return most ? `最多识别 ${most[1]} 页的文字` : reason;
+  const most = /^the text of (\d+) (pages|pictures)/.exec(reason);
+  return most ? `最多识别 ${most[1]} ${most[2] === "pages" ? "页" : "张图片"}的文字` : reason;
 }
 
 /** Reasons the Worker gives in English, in the person's language. An unknown one stays as it is. */
@@ -150,6 +154,7 @@ export function reasonText(reason: string, text: Text): string {
     [/^only its first (\d+) passages are searched$/, (f) => `只搜索前 ${f[1]} 个段落`],
     [/^the folder is empty; its drive may not be connected\. Update takes its documents out$/, () => "文件夹是空的，所在的磁盘可能没有连接。点击“更新”会移除其中的文档"],
     [/^(\d+) of its (\d+) pages are pictures without text: (.*)$/, (f) => `${f[2]} 页中有 ${f[1]} 页是没有文字的图片：${recognizer(f[3]!)}`],
+    [/^the text in (\d+) of its (\d+) pictures is not searched: (.*)$/, (f) => `${f[2]} 张图片中有 ${f[1]} 张的文字不会被搜索：${recognizer(f[3]!)}`],
     [/^it is a picture: (.*)$/, (f) => `这是图片：${recognizer(f[1]!)}`],
     [/^it is no picture, or it is damaged$/, () => "不是图片，或文件已损坏"],
     [/^it is not an Office file, or it is damaged$/, () => "不是 Office 文件，或文件已损坏"],
@@ -207,6 +212,7 @@ export function refusalText(error: unknown, text: Text): string {
     too_wide: ["The home folder and the root of a drive hold the data of programs. Add the folders you need instead.", "主文件夹和磁盘根目录包含程序数据，请改为添加需要的文件夹。"],
     own_data: ["This folder holds OpenProgram's own data.", "此文件夹包含 OpenProgram 自身的数据。"],
     too_many: ["A collection has at most 1,000 sources. Add a folder instead.", "一个知识库最多 1,000 个来源，请改为添加文件夹。"],
+    note_changed: ["The note was changed since you opened it.", "笔记在你打开之后已被修改。"],
     note_empty: ["The note has no text.", "笔记没有内容。"],
     note_long: ["The note is too long (400,000 characters at most). Add it as a file instead.", "笔记过长（最多 400,000 个字符），请改为以文件添加。"],
     too_large: ["The file is larger than 200 MB.", "文件大于 200 MB。"],

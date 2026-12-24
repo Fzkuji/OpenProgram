@@ -130,6 +130,8 @@ export default function RootLayout({
                 var lang = localStorage.getItem('agentic_locale')
                   || (/^zh/i.test(navigator.language || '') ? 'zh' : 'en');
                 document.documentElement.setAttribute('lang', lang === 'zh' ? 'zh-CN' : 'en');
+                // The Worker answers in the language this cookie names (keepCookie in lib/i18n).
+                document.cookie = 'agentic_locale=' + (lang === 'zh' ? 'zh' : 'en') + '; path=/; max-age=31536000; samesite=lax';
                 // 导出的 HTML 是英文：中文界面在水合前先隐藏，由
                 // lib/i18n 的 useTranslation 在首帧前切好语言后揭开，
                 // 否则每次加载都会先闪一下英文再跳成中文。

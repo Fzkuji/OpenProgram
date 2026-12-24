@@ -84,12 +84,12 @@
 <tr><th scope="row"><code translate="no">/routine</code> <code translate="no">/routine save</code></th><td>Save the work of the conversation as a <a href="../capabilities/routines.html">routine</a>; list, run, schedule, export, import and remove them</td></tr>
 <tr><th scope="row"><code translate="no">/import</code> <code translate="no">/backup</code></th><td>Bring over the setup of <a href="../reference/session-import.html">other agent apps</a>: <code translate="no">Space</code> ticks an item, <code translate="no">→</code> shows what it holds; taken back with <code translate="no">/import undo</code>; make, restore or delete a <a href="../server/backup.html">backup</a>, follow or cancel the one being made, and see why the last one failed. A restore restarts OpenProgram, and the terminal connects again and says how it ended</td></tr>
 <tr><th scope="row"><code translate="no">/computers</code> <code translate="no">/continue-on</code></th><td>The same setup on <a href="your-computers.html">your computers</a>, and undoing a change; continue this conversation on another one, see how far the move is, and bring it back</td></tr>
-<tr><th scope="row"><code translate="no">/storage</code></th><td>What uses the <a href="../server/storage.html">disk</a> by kind, clearing it after a question, and the conversations by size, to archive or delete</td></tr>
+<tr><th scope="row"><code translate="no">/storage</code></th><td>What uses the <a href="../server/storage.html">disk</a> by kind, clearing it after a question, the conversations by size, to archive or delete, and the tasks you recorded, to send or delete</td></tr>
 <tr><th scope="row"><code translate="no">/hooks</code> <code translate="no">/hooks on|off|remove N</code></th><td>List the <a href="../capabilities/hooks.html">hooks</a> that run at the events of a conversation, switch one on or off, remove it</td></tr>
 <tr><th scope="row"><code translate="no">/share</code></th><td>Share the conversation by a <a href="share-by-link.html">link</a> this computer serves; list, update, change and end the links</td></tr>
 <tr><th scope="row"><code translate="no">/export [FILE|html|pdf]</code> <code translate="no">/copy</code></th><td>Export the session as Markdown, or as HTML or PDF by the name; copy a reply</td></tr>
 <tr><th scope="row"><code translate="no">/config</code> <code translate="no">/theme</code> <code translate="no">/bell</code></th><td>Settings, theme, notification sound</td></tr>
-<tr><th scope="row"><code translate="no">/language [en|zh|auto]</code></th><td>English or Chinese for this terminal interface. <code translate="no">auto</code>, the default, follows the computer. See <a href="#language">Language</a></td></tr>
+<tr><th scope="row"><code translate="no">/language [en|zh|auto]</code></th><td>English or Chinese for the terminal interface and the command line. <code translate="no">auto</code>, the default, follows the computer. See <a href="#language">Language</a></td></tr>
 <tr><th scope="row"><code translate="no">/scheduler</code> <code translate="no">/scheduler enable|disable ID</code> <code translate="no">/scheduler events|check|run ID</code></th><td><a href="../capabilities/reminders.html">Scheduled tasks</a>: list, switch on or off; for one <a href="../capabilities/event-triggers.html#event-tasks">started by an event</a>, what started it, look now, run now</td></tr>
 <tr><th scope="row"><code translate="no">/doctor</code></th><td>Health check</td></tr>
 <tr><th scope="row"><code translate="no">/terminal-setup [apply]</code></th><td>List what Shift+Enter needs in this terminal; with <code translate="no">apply</code>, make the change</td></tr>
@@ -114,8 +114,8 @@
 </tbody>
 </table>
 <h2 id="language">Language</h2>
-<p>The terminal interface is in English or Chinese. <code translate="no">/language</code> or the row in <code translate="no">/config</code> changes it at once, and it stays for the next start. For one start: <code translate="no">OPENPROGRAM_LANGUAGE=zh openprogram tui</code>. It is separate from the language of the web page.</p>
-<p class="note">Commands, key names and what the agent, tools and MCP servers write stay as they are. The <code translate="no">openprogram</code> command line and the plain chat for terminals without full input are in English, and so are some error messages of the Worker.</p>
+<p>The terminal interface is in English or Chinese. <code translate="no">/language</code>, the row in <code translate="no">/config</code> or <code translate="no">openprogram language zh</code> changes it at once, for the <a href="cli.html#language">command line</a> too, and it stays for the next start. For one start: <code translate="no">OPENPROGRAM_LANG=zh openprogram tui</code>. Each browser and the phone App keep their own language.</p>
+<p class="note">Commands, key names and what the agent, tools and MCP servers write stay as they are.</p>
 <h2 id="elsewhere">Not in the terminal</h2>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Feature</th><th scope="col">Why, and what to use</th></tr></thead>

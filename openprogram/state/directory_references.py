@@ -32,6 +32,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import quote, urlsplit
 
+from openprogram.host.language import tr
 from openprogram.host._platform.filesystem import discard_folder, move_folder
 from openprogram.host._platform.process_ownership import run_with_deadline
 from openprogram.host._platform.terminal import is_terminal
@@ -125,30 +126,33 @@ def add_reference(name: str, target: str, *, writable: bool = False, description
     target = (target or "").strip()
     description = " ".join((description or "").split())
     if not _NAME.match(name):
-        raise ReferenceError(f"invalid reference name {name!r}: use letters, digits, '.', '_' or '-', "
-                             "starting with a letter or digit")
+        raise ReferenceError(tr(f"invalid reference name {name!r}: use letters, digits, '.', '_' or '-', "
+                                "starting with a letter or digit",
+                                f"引用名称 {name!r} 无效：只能使用字母、数字、“.”、“_”和“-”，并以字母或数字开头"))
     if not target:
-        raise ReferenceError("a reference needs a folder path or a repository URL")
+        raise ReferenceError(tr("a reference needs a folder path or a repository URL", "引用需要文件夹路径或仓库地址"))
     if is_remote(target):
         if writable:
-            raise ReferenceError("a cloned repository is read-only: refresh resets it")
+            raise ReferenceError(tr("a cloned repository is read-only: refresh resets it", "克隆的仓库是只读的：刷新会重置它"))
         if branch and not _BRANCH.match(branch):
-            raise ReferenceError(f"invalid branch name {branch!r}")
+            raise ReferenceError(tr(f"invalid branch name {branch!r}", f"分支名称 {branch!r} 无效"))
         destination = clone_path(target, branch)
         if not _is_cloned(destination):
             _clone(target, branch, destination)
         entry: dict = {"repository": target, **({"branch": branch} if branch else {})}
     else:
         if branch:
-            raise ReferenceError("--branch applies to a repository URL, not a folder")
+            raise ReferenceError(tr("--branch applies to a repository URL, not a folder",
+                                    "--branch 只用于仓库地址，不用于文件夹"))
         expanded = os.path.expanduser(target)
         if not os.path.isabs(expanded):
             if base is None:
-                raise ReferenceError(f"give an absolute folder path, not {target!r}")
+                raise ReferenceError(tr(f"give an absolute folder path, not {target!r}",
+                                        f"请给出文件夹的绝对路径，而不是 {target!r}"))
             expanded = os.path.join(base, expanded)
         folder = os.path.normpath(os.path.abspath(expanded))
         if not os.path.isdir(folder):
-            raise ReferenceError(f"not a folder: {folder}")
+            raise ReferenceError(tr(f"not a folder: {folder}", f"不是文件夹：{folder}"))
         entry = {"path": folder, **({"writable": True} if writable else {})}
     if description:
         entry["description"] = description
@@ -174,7 +178,7 @@ def remove_reference(name: str) -> Reference:
     """
     found = get_reference(name)
     if found is None:
-        raise ReferenceError(f"no reference named {name!r}")
+        raise ReferenceError(tr(f"no reference named {name!r}", f"没有名为 {name!r} 的引用"))
 
     def drop(config: dict) -> None:
         references = config.get(CONFIG_KEY)
@@ -186,7 +190,7 @@ def remove_reference(name: str) -> Reference:
         cache = references_cache_root()
         clone = Path(found.path)
         if clone.is_dir() and clone.resolve().is_relative_to(cache.resolve()):
-            _delete_clone(clone, f"@{name} is removed, but its clone")
+            _delete_clone(clone, tr(f"@{name} is removed, but its clone", f"@{name} 已移除，但它的克隆"))
     return found
 
 
@@ -194,9 +198,10 @@ def refresh_reference(name: str) -> Reference:
     """Bring a cloned repository up to its remote branch (clone it again if it went missing)."""
     found = get_reference(name)
     if found is None:
-        raise ReferenceError(f"no reference named {name!r}")
+        raise ReferenceError(tr(f"no reference named {name!r}", f"没有名为 {name!r} 的引用"))
     if not found.repository:
-        raise ReferenceError(f"{name} is a local folder; only a cloned repository is refreshed")
+        raise ReferenceError(tr(f"{name} is a local folder; only a cloned repository is refreshed",
+                                f"{name} 是本地文件夹；只有克隆的仓库可以刷新"))
     destination = Path(found.path)
     if not _is_cloned(destination):
         _clone(found.repository, found.branch, destination)
@@ -228,14 +233,15 @@ def _remote_parts(repository: str) -> tuple[str, list[str]]:
         parts = urlsplit(repository)
         host, path = parts.hostname or "", parts.path
     else:
-        raise ReferenceError(f"not a repository URL: {repository!r}")
+        raise ReferenceError(tr(f"not a repository URL: {repository!r}", f"不是仓库地址：{repository!r}"))
     segments = [segment for segment in path.strip("/").split("/") if segment]
     if segments and segments[-1].endswith(".git"):
         segments[-1] = segments[-1][:-4]
     safe = re.compile(r"^[A-Za-z0-9._~-]+$")
     if (not host or not safe.match(host) or not segments
             or any(segment in {".", ".."} or not safe.match(segment) for segment in segments)):
-        raise ReferenceError(f"cannot place repository {repository!r}: unusual host or path")
+        raise ReferenceError(tr(f"cannot place repository {repository!r}: unusual host or path",
+                                f"无法为仓库 {repository!r} 确定存放位置：主机或路径不符合规则"))
     return host.lower(), segments
 
 
@@ -248,7 +254,8 @@ def _delete_clone(clone: Path, what: str) -> None:
     try:
         discard_folder(clone, references_cache_root() / ".removed")
     except OSError as exc:
-        raise ReferenceError(f"{what} {clone} could not be deleted: {exc.strerror or exc}") from exc
+        raise ReferenceError(tr(f"{what} {clone} could not be deleted: {exc.strerror or exc}",
+                                f"{what} {clone} 无法删除：{exc.strerror or exc}")) from exc
 
 
 def _clone(repository: str, branch: str, destination: Path) -> None:
@@ -263,7 +270,7 @@ def _clone(repository: str, branch: str, destination: Path) -> None:
     unfinished = destination.with_name(f"{destination.name}+unfinished")
     for left in (unfinished, destination):
         if left.exists():
-            _delete_clone(left, "the unfinished clone")
+            _delete_clone(left, tr("the unfinished clone", "未完成的克隆"))
     command = ["clone", "--depth", "1", "--single-branch"]
     if branch:
         command += ["--branch", branch]
@@ -273,9 +280,10 @@ def _clone(repository: str, branch: str, destination: Path) -> None:
     except BaseException as exc:
         # Git leaves the clone when only its checkout failed, and when it was ended.
         if unfinished.exists():
-            _delete_clone(unfinished, "the unfinished clone")
+            _delete_clone(unfinished, tr("the unfinished clone", "未完成的克隆"))
         if isinstance(exc, OSError):
-            raise ReferenceError(f"the clone could not be moved to {destination}: {exc.strerror or exc}") from exc
+            raise ReferenceError(tr(f"the clone could not be moved to {destination}: {exc.strerror or exc}",
+                                    f"无法把克隆移动到 {destination}：{exc.strerror or exc}")) from exc
         raise
 
     def answer(*arguments: str) -> tuple[int, str]:
@@ -289,13 +297,14 @@ def _git(arguments: list[str], *, cwd: Path) -> None:
     result = _run_git(arguments, cwd=cwd)
     if result.returncode != 0:
         detail = (result.stderr or result.stdout).strip().splitlines()
-        raise ReferenceError(f"git {arguments[0]} failed: {detail[-1] if detail else result.returncode}")
+        raise ReferenceError(tr(f"git {arguments[0]} failed: {detail[-1] if detail else result.returncode}",
+                                f"git {arguments[0]} 失败：{detail[-1] if detail else result.returncode}"))
 
 
 def _run_git(arguments: list[str], *, cwd: Path) -> subprocess.CompletedProcess[str]:
     git = shutil.which("git")
     if git is None:
-        raise ReferenceError("git is not installed")
+        raise ReferenceError(tr("git is not installed", "没有安装 git"))
     environment = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
     # A clone fetches over the network only: no local or ext transports.
     command = [git, *LONG_PATH_OPTIONS, "-c", "protocol.file.allow=never", "-c", "protocol.ext.allow=never",
@@ -304,7 +313,8 @@ def _run_git(arguments: list[str], *, cwd: Path) -> subprocess.CompletedProcess[
         return run_with_deadline(command, cwd=cwd, env=environment, text=True, encoding="utf-8", errors="replace",
                                  timeout=_GIT_TIMEOUT_SECONDS, terminal=is_terminal(sys.stdin))
     except subprocess.TimeoutExpired as exc:
-        raise ReferenceError(f"git {arguments[0]} took longer than {_GIT_TIMEOUT_SECONDS} seconds") from exc
+        raise ReferenceError(tr(f"git {arguments[0]} took longer than {_GIT_TIMEOUT_SECONDS} seconds",
+                                f"git {arguments[0]} 超过 {_GIT_TIMEOUT_SECONDS} 秒没有完成")) from exc
 
 
 # ── using ──────────────────────────────────────────────────────────────────

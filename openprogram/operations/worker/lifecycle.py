@@ -29,6 +29,7 @@ from pathlib import Path
 from collections.abc import Callable, Mapping
 from typing import Optional
 
+from openprogram.host.language import tr
 from openprogram.host._platform.process_ownership import no_window_creation_flags
 
 from openprogram.host._platform.filesystem import open_append, replace_file
@@ -347,8 +348,9 @@ def spawn_detached(
         port = read_worker_port()
         port_str = f", port {port}" if port else ""
         print(
-            f"openprogram already running (PID {existing}{port_str}). "
-            f"Stop it first with `openprogram stop`."
+            tr(f"openprogram already running (PID {existing}{port_str}). "
+               f"Stop it first with `openprogram stop`.",
+               f"OpenProgram 已在运行（PID {existing}{port_str}）。请先用 `openprogram stop` 停止它。")
         )
         return 1
 
@@ -356,7 +358,7 @@ def spawn_detached(
     try:
         proc, wrapped = _launch_detached(log_file, environment)
     except Exception as e:  # noqa: BLE001
-        print(f"failed to spawn worker: {type(e).__name__}: {e}")
+        print(tr(f"failed to spawn worker: {type(e).__name__}: {e}", f"无法启动 Worker：{type(e).__name__}: {e}"))
         return 1
     if on_spawn is not None:
         try:
@@ -368,7 +370,8 @@ def spawn_detached(
             from openprogram.host._platform.processes import kill_process_tree
 
             kill_process_tree(proc.pid)
-            print(f"failed to record spawned worker: {type(e).__name__}: {e}")
+            print(tr(f"failed to record spawned worker: {type(e).__name__}: {e}",
+                     f"无法记录已启动的 Worker：{type(e).__name__}: {e}"))
             return 1
 
     def _matches_spawned(worker_pid: Optional[int]) -> bool:
@@ -390,7 +393,8 @@ def spawn_detached(
         time.sleep(0.2)
         rc = proc.poll()
         if rc is not None:
-            print(f"worker exited immediately (rc={rc}). Tail of {log_file}:")
+            print(tr(f"worker exited immediately (rc={rc}). Tail of {log_file}:",
+                     f"Worker 启动后立即退出（rc={rc}）。{log_file} 的末尾："))
             try:
                 lines = log_file.read_text(encoding="utf-8", errors="replace").splitlines()[-20:]
                 for line in lines:
@@ -402,10 +406,12 @@ def spawn_detached(
         if _matches_spawned(worker_pid):
             port = read_worker_port()
             port_str = f", port {port}" if port else ""
-            print(f"openprogram started (PID {worker_pid}{port_str}). Logs: {log_file}")
+            print(tr(f"openprogram started (PID {worker_pid}{port_str}). Logs: {log_file}",
+                     f"OpenProgram 已启动（PID {worker_pid}{port_str}）。日志：{log_file}"))
             return 0
 
-    print(f"openprogram starting (PID {proc.pid}); not yet ready. Watch {log_file}.")
+    print(tr(f"openprogram starting (PID {proc.pid}); not yet ready. Watch {log_file}.",
+             f"OpenProgram 正在启动（PID {proc.pid}），尚未就绪。可以查看 {log_file}。"))
     return 0
 
 
@@ -457,21 +463,21 @@ def stop_worker(*, prefer_service: bool = True) -> int:
     if pid is None:
         pid = _starting_worker_pid()
     if pid is None:
-        print("openprogram: not running.")
+        print(tr("openprogram: not running.", "OpenProgram 未运行。"))
         return 0
     return _stop_process(pid)
 
 
 def _stop_process(pid: int) -> int:
-    print(f"Stopping openprogram (PID {pid})...")
+    print(tr(f"Stopping openprogram (PID {pid})...", f"正在停止 OpenProgram（PID {pid}）…"))
     try:
         request_stop(pid)
     except ProcessLookupError:
-        print("Process already gone.")
+        print(tr("Process already gone.", "进程已经结束。"))
         _clear_files_of_ended_worker()
         return 0
     except PermissionError:
-        print(f"Can't signal PID {pid} — owned by another user.")
+        print(tr(f"Can't signal PID {pid} — owned by another user.", f"无法结束 PID {pid}：它属于另一个用户。"))
         return 1
     try:
         return _await_stop(pid)
@@ -499,11 +505,11 @@ def _await_stop(pid: int) -> int:
     deadline = time.time() + _stop_grace_seconds()
     while time.time() < deadline:
         if not _process_alive(pid):
-            print("Stopped.")
+            print(tr("Stopped.", "已停止。"))
             return 0
         time.sleep(0.2)
 
-    print(f"PID {pid} didn't exit when asked; force-killing.")
+    print(tr(f"PID {pid} didn't exit when asked; force-killing.", f"PID {pid} 没有按请求退出，正在强制结束。"))
     # kill_process_tree handles both POSIX SIGKILL and Windows taskkill;
     # also takes out any uvicorn / channel-bot children the worker
     # spawned. signal.SIGKILL doesn't exist on Windows Python so we
@@ -512,19 +518,19 @@ def _await_stop(pid: int) -> int:
     if not kill_process_tree(pid):
         if not _process_alive(pid):
             _clear_files_of_ended_worker()
-            print("Stopped.")
+            print(tr("Stopped.", "已停止。"))
             return 0
-        print(f"Could not terminate PID {pid}; process is still running.")
+        print(tr(f"Could not terminate PID {pid}; process is still running.", f"无法结束 PID {pid}，进程仍在运行。"))
         return 1
 
     deadline = time.time() + 3.0
     while time.time() < deadline:
         if not _process_alive(pid):
             _clear_files_of_ended_worker()
-            print("Stopped.")
+            print(tr("Stopped.", "已停止。"))
             return 0
         time.sleep(0.1)
-    print(f"PID {pid} is still alive after SIGKILL.")
+    print(tr(f"PID {pid} is still alive after SIGKILL.", f"SIGKILL 之后 PID {pid} 仍在运行。"))
     return 1
 
 
@@ -614,7 +620,8 @@ def hand_over(*, prefer_service: bool = True) -> bool:
     deadline = time.monotonic() + TAKE_OVER_SECONDS
     while time.monotonic() < deadline and _process_alive(successor):
         if current_worker_pid() == successor:
-            print(f"openprogram replaced (PID {successor}). Logs: {paths.log_path()}")
+            print(tr(f"openprogram replaced (PID {successor}). Logs: {paths.log_path()}",
+                     f"OpenProgram 已重启（PID {successor}）。日志：{paths.log_path()}"))
             return True
         time.sleep(0.02)
     handover.withdraw()

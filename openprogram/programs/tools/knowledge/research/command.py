@@ -5,6 +5,8 @@ import re
 import shlex
 from typing import Any
 
+from openprogram.host.language import current, told
+
 from . import control, export, notes, state
 
 HELP = """/research <question> — plan in-depth research, show the plan, then write a report with sources
@@ -46,8 +48,9 @@ STOPPED = {
 
 
 
-def status_text(item: dict | None, chinese: bool = False) -> str:
-    """Where a research stands, for a command line."""
+def status_text(item: dict | None, chinese: bool | None = None) -> str:
+    """Where a research stands, for a command line; in the reader's language unless ``chinese`` says one."""
+    chinese = current() == "zh" if chinese is None else chinese
     at = 1 if chinese else 0
     if item is None:
         return ("本对话没有研究。用 /research <问题> 开始。" if chinese else "This conversation has no research. Begin one: /research <question>")
@@ -184,11 +187,13 @@ def research_command(session_ctx: dict, raw_args: str) -> dict:
     session_id = str((session_ctx or {}).get("session_id") or "")
     branch_id = (session_ctx or {}).get("branch_id") or _branch(session_id)
     raw = (raw_args or "").strip()
-    # The answer is in the language of the research: a command does not know the client's.
-    chinese = state.language_of(raw) == "zh"
+    # In the client's language; from a client that has not said one, in that of the research.
+    language = told()
+    chinese = (language or state.language_of(raw)) == "zh"
     if not session_id:
         return {"text": "没有打开的对话。" if chinese else "No active conversation."}
-    chinese = chinese or (state.current(session_id, branch_id) or {}).get("language") == "zh"
+    if not language:
+        chinese = chinese or (state.current(session_id, branch_id) or {}).get("language") == "zh"
     try:
         return _run(session_id, branch_id, raw, chinese, bool((session_ctx or {}).get("scoped")))
     except state.ResearchError as exc:

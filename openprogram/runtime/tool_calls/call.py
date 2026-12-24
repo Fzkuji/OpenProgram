@@ -152,6 +152,9 @@ class GuardedToolCall:
             )
         except Exception as exc:
             self.problem = exc
+            unread = self.tool_call.unreadable
+            if unread is not None and (misnamed := _misnamed_secret(unread.text)):
+                self.problem = ValueError(f"{exc}\n\n{misnamed}")
             return
         if self.parent is None:
             misnamed = _misnamed_secret(self.checked)
@@ -182,6 +185,8 @@ class GuardedToolCall:
         self._asked = True
         event = self._before(self.tool_call.arguments)
         get_event_bus().emit(event)  # never raises: handlers are isolated
+        if self.tool_call.unreadable is not None:
+            return  # the tool will not run, and no hook can judge arguments nobody could read
         self.denial, self.denied_by = await decide_tool_gate_detail_async(event)
         answers = get_hook_directives(event)
         if answers:

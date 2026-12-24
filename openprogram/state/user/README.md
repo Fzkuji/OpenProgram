@@ -6,6 +6,7 @@
 
 - **`config.py`** — Reading and writing the user's ``config.json``
 - **`keybindings.py`** — The person's keyboard shortcuts: ``<state dir>/keybindings.json``
+- **`language.py`** — The language of this computer's user, for whatever no client asks for
 - **`output_style.py`** — Output styles: a named block of system-prompt text that shapes how the
 - **`preferences.py`** — Named user preferences kept in ``config.json``
 - **`update_channels.py`** — Update channels: the names ``update.channel`` may take

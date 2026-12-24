@@ -6,6 +6,8 @@ Endpoints, all for the owner alone:
   POST  /api/storage/measure            the sizes are measured again, in a process of their own
   POST  /api/storage/measure/cancel     ends that
   GET   /api/storage/conversations      the conversations by size, from ``offset``, at most ``limit``
+  GET   /api/storage/recordings         the recorded tasks, newest first; with ``unused`` those no conversation shows
+  POST  /api/storage/recordings/{id}/delete   one of them is deleted
   POST  /api/storage/{name}/clear       one category is cleared, once that is done
 
 The work is in :mod:`openprogram.operations.storage`.
@@ -24,6 +26,7 @@ from openprogram.operations.self_update.control.projection import ProjectionAcce
 report = on_use("openprogram.operations.storage.report")
 free_space = on_use("openprogram.state.free_space")
 clearing = on_use("openprogram.operations.storage.clearing")
+recordings = on_use("openprogram.operations.storage.recordings")
 
 _log = logging.getLogger(__name__)
 _HEADERS = {"Cache-Control": "no-store"}
@@ -40,6 +43,17 @@ def _not_owner(request: Request) -> JSONResponse | None:
     except ProjectionAccessError:
         return _refusal(403, "Only the owner can do this.", "forbidden")
     return None
+
+
+def _recorder():
+    from openprogram.programs._host import services
+
+    return services.lookup("workflow_recording")
+
+
+def _is_recorded_now(id: str) -> bool:
+    live = recorder.get(id) if (recorder := _recorder()) is not None else None
+    return live is not None and live.state != "finished"
 
 
 def register(app) -> None:
@@ -72,6 +86,25 @@ def register(app) -> None:
         if (refused := _not_owner(request)) is not None:
             return refused
         return JSONResponse(report.conversations(offset=offset, limit=max(1, min(100, limit))), headers=_HEADERS)
+
+    @app.get("/api/storage/recordings")
+    def api_storage_recordings(request: Request, unused: bool = False):
+        if (refused := _not_owner(request)) is not None:
+            return refused
+        # ``usable``: a message may name one only while the application that recorded it is enabled.
+        return JSONResponse({**recordings.listed(unused=unused, live=_is_recorded_now), "usable": _recorder() is not None},
+                            headers=_HEADERS)
+
+    @app.post("/api/storage/recordings/{recording_id}/delete")
+    def api_storage_delete_recording(request: Request, recording_id: str):
+        if (refused := _not_owner(request)) is not None:
+            return refused
+        try:
+            return JSONResponse(recordings.delete(recording_id, live=_is_recorded_now), headers=_HEADERS)
+        except KeyError:
+            return _refusal(404, "This recording is no longer on this computer.", "not_found")
+        except recordings.InProgress as error:
+            return _refusal(409, str(error), "recording")
 
     # Sync (``def``): it lasts as long as the deletion; FastAPI runs it in its thread pool.
     @app.post("/api/storage/{name}/clear")

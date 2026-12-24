@@ -15,7 +15,7 @@ from openprogram.programs.tools.computer_use.computer_use.desktop.cross_platform
     hidden_on_windows,
 )
 
-from . import host
+from . import own_page
 from .macos_capture import MAX_CAPTURE_LONG_EDGE, read_refused_apps
 
 _log = logging.getLogger(__name__)
@@ -78,7 +78,15 @@ def own_window(driver: Any, hwnd: int) -> bool:
     if not hwnd:
         return False
     owner = driver.owner_of(hwnd)
-    return owner.own or host.shows_page(driver.described(hwnd)[1], owner.bundle, owner.name)
+    return owner.own or own_page.shows(hwnd, driver.described(hwnd)[1], (owner.bundle, owner.name),
+                                       lambda: page_addresses(hwnd))
+
+
+def page_addresses(hwnd: int) -> list[str]:
+    """The addresses a browser window tells; none when it does not answer in time."""
+    from openprogram.programs.tools.computer_use.computer_use.desktop.windows import controls
+    from openprogram.programs.tools.computer_use.computer_use.desktop.windows.front_window import within
+    return within(own_page.ADDRESS_SECONDS, lambda: controls.page_addresses(hwnd)) or []
 
 
 def _usable(driver: Any, hwnd: int) -> bool:
@@ -192,5 +200,5 @@ def capture(display_id: int | None = None, target_app: str | None = None, refuse
 
 
 __all__ = ["active_window", "capture", "check_access", "control_name_at", "display", "display_frame",
-           "element_window", "hidden", "inspect_element", "own_window", "read_elements", "screen", "screen_held", "support",
+           "element_window", "hidden", "inspect_element", "own_window", "page_addresses", "read_elements", "screen", "screen_held", "support",
            "window_below", "window_frame"]

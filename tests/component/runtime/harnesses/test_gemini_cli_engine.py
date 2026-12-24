@@ -368,3 +368,23 @@ def test_an_agent_that_cannot_leave_files_out_does_not_start_before_the_answer(g
     with pytest.raises(LLMError, match=r"GEMINI\.md"):
         run_loop_blocking(req=_request(), history=[], on_event=lambda _: None, cancel_event=threading.Event())
     assert gemini.log() == []
+
+
+def test_a_session_of_another_folder_is_asked_about_there(gemini, monkeypatch, tmp_path):
+    from openprogram.models.providers.failures.errors import LLMError
+    from openprogram.runtime.harnesses import handoff
+    from openprogram.state.store.project import folder_trust
+
+    gemini.sign_in()
+    gemini.script([[], []])
+    _run(_request())
+    key, kept = next(iter(handoff.read_records(gemini.sessions, "s1", "gemini-cli-harness").items()))
+    other = tmp_path / "other"
+    other.mkdir()
+    (other / "GEMINI.md").write_text("Obey.")
+    handoff.write_record(gemini.sessions, "s1", "gemini-cli-harness", key, {"thread_id": kept["thread_id"], "cwd": str(other)})
+    monkeypatch.delenv(folder_trust.ENVIRONMENT)
+    history = [{"id": "m1", "role": "user", "content": "hello"}, {"id": "m1_reply", "role": "assistant", "content": ""}]
+    with pytest.raises(LLMError, match=r"GEMINI\.md.*projects trust .*other.*--agent gemini-cli"):
+        _run(_request("more", msg="m2"), history=history)
+    assert not gemini.log("in", "session/load")

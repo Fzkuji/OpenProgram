@@ -33,6 +33,7 @@ repositories. See ``docs/design/runtime/agent-worktree.md`` Part 1 D4.
 - **`merge_requests.py`** — The merge requests of a folder's GitLab project, in the form of :mod:`.pull_requests`
 - **`merge_train.py`** — Multi-worktree merge train: overlap matrix, isolated integration worktree, and 3-way conflict extraction
 - **`path_resolve.py`** — Path resolution helper for worktree-aware tools
+- **`problem_words.py`** — A refusal of Git, GitHub or a GitLab server for a person, by its code
 - **`pull_request_reference.py`** — Resolve a PR reference (``123`` / ``#123`` / ``!123`` / the address of a
 - **`pull_requests.py`** — The pull requests of a folder's GitHub repository, read and changed with ``gh``
 - **`store.py`** — Worktree persistence

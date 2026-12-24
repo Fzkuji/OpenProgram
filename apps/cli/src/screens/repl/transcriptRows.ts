@@ -116,10 +116,21 @@ function footnoteOf(row: ChatMsg): string | undefined {
   return [others ? '' : name(row.modelRef), why, others].filter(Boolean).join(' · ');
 }
 
+/** The steps of a recorded task are written for the model alone, like the card of the web interface says. */
+const RECORDING_BLOCK = /<recorded-demonstration([^>]*)>[\s\S]*?<\/recorded-demonstration>/g;
+
+export function recordingLabel(steps: number): string {
+  return tr(`[Recorded demonstration · ${steps} ${steps === 1 ? 'step' : 'steps'}]`, `[录制的演示 · ${steps} 步]`);
+}
+
+export const withoutSteps = (text: string): string =>
+  text.replace(RECORDING_BLOCK, (_block, facts: string) => recordingLabel(Number(/\bsteps="(\d+)"/.exec(facts)?.[1] ?? 0)));
+
 /** A row as the terminal draws it; null when it has nothing to show. */
 function turnOf(row: ChatMsg, watched: Watched | undefined, typed: string | undefined, streaming: boolean): Turn | null {
   if (watched?.hidden) return null;
-  const text = typed ?? (row.content || textOf(row.blocks ?? []));
+  const said = typed ?? (row.content || textOf(row.blocks ?? []));
+  const text = row.role === 'user' ? withoutSteps(said) : said;
   if (row.role !== 'assistant') return text ? { id: row.id, role: row.role === 'user' ? 'user' : 'system', text } : null;
   const blocks = watched ? replyBlocks(row, watched) : [];
   if (!blocks.length && (!text || (watched && !isSettled(row.status)))) return null;

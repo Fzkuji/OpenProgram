@@ -52,6 +52,20 @@
 <p class="note">标记通过比较文字得出，只说明哪里需要核对，不说明陈述是否正确：有来源的句子仍可能误读来源。</p>
 <p>来源是指 Agent 得到了正文的网页或文件，也包括你附加的文件和<a href="knowledge.zh.html">知识库</a>中的文档。仅有搜索结果不算来源，只在浏览器或屏幕上看到的页面也不算。</p>
 <p>由模型服务商的搜索阅读的网页记为摘录，外部 Agent 打开但没有给出正文的网页记为已打开，两者都会注明。</p>
+<h2 id="tasks">在定时任务中</h2>
+<p>提示词以 <code translate="no">/research</code> 开头的<a href="reminders.zh.html">定时</a>任务或<a href="event-triggers.zh.html">事件</a>任务，每次运行都会完成一项单独的研究：</p>
+<pre translate="no" tabindex="0"><code>openprogram scheduler add --type recurring --cron "0 8 * * 1" --title "电车" --prompt "/research --minutes 20 上周电车制造有哪些变化？"</code></pre>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">主题</th><th scope="col">在任务中</th></tr></thead>
+<tbody>
+<tr><th scope="row">计划和提问</th><td>没有人在场：立即开始，不提问。报告会说明 Agent 作了哪些假设。</td></tr>
+<tr><th scope="row">上限</th><td>使用写在问题前的上限，否则使用设置中的上限。最多搜索 100 分钟，写 <code translate="no">--minutes 0</code> 时也是如此，这样报告才能在定时运行的 2 小时内写完。</td></tr>
+<tr><th scope="row">权限</th><td>搜索和打开找到的网页时不询问。附加了内容的地址，以及其他需要批准的操作都会被拒绝；你的拒绝规则仍然有效。不使用辅助 Agent。</td></tr>
+<tr><th scope="row">报告</th><td>一条简短的消息，附上 Word 格式的报告，出现在对话中以及对话所绑定的聊天渠道中。任务的分支保存整项研究及其来源。</td></tr>
+<tr><th scope="row">没有报告</th><td>该次运行计为失败，并说明原因。下一次运行重新开始；已阅读的内容会保留。</td></tr>
+<tr><th scope="row">保存任务时</th><td>必须写出问题。<code translate="no">--plan</code> 以及 <code translate="no">/research start</code> 等用于控制对话中研究的写法会被拒绝，并说明原因。唤醒 Agent 的提醒也不能使用：请改用带提示词的任务。</td></tr>
+</tbody>
+</table>
 <h2 id="models">模型和 Agent</h2>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Agent 的工具</th><th scope="col">结果</th></tr></thead>

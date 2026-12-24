@@ -10,19 +10,20 @@ import os
 import sys
 from pathlib import Path
 
+from openprogram.host.language import said, tr
 from openprogram.interfaces.cli.commands._output import emit_error, emit_json
 
 
 def _list(args) -> int:
     from openprogram.extensions.skills import routines
-    from openprogram.programs.tools.jobs.routine_command import EMPTY
+    from openprogram.programs.tools.jobs.routine_command import EMPTY, EMPTY_ZH
 
     found = routines.saved_routines()
     if args.json:
         tasks = routines.planned_tasks(found)
         emit_json([routines.as_dict(item, tasks=tasks) for item in found])
     else:
-        print(routines.titles(found) if found else EMPTY)
+        print(routines.titles(found) if found else tr(EMPTY, EMPTY_ZH))
     return 0
 
 
@@ -75,9 +76,10 @@ def _export(args) -> int:
         return 0
     path = target_file(args.file or "", saved, os.getcwd())
     write_file(saved, path)
-    print(f"Wrote {path}. Its schedule is not in it.")
+    print(tr(f"Wrote {path}. Its schedule is not in it.", f"已写入 {path}。文件中不包含定时。"))
     if found := routines.secrets_in(saved.text):
-        print(f"It holds what looks like a secret ({', '.join(found)}).", file=sys.stderr)
+        print(tr(f"It holds what looks like a secret ({', '.join(found)}).",
+                 f"其中有疑似密钥或密码的内容（{'、'.join(found)}）。"), file=sys.stderr)
     return 0
 
 
@@ -89,9 +91,10 @@ def _import(args) -> int:
     text = read_shared(path)
     if args.save:
         saved = routines.import_file(text, file=path.name, title=args.name or "", replace_saved=args.replace)
-        print(f"Saved {saved.routine.title}. Run it: {example(saved, command='openprogram routines')}")
+        print(tr(f"Saved {saved.routine.title}. Run it: ", f"已保存 {saved.routine.title}。运行：")
+              + example(saved, command="openprogram routines"))
         return 0
-    print(f"{preview(text, path.name)}--save.")
+    print(preview(text, path.name) + tr("--save.", "--save"))
     return 0
 
 
@@ -107,7 +110,8 @@ def _remove(args) -> int:
     from openprogram.extensions.skills import routines
 
     gone = routines.remove(args.name)
-    print(f"Removed {gone.routine.title}{' and its schedule' if gone.task_id else ''}.")
+    print(tr(f"Removed {gone.routine.title}{' and its schedule' if gone.task_id else ''}.",
+             f"已移除 {gone.routine.title}{'及其定时' if gone.task_id else ''}。"))
     return 0
 
 
@@ -125,7 +129,7 @@ def run(args) -> int:
     try:
         return verb(args)
     except (RoutineError, OSError) as exc:
-        return emit_error(str(exc), as_json=bool(getattr(args, "json", False)))
+        return emit_error(said(exc), as_json=bool(getattr(args, "json", False)))
 
 
 __all__ = ["run"]

@@ -41,7 +41,8 @@
 <tr><td>点击时的页面截图</td><td>密码以明文显示时，或在嵌入页面里操作之后的截图</td></tr>
 <tr><td>你使用了页面中的哪个嵌入页面（例如付款表单）</td><td>嵌入页面里的步骤</td></tr>
 </tbody></table>
-<p class="note">地址里的登录数据和形似密钥的内容会去掉。录制保存在 <code translate="no">~/.openprogram/recordings/</code>；发送时模型得到步骤和最多 12 张截图。一次录制最长十分钟。如果期间 App 退出，在这十分钟内再次点<strong>演示一遍</strong>会先给出已录制的内容。</p>
+<p class="note">地址里的登录数据和形似密钥的内容会去掉。录制保存在 <code translate="no">~/.openprogram/recordings/</code>；发送时模型得到步骤和最多 12 张截图。一次录制最长十分钟。</p>
+<p class="note">如果期间 App 退出，已录制的内容不会丢失：routine 列表下方的<strong>尚未使用的录制</strong>列出每个从未发送的录制，可以查看步骤、<strong>在新对话中使用</strong>或删除。已发送的录制会随最后一个显示它的会话一起删除；<a href="../server/storage.zh.html#recordings">设置 → 存储</a>列出全部录制。</p>
 <p class="note">录制由应用 <strong>Workflow Recording</strong> 完成；在<strong>应用</strong>页关闭后没有这个按钮。手机和普通浏览器里没有这个按钮，因为只有 App 自己的网页标签能录制。要录制其他程序（macOS），见<a href="workflows/recording.zh.html">录制工作流</a>。</p>
 <h3 id="step-no-longer-fits">页面变了之后</h3>
 <p>Agent 在浏览器里重复录制的步骤，并检查每一步的结果。遇到第一个不再适用的步骤时：</p>

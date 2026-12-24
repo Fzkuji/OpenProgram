@@ -60,6 +60,7 @@ from ...types import (
 )
 from ...streams.cancelable_stream import iter_until_cancelled
 from ...streams.json_parse import parse_streaming_json
+from ...streams.tool_arguments import ReadArguments, read_tool_arguments
 from ...streams.stream_retry import ReportedStreamError, StreamTruncated
 from ...request_hygiene.sanitize_unicode import sanitize_surrogates
 from ...shared.transform_messages import (
@@ -1402,11 +1403,14 @@ async def stream_simple(
                         tc_name = block.name
                         raw_caller = getattr(block, "caller", None)
                         caller_dict = _block_dict(raw_caller) if raw_caller is not None else None
+                        # Empty at Anthropic, whose arguments follow as deltas. A server
+                        # that speaks its protocol may send them whole and no delta.
+                        whole = getattr(block, "input", None)
                         tc = ToolCall(
                             type="toolCall",
                             id=block.id,
                             name=tc_name,
-                            arguments={},
+                            arguments=whole if isinstance(whole, dict) else {},
                             caller=caller_dict if isinstance(caller_dict, dict) and caller_dict else None,
                         )
                         content_blocks.append(tc)
@@ -1566,13 +1570,8 @@ async def stream_simple(
                         yield EventThinkingEnd(type="thinking_end", content_index=cb_idx, content=blk.thinking, partial=partial)
                     elif isinstance(blk, ToolCall):
                         raw = tool_arg_buffers.pop(cb_idx, "")
-                        if raw:
-                            parsed = parse_streaming_json(raw)
-                            if not isinstance(parsed, dict):
-                                parsed = {}
-                        else:
-                            parsed = blk.arguments if isinstance(blk.arguments, dict) else {}
-                        content_blocks[cb_idx] = blk.model_copy(update={"arguments": parsed})
+                        read = read_tool_arguments(raw) if raw else ReadArguments(blk.arguments)
+                        content_blocks[cb_idx] = blk.model_copy(update=read.fields())
                         partial = partial.model_copy(update={"content": list(content_blocks)})
                         yield EventToolCallEnd(
                             type="toolcall_end",

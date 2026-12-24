@@ -1668,9 +1668,10 @@ def _prune_launches(keep: Path) -> None:
             continue
 
 
-def launch_document(model_ref: str, tiers: Optional[dict[str, str]], chat: str, *, base_url: str) -> str:
+def launch_document(model_ref: str, tiers: Optional[dict[str, str]], chat: str, *, base_url: str,
+                    more: Optional[dict[str, Any]] = None) -> str:
     """The text of the chat's launch file (:func:`launch_settings`) for a Claude Code that reaches
-    the gateway at ``base_url``."""
+    the gateway at ``base_url``; ``more`` are other settings of the launch."""
     import json
 
     from ..keys import token_for
@@ -1680,10 +1681,10 @@ def launch_document(model_ref: str, tiers: Optional[dict[str, str]], chat: str, 
     env = claude_code_env(model_ref, tiers, base_url=base_url, token=token_for("claude_code"))
     env.update({name: "" for name in LAUNCH_BLANKS})
     env["ANTHROPIC_CUSTOM_HEADERS"] = f"{LAUNCH_HEADER}: {launch_id(chat)}"
-    return json.dumps({"env": env, "model": strip_ref(model_ref)}, indent=2) + "\n"
+    return json.dumps({**(more or {}), "env": env, "model": strip_ref(model_ref)}, indent=2) + "\n"
 
 
-def launch_settings(model_ref: str, tiers: Optional[dict[str, str]], chat: str) -> Path:
+def launch_settings(model_ref: str, tiers: Optional[dict[str, str]], chat: str, more: Optional[dict[str, Any]] = None) -> Path:
     """Write the launch file of the chat ``chat`` for ``model_ref`` and answer its path.
 
     Claude Code puts a ``--settings`` file over the user's settings.json, its
@@ -1697,7 +1698,7 @@ def launch_settings(model_ref: str, tiers: Optional[dict[str, str]], chat: str) 
     and only its owner may read it."""
     from ..address import anthropic_base_url
     from ..edit import write_atomic
-    text = launch_document(model_ref, tiers, chat, base_url=anthropic_base_url())
+    text = launch_document(model_ref, tiers, chat, base_url=anthropic_base_url(), more=more)
     path = launch_path(launch_id(chat))
     write_atomic(path, text, keep_mode=False)
     _prune_launches(path)

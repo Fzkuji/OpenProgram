@@ -235,7 +235,7 @@ export function LiveControlDecision() {
           <SolarIcon name="danger-triangle" size={16} fit="fill" aria-hidden="true" />
         </div>
         <div className="min-w-0 flex-1 max-[680px]:basis-4/5">
-          <div className={styles.decisionTitle}>{notice.code === "no_input_monitor"
+          <div className={styles.decisionTitle}>{notice.code === "no_input_monitor" || notice.code === "hold_ended"
             ? text("Live Control", "实时控制") : text("A step was not sent", "有一步操作没有发送")}</div>
           <div className={styles.decisionSub}>{liveControlNoticeText(notice)}</div>
         </div>

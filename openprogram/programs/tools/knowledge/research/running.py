@@ -19,9 +19,11 @@ import threading
 import time
 from collections import OrderedDict
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from typing import Any
+
+from openprogram.runtime.permissions import found_addresses
 
 from . import ledger, state
 
@@ -49,6 +51,10 @@ WRITING_TOOLS = frozenset({"research_report", "research_sources", "research_plan
 
 #: What a helper agent may still call then: its findings are its reply.
 HELPER_TOOLS = frozenset({"research_sources", "tool_search", "task_step", "job_stop", "close_agent"})
+#: Refused in a research nobody watches: the agents a scheduled run starts work in another process,
+#: where what they read gets no number and no limit holds.
+ALONE_TEXT = ("In a scheduled task a research is done without helper agents: what they read would not count as a source. "
+              "Search and read yourself.")
 HELPER_TEXT = ("The search of this research has ended. Do not search or read anything further. End your reply now with what you found so far, "
                "with the [S..] numbers of the sources.")
 
@@ -70,6 +76,8 @@ class Run:
         self.session_id, self.research_id = session_id, item["id"]
         self.outside = False
         self.steerable = True
+        #: The run of a scheduled task: no helper agents.
+        self.alone = False
         #: The agent has no tool for plan and report: they are its reply.
         self.by_reply = False
         self.authority: dict = {}
@@ -83,6 +91,8 @@ class Run:
         self._numbers = {ledger.key_of(source["address"]): source["n"] for source in item.get("sources") or []}
         self._next = max(self._numbers.values(), default=0) + 1
         self._titles: OrderedDict[str, str] = OrderedDict()
+        #: Every address the results named, for the run of a scheduled task (:meth:`found`).
+        self._addresses: set[str] = set()
         self._pdfs: dict[str, str] = {}
         self._events: list[tuple] = []
         self._wake = threading.Condition(_lock)
@@ -99,6 +109,10 @@ class Run:
             return []
         numbers = []
         with _lock:
+            if self.alone:
+                self._addresses.update(map(ledger.exact, seen.found))
+                for read in seen.reads:
+                    self._addresses.update(map(ledger.exact, [read.address, *ledger.addresses(read.text)]))
             for address, title in seen.found.items():
                 self._titles[ledger.key_of(address)] = title or self._titles.get(ledger.key_of(address), "")
             while len(self._titles) > MAX_TITLES:
@@ -123,6 +137,20 @@ class Run:
                 self._events.append(("failed", seen.failed, time.time()))
             self._wake.notify_all()
         return numbers
+
+    def given(self, item: dict) -> None:
+        """Know the addresses of the task's message and, in a run that goes on, of what was read before."""
+        # One of the event with arguments can act for whoever sent it (confirm, unsubscribe): it is not opened unasked.
+        known = {one for one in map(ledger.exact, ledger.addresses(str(item.get("message") or ""))) if "?" not in one}
+        for source in item.get("sources") or []:
+            text = state.read_part(self.session_id, self.research_id, f"source-{source['n']}.txt") or ""
+            known.update(map(ledger.exact, [source["address"], *ledger.addresses(text)]))
+        with _lock:
+            self._addresses |= known
+
+    def found(self, address: str) -> bool:
+        with _lock:
+            return ledger.exact(address) in self._addresses
 
     def begins(self, kind: str, target: str) -> None:
         """A call that searches or reads begins: the clients show it as the present activity."""
@@ -337,9 +365,12 @@ def cost_of(executions: list[str]) -> dict | None:
 
 def _gate(event: Any) -> str | None:
     run = current_run.get()
+    tool = event.payload.get("tool") or ""
+    if run is not None and run.alone and (tool == "agent" or tool == "send_message"
+                                          and str((event.payload.get("args") or {}).get("to") or "") == "new"):
+        return ALONE_TEXT
     if run is None or not run.finishing:
         return None
-    tool = event.payload.get("tool") or ""
     if is_helper.get():
         return None if tool in HELPER_TOOLS else HELPER_TEXT
     if tool in WRITING_TOOLS or run.reported and ledger.tool_kind(tool, event.payload.get("args")) not in ("search", "page"):
@@ -350,11 +381,11 @@ def _gate(event: Any) -> str | None:
 
 
 def _set_gate() -> None:
-    """Hold the gate only while a report is written: with one, no read starts before its turn."""
+    """Hold the gate only while a report is written, or a research runs alone: with one, no read starts before its turn."""
     global _drop_gate
     from openprogram.runtime.events import get_event_bus
 
-    wanted = any(run.finishing for run in _runs.values())
+    wanted = any(run.finishing or run.alone for run in _runs.values())
     if wanted and _drop_gate is None:
         _drop_gate = get_event_bus().subscribe_gate("tool.before", _gate, name="research")
     elif not wanted and _drop_gate is not None:
@@ -418,9 +449,9 @@ def helping(run: Run, execution_id: str) -> Iterator[Run]:
 
 @contextmanager
 def working(session_id: str, item: dict, execution_id: str, *, outside: bool = False, steerable: bool = True,
-            authority: dict | None = None, active: bool = True) -> Iterator[Run]:
+            authority: dict | None = None, active: bool = True, alone: bool = False) -> Iterator[Run]:
     """The conversation's own turn on a research: its time counts from here to the end of the block, or,
-    not ``active``, from :meth:`Run.activate`."""
+    not ``active``, from :meth:`Run.activate`. ``alone``: the run of a scheduled task."""
     owner = (session_id, item["id"])
     with _lock:
         run = _runs.get(owner)
@@ -428,6 +459,7 @@ def working(session_id: str, item: dict, execution_id: str, *, outside: bool = F
             run = _runs[owner] = Run(session_id, item)
         run.outside, run.steerable, run.authority, run.execution_id = outside, steerable, dict(authority or {}), execution_id
         # A helper of the turn before can still hold the run: this turn's stage counts.
+        run.alone = alone
         run.active, run.finishing, run.reported = active, str(item.get("finish") or ""), False
         _set_gate()
     _remember(execution_id, owner)
@@ -440,10 +472,13 @@ def working(session_id: str, item: dict, execution_id: str, *, outside: bool = F
 
     if active:
         run.activate()
+    if alone:
+        run.given(item)
     token = current_run.set(run)
     run._enter()
     try:
-        yield run
+        with found_addresses.answering(session_id, run.found) if alone else nullcontext():
+            yield run
     finally:
         current_run.reset(token)
         run.execution_id = ""

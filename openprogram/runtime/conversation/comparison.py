@@ -319,7 +319,8 @@ starting = Starting()
 #: How a reply's stored status is told of a column.
 _REPLY_STATUS = {"error": "failed", "cancelled": "stopped", "interrupted": "interrupted"}
 _EXECUTION_STATUS = {"completed": "done", "cancelled": "stopped", "failed": "failed",
-                     "interrupted": "interrupted", "reconciliation_required": "interrupted"}
+                     "interrupted": "interrupted", "reconciliation_required": "interrupted",
+                     "paused": "interrupted"}
 
 
 def state(db: Any, session_id: str, message_id: str, *, texts: bool = False,
@@ -446,13 +447,16 @@ def _column_state(db: Any, session_id: str, session: dict, entry: dict, rows: di
 
 
 def _goes_on(record: Any) -> bool:
-    """A restart cut the run off and has still to decide whether a new turn continues it."""
-    if record.status.value != "interrupted":
+    """The run waits for an answer of the person, or a restart cut it off and
+    has still to decide whether it continues."""
+    if record.status.value not in ("interrupted", "reconciliation_required", "paused"):
         return False
     from openprogram.runtime.execution import default_store
-    from openprogram.runtime.execution.recovery.restart import new_turn_undecided
+    from openprogram.runtime.execution.projections.foreground import WAITING_PAUSE_REASONS
+    from openprogram.runtime.execution.recovery.restart import undecided
 
-    return new_turn_undecided(default_store(), record)
+    return (record.status.value == "paused" and record.reason_code in WAITING_PAUSE_REASONS
+            or undecided(default_store(), record))
 
 
 def _failure(reply: Optional[dict], record: Any) -> str:

@@ -349,7 +349,7 @@ _LOCAL_ACTIONS = {
 def _handle_trust(session_id: str) -> bool:
     from openprogram.interfaces.cli.commands.conversations.project_folder import in_chat
 
-    in_chat("trust", str(_project_folder(session_id)))
+    in_chat("trust", str(_project_folder(session_id)), session_id=session_id)
     return False
 
 

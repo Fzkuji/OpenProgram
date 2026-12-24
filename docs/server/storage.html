@@ -11,6 +11,7 @@
 <tr><th scope="row"><code translate="no">/storage</code> in the <a href="../interfaces/tui.html">terminal chat</a></th><td>The same, with clearing and the conversations</td></tr>
 <tr><th scope="row"><code translate="no">openprogram storage</code><span class="arg"><code translate="no">--measure</code> measures now</span><span class="arg"><code translate="no">--json</code></span></th><td>The same as a table</td></tr>
 <tr><th scope="row"><code translate="no">openprogram storage conversations</code><span class="arg"><code translate="no">--limit N</code>, default 20</span></th><td>The largest conversations. <code translate="no">openprogram sessions delete ID</code> deletes one</td></tr>
+<tr><th scope="row"><code translate="no">openprogram storage recordings</code><span class="arg"><code translate="no">--unused</code></span></th><td>The <a href="#recordings">tasks you recorded</a>. <code translate="no">delete ID</code> behind it deletes one</td></tr>
 </tbody>
 </table>
 <p class="note">A process of its own measures and reads only names and sizes, so OpenProgram stays usable. Each command acts on the active <a href="../install/profiles.html">profile</a>. The page is for the owner of the computer. The iOS app has no page of its own for this: open <strong>Settings → Storage</strong> in the browser of the phone.</p>
@@ -37,9 +38,21 @@
 <tbody>
 <tr><th scope="row">Title</th><td>Opens the conversation</td></tr>
 <tr><th scope="row">Archive</th><td>Hides it from the list. Frees no space and can be taken back</td></tr>
-<tr><th scope="row">Delete</th><td>After a question, removes its messages and files and stops what runs in it. It cannot be brought back</td></tr>
+<tr><th scope="row">Delete</th><td>After a question, removes its messages, files and recorded tasks and stops what runs in it. It cannot be brought back</td></tr>
 </tbody>
 </table>
+
+<h2 id="recordings">Recordings of tasks</h2>
+<p>What you recorded with <a href="../capabilities/routines.html#show-once">Show a task once</a> or <a href="../capabilities/workflows/recording.html">Record a workflow</a>, newest first, with the conversations that show it. In the terminal chat: <code translate="no">/storage</code>, <strong>Recordings of tasks</strong>.</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Action</th><th scope="col">Effect</th></tr></thead>
+<tbody>
+<tr><th scope="row">Date</th><td>Opens the steps with their pictures, on the computer that recorded them</td></tr>
+<tr><th scope="row">Use in a new chat</th><td>The recording waits in a new conversation, to be sent. In the terminal it goes with your next message</td></tr>
+<tr><th scope="row">Delete</th><td>After a question, removes its steps and pictures. A conversation that shows it keeps its text</td></tr>
+</tbody>
+</table>
+<p>A recording is deleted with the last conversation that shows it. One that was never sent stays until you delete it; the <strong>Routines</strong> tab lists those too. Recordings sent with version 1.15.15 or earlier are listed as unused, because it was not noted then which conversation shows them.</p>
 
 <h2 id="limits">Automatic limits</h2>
 <table class="stack fixed">
@@ -63,8 +76,10 @@
 <tr><th scope="row">Less than 50 MB</th><td>No message is sent, from no client, channel or scheduled task, because the reply might not fit. The message says so and stays with you: free some space, then send it again. Nothing of it is written before</td></tr>
 <tr><th scope="row">Less than 20 MB during a reply</th><td>The reply ends before its next model call, while that can still be saved, and says why. What it had done stays; ask it to go on once there is space</td></tr>
 <tr><th scope="row">Another change cannot be saved</th><td>The client says that the disk is full. The change is not made</td></tr>
+<tr><th scope="row">None at all</th><td>Deleting a conversation, emptying the trash and clearing still work, on the page and with the commands</td></tr>
 </tbody>
 </table>
+<p class="note">Deletions are noted before anything goes, and OpenProgram keeps 4 MB for these notes (<code translate="no">disk-reserve</code> in its folder). Should even that be gone, a conversation is moved out of the way in one step, and its own space takes the note. A conversation is deleted whole or not at all.</p>
 
 <h2 id="uninstall">Uninstall</h2>
 <p><code translate="no">openprogram uninstall</code> asks whether to keep your data and names its folder. See <a href="../install/install.html#data-and-removal">Remove</a>.</p>

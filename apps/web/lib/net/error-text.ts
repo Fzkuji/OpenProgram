@@ -24,6 +24,15 @@ export function errorDetailText(detail: unknown, fallback: string): string {
   return fallback;
 }
 
+/** The Chinese sentence a failure brings beside its English one, for a page in Chinese; "" otherwise. */
+export function chineseReason(body: unknown): string {
+  if (typeof document === "undefined" || !document.documentElement?.lang?.startsWith("zh")) return "";
+  if (!body || typeof body !== "object") return "";
+  const { message_zh, error_zh, detail } = body as { message_zh?: unknown; error_zh?: unknown; detail?: unknown };
+  const own = [message_zh, error_zh].find(said => typeof said === "string" && said.trim());
+  return own ? String(own) : detail && !Array.isArray(detail) ? chineseReason(detail) : "";
+}
+
 /** The code a failure carries when its `detail` is an object, for callers that
  *  have their own sentence for it. */
 export function errorDetailCode(detail: unknown): string | undefined {

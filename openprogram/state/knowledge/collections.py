@@ -17,6 +17,7 @@ processes take too, so the command line and the App can work side by side.
 """
 from __future__ import annotations
 
+import hashlib
 import logging
 import os
 import re
@@ -52,11 +53,12 @@ _UPLOAD = ".upload-"
 
 
 class KnowledgeError(ValueError):
-    """A request that cannot be done; the message says why, and ``code`` is stable."""
+    """A request that cannot be done; the message says why, ``code`` is stable and ``zh`` is the message in Chinese."""
 
-    def __init__(self, code: str, message: str) -> None:
+    def __init__(self, code: str, message: str, *, zh: str = "") -> None:
         super().__init__(message)
         self.code = code
+        self.zh = zh or message
 
 
 @dataclass(frozen=True)
@@ -102,7 +104,8 @@ def root() -> Path:
 
 def folder_of(collection_id: str) -> Path:
     if not isinstance(collection_id, str) or not _ID.fullmatch(collection_id):
-        raise KnowledgeError("not_found", "There is no such knowledge collection.")
+        raise KnowledgeError("not_found", "There is no such knowledge collection.",
+                             zh="没有这个知识库。")
     return root() / collection_id
 
 
@@ -149,7 +152,8 @@ def unreadable() -> list[str]:
 def get(collection_id: str) -> Collection:
     found = _read(collection_id) if isinstance(collection_id, str) and _ID.fullmatch(collection_id) else None
     if found is None or found.removed_at:
-        raise KnowledgeError("not_found", "There is no such knowledge collection.")
+        raise KnowledgeError("not_found", "There is no such knowledge collection.",
+                             zh="没有这个知识库。")
     return found
 
 
@@ -161,7 +165,8 @@ def find(name: str) -> Collection:
             return item
     known = ", ".join(item.name for item in list_collections())
     raise KnowledgeError("not_found", f"There is no knowledge collection {wanted!r}."
-                         + (f" There are: {known}." if known else ""))
+                         + (f" There are: {known}." if known else ""),
+                         zh=f"没有名为 {wanted!r} 的知识库。" + (f"现有：{known}。" if known else ""))
 
 
 def _read(collection_id: str) -> Collection | None:
@@ -213,11 +218,14 @@ def _change(collection_id: str, fn: Callable[[Collection], tuple[Collection, T]]
 def _checked_name(name: Any, own_id: str = "") -> str:
     text = " ".join(str(name or "").split())
     if not text:
-        raise KnowledgeError("name_missing", "A knowledge collection needs a name.")
+        raise KnowledgeError("name_missing", "A knowledge collection needs a name.",
+                             zh="请填写知识库名称。")
     if len(text) > MOST_NAME:
-        raise KnowledgeError("name_long", f"A name has at most {MOST_NAME} characters.")
+        raise KnowledgeError("name_long", f"A name has at most {MOST_NAME} characters.",
+                             zh=f"名称最多 {MOST_NAME} 个字符。")
     if any(item.name.casefold() == text.casefold() and item.id != own_id for item in list_collections()):
-        raise KnowledgeError("name_taken", f"There is already a knowledge collection named {text!r}.")
+        raise KnowledgeError("name_taken", f"There is already a knowledge collection named {text!r}.",
+                             zh=f"已有名为“{text}”的知识库。")
     return text
 
 
@@ -257,7 +265,8 @@ def update(collection_id: str, *, name: str | None = None, description: str | No
 def set_member(collection_id: str, kind: str, member: str, used: bool) -> Collection:
     """Whether the project or Agent ``member`` uses the collection. ``kind`` is ``projects`` or ``agents``."""
     if kind not in ("projects", "agents") or not member:
-        raise KnowledgeError("invalid", "Name a project or an Agent.")
+        raise KnowledgeError("invalid", "Name a project or an Agent.",
+                             zh="请指定一个项目或 Agent。")
 
     def fn(item: Collection) -> tuple[Collection, None]:
         others = [one for one in getattr(item, kind) if one != member]
@@ -269,7 +278,8 @@ def resolve_target(target: str, base: str | None = None) -> tuple[str, str]:
     """``(kind, absolute path or address)`` of what a person names. Raises :class:`KnowledgeError`."""
     text = (target or "").strip().strip('"')
     if not text:
-        raise KnowledgeError("target_missing", "Name a file, a folder or a web address.")
+        raise KnowledgeError("target_missing", "Name a file, a folder or a web address.",
+                             zh="请指定文件、文件夹或网址。")
     if re.match(r"https?://", text, re.IGNORECASE):
         from urllib.parse import urldefrag, urlsplit
         address = urldefrag(text)[0]
@@ -279,9 +289,11 @@ def resolve_target(target: str, base: str | None = None) -> tuple[str, str]:
         except ValueError:
             host = None
         if not host or " " in address:
-            raise KnowledgeError("address", f"This is not a web address: {text}")
+            raise KnowledgeError("address", f"This is not a web address: {text}",
+                             zh=f"这不是网址：{text}")
         if parts.username or parts.password:
-            raise KnowledgeError("address", "A web address with a name or a password in it is not kept.")
+            raise KnowledgeError("address", "A web address with a name or a password in it is not kept.",
+                             zh="不保存带有用户名或密码的网址。")
         return PAGE, address
     if text.lower().startswith("file:"):
         from openprogram.host._platform.filesystem import file_uri_path
@@ -289,7 +301,8 @@ def resolve_target(target: str, base: str | None = None) -> tuple[str, str]:
     path = os.path.expanduser(text)
     if not os.path.isabs(path):
         if base is None:
-            raise KnowledgeError("relative", f"Give the whole path, not {text!r}.")
+            raise KnowledgeError("relative", f"Give the whole path, not {text!r}.",
+                             zh=f"请给出完整路径，而不是 {text!r}。")
         path = os.path.join(base, path)
     path = plain_path(os.path.abspath(path))
     from openprogram.state.files.search_scope import is_home_or_drive_root
@@ -297,27 +310,31 @@ def resolve_target(target: str, base: str | None = None) -> tuple[str, str]:
     if os.path.isdir(path):
         if is_home_or_drive_root(path):
             raise KnowledgeError("too_wide", "The home folder and the root of a drive hold the data of programs. "
-                                 "Add the folders you need instead.")
+                                 "Add the folders you need instead.", zh="主文件夹和磁盘根目录包含程序数据，请改为添加需要的文件夹。")
         state = os.path.realpath(get_state_dir())
         try:
             shared = os.path.commonpath([os.path.realpath(path), state])
         except ValueError:      # another drive
             shared = ""
         if shared and os.path.normcase(shared) in (os.path.normcase(state), os.path.normcase(os.path.realpath(path))):
-            raise KnowledgeError("own_data", "This folder holds OpenProgram's own data.")
+            raise KnowledgeError("own_data", "This folder holds OpenProgram's own data.",
+                             zh="此文件夹包含 OpenProgram 自身的数据。")
         return FOLDER, path
     if os.path.isfile(path):
         return FILE, path
     if os.path.exists(path):
-        raise KnowledgeError("not_a_file", f"This is neither a file nor a folder: {path}")
-    raise KnowledgeError("no_such_path", f"There is no file or folder at {path}")
+        raise KnowledgeError("not_a_file", f"This is neither a file nor a folder: {path}",
+                             zh=f"这既不是文件也不是文件夹：{path}")
+    raise KnowledgeError("no_such_path", f"There is no file or folder at {path}",
+                             zh=f"{path} 处没有文件或文件夹。")
 
 
 def add_sources(collection_id: str, targets: Iterable[str], *, base: str | None = None) -> tuple[Collection, list[Source]]:
     """Add files, folders and web addresses, all or none; one that is there already is returned as it is."""
     found = [resolve_target(target, base) for target in targets]
     if not found:
-        raise KnowledgeError("target_missing", "Name a file, a folder or a web address.")
+        raise KnowledgeError("target_missing", "Name a file, a folder or a web address.",
+                             zh="请指定文件、文件夹或网址。")
 
     def fn(item: Collection) -> tuple[Collection, list[Source]]:
         sources = list(item.sources)
@@ -329,7 +346,8 @@ def add_sources(collection_id: str, targets: Iterable[str], *, base: str | None 
                 sources.append(same)
             answer.append(same)
         if len(sources) > MOST_SOURCES:
-            raise KnowledgeError("too_many", f"A collection has at most {MOST_SOURCES} sources. Add a folder instead.")
+            raise KnowledgeError("too_many", f"A collection has at most {MOST_SOURCES} sources. Add a folder instead.",
+                             zh=f"一个知识库最多 {MOST_SOURCES} 个来源，请改为添加文件夹。")
         return replace(item, sources=tuple(sources)), answer
     return _change(collection_id, fn)
 
@@ -346,9 +364,11 @@ def add_note(collection_id: str, text: str, *, title: str = "") -> tuple[Collect
     """Keep ``text`` in the collection itself."""
     body = (text or "").strip()
     if not body:
-        raise KnowledgeError("note_empty", "A note needs text.")
+        raise KnowledgeError("note_empty", "A note needs text.",
+                             zh="笔记没有内容。")
     if len(body) > MOST_NOTE:
-        raise KnowledgeError("note_long", f"A note has at most {MOST_NOTE:,} characters. Add it as a file instead.")
+        raise KnowledgeError("note_long", f"A note has at most {MOST_NOTE:,} characters. Add it as a file instead.",
+                             zh=f"笔记最多 {MOST_NOTE:,} 个字符，请改为以文件添加。")
 
     def fn(item: Collection) -> tuple[Collection, Source]:
         source = Source(uuid.uuid4().hex[:12], NOTE, "", _note_title(title, body), time.time())
@@ -357,19 +377,47 @@ def add_note(collection_id: str, text: str, *, title: str = "") -> tuple[Collect
     return _change(collection_id, fn)
 
 
-def change_note(collection_id: str, source_id: str, text: str, *, title: str | None = None) -> tuple[Collection, Source]:
+def _note_of(item: Collection, source_id: str) -> Source:
+    source = item.source(source_id)
+    if source is None or source.kind != NOTE:
+        raise KnowledgeError("source_not_found", "There is no such note in this collection.",
+                             zh="知识库中没有这条笔记。")
+    return source
+
+
+def _note_version(title: str, text: str) -> str:
+    return hashlib.sha256(f"{title}\0{text.strip()}".encode("utf-8", "replace")).hexdigest()[:16]
+
+
+def read_note(collection_id: str, source_id: str) -> dict[str, str]:
+    """``id``, ``title`` and ``text`` of a note, and the ``version`` that :func:`change_note` compares."""
+    source = _note_of(get(collection_id), source_id)
+    text = note_path(collection_id, source_id).read_text(encoding="utf-8")
+    return {"id": source.id, "title": source.title, "text": text, "version": _note_version(source.title, text)}
+
+
+def change_note(collection_id: str, source_id: str, text: str, *, title: str | None = None,
+                version: str | None = None) -> tuple[Collection, Source]:
+    """Replace a note. ``version`` names the one the change was made from
+    (:func:`read_note`): when the note has changed since, it is not replaced
+    (``note_changed``), unless it already says the same."""
     body = (text or "").strip()
     if not body:
-        raise KnowledgeError("note_empty", "A note needs text. Remove the note instead.")
+        raise KnowledgeError("note_empty", "A note needs text. Remove the note instead.",
+                             zh="笔记没有内容。如果不需要，请移除它。")
     if len(body) > MOST_NOTE:
-        raise KnowledgeError("note_long", f"A note has at most {MOST_NOTE:,} characters. Add it as a file instead.")
+        raise KnowledgeError("note_long", f"A note has at most {MOST_NOTE:,} characters. Add it as a file instead.",
+                             zh=f"笔记最多 {MOST_NOTE:,} 个字符，请改为以文件添加。")
 
     def fn(item: Collection) -> tuple[Collection, Source]:
-        source = item.source(source_id)
-        if source is None or source.kind != NOTE:
-            raise KnowledgeError("source_not_found", "There is no such note in this collection.")
-        _write_text(note_path(item.id, source.id), body + "\n")
+        source = _note_of(item, source_id)
         changed = replace(source, title=source.title if title is None else _note_title(title, body))
+        path = note_path(item.id, source.id)
+        if version is not None and path.exists():
+            now = _note_version(source.title, path.read_text(encoding="utf-8"))
+            if now not in (version, _note_version(changed.title, body)):
+                raise KnowledgeError("note_changed", "This note was changed since it was opened. Your text is not saved.")
+        _write_text(path, body + "\n")
         return replace(item, sources=tuple(changed if one.id == source_id else one for one in item.sources),
                        updated_at=time.time()), changed
     return _change(collection_id, fn)
@@ -412,7 +460,8 @@ def add_kept_file(collection_id: str, name: str, temporary: Path) -> tuple[Colle
     plain = re.sub(r'[\x00-\x1f<>:"/\\|?*]', "_", os.path.basename(name.replace("\\", "/"))).strip()[-150:]
     plain = name_kept_by_windows(plain, True) or ""
     if not plain:
-        raise KnowledgeError("target_missing", "The file has no name.")
+        raise KnowledgeError("target_missing", "The file has no name.",
+                             zh="文件没有名称。")
     folder = folder_of(collection_id) / "files"
 
     def fn(item: Collection) -> tuple[Collection, Source]:
@@ -424,7 +473,8 @@ def add_kept_file(collection_id: str, name: str, temporary: Path) -> tuple[Colle
             source_id = uuid.uuid4().hex[:12]
             source = Source(source_id, FILE, str(folder / source_id / plain), "", time.time())
         if added and len(item.sources) >= MOST_SOURCES:
-            raise KnowledgeError("too_many", f"A collection has at most {MOST_SOURCES} sources. Add a folder instead.")
+            raise KnowledgeError("too_many", f"A collection has at most {MOST_SOURCES} sources. Add a folder instead.",
+                             zh=f"一个知识库最多 {MOST_SOURCES} 个来源，请改为添加文件夹。")
         os.makedirs(os.path.dirname(source.target), exist_ok=True)
         replace_file(temporary, source.target)
         return replace(item, sources=(*item.sources, source)) if added else replace(item, updated_at=time.time()), source
@@ -452,7 +502,8 @@ def remove_source(collection_id: str, source_id: str) -> tuple[Collection, Sourc
     def fn(item: Collection) -> tuple[Collection, Source]:
         source = item.source(source_id)
         if source is None:
-            raise KnowledgeError("source_not_found", "This source is not in the collection.")
+            raise KnowledgeError("source_not_found", "This source is not in the collection.",
+                             zh="知识库中没有此来源。")
         return replace(item, sources=tuple(one for one in item.sources if one.id != source_id)), source
     collection, source = _change(collection_id, fn)
     for path in (note_path(collection_id, source_id), page_path(collection_id, source_id)):
@@ -498,7 +549,8 @@ def _removed(name: str) -> Collection:
     for item in removed():
         if wanted == item.id or wanted.casefold() == item.name.casefold():
             return item
-    raise KnowledgeError("not_found", f"No removed knowledge collection is named {wanted!r}.")
+    raise KnowledgeError("not_found", f"No removed knowledge collection is named {wanted!r}.",
+                             zh=f"没有名为 {wanted!r} 的已移除知识库。")
 
 
 def restore(name: str) -> Collection:
@@ -563,6 +615,6 @@ def _delete_old() -> None:
 __all__ = [
     "Collection", "FILE", "FOLDER", "KEPT_DAYS", "KnowledgeError", "NOTE", "PAGE", "Source", "TOPIC", "add_kept_file", "add_note",
     "add_sources", "any_collections", "change_note", "clean_up", "create", "delete_removed", "find", "folder_of", "get", "is_kept", "list_collections", "new_upload",
-    "note_path", "page_path", "remove", "remove_source", "removed", "resolve_target", "restore", "root",
+    "note_path", "page_path", "read_note", "remove", "remove_source", "removed", "resolve_target", "restore", "root",
     "set_member", "set_source_title", "unreadable", "update", "viewer_paths", "write_page",
 ]

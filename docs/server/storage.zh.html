@@ -11,6 +11,7 @@
 <tr><th scope="row"><a href="../interfaces/tui.zh.html">终端对话</a>中的 <code translate="no">/storage</code></th><td>内容相同，可以清除，也可以查看会话</td></tr>
 <tr><th scope="row"><code translate="no">openprogram storage</code><span class="arg"><code translate="no">--measure</code> 立即统计</span><span class="arg"><code translate="no">--json</code></span></th><td>以表格显示相同的内容</td></tr>
 <tr><th scope="row"><code translate="no">openprogram storage conversations</code><span class="arg"><code translate="no">--limit N</code>，默认 20</span></th><td>最大的会话。用 <code translate="no">openprogram sessions delete ID</code> 删除其中一个</td></tr>
+<tr><th scope="row"><code translate="no">openprogram storage recordings</code><span class="arg"><code translate="no">--unused</code></span></th><td><a href="#recordings">你录制的任务</a>。后面加 <code translate="no">delete ID</code> 删除其中一个</td></tr>
 </tbody>
 </table>
 <p class="note">统计由单独的进程进行，只读取名称和大小，期间 OpenProgram 可以正常使用。每条命令只作用于当前 <a href="../install/profiles.zh.html">profile</a>。这个页面只供电脑的所有者使用。iOS App 没有单独的页面：请在手机浏览器中打开<strong>设置 → 存储</strong>。</p>
@@ -37,9 +38,21 @@
 <tbody>
 <tr><th scope="row">标题</th><td>打开会话</td></tr>
 <tr><th scope="row">归档</th><td>从列表中隐藏。不释放空间，可以撤销</td></tr>
-<tr><th scope="row">删除</th><td>确认后删除其中的消息和文件，并停止正在其中运行的任务。删除后无法找回</td></tr>
+<tr><th scope="row">删除</th><td>确认后删除其中的消息、文件和任务录制，并停止正在其中运行的任务。删除后无法找回</td></tr>
 </tbody>
 </table>
+
+<h2 id="recordings">任务录制</h2>
+<p>你用<a href="../capabilities/routines.zh.html#show-once">演示一遍</a>或<a href="../capabilities/workflows/recording.zh.html">录制 Workflow</a> 录下的内容，最新的在前，并列出显示它的会话。在终端对话中：<code translate="no">/storage</code>，<strong>任务录制</strong>。</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">操作</th><th scope="col">作用</th></tr></thead>
+<tbody>
+<tr><th scope="row">日期</th><td>展开步骤及其截图，只能在录制它的电脑上查看</td></tr>
+<tr><th scope="row">在新对话中使用</th><td>录制会放在一个新会话里等待发送。在终端里则随你的下一条消息发送</td></tr>
+<tr><th scope="row">删除</th><td>确认后删除它的步骤和截图。显示它的会话保留其文字</td></tr>
+</tbody>
+</table>
+<p>录制会随最后一个显示它的会话一起删除。从未发送的录制会保留到你删除为止，<strong>Routines</strong> 标签也会列出它们。用 1.15.15 及更早版本发送的录制会列为尚未使用，因为当时没有记下哪个会话显示它。</p>
 
 <h2 id="limits">自动限制</h2>
 <table class="stack fixed">
@@ -63,8 +76,10 @@
 <tr><th scope="row">不足 50 MB</th><td>任何客户端、消息渠道和定时任务都不会发送消息，因为回复可能已经存不下。消息会说明原因并保留在你这里：释放空间后重新发送。在此之前不会写入任何内容</td></tr>
 <tr><th scope="row">回复期间不足 20 MB</th><td>回复会在下一次模型调用之前结束，此时仍能保存，并说明原因。已完成的部分会保留；有空间后让它继续</td></tr>
 <tr><th scope="row">其他改动无法保存</th><td>客户端会说明磁盘已满，改动不会生效</td></tr>
+<tr><th scope="row">完全没有空间</th><td>仍然可以在页面上和用命令删除会话、清空回收站以及清除数据</td></tr>
 </tbody>
 </table>
+<p class="note">删除之前会先写下记录，OpenProgram 为此保留 4 MB（其文件夹中的 <code translate="no">disk-reserve</code>）。即使这部分空间也用完了，会话会一步移出原位置，再用它自己占用的空间写下记录。会话要么完整删除，要么完全不变。</p>
 
 <h2 id="uninstall">卸载</h2>
 <p><code translate="no">openprogram uninstall</code> 会询问是否保留数据，并写出所在的文件夹。见<a href="../install/install.zh.html#data-and-removal">移除</a>。</p>

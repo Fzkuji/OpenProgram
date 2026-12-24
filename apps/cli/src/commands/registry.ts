@@ -90,7 +90,7 @@ export const SLASH_COMMANDS: SlashCommand[] = [
   { name: 'bell', get description() { return tr('Toggle terminal-bell on long turns', '切换长时间任务完成时的终端响铃'); } },
   { name: 'terminal-setup', get description() { return tr('Set up this terminal so Shift+Enter adds a new line (apply to make the changes)', '设置此终端，使 Shift+Enter 换行（apply 进行更改）'); } },
   { name: 'theme', get description() { return tr('Switch the color theme (dark / light / dim)', '切换配色主题（dark / light / dim）'); } },
-  { name: 'language', get description() { return tr('Choose the language of this terminal interface: /language [en|zh|auto]', '选择此终端界面的语言：/language [en|zh|auto]'); } },
+  { name: 'language', get description() { return tr('Choose the language of the terminal interface and the command line: /language [en|zh|auto]', '选择终端界面和命令行的语言：/language [en|zh|auto]'); } },
   { name: 'style', get description() { return tr('Show or set the output style (how replies are written)', '显示或设置输出风格（回复的写作方式）'); } },
   { name: 'welcome', get description() { return tr('Re-show the welcome banner', '重新显示欢迎信息'); } },
   { name: 'quit', get description() { return tr('Exit OpenProgram', '退出 OpenProgram'); } },

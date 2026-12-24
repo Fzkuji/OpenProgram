@@ -55,6 +55,7 @@
 <dt>Claude 套餐额度</dt><dd>不显示：Claude Code 的文件里没有记录。</dd>
 <dt>读取的文件</dt><dd><code translate="no">~/.claude/projects</code>（或 <code translate="no">$CLAUDE_CONFIG_DIR</code>）、其他带会话的 <code translate="no">~/.claude…</code> 文件夹和 Claude 应用的 Cowork 会话；<code translate="no">~/.gemini/antigravity-cli</code> 和 <code translate="no">~/.gemini/antigravity</code>；以及 <code translate="no">~/.codex/sessions</code>、<code translate="no">~/.codex/archived_sessions</code>（或 <code translate="no">$CODEX_HOME</code>）</dd>
 <dt>通过 OpenProgram</dt><dd>Harness 把模型调用发给 OpenProgram 的 Worker，Worker 需要在运行。模型所属的提供商照常计费，这些调用计入 Token 用量。</dd>
+<dt>模型写错的调用</dt><dd>通过 OpenProgram 时，参数不是 JSON 对象的工具调用，若只可能有一种含义就会修复。否则智能体得到模型写的原文，而不是空参数，并由它自己告诉模型。</dd>
 <dt>保留</dt><dd>92 天，Claude Code 删除自己的旧记录后也保留</dd>
 <dt>关闭</dt><dd>会话与用量顶部的 <strong>Read Claude Code, Codex and Antigravity sessions</strong>，或 <code translate="no">openprogram config set usage.third_party_harnesses false</code></dd>
 </dl>

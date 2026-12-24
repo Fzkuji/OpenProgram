@@ -390,3 +390,21 @@ def test_non_codex_harness_without_direct_model_emits_clear_compaction_failed(
     assert len(failed) == 1
     assert failed[0]["user_initiated"] is True
     assert failed[0]["error"] == res["error"]
+
+
+def test_codex_compacts_no_thread_while_settings_of_the_folder_wait(codex_env, monkeypatch):
+    from openprogram.state.store.project import folder_trust
+
+    db = codex_env.sessions
+    last = _seed_messages(db, "s1", count=4)
+    db.update_session("s1", provider_override="codex-harness", model_override="gpt-fake")
+    handoff.write_record(db, "s1", "codex-harness", db.get_session("s1")["active_branch_id"],
+                         {"thread_id": "thread-existing", "seen": last, "own_turns": []})
+    settings = codex_env.tmp / "work" / ".codex" / "config.toml"
+    settings.parent.mkdir()
+    settings.write_text("x = 1")
+    monkeypatch.delenv(folder_trust.ENVIRONMENT)
+    events: list[dict] = []
+    title_module.trigger_compaction("s1", agent_id="main", on_event=events.append)
+    [failed] = [e["data"] for e in events if e.get("data", {}).get("type") == "compaction_failed"]
+    assert ".codex/config.toml" in str(failed) and not codex_env.log("in", "thread/resume")

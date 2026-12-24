@@ -19,7 +19,9 @@ live waits, and the resumed run asks again.
 
 A Program that runs in a process of its own opens its form in the Worker,
 which gives the value back to that process over their queues
-(:func:`open_for_child`, :func:`from_parent`).
+(:class:`ChildForms`, :func:`from_parent`). When the value reaches another
+process than the one with the form, such as a second Worker on the same
+stores, it goes on from there sealed (``approvals/secure_relay.py``).
 """
 from __future__ import annotations
 
@@ -135,8 +137,19 @@ def submit(store: Any, *, execution_id: str, wait_id: str, generation: Any, valu
             or 0 < wait.expires_at <= time.time()):
         raise ExecutionConflict("wait_not_open", "this form is closed")
     form = _forms.get(wait_id)
-    if form is None:
-        raise ExecutionConflict("secure_input_unavailable", "the run that asked is not in this process any more")
+    if form is not None:
+        _fill_in(form, values)
+        return
+    from . import secure_relay
+
+    refused = secure_relay.send(wait_id, values)
+    if refused is None:
+        raise ExecutionConflict("secure_input_unavailable", "the run that asked has ended")
+    if refused:
+        raise ExecutionConflict(refused["code"], refused["message"])
+
+
+def _fill_in(form: _Form, values: Any) -> None:
     checked = checked_values(form.names, values)
     with form.lock:
         if form.filled_at or form.closed:
@@ -154,6 +167,27 @@ def submit(store: Any, *, execution_id: str, wait_id: str, generation: Any, valu
         form.filled_at = time.monotonic()
 
 
+def _hold(wait_id: str, form: _Form) -> Callable[[], None]:
+    """Keep the form open for what is typed, here or in another process; the end of it is returned."""
+    _forms[wait_id] = form
+    from . import secure_relay
+
+    def fill(values: Any) -> dict[str, str]:
+        try:
+            _fill_in(form, values)
+            return {}
+        except ExecutionConflict as refused:
+            return {"code": refused.code, "message": str(refused)}
+
+    receiver = secure_relay.Receiver(wait_id, fill) if to_parent is None and secure_relay.is_needed() else None
+
+    def end() -> None:
+        _forms.pop(wait_id, None)
+        if receiver is not None:
+            receiver.close()
+    return end
+
+
 def ask(request: Mapping[str, Any], names: tuple[str, ...], deliver: Callable[[dict[str, str]], None], *,
         look: Callable[[], str], cancelled: Callable[[], bool],
         timeout: float = TIMEOUT_SECONDS) -> Outcome:
@@ -162,7 +196,8 @@ def ask(request: Mapping[str, Any], names: tuple[str, ...], deliver: Callable[[d
     ``request`` is the wait's request (``prompt``, ``secure_form``), ``look``
     says why the form no longer fits ("" while it does)."""
     wait_id = f"wait_{uuid.uuid4().hex}"
-    form = _forms[wait_id] = _Form(tuple(names), deliver)
+    form = _Form(tuple(names), deliver)
+    end = _hold(wait_id, form)
     looked = [time.monotonic()]
     ends_at = time.time() + timeout
 
@@ -190,7 +225,7 @@ def ask(request: Mapping[str, Any], names: tuple[str, ...], deliver: Callable[[d
     finally:
         # A value being filled in now decides the outcome.
         with form.lock:
-            _forms.pop(wait_id, None)
+            end()
     if form.filled_at:
         return Outcome("filled")
     if form.closed:
@@ -313,12 +348,15 @@ class ChildForms:
     def __init__(self, put: Callable[[dict], None]) -> None:
         self._put = put
         self._answers: dict[str, tuple[threading.Event, dict]] = {}
+        self._ends: dict[str, Callable[[], None]] = {}
 
     def open(self, wait_id: str, names: list[str]) -> None:
-        _forms[wait_id] = _Form(tuple(str(name) for name in names), lambda values: self._fill(wait_id, values))
+        self._ends[wait_id] = _hold(wait_id, _Form(tuple(str(name) for name in names), lambda values: self._fill(wait_id, values)))
 
     def close(self, wait_id: str) -> None:
-        _forms.pop(wait_id, None)
+        end = self._ends.pop(wait_id, None)
+        if end is not None:
+            end()
 
     def _fill(self, wait_id: str, values: dict[str, str]) -> None:
         call = uuid.uuid4().hex

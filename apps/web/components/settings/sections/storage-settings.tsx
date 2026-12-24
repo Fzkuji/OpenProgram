@@ -27,6 +27,7 @@ import {
   clearedText, conversationsUrl, diskWarning, measureFailureText, measuringText, sizeText, storageFailureText,
   type ConversationsReply, type MeasuredConversation, type StorageCategory, type StorageReply,
 } from "@/lib/settings/storage";
+import { SavedRecordingsSection } from "../../chat/recording/saved-recordings";
 import { ReadFailed } from "../read-failed";
 import { SettingsPage, SettingsRow, SettingsSection } from "../settings-ui";
 import { SchemaSettings } from "./schema-settings";
@@ -176,6 +177,7 @@ export function StorageSettings() {
           ) : null}
 
           {measuredAt !== null ? <ConversationsBySize measuredAt={measuredAt} formatDate={(seconds) => WHEN[locale].format(seconds * 1000)} /> : null}
+          <SavedRecordingsSection onChanged={() => void refreshSettings(STORAGE_URL)} />
           <SchemaSettings group="Storage" title={text("Limits", "限制")} />
         </>
       )}

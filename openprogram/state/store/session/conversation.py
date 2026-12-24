@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any, Optional, TypeVar
 
 from openprogram.host._platform import changes
+from openprogram.state.store import recordings
 from openprogram.state.store.record import reading
 from openprogram.state.store.record.database import WAIT
 from openprogram.state.store.record.documents import DOCUMENT, NAMED, is_open
@@ -31,7 +32,7 @@ from openprogram.state.store.snapshot.checkpoint.operations import OPEN_KEY, OPE
 
 from . import change_notices
 from .kept_nodes import KeptNodes
-from .nodes import ROLE_CODE, Call
+from .nodes import ROLE_CODE, ROLE_USER, Call
 from .record_form import JOINED, MAIN, NODE_ROW, SUMMARY, call_of_row, fields_of, items_of
 from .record_nodes import ROOT, WAITING, add_node, change_node, grow_node, keep_from_purge, set_edges, withdraw
 
@@ -744,6 +745,10 @@ class Conversation:
                 node.seq = there[0]
             else:
                 node.seq = add_node(w, node)
+            if node.role == ROLE_USER and (shown := recordings.named_in(node.output)):
+                for recording in shown:
+                    w.put(recordings.SPACE, f"{recording}/{node.id}", True, node=node.seq)
+                _writes()[self.record.path]._for_catalog = True
             self._changed("node.put", (node.id,), node.__dataclass_fields__)
             self.forget()
         return node.seq

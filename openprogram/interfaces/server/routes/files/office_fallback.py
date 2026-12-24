@@ -129,11 +129,8 @@ def _looks(source: str | bytes, suffix: str) -> dict[str, str]:
             return {}
 
 
-def extract_office_preview(target: Path | str | bytes, name: str = "", looks: bool = False) -> dict:
-    """The content of a file: ``target`` is its path, or its bytes with the file's ``name``.
-
-    With ``looks`` the answer has the look of each place too, for a comparison with another state of the file.
-    """
+def _checked(target: Path | str | bytes, name: str) -> tuple[str | bytes, str]:
+    """The path of this system or the bytes to read, and the file's name."""
     from openprogram.host._platform.filesystem import filesystem_path
     from openprogram.programs.tools.files import _office
 
@@ -149,13 +146,56 @@ def extract_office_preview(target: Path | str | bytes, name: str = "", looks: bo
         raise OfficeFallbackError(f"The document is larger than {MAX_FILE_BYTES // 1024 // 1024} MiB", 413, "too_large")
     if not _office.is_office(name, source):
         raise OfficeFallbackError(f"Not an Office document: {name}", 415, "unsupported")
+    return source, name
+
+
+def _changeable(source: str | bytes, name: str) -> bool:
+    """The other formats are read here, and a change needs a file in the present one."""
+    from openprogram.programs.tools.files import _office
+
+    return Path(name).suffix.lower() in _office.WORD | _office.EXCEL | _office.POWERPOINT and _office._head(source).startswith(_office._ZIP)
+
+
+def find_office_place(target: Path | str | bytes, name: str, selection: dict) -> dict:
+    """The places of a file that what is selected in the ONLYOFFICE editor may be (``_office_lookup``).
+
+    ``revision`` is the digest of the bytes looked at: the viewer compares it with those the editor shows.
+    """
+    import hashlib
+    import io
+    import zipfile
+
+    from openprogram.programs.tools.files import _office, _office_lookup
+
+    source, name = _checked(target, name)
+    try:
+        data = source if isinstance(source, bytes) else Path(source).read_bytes()
+        out = {"revision": hashlib.sha256(data).hexdigest(), "changeable": _changeable(data, name), "places": [], "certain": False, "near": ""}
+        if out["changeable"]:
+            suffix = Path(name).suffix.lower()
+            kind = "word" if suffix in _office.WORD else "cell" if suffix in _office.EXCEL else "slide"
+            with zipfile.ZipFile(io.BytesIO(data)) as archive:
+                out |= _office_lookup.find(_office._Package(archive), kind, selection)
+        return out
+    except _office.Unreadable as exc:
+        raise OfficeFallbackError(str(exc), 413 if exc.code == "too_large" else 422, exc.code) from exc
+    except (SyntaxError, zipfile.BadZipFile, *_office.DAMAGED) as exc:
+        raise OfficeFallbackError(str(exc) or type(exc).__name__) from exc
+
+
+def extract_office_preview(target: Path | str | bytes, name: str = "", looks: bool = False) -> dict:
+    """The content of a file: ``target`` is its path, or its bytes with the file's ``name``.
+
+    With ``looks`` the answer has the look of each place too, for a comparison with another state of the file.
+    """
+    from openprogram.programs.tools.files import _office
+
+    source, name = _checked(target, name)
     try:
         with _office.opened(source, name) as reader:
             shown = _document(reader) if isinstance(reader, _office.Document) else (
                 _presentation(reader) if hasattr(reader, "count") else _workbook(reader))
-            # The other formats are read here, and a change needs a file in the present one.
-            written = Path(name).suffix.lower() in _office.WORD | _office.EXCEL | _office.POWERPOINT
-            changeable = written and _office._head(source).startswith(_office._ZIP)
+            changeable = _changeable(source, name)
             return {**shown, "changeable": changeable, **({"looks": _looks(source, Path(name).suffix.lower())} if looks and changeable else {})}
     except _office.Unreadable as exc:
         raise OfficeFallbackError(str(exc), 413 if exc.code == "too_large" else 422, exc.code) from exc

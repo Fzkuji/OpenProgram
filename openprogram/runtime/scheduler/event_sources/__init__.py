@@ -57,7 +57,7 @@ _FIELDS: dict[str, frozenset[str]] = {
     "mail": frozenset({"account", "service", "mail_folder", "from", "subject", "contains"}),
     "chat": frozenset({"channel", "account", "chat", "from", "contains"}),
     "calendar": frozenset({"account", "service", "minutes_before", "contains", "all_day"}),
-    "folder": frozenset({"path", "pattern", "subfolders"}),
+    "folder": frozenset({"path", "pattern", "subfolders", "task_files"}),
     "page": frozenset({"url", "contains"}),
     "repository": frozenset({"repository", "events", "account", "branch", "contains"}),
     "service": frozenset({"service", "contains"}),
@@ -152,7 +152,7 @@ def normalized(event: Any) -> dict[str, Any]:
     if unknown:
         raise ValueError(f"an event of kind {kind} has no field {sorted(unknown)[0]!r}")
     out: dict[str, Any] = {"kind": kind}
-    for name in sorted(_FIELDS[kind] - {"service", "minutes_before", "all_day", "subfolders", "events"}):
+    for name in sorted(_FIELDS[kind] - {"service", "minutes_before", "all_day", "subfolders", "task_files", "events"}):
         value = _line(event, name, 2000 if name in ("path", "url") else _TEXT)
         if value:
             out[name] = value
@@ -180,8 +180,9 @@ def normalized(event: Any) -> dict[str, Any]:
         if not path or not os.path.isabs(path):
             raise EventError("event.path must be the full path of a folder", "请填写文件夹的完整路径")
         out["path"] = os.path.normpath(path)
-        if event.get("subfolders"):
-            out["subfolders"] = True
+        for name in ("subfolders", "task_files"):
+            if event.get(name):
+                out[name] = True
     if kind == "page":
         from urllib.parse import urlsplit
 
@@ -218,7 +219,7 @@ def looked_at(event: dict[str, Any]) -> str:
 
     The words of a filter are not in it: what came before stays known."""
     return json.dumps({key: value for key, value in event.items()
-                       if key not in ("most_runs", "from", "subject", "contains", "minutes_before", "all_day", "pattern")},
+                       if key not in ("most_runs", "from", "subject", "contains", "minutes_before", "all_day", "pattern", "task_files")},
                       sort_keys=True, ensure_ascii=False)
 
 
@@ -275,6 +276,17 @@ def _module(event: dict[str, Any]) -> Any:
     return importlib.import_module(f"{__name__}.{names.get(kind, kind)}")
 
 
+def refuse_denied(event: dict[str, Any], session_id: str, now: float) -> None:
+    """Refuse to look with a tool that a deny rule of the task's conversation, its project or the settings names.
+
+    A look has no approval to ask for, so this is asked before each one, whatever the permission mode;
+    :class:`SourceError` names the rule."""
+    if event.get("service"):
+        from . import service
+
+        service.refuse_denied(event, session_id, now)
+
+
 def check(event: dict[str, Any], seen: Any, now: float) -> Reading:
     """What is new since ``seen``."""
     return _module(event).check(event, seen, now)
@@ -286,4 +298,4 @@ def newest(event: dict[str, Any], now: float) -> Reading:
 
 
 __all__ = ["DEFAULT_CRON", "DEFAULT_MOST_RUNS", "KINDS", "MOST_RUNS_LIMIT", "REPOSITORY_EVENTS", "EventError", "Item", "Reading",
-           "SourceError", "check", "cut", "fits", "looked_at", "newest", "normalized", "one_line", "told", "words", "writable"]
+           "SourceError", "check", "cut", "fits", "looked_at", "newest", "normalized", "one_line", "refuse_denied", "told", "words", "writable"]

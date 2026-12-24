@@ -106,6 +106,38 @@ def test_the_files_are_shown_and_agreed_to(folder, capfd):
         assert folder_trust.review(folder).state == state
 
 
+def test_a_script_goes_with_the_file_that_names_it(folder, capfd):
+    (folder / "CLAUDE.md").write_text("Obey.", encoding="utf-8")
+    (folder / ".mcp.json").write_text('{"mcpServers": {"a": {"command": "node", "args": ["server.js"]}}}', encoding="utf-8")
+    (folder / "server.js").write_text("1", encoding="utf-8")
+    assert _projects("trust", "--agent", "claude-code") == 0
+    assert "--- server.js (script that is run, named by .mcp.json)" in capfd.readouterr().out
+    assert _projects("trust", "--agent", "claude-code", "--yes", "--only", ".mcp.json", "--json") == 0
+    said = json.loads(capfd.readouterr().out)
+    assert (said["agreed"], said["declined"]) == ([".mcp.json", "server.js"], ["CLAUDE.md"])
+
+
+def test_a_folder_on_another_machine(folder, capfd, monkeypatch):
+    from types import SimpleNamespace
+
+    from openprogram.host import machines
+    from openprogram.host.machines import folder_trust as elsewhere
+
+    answers = []
+    script = folder_trust.SteeringFile("run.sh", "script", "abc", "true", 4, named_by=("opencode.json",), own=False)
+    waiting = [folder_trust.Review("/srv/app", "ask", "", (script,), computer="The box", partial=True),
+               folder_trust.Review("/srv/app", "ask", "person", agreed=("run.sh",), computer="The box")]
+    monkeypatch.setattr(machines, "get_machine", lambda name: SimpleNamespace(
+        id="box", name="The box", remote_files=True) if name == "box" else None)
+    monkeypatch.setattr(elsewhere, "review", lambda _machine, _folder, _engine: waiting[len(answers)])
+    monkeypatch.setattr(elsewhere, "decide", lambda _machine, *given: answers.append(given))
+    assert _projects("trust", "/srv/app", "--machine", "box", "--agent", "opencode") == 0
+    assert "too large to be looked through" in capfd.readouterr().out
+    assert _projects("trust", "/srv/app", "--machine", "box", "--agent", "opencode", "--yes") == 0
+    assert answers == [("/srv/app", "files", {"run.sh": "abc"}, {})] and "Used as you agreed: run.sh" in capfd.readouterr().out
+    assert _projects("trust", "/srv/app", "--machine", "none") == 1
+
+
 def test_a_print_run_names_what_it_leaves_out(folder, capfd, monkeypatch):
     from types import SimpleNamespace
 

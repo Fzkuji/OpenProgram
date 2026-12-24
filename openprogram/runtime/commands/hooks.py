@@ -7,10 +7,12 @@ from __future__ import annotations
 
 from typing import Any
 
+from openprogram.host.language import tr
 from openprogram.runtime.events.claude_hooks import CLAUDE_EVENTS
 
 _USAGE = "Usage: /hooks [on N | off N | remove N], N a number of the list."
-_DONE = {"on": "Switched on.", "off": "Switched off.", "remove": "Removed."}
+_USAGE_ZH = "用法：/hooks [on N | off N | remove N]，N 是列表中的序号。"
+_DONE = {"on": ("Switched on.", "已开启。"), "off": ("Switched off.", "已关闭。"), "remove": ("Removed.", "已移除。")}
 _NAMES = {event: name for name, event in CLAUDE_EVENTS.items()}
 
 
@@ -28,7 +30,7 @@ def _shown(number: int, event: str, entry: dict[str, Any]) -> str:
                      *map(str, entry.get("args") or ())])
     what = " ".join(what.split())
     parts = [entry.get("cursor_event") or _NAMES.get(event, event), entry.get("matcher"), entry.get("if")]
-    off = "  (off)" if entry.get("enabled") is False else ""
+    off = tr("  (off)", "（已关闭）") if entry.get("enabled") is False else ""
     return f"{number}. {' · '.join(str(part) for part in parts if part)}: {what[:200]}{'…' if len(what) > 200 else ''}{off}"
 
 
@@ -37,11 +39,13 @@ def _listing() -> str:
 
     entries = _entries()
     if not entries:
-        return ("No hook is set. Settings > Hooks adds one, and /import brings over those of Claude Code, Codex and "
-                "Cursor.")
+        return tr("No hook is set. Settings > Hooks adds one, and /import brings over those of Claude Code, Codex and "
+                  "Cursor.",
+                  "没有设置 Hook。可以在“设置 > Hooks”中添加，/import 可以导入 Claude Code、Codex 和 Cursor 的 Hook。")
     lines = [_shown(number, event, entry) for number, (event, _at, entry) in enumerate(entries, 1)]
-    return remove_secrets("\n".join([*lines, "", "/hooks off N switches one off, /hooks on N on, /hooks remove N "
-                                     "deletes it. Settings > Hooks edits them."]))
+    return remove_secrets("\n".join([*lines, "", tr(
+        "/hooks off N switches one off, /hooks on N on, /hooks remove N deletes it. Settings > Hooks edits them.",
+        "/hooks off N 关闭一个，/hooks on N 开启，/hooks remove N 删除。在“设置 > Hooks”中编辑。")]))
 
 
 def hooks_builtin_handler(session_ctx: dict[str, Any], raw_args: str) -> dict[str, str]:
@@ -49,16 +53,17 @@ def hooks_builtin_handler(session_ctx: dict[str, Any], raw_args: str) -> dict[st
     from openprogram.state.settings import set_setting, setting_value
 
     if (session_ctx or {}).get("scoped"):
-        return {"text": "Only the owner of this computer can see and change its hooks."}
+        return {"text": tr("Only the owner of this computer can see and change its hooks.",
+                           "只有这台电脑的所有者可以查看和更改 Hook。")}
     words = raw_args.split()
     if not words:
         return {"text": _listing()}
     if len(words) != 2 or words[0].lower() not in ("on", "off", "remove") or not words[1].isdecimal():
-        return {"text": _USAGE}
+        return {"text": tr(_USAGE, _USAGE_ZH)}
     do, entries = words[0].lower(), _entries()
     number = int(words[1])
     if not 1 <= number <= len(entries):
-        return {"text": f"There is no hook {number}.\n\n{_listing()}"}
+        return {"text": tr(f"There is no hook {number}.", f"没有序号为 {number} 的 Hook。") + f"\n\n{_listing()}"}
     event, at, entry = entries[number - 1]
     hooks = {name: list(listed) for name, listed in setting_value("hooks").items()}
     if do == "remove":
@@ -72,7 +77,7 @@ def hooks_builtin_handler(session_ctx: dict[str, Any], raw_args: str) -> dict[st
     if result.get("error"):
         return {"text": f"/hooks: {result['error']}"}
     changes.signal("settings")
-    return {"text": f"{_DONE[do]}\n\n{_listing()}"}
+    return {"text": f"{tr(*_DONE[do])}\n\n{_listing()}"}
 
 
 __all__ = ["hooks_builtin_handler"]

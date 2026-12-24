@@ -12,6 +12,7 @@ from contextvars import ContextVar
 from functools import wraps
 
 import openprogram.programs.tools.planning.goal as goals
+from openprogram.host.language import tr
 from openprogram.programs._authoring import guides
 from openprogram.runtime.conversation.run_control.priority import (
     USER_TURN_GRACE_S,
@@ -573,7 +574,7 @@ def update(session_id: str, status: str, *, expected: dict | None) -> dict:
 def resume(session_id: str, expected: dict | None = None) -> dict:
     goal = goals.load_goal(session_id)
     if not goal or goal.get("status") not in goals.RESUMABLE_STATUSES:
-        raise ValueError("No resumable Goal")
+        raise ValueError(tr("No resumable Goal", "没有可以继续的 Goal"))
     goals.check_goal_preconditions(goal, expected)
     goals.require_goal_execution_finished(goal, session_id)
     goals.checkpoint_active_elapsed(goal, stop=True)
@@ -582,11 +583,11 @@ def resume(session_id: str, expected: dict | None = None) -> dict:
         if goal.get("usage_pending_until") is not None:
             raise goals.GoalStateUnavailable("Interrupted Goal usage is still unavailable; retry after the ledger recovers.")
     if goals.budget_exhausted(goal):
-        raise ValueError("Goal budget is exhausted; increase its limit before resuming")
+        raise ValueError(tr("Goal budget is exhausted; increase its limit before resuming", "Goal 的预算已用尽，请提高上限后再继续"))
     observed = goals.goal_execution_state(goal, session_id)
     controls = goals.goal_control_state(goal, session_id, observed)
     if not controls["can_resume"]:
-        raise goals.GoalConflictError("Cannot resume Goal: " + controls["reasons"]["resume"])
+        raise goals.GoalConflictError(tr("Cannot resume Goal: ", "无法继续 Goal：") + controls["reasons"]["resume"])
     if observed.get("can_start_new_turn") and not observed.get("finished"):
         from openprogram.runtime.execution import default_control_service
         default_control_service().close_interrupted_chat(
@@ -811,7 +812,8 @@ def _apply_outside_signal(sid: str, goal: dict, signal: tuple[str, float | None,
     elif status == "complete":
         goal.update(status="paused_recoverable", phase="paused", pause_reason="completion_reported",
                     last_reason=OUTSIDE_COMPLETE_REASON)
-        goals._emit_goal_notice(sid, f"[goal] {OUTSIDE_COMPLETE_REASON}")
+        goals._emit_goal_notice(sid, f"[goal] {OUTSIDE_COMPLETE_REASON}",
+                                "[goal] Agent 报告目标已完成。请检查结果，然后清除 Goal；如果还有工作，请继续它。")
 
 
 #: Turns without a task tool call, and since the last reminder, before the
@@ -1185,7 +1187,8 @@ def after_terminal(store, execution):
             if idle >= goals.IDLE_ROUND_LIMIT and (goal.get("verification") or {}).get("status") != "pending":
                 goal.update(status="stalled", phase="paused", pause_reason="idle",
                             last_reason=f"{idle} consecutive automatic turns called no tool")
-                goals._emit_goal_notice(sid, f"[goal] {goals._TERMINAL_LABELS['stalled']}：{goal['last_reason']}")
+                goals._emit_goal_notice(sid, f"[goal] Stalled: {goal['last_reason']}",
+                                        f"[goal] 已因无进展暂停：连续 {idle} 个自动轮次没有调用任何工具")
         # A rest the turn asked for takes the place of the next turn. A completion
         # candidate, or a turn that ran since (a message of the person's), ends it.
         resting = (goal.get("status") == "active" and not request.get("goal_verification")

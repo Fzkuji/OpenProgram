@@ -13,7 +13,9 @@ installLoader({
       "export const PopoverAnchor = () => null;",
       "export const PopoverContent = ({ children }) => h('div', { 'data-slot': 'popover-content' }, children);",
       "export const PopoverTitle = ({ children }) => h('div', null, children);",
+      "export const PopoverDescription = PopoverTitle;",
     ].join("\n"),
+    "/components/ui/command.tsx": "import { createElement as h, forwardRef } from 'react'; export const Command = forwardRef(({ children }, ref) => h('div', { ref }, children)); export const CommandList = ({ children }) => h('div', null, children); export const CommandItem = ({ value, onSelect, children }) => h('button', { type: 'button', 'aria-label': value, onClick: onSelect }, children);",
     "/components/ui/dialog.tsx": [
       "import { createElement as h } from 'react';",
       "export const Dialog = ({ open, children }) => open ? h('div', { role: 'dialog' }, children) : null;",
@@ -36,7 +38,7 @@ installLoader({
     "@/lib/chat/send/document-request": "export const deliverRequest = (...args) => { globalThis.__delivered.push(args); return args[0] ? args[3] === 'send' ? 'sent' : 'added' : 'new'; };",
     "@/lib/prefs/settings-cache": "export const useSettingsData = () => globalThis.__unread !== undefined ? undefined : ({ settings: [{ key: 'documents.language', value: 'German' }, { key: 'documents.glossary', value: 'Umsatz = revenue' }] }); export const useSettingsFailure = () => globalThis.__unread ?? ''; export const setCachedSettings = () => {}; export const prefetchSettings = async () => {};",
     "../file-viewer": "export const EditorArea = () => null; export const NumberedCode = () => null; export const FileViewer = () => null;",
-    "./office-surface": nothing("OfficeSurface"),
+    "./office-surface": "export const OfficeSurface = (props) => { globalThis.__office = props; return null; };",
     "./pdf-surface": "export const PdfSurface = ({ requests, asking, before }) => { globalThis.__pdf = { requests, asking, before }; return null; };",
     "./raster-surface": nothing("RasterSurface"),
   },
@@ -56,11 +58,16 @@ setDraftStoreAdapterForTests(new MemoryDraftStore());
 
 /** The Worker: one file whose text is a paragraph of a document, and every save of it. */
 function worker(first) {
-  const disk = { text: first, version: 1, saved: [], settings: [] };
+  const disk = { text: first, version: 1, saved: [], settings: [], selections: [] };
   const revision = (text) => [...text].reduce((sum, letter) => (sum * 31 + letter.charCodeAt(0)) >>> 0, 7).toString(16).padStart(64, "0");
   globalThis.fetch = async (url, init = {}) => {
     const address = String(url);
     if (address.startsWith("/api/settings")) { disk.settings.push(JSON.parse(init.body)); return Response.json({ value: JSON.parse(init.body).value }); }
+    if (address.includes("/office-place")) {
+      disk.selections.push(JSON.parse(init.body));
+      if (!disk.found) return new Response("", { status: 500 });
+      return Response.json({ revision: revision(disk.text), changeable: true, certain: false, near: "", places: [], ...disk.found });
+    }
     if (address.includes("/office-preview")) {
       const text = init.method === "POST" ? await init.body.text() : disk.text;
       return Response.json({ kind: "docx", truncated: false, changeable: true, notes: [], blocks: [{ type: "paragraph", text, place: "p1" }] });
@@ -107,6 +114,111 @@ test("a request is sent with the place, the change shows by itself, and Undo wri
   await press(view, "Undo");
   assert.deepEqual([disk.saved, disk.text], [["Sales fell"], "Sales fell"]);
   assert.doesNotMatch(view.container.textContent, /was changed|differs/);
+  await view.unmount();
+});
+
+/** The document in the editor, with what is selected in it and what the Worker finds for that. */
+async function inEditor(path, text, found, selection = { touched: true, paragraphs: [text] }) {
+  globalThis.__delivered = [];
+  const disk = worker(text);
+  disk.found = found;
+  const view = await open(path, { previewSessionId: "s1" });
+  await settle(view);
+  const controller = getOrCreateDocumentController({ projectId: "p", path });
+  await view.act(async () => { globalThis.__office.onEditor(async () => typeof selection === "function" ? selection() : selection); });
+  return { disk, view, controller };
+}
+const PLACE = { place: "p3", words: "Sales fell" };
+
+test("the place selected in the editor gets the request, over the editor, once the user's edits are saved", async () => {
+  const { disk, view, controller } = await inEditor("placed.docx", "Sales fell", { certain: true, places: [PLACE] });
+  await view.act(async () => { controller.update("Sales fell a lot"); });
+  await press(view, "Ask for a change");
+  assert.deepEqual([disk.saved, disk.selections.length], [["Sales fell a lot"], 1], "the file that is looked at holds the edits");
+  assert.match(view.container.textContent, /Paragraph 3[\s\S]*Sales fell/);
+  assert.equal(view.container.querySelector("[data-pick]"), null, "the content does not cover the editor");
+  assert.ok(view.container.querySelector("[inert]"), "an edit now would move the place");
+  await view.act(async () => { change(view.container.querySelector("textarea"), "Say that they rose"); });
+  await press(view, "Send");
+  assert.match(globalThis.__delivered[0][2], /Say that they rose[\s\S]*Place: `p3`[\s\S]*> Sales fell/);
+  assert.equal(view.container.querySelector("textarea"), null);
+  Object.assign(disk, { text: "Sales rose", version: 9 });
+  await view.act(() => controller.checkForUpdates());
+  await settle(view);
+  assert.match(view.container.textContent, /This document was changed\./);
+  await view.unmount();
+});
+
+test("of several places the user chooses one, or picks another in the content", async () => {
+  const { view } = await inEditor("several.docx", "Total", { places: [{ place: "p2", words: "Total", after: "12" }, { place: "p5", words: "Total", before: "Costs" }] });
+  await press(view, "Ask for a change");
+  assert.match(view.container.textContent, /Which place is meant\?[\s\S]*Before “12”[\s\S]*After “Costs”/);
+  assert.equal(view.container.querySelector("textarea"), null);
+  await press(view, "p5");
+  await view.act(async () => { change(view.container.querySelector("textarea"), "Bold"); });
+  await press(view, "Send");
+  assert.match(globalThis.__delivered[0][2], /Place: `p5`/);
+  await press(view, "Ask for a change");
+  await press(view, "another place");
+  assert.ok(view.container.querySelector('[data-pick="p1"]'), "the content to pick from");
+  await view.unmount();
+});
+
+test("without a place, or without an answer, the content opens and says why", async () => {
+  const { disk, view } = await inEditor("none.docx", "One", { places: [], near: "p1" });
+  await press(view, "Ask for a change");
+  assert.match(view.container.textContent, /could not be found in the file for certain[\s\S]*Click a paragraph/);
+  await press(view, "Ask for a change");
+  assert.equal(view.container.querySelector("[data-pick]"), null, "back in the editor");
+  disk.found = null;
+  await press(view, "Ask for a change");
+  assert.match(view.container.textContent, /could not be looked up/);
+  await press(view, "Ask for a change");
+  await view.act(async () => { globalThis.__office.onEditor(async () => { throw new Error("no answer"); }); });
+  await press(view, "Ask for a change");
+  assert.match(view.container.textContent, /did not tell what is selected/);
+  await press(view, "Ask for a change");
+  await view.act(async () => { globalThis.__office.onEditor(async () => ({ touched: false })); });
+  await press(view, "Ask for a change");
+  assert.match(view.container.textContent, /Click a paragraph/);
+  assert.doesNotMatch(view.container.textContent, /could not|did not/);
+  assert.equal(disk.selections.length, 2);
+  await view.unmount();
+});
+
+test("a file that is not the one in the editor any more gets no request, and an unfinished cell is finished first", async () => {
+  const { disk, view, controller } = await inEditor("moved.docx", "One", { certain: true, places: [PLACE] });
+  Object.assign(disk, { text: "Zero\nOne", version: 2 });
+  await press(view, "Ask for a change");
+  assert.match(view.container.textContent, /has changed and was read again/);
+  assert.equal(view.container.querySelector("textarea"), null);
+  assert.equal(await controller.getState().snapshot.bytes.text(), "Zero\nOne", "the editor opens the file as it is now");
+  await view.act(async () => { globalThis.__office.onEditor(async () => ({ touched: true })); });
+  await press(view, "Ask for a change");
+  await view.act(async () => { change(view.container.querySelector("textarea"), "Two"); });
+  Object.assign(disk, { text: "One", version: 3 });
+  await press(view, "Send");
+  assert.deepEqual(globalThis.__delivered, []);
+  assert.match(view.container.textContent, /has changed and was read again/);
+  await view.act(async () => { globalThis.__office.onEditor(async () => ({ touched: true })); });
+  await press(view, "Ask for a change");
+  assert.equal(view.container.querySelector("textarea").value, "Two", "what was typed stays");
+  await press(view, "Ask for a change");
+  await view.act(async () => { globalThis.__office.onEditor(async () => ({ touched: true, busy: true })); });
+  await press(view, "Ask for a change");
+  assert.match(view.container.textContent, /Finish the cell/);
+  await view.unmount();
+});
+
+test("asking again while the place is looked for stops it", async () => {
+  let tell;
+  const { disk, view } = await inEditor("slow.docx", "One", { certain: true, places: [PLACE] }, () => new Promise((resolve) => { tell = resolve; }));
+  await press(view, "Ask for a change");
+  assert.ok(view.container.querySelector("[inert]"));
+  await press(view, "Ask for a change");
+  await view.act(async () => { tell({ touched: true }); });
+  await settle(view);
+  assert.deepEqual([disk.selections, view.container.querySelector("textarea"), view.container.querySelector("[inert]")], [[], null, null]);
   await view.unmount();
 });
 

@@ -10,6 +10,7 @@ import sys
 import time
 from typing import Any
 
+from openprogram.host.language import tr
 from openprogram.interfaces.cli import terminal
 from openprogram.interfaces.cli.commands._output import emit_error, emit_json
 from openprogram.interfaces.cli.commands.conversations import session_receipts, targets
@@ -35,7 +36,8 @@ def _wait(target: str, timeout: int, live: terminal.Live) -> dict[str, Any]:
 
     endpoint = _try_worker_endpoint()
     if endpoint is None:
-        raise session_receipts.WorkerError("Watching a run requires the Worker. Use sessions read for stored history.")
+        raise session_receipts.WorkerError(tr("Watching a run requires the Worker. Use sessions read for stored history.",
+                                              "跟踪运行需要 Worker。查看已保存的记录请用 sessions read。"))
     started, named = time.monotonic(), ""
     while True:
         left = timeout - (time.monotonic() - started)
@@ -88,7 +90,8 @@ def _tell(payload: dict[str, Any], target: str, timeout: int, took: float) -> No
     short = targets.short_id(sid) if sid else target
     if payload.get("timed_out"):
         waited = terminal.clock(timeout).removesuffix(" 00s")
-        terminal.say("idle", f"Still running after {waited}, so this stopped waiting. The run goes on.",
+        terminal.say("idle", tr(f"Still running after {waited}, so this stopped waiting. The run goes on.",
+                                f"等待 {waited} 后仍在运行，已停止等待。运行会继续。"),
                      hint=f"openprogram sessions watch {short} --timeout {max(1800, timeout * 2)}")
         return
     asks = payload.get("status") == "needs_input"

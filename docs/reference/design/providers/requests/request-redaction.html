@@ -55,6 +55,7 @@
 <li>In a tool call's shell command (<code translate="no">fitted_command</code>) a value inside quotes has its quotes, variables and escapes escaped, as bash or PowerShell needs it. A here-document takes the value as it is.</li>
 </ul>
 <p>A tool call whose arguments still name a placeholder does not run (<code translate="no">misnamed_placeholder</code>, asked by <code translate="no">GuardedToolCall</code>): one of no known value, or a known one without its brackets. The model reads the reason and copies the placeholder again. A placeholder the conversation's own messages or files hold as text, such as this page, is no error.</p>
+<p>Arguments that are <a href="../../runtime/reliability/agent-loop-guards.html#unreadable-arguments">no JSON object</a> are quoted to the model in <code translate="no">reading_error</code>, which is not restored: it keeps the placeholders the model wrote. The full text beside it is restored and goes only to an agent behind the model gateway.</p>
 
 <h2 id="lifetime">Lifetime</h2>
 <p>One vault per provider call, built from the real-valued history. The process also remembers up to 4096 replaced values for a reply that names a value whose source has left the conversation. A reply gets only values hidden for the same side: for one agent of the model gateway, or for OpenProgram's own conversations.</p>

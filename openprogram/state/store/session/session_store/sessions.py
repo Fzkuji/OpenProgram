@@ -1,8 +1,15 @@
 """SessionStore sessions operations."""
 from __future__ import annotations
 
+import sqlite3
+
 from openprogram.state.facts import execution as execution_facts
+from openprogram.state.store import recordings
 from openprogram.state.store.catalog import removal
+from openprogram.state.store.record import reading
+from openprogram.state.store.record.database import Deleted, StoreError
+from openprogram.state.store.record.record import Record, open_record
+from openprogram.state.store.record.removal import has_no_room
 
 from . import shared
 from .index import row_of
@@ -414,20 +421,86 @@ class SessionsOperations:
         return self._meta_to_session(session_id, dict(pair[1].meta), head_id=pair[1].head_id)
 
 
+    def _record_to_delete(self, session_id: str) -> shared.Optional[Record]:
+        """The record of a conversation, also when a full disk does not let it be read; None when there is none."""
+        try:
+            pair = self._open(session_id)
+        except (sqlite3.Error, StoreError, OSError) as error:
+            if not has_no_room(error, self.conversations_path):
+                raise
+            pair = None
+        if pair is not None:
+            return pair[0].record
+        if shared.is_deleted(self.root_path, session_id) or shared.os.path.islink(self._session_dir(session_id)):
+            return None
+        try:
+            # Not read above, or a deletion ended after it was noted in the record and before anything else.
+            return open_record(session_id, root=self.conversations_path)
+        except (FileNotFoundError, Deleted):
+            return None
+
+
     def delete_session(self, session_id: str) -> None:
         """Remove a conversation for good, with what the catalog and the search index made of it."""
         if not is_session_id(session_id):
             return
+        if self._explicit_root:
+            self._delete_session(session_id)
+            return
+        from openprogram.state import disk_reserve
+
+        disk_reserve.use()
+        self._delete_session(session_id)
+        disk_reserve.keep()
+
+
+    def showing_recording(self, id: str) -> list[str] | None:
+        """The conversations with a message that shows this recorded demonstration; None when the search for messages
+        written before records noted that did not come to its end."""
+        noted = self.catalog.showing_recording(id)
+        found = self.get_search_index().find_conversations(recordings.shown_as(id))
+        return sorted({*noted, *(hit.conversation for hit in found.hits)}) if found.complete or noted else None
+
+
+    def _shown_recordings(self, record: Record, session_id: str) -> set[str]:
+        """The recorded demonstrations that messages of this conversation show, as far as that can be read."""
+        ids: set[str] = set()
+        try:
+            ids.update(key.partition("/")[0] for key in record.visit(lambda db: list(reading.items(db, recordings.SPACE))))
+            for hit in self.get_search_index().find(recordings.ANY_SHOWN, conversation=session_id, limit=None).hits:
+                if hit.role == "user":
+                    ids.update(recordings.named_in(hit.text))
+        except (sqlite3.Error, StoreError, OSError):
+            shared._log.warning("not all recordings of %s are known; those stay", record.folder, exc_info=True)
+        return ids
+
+
+    def _delete_recordings(self, ids: set[str], session_id: str) -> None:
+        """Delete these demonstrations, except those another conversation shows. ``session_id`` is deleted by then."""
+        for id in ids:
+            try:
+                shown = self.showing_recording(id)
+                if shown is not None and not {*shown} - {session_id} and not recordings.delete(id):
+                    shared._log.warning("the recording %s was not deleted completely", id)
+            except (sqlite3.Error, StoreError, OSError):
+                shared._log.warning("the recording %s was not deleted", id, exc_info=True)
+
+
+    def _delete_session(self, session_id: str) -> None:
         root = self.root_path if self._explicit_root else None
         with self._conversation_write_lock(session_id):
             folder = self._session_dir(session_id)
-            pair = self._open(session_id)
-            if pair is not None:
-                removal.delete(pair[0].record)
+            record = self._record_to_delete(session_id)
+            if record is not None:
+                shown = set() if self._explicit_root else self._shown_recordings(record, session_id)
+                removal.delete(record)
+                self._delete_recordings(shown, session_id)
                 self._mark_search_deleted(session_id)       # for the case that the index was locked
             elif shared.is_deleted(self.root_path, session_id):
                 # What a request already under way stored in the folder after the deletion.
                 shared.remove_tree(folder, ignore_errors=True)
+                if self.catalog.conversation(session_id) is not None:
+                    removal.forget(self.conversations_path, session_id)     # its deletion had no room to say so
                 return
             execution_facts.forget_session_runs(session_id)
             if not self._explicit_root:

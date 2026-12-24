@@ -29,7 +29,7 @@ export function resolveInitialLiveControlMode(
   return DEFAULT_LIVE_CONTROL_MODE;
 }
 
-/** A step the server did not send: a code (live-control-text.ts) and the program it was for. */
+/** What the user is told about a step or about held keys: a code (live-control-text.ts), and the program or the keys. */
 export interface LiveControlNotice {
   code: string;
   app: string;

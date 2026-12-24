@@ -13,6 +13,7 @@ import time
 
 import pytest
 
+from openprogram.host.language import speaking
 from openprogram.interfaces.channels import accounts, base
 from openprogram.interfaces.channels.delivery._transport import SendResult
 from openprogram.interfaces.channels.implementations import wechat as wechat_module
@@ -206,7 +207,7 @@ def test_a_left_message_waits_for_the_turn_the_restart_continues(state, monkeypa
 
 
 def test_a_message_that_starts_no_turn_leaves_no_file(state, monkeypatch):
-    monkeypatch.setattr(_conversation, "_run_session_turn", lambda **_k: _conversation.BUSY_REPLY)
+    monkeypatch.setattr(_conversation, "_run_session_turn", lambda **_k: _conversation.fixed_reply("busy"))
     replies: list[str] = []
     monkeypatch.setattr(WechatChannel, "send_text_full",
                         lambda self, target, text, thread_id=None: replies.append(text) or SendResult.success(""))
@@ -215,7 +216,9 @@ def test_a_message_that_starts_no_turn_leaves_no_file(state, monkeypatch):
                                                        "item_list": [{"type": 1, "text_item": {"text": "/stop"}}]},
     ]}], then=lambda: _until(lambda: len(replies) == 3 and not _inbox()))
     WechatChannel("a1").run_forever(stop)
-    assert _conversation.BUSY_REPLY in replies
+    # The message is in English, so its answer is.
+    with speaking("en"):
+        assert _conversation.fixed_reply("busy") in replies
 
 
 def test_messages_too_old_to_answer_get_one_notice(state, monkeypatch):
@@ -231,7 +234,8 @@ def test_messages_too_old_to_answer_get_one_notice(state, monkeypatch):
     monkeypatch.setattr(WechatChannel, "send_text_full",
                         lambda self, target, text, thread_id=None: notices.append((target, text)) or SendResult.success(""))
     WechatChannel("a1").run_forever(_serve(monkeypatch, []))
-    assert notices == [("u1", base.UNANSWERED_NOTICE)]
+    with speaking("en"):
+        assert notices == [("u1", base.unanswered_notice())]
     assert ran == [] and _inbox() == []
 
 

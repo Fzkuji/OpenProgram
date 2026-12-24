@@ -50,6 +50,14 @@ replace the selected version. The parent module is staged separately under
 `public/document-assets/office/<patch-sha256>/public-api.js` and loads lazily.
 The large runtime does not enter the Python wheel or initial chat bundle.
 
+The plugin that tells what is selected in the editor
+(`openprogram/programs/applications/office_editor/selection/`) is not part of
+the pack: the Worker serves it on the editor's origin, so it changes without a
+new pack. It uses the pack's plugin messages (`onlyoffice-browser-plugin/v1`)
+and functions of the ONLYOFFICE API. After a change of the pinned editor, run
+`tests/e2e/web/files/test_office_document_editor.py` with
+`OPENPROGRAM_TEST_OFFICE_PACK` set to the prepared pack.
+
 The bundled upstream archive and adoption patch are the corresponding editor
 source. Run the copied preparation scripts from the matching OpenProgram
 checkout: they load its standard-library-only

@@ -36,6 +36,7 @@ from openprogram.models.providers.shared.simple_options import apply_on_payload,
 from openprogram.models.providers.types import is_reasoning_enabled
 from openprogram.models.providers.shared.validate_modalities import validate_input_modalities
 from openprogram.models.providers.streams.event_stream import EventStream
+from openprogram.models.providers.streams.tool_arguments import read_tool_arguments
 from openprogram.models.providers.http_transport.http_client import (
     connection_options,
     get_shared_async_client,
@@ -342,7 +343,7 @@ def stream_google_gemini_cli(
                                         "type": "toolCall",
                                         "id": tool_call_id,
                                         "name": func_call.get("name", ""),
-                                        "arguments": raw_args if isinstance(raw_args, dict) else {},
+                                        **read_tool_arguments(raw_args).fields(),
                                     }
                                     if thought_sig:
                                         tool_call["thought_signature"] = thought_sig

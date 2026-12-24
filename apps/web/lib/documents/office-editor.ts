@@ -2,12 +2,23 @@
 
 import type { DocumentController, } from "@/lib/files/document/document-controller";
 import type { RichDocumentEditor } from "@/lib/files/document/document-types";
+import type { EditorKind, EditorSelection } from "./editor-selection";
 import { fidelityCheckable, incompleteRead, type IncompleteRead } from "./office-fidelity";
 
 export interface OfficeEditorInstance extends RichDocumentEditor {
   save(targetExt?: string, options?: { commitPendingInput?: boolean }): Promise<File>;
   getState(): { dirty: boolean; readonly: boolean; destroyed: boolean; status?: string };
+  invokePlugin?(plugin: string, payload: unknown): Promise<unknown>;
+  /** What is selected; null from an editor that cannot tell. Text typed in a cell is taken into the document first. */
+  readSelection?(kind: EditorKind): Promise<EditorSelection | null>;
 }
+
+/** The plugin that reads the selection, as the host's availability names it. */
+export interface SelectionPlugin { plugin: string; configUrl: string }
+
+/** The plugin starts with the document; one that is not there by then does not come. */
+const PLUGIN_START = 3000;
+const PLUGIN_ANSWER = 10000;
 
 /** The engine read the file with slides or sheets missing. It is not
  *  shown: what it would show is not the file, and what it would save
@@ -22,7 +33,7 @@ export class IncompleteReadError extends Error {
 }
 interface OfficeMount { activate(): Promise<OfficeEditorInstance>; destroy(): Promise<void>; }
 interface OfficeApi { mountOfficeEditor(container: HTMLElement, options: Record<string, unknown>): OfficeMount; }
-interface HostAvailability { available: boolean; installable?: boolean; downloadBytes?: number; moduleUrl?: string; hostUrl?: string; packageVersion?: string; hostBuildId?: string; assetManifestDigest?: string; reason?: string; }
+interface HostAvailability { available: boolean; installable?: boolean; downloadBytes?: number; moduleUrl?: string; hostUrl?: string; packageVersion?: string; hostBuildId?: string; assetManifestDigest?: string; reason?: string; selection?: SelectionPlugin; }
 
 /** The server's answer while the built-in `office_editor` application is disabled. */
 export const OFFICE_EDITOR_DISABLED = "office_editor_disabled";
@@ -56,6 +67,8 @@ export interface OfficeEditorOptions {
   readonly?: boolean;
   exportOnly?: boolean;
   generation?: number;
+  /** Lets `readSelection` tell what is selected. */
+  selection?: SelectionPlugin;
   signal?: AbortSignal;
   onError?: (error: Error) => void;
   onReadonlyChange?: (readonly: boolean) => void;
@@ -74,6 +87,17 @@ export async function createBoundOfficeEditor(options: OfficeEditorOptions): Pro
   // While the engine's reading of the file is being checked, its export is
   // compared, never kept, and its dirty notices are its own.
   let probing = false;
+  const { selection } = options;
+  let pluginReady!: (ready: true) => void;
+  const pluginStarted = new Promise<true>((resolve) => { pluginReady = resolve; });
+  // The host reports a failed call of the plugin a second time, as an error of the editor. The caller has it already,
+  // so what comes meanwhile waits until the call has ended, and only other errors are passed on.
+  let reading = 0, held: Error[] = [];
+  const readingEnded = (failure?: unknown) => {
+    held = held.filter((error) => error.message !== (failure as Error | undefined)?.message);
+    if (--reading) return;
+    for (const error of held.splice(0)) options.onError?.(error);
+  };
   const mount = api.mountOfficeEditor(options.container, {
     hostUrl: options.hostUrl,
     expectedHostIdentity: {
@@ -95,9 +119,13 @@ export async function createBoundOfficeEditor(options: OfficeEditorOptions): Pro
     onDirtyChange: (dirty: boolean, instance: OfficeEditorInstance) => {
       if (!options.exportOnly && !probing) options.controller.markRichEditorDirty(dirty, instance);
     },
+    ...(selection ? {
+      plugins: { configUrls: [selection.configUrl], autostart: [selection.plugin] },
+      onPluginReady: (plugin: string) => { if (plugin === selection.plugin) pluginReady(true); },
+    } : {}),
     onReady: () => readyResolve(),
     onStateChange: (state: { readonly: boolean }) => options.onReadonlyChange?.(state.readonly),
-    onError: (error: Error) => { readyReject(error); options.onError?.(error); },
+    onError: (error: Error) => { readyReject(error); if (reading) held.push(error); else options.onError?.(error); },
   });
   let cleanup: Promise<void> | undefined;
   const destroy = () => cleanup ??= mount.destroy();
@@ -130,6 +158,15 @@ export async function createBoundOfficeEditor(options: OfficeEditorOptions): Pro
       options.container.setAttribute("aria-disabled", String(!enabled));
       if (!enabled) (document.activeElement as HTMLElement | null)?.blur?.();
     },
+    async readSelection(kind: EditorKind) {
+      if (!selection || !editor.invokePlugin || !await within(pluginStarted, PLUGIN_START)) return null;
+      reading++;
+      const asked = editor.invokePlugin(selection.plugin, { editor: kind, editable: editor.getState().readonly === false });
+      void asked.then(() => readingEnded(), readingEnded);
+      const answer = await within(asked, PLUGIN_ANSWER);
+      if (!answer || typeof answer !== "object") throw new Error("The editor did not tell what is selected.");
+      return answer as EditorSelection;
+    },
   });
   if (!options.readonly && !options.exportOnly && fidelityCheckable(options.fileName) && editor.getState().readonly === false) {
     let missing: IncompleteRead | null = null;
@@ -151,6 +188,13 @@ export async function createBoundOfficeEditor(options: OfficeEditorOptions): Pro
     } catch (error) { await bound.destroy(); throw error; }
   }
   return bound;
+}
+
+/** What the promise gives, or null when it takes longer. */
+function within<T>(promise: Promise<T>, milliseconds: number): Promise<T | null> {
+  let timer: ReturnType<typeof setTimeout>;
+  const late = new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), milliseconds); });
+  return Promise.race([promise, late]).finally(() => clearTimeout(timer));
 }
 
 /** Conversion uses a disposable engine with no publication rights to the source. */

@@ -3,6 +3,7 @@ import { expect, it, vi } from 'vitest';
 
 import { setLanguage } from '../../src/i18n.js';
 import { clearedText } from '../../src/screens/repl/panels/StoragePanel.js';
+import { withoutSteps } from '../../src/screens/repl/transcriptRows.js';
 import { lowDiskText } from '../../src/screens/repl/useLowDisk.js';
 import { KEYS } from '../keyHarness.js';
 import { workerRoutes } from '../workerRoutes.js';
@@ -98,6 +99,40 @@ it('lists the conversations by size and deletes one after a question', async () 
     await view.settle();
     expect(worker.of('POST /api/sessions/delete')[0]?.body).toEqual({ session_id: 's1' });
     expect(output(view)).toContain('Deleted "The large one" (1.0 GB).');
+  } finally { view.unmount(); }
+});
+
+it('lists the recorded tasks, sends one with the next message and deletes one', async () => {
+  const one = { id: '0123456789ab', purpose: 'routine', started_at: Date.now() / 1000 - 7200, steps: 4, bytes: 2 * 1024 ** 2, recording: false, shown: 0, conversations: [] };
+  const worker = workerRoutes({
+    'GET /api/storage': () => page(),
+    'GET /api/storage/recordings': { usable: true, bytes: 0, rows: [one, { ...one, id: 'ba9876543210', shown: 2, conversations: [{ id: 's1', title: 'Expenses' }] }] },
+    'POST /api/storage/recordings/ba9876543210/delete': { freed: 2 * 1024 ** 2, left: false },
+  });
+  const { view, sendText, chats } = interactive(null);
+  const open = async () => {
+    await sendText('/storage');
+    await view.settle();
+    for (const key of [KEYS.down, KEYS.down, KEYS.down, KEYS.enter]) await view.type(key);
+    await view.settle();
+  };
+  try {
+    await open();
+    expect(screen(view)).toMatch(/2h 0m\s+for a routine · 4 steps.*not used yet.*shown in "Expenses" and 1 more/);
+    for (const key of [KEYS.down, KEYS.enter, KEYS.down, KEYS.enter]) await view.type(key);
+    expect(screen(view)).toContain('Delete for good, although 2 conversations show it (2.0 MB)?');
+    for (const key of [KEYS.down, KEYS.enter]) await view.type(key);
+    await view.settle();
+    expect(worker.of('POST /api/storage/recordings/ba9876543210/delete')).toHaveLength(1);
+    expect(output(view)).toContain('The recording is deleted. Freed 2.0 MB.');
+    for (const key of [KEYS.enter, KEYS.enter]) await view.type(key);
+    await view.settle();
+    expect(output(view)).toContain('The recording (4 steps) goes with your next message.');
+    await sendText('Make a routine of it');
+    await view.settle();
+    expect(chats()[0]).toMatchObject({ text: 'Make a routine of it', recording: '0123456789ab' });
+    expect(withoutSteps('Make it\n\n<recorded-demonstration id="a" steps="4" images="1">\nfor the model\n</recorded-demonstration>'))
+      .toBe('Make it\n\n[Recorded demonstration · 4 steps]');
   } finally { view.unmount(); }
 });
 

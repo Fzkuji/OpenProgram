@@ -20,6 +20,7 @@ from threading import RLock
 from typing import Any, Optional
 
 from openprogram.host import runtime_facts
+from openprogram.host.language import tr
 
 from .frontmatter import ParsedCommand
 from .loader import LoadedCommand, load_project, load_user
@@ -31,6 +32,31 @@ _log = logging.getLogger(__name__)
 # Source priority (low → high). Later entries override earlier on
 # name collisions; aliases follow the same rule.
 SOURCE_ORDER: list[str] = ["builtin", "plugin", "mcp", "skill", "user", "project"]
+
+
+#: What the built-in commands do, for a client in Chinese. The key is the command's name.
+_DESCRIPTIONS_ZH = {
+    "commit-message": "根据当前的 Git 差异生成提交说明",
+    "terminal-setup": "设置此终端，使 Shift+Enter 换行",
+    "security-review": "审查当前更改中的安全漏洞",
+    "commit-push-pr": "提交并推送当前更改，然后创建拉取请求",
+    "translate": "把 Word、PowerPoint、Excel 或 PDF 文件翻译成另一种语言，保存为新文件",
+    "usage": "显示最近几天的 token 用量和费用",
+    "references": "列出、添加或移除 @名称 所指的文件夹",
+    "hooks": "列出事件发生时运行的命令，打开、关闭或移除其中一个",
+    "vim": "打开或关闭输入框的 Vim 键位",
+    "simple-view": "用平常的话说明每一步，不显示分支、差异、工具细节和终端",
+    "hide-personal": "在屏幕上遮住你的姓名、邮箱地址、账号标签和电脑名称",
+    "keybindings": "查看或更改快捷键",
+    "goal": "以当前会话的上下文运行 Goal 工作流，或查看、清除它的状态",
+    "persistent": "启动持久 Goal：它自行工作、休息和继续，直到截止时间（不指定时为 24 小时）",
+    "import": "导入这台电脑上其他 Agent 的设置，或撤销一次导入",
+    "pull-requests": "列出此仓库打开的拉取请求，显示其中一个，或开关对失败检查的自动修复",
+    "research": "深度研究一个问题：先给出需要确认的计划，再给出带编号来源的报告",
+    "deep-research": "深度研究一个问题：先给出需要确认的计划，再给出带编号来源的报告",
+    "routine": "把这个会话的工作保存为 routine，或列出、运行、定时和分享 routine",
+    "knowledge": "列出、搜索、添加和更新知识库，或选择此会话使用的知识库",
+}
 
 
 @dataclass
@@ -66,7 +92,8 @@ class CommandSpec:
             "source_label": self.source_label,
             "plugin": self.plugin_name,
             "path": self.path,
-            "description": (r.description if r else ""),
+            "description": self.description if self.source != "builtin" else tr(
+                self.description, _DESCRIPTIONS_ZH.get(self.name) or self.description),
             "when_to_use": (r.when_to_use if r else ""),
             "argument_hint": (r.argument_hint if r else ""),
             "arguments": (r.arguments if r else []),

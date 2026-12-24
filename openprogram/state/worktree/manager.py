@@ -176,7 +176,7 @@ def _is_inside_sessions_dir(path: Path) -> bool:
     return any(path.is_relative_to(root.resolve()) for root in _own_storage())
 
 
-def _worktrees_root() -> Path:
+def worktrees_root() -> Path:
     return state_paths.get_state_dir() / "worktrees"
 
 
@@ -314,7 +314,7 @@ class WorktreeManager:
             _validate_ref(base_ref, "base_ref")
             # Final worktree path lives outside both source_repo and
             # the chat store so neither can accidentally pick up its files.
-            path = Path(destination) if destination else _worktrees_root() / f"{wt_id}-{slug}"
+            path = Path(destination) if destination else worktrees_root() / f"{wt_id}-{slug}"
             if _is_inside_sessions_dir(path):
                 raise WorktreeError(
                     "worktree_in_sessions_dir: worktree path would land in "
@@ -995,5 +995,6 @@ __all__ = [
     "WorktreeError",
     "WorktreeManager",
     "get_manager",
+    "worktrees_root",
     "_reset_manager_for_tests",
 ]

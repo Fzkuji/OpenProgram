@@ -258,3 +258,11 @@
 </tbody></table>
 </details>
 <p class="note">普通 Python <code translate="no">execute(...)</code> 调用保留字符串返回值。</p>
+<h2 id="unreadable-arguments">模型把调用写错时</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">调用的参数</th><th scope="col">结果</th></tr></thead>
+<tbody>
+<tr><th scope="row">不是有效的 JSON，但只可能有一种含义</th><td>修复后运行工具：<a href="../reference/design/runtime/reliability/agent-loop-guards.zh.html#unreadable-arguments">哪些会被修复</a></td></tr>
+<tr><th scope="row">其他情况，例如文件内容里的引号没有转义</th><td>工具不运行。它在对话里的卡片显示为失败，并给出模型在读取中断处前后写的内容。模型读到同样的内容后重新调用，你不需要做任何事</td></tr>
+<tr><th scope="row">这段文字里的密钥和密码</th><td>换成 <code translate="no">[secret removed]</code></td></tr>
+</tbody></table>

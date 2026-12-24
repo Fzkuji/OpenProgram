@@ -113,6 +113,20 @@ const cellId = (row: number, column: number) => `${row}:${column}`;
 const cellAt = (id: string) => id.split(":").map(Number) as [number, number];
 export const sheetName = (name: string) => /^[A-Za-z_][\w.]*$/.test(name) && !/^[A-Za-z]{1,3}\d+$/.test(name) ? name : `'${name.replaceAll("'", "''")}'`;
 
+/** The name of a range of cells for a person. */
+export const cellsLabel = (sheet: string, range: string): [en: string, zh: string] =>
+  [`${range.includes(":") ? "Cells" : "Cell"} ${range} on “${sheet}”`, `“${sheet}”的单元格 ${range}`];
+
+/** The id that a place stands in: a table's cell of several paragraphs is shown as one. */
+export function holdingPlace(ids: string[], place: string): string | undefined {
+  const wanted = PLACE.exec(place);
+  if (!wanted) return ids.find((id) => id === place);
+  return ids.find((id) => {
+    const held = PLACE.exec(id);
+    return held?.[1] === wanted[1] && Number(held[2]) <= Number(wanted[2]) && Number(wanted[2]) <= Number(held[3] ?? held[2]);
+  });
+}
+
 /** The cells of a sheet; two of them make the rectangle between them, merged ranges whole. */
 export function cellPlaces(sheet: OfficeSheet): PlaceModel {
   const { columns, rows } = sheetGrid(sheet);
@@ -156,7 +170,7 @@ export function cellPlaces(sheet: OfficeSheet): PlaceModel {
       });
       return {
         place: `${sheetName(sheet.name)}!${range}`, words: words.join("\n"),
-        label: first === last ? [`Cell ${range} on “${sheet.name}”`, `“${sheet.name}”的单元格 ${range}`] : [`Cells ${range} on “${sheet.name}”`, `“${sheet.name}”的单元格 ${range}`],
+        label: cellsLabel(sheet.name, range),
       };
     },
     step(from, key) {

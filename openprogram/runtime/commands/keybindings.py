@@ -20,8 +20,12 @@ from __future__ import annotations
 
 from typing import Any
 
+from openprogram.host.language import current, tr
+
 USAGE = ("Usage: /keybindings [set ACTION KEYS | add ACTION KEYS | remove ACTION | reset ACTION|all]. "
          "KEYS is like mod+shift+t, or a chord: mod+k mod+s.")
+USAGE_ZH = ("用法：/keybindings [set 操作 按键 | add 操作 按键 | remove 操作 | reset 操作|all]。"
+            "按键的写法如 mod+shift+t，或组合键：mod+k mod+s。")
 
 
 def _listing() -> str:
@@ -29,17 +33,19 @@ def _listing() -> str:
 
     path = kb.keybindings_path()
     overrides = {k: v for k, v in kb.read_overrides(path).items() if not k.startswith("$")}
-    lines = [f"Keyboard shortcuts: {path}"]
+    lines = [tr(f"Keyboard shortcuts: {path}", f"键盘快捷键：{path}")]
     if not overrides:
-        lines.append("Every action has its default keys.")
+        lines.append(tr("Every action has its default keys.", "所有操作都使用默认按键。"))
     else:
-        lines.append(f"{len(overrides)} changed:")
-        titles = {a["id"]: a["title"]["en"] for a in kb.catalog()["actions"]}
+        lines.append(tr(f"{len(overrides)} changed:", f"已更改 {len(overrides)} 个："))
+        titles = {a["id"]: a["title"][current()] for a in kb.catalog()["actions"]}
         for action_id, value in sorted(overrides.items()):
             keys = ", ".join(value) if isinstance(value, list) else value
             lines.append(f"  {action_id} = {keys}" + (f"  ({titles[action_id]})" if action_id in titles else ""))
-    lines.append("Change them in Settings → Keyboard shortcuts, in the terminal UI's /keybindings list, "
-                 "or here: " + USAGE.removeprefix("Usage: "))
+    lines.append(tr("Change them in Settings → Keyboard shortcuts, in the terminal UI's /keybindings list, "
+                    "or here: " + USAGE.removeprefix("Usage: "),
+                    "可以在“设置 → 键盘快捷键”、终端界面的 /keybindings 列表中更改，或在这里："
+                    + USAGE_ZH.removeprefix("用法：")))
     return "\n".join(lines)
 
 
@@ -53,17 +59,16 @@ def keybindings_builtin_handler(session_ctx: dict[str, Any], raw_args: str) -> d
             return {"text": _listing()}
         verb, rest = words[0].lower(), words[1:]
         if verb == "reset" and rest == ["all"]:
-            current = kb.read_overrides()
-            kb.update_overrides({k: None for k in current if not k.startswith("$")})
-            text = "Every shortcut is back to its default."
+            kb.update_overrides({k: None for k in kb.read_overrides() if not k.startswith("$")})
+            text = tr("Every shortcut is back to its default.", "所有快捷键已恢复默认。")
         elif verb in ("set", "add") and len(rest) >= 2:
             action_id, keys = rest[0], " ".join(rest[1:])
             if verb == "add":
-                current = kb.read_overrides().get(action_id)
-                if current is None:
+                held = kb.read_overrides().get(action_id)
+                if held is None:
                     action = kb.actions().get(action_id)
-                    current = list(action["keys"]) if action else []
-                existing = [current] if isinstance(current, str) else list(current)
+                    held = list(action["keys"]) if action else []
+                existing = [held] if isinstance(held, str) else list(held)
                 value: Any = [k for k in existing if k.strip().lower() != "none"] + [keys]
             else:
                 value = keys
@@ -71,12 +76,12 @@ def keybindings_builtin_handler(session_ctx: dict[str, Any], raw_args: str) -> d
             text = f"{action_id} = {keys if verb == 'set' else ', '.join(value)}"
         elif verb == "remove" and len(rest) == 1:
             kb.update_overrides({rest[0]: "none"})
-            text = f"{rest[0]} has no key now."
+            text = tr(f"{rest[0]} has no key now.", f"{rest[0]} 现在没有按键。")
         elif verb == "reset" and len(rest) == 1:
             kb.update_overrides({rest[0]: None})
-            text = f"{rest[0]} is back to its default keys."
+            text = tr(f"{rest[0]} is back to its default keys.", f"{rest[0]} 已恢复默认按键。")
         else:
-            return {"text": USAGE}
+            return {"text": tr(USAGE, USAGE_ZH)}
     except kb.KeybindingsError as exc:
         return {"text": f"/keybindings: {exc}"}
     from openprogram.host._platform import changes

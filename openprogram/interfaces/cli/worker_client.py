@@ -7,6 +7,8 @@ import urllib.error
 import urllib.request
 from typing import Any, Optional
 
+from openprogram.host.language import current, tr
+
 
 def require_backend_endpoint():
     """Resolve the challenge-verified backend endpoint, or exit.
@@ -25,8 +27,19 @@ def require_backend_endpoint():
     except OwnerAuthError as exc:
         from openprogram.interfaces.cli import terminal
 
-        terminal.say("failed", "OpenProgram is not running.", detail=str(exc), hint="openprogram restart", stream=sys.stderr)
+        terminal.say("failed", tr("OpenProgram is not running.", "OpenProgram 未运行。"), detail=str(exc), hint="openprogram restart", stream=sys.stderr)
         sys.exit(1)
+
+
+def problem(payload: Any, fallback: str = "") -> str:
+    """What a refusal of the Worker says, in this command's language where the answer has it."""
+    if not isinstance(payload, dict):
+        return str(payload or fallback)
+    nested = payload.get("error")
+    told = {**payload, **nested} if isinstance(nested, dict) else payload
+    chinese = (told.get("message_zh") or told.get("error_zh")) if current() == "zh" else ""
+    english = told.get("message") if isinstance(nested, dict) else nested or told.get("detail") or told.get("message")
+    return str(chinese or english or fallback)
 
 
 def request(endpoint, method: str, path: str,
@@ -44,6 +57,8 @@ def request(endpoint, method: str, path: str,
     data: Optional[bytes] = None
     headers = {
         "Accept": "application/json",
+        # What the Worker says to a person comes back in this command's language.
+        "Accept-Language": current(),
         "Authorization": endpoint.authorization_header,
         "Host": endpoint.host,
     }
@@ -76,7 +91,7 @@ def request(endpoint, method: str, path: str,
     except urllib.error.URLError as e:
         if not exit_if_unreachable:
             return 0, None
-        print(f"Error contacting worker at {url}: {e}", file=sys.stderr)
+        print(tr(f"Error contacting worker at {url}: {e}", f"无法连接 {url} 上的 Worker：{e}"), file=sys.stderr)
         sys.exit(1)
     except (OSError, ValueError):
         # A timeout or an unreadable answer; callers that must have the

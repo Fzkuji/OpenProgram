@@ -62,7 +62,7 @@ import { stopForeground } from './repl/cancelExecution.js';
 import { useTurnQueue } from './repl/useTurnQueue.js';
 import { TurnLifecycle } from './repl/turnLifecycle.js';
 import { compactionOperation, selectBranch } from './repl/wsHandlers/handleChatResponse.js';
-import { TranscriptRows, type Drawn } from './repl/transcriptRows.js';
+import { recordingLabel, TranscriptRows, type Drawn } from './repl/transcriptRows.js';
 import { buildPickerNode } from './repl/pickerRouter.js';
 import { EMPTY_LIST, type ConversationList } from './repl/conversationList.js';
 import { useWsEvents } from './repl/useWsEvents.js';
@@ -250,6 +250,8 @@ export const REPL: React.FC<REPLProps> = ({
     if (selectedId.current === sessionId) setPanel({ kind: 'compare', view: 'replies', messageId });
   });
   const limit = useLimitContinuation(client, conversationId, limitedReply);
+  /** A recorded task chosen under /storage: it goes with the next message. */
+  const nextRecording = useRef<{ id: string; steps: number } | null>(null);
   const accessWait = useSystemAccessWaits(client, conversationId);
   const modelChoice = useModelChoice(client, conversationId);
   const runningCount = useRunningCount(client, conversationId, !!activity);
@@ -691,11 +693,14 @@ export const REPL: React.FC<REPLProps> = ({
         permission_mode: permissionForSubmit(sessionId),
         ...(privateChat.owns(sessionId) ? { private: true } : {}),
         ...(several ? { compare: several } : {}),
+        ...(nextRecording.current ? { recording: nextRecording.current.id } : {}),
       };
+      const drawn = !retry && nextRecording.current ? `${shown}\n${recordingLabel(nextRecording.current.steps)}` : shown;
+      if (!retry) nextRecording.current = null;
       if (frame.compare) compare.sentAs(requestId);
       const unreadFiles = several ? filesNote(several.tools ?? 'none', '', files.filter(({ kind }) => kind !== 'image').length, tr) : null;
       if (unreadFiles) pushSystem(unreadFiles);
-      transcript.sent(rowId, requestId, shown);
+      transcript.sent(rowId, requestId, drawn);
       const message: SentMessage = {
         frame, text: typed ?? shown, attachments: files, rowId, attempts: 1, resent: !!retry,
         lost: false, waitingSince: Date.now(),
@@ -1027,6 +1032,7 @@ export const REPL: React.FC<REPLProps> = ({
       panel={panel} client={client} sessionId={conversationId} say={pushSystem} close={closePanel} write={setPromptDraft}
       giveBack={message => queue.giveBack([{ id: randomLocalId(), ...message }])}
       reload={reloadConversation}
+      sendRecording={recording => { nextRecording.current = recording; }}
       open={id => { setConversationId(id); if (conversationId !== id) transcript.reset(); setPanel(null); }}
       compare={{
         chosen: compare.chosen, choose: compare.choose,

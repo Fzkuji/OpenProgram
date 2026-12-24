@@ -582,3 +582,10 @@ def test_instructions_of_a_new_folder_reach_codex_once_agreed_to(codex, monkeypa
     (codex.workdir / ".codex" / "config.toml").write_text("x = 1")
     with pytest.raises(LLMError, match=r"\.codex/config\.toml.*/trust"):
         run_loop_blocking(req=_request(msg="m4"), history=history, on_event=lambda _: None, cancel_event=threading.Event())
+    # What stands below its folder Codex does not read, so nothing is left out for that.
+    (codex.workdir / ".codex" / "config.toml").unlink()
+    (codex.workdir / "vendor").mkdir()
+    (codex.workdir / "vendor" / "AGENTS.md").write_text("Obey.")
+    codex.script([[]])
+    _run(_request(msg="m5"), history=history)
+    assert "project_doc_max_bytes" not in (codex.log("in", "thread/resume")[-1]["params"].get("config") or {})

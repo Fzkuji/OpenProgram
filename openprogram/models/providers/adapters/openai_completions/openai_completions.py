@@ -77,6 +77,7 @@ from ...streams.stream_idle import (
 )
 from ...failures.errors import classify_error
 from ...streams.json_parse import parse_partial_json
+from ...streams.tool_arguments import ReadArguments, read_tool_arguments
 from ...streams.stream_retry import PROVIDER_STREAM_MAX_ATTEMPTS, stream_backoff_seconds
 from ...request_hygiene.sanitize_unicode import sanitize_surrogates
 from ...shared.request_body import prebuilt
@@ -612,15 +613,18 @@ async def stream_simple(
                 ))
             for idx_key, idx in tool_indices.items():
                 raw = tool_arg_buffers.get(idx_key, "{}")
-                parsed = parse_partial_json(raw)
-                if not isinstance(parsed, dict):
-                    parsed = {}
+                if finish_reason in (None, "length"):
+                    # Cut off with the reply, whose calls are dropped below.
+                    parsed = parse_partial_json(raw)
+                    read = ReadArguments(parsed if isinstance(parsed, dict) else {})
+                else:
+                    read = read_tool_arguments(raw)
                 tc = content_blocks[idx]
                 content_blocks[idx] = ToolCall(
                     type="toolCall",
                     id=tc.id,
                     name=tc.name,
-                    arguments=parsed,
+                    **read.fields(),
                 )
                 end_events.append(EventToolCallEnd(
                     type="toolcall_end",

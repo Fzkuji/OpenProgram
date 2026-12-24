@@ -68,6 +68,12 @@ globalThis.fetch = async (url, init = {}) => {
       ? { id: 2, source: "s1", path: "/docs/scan.pdf", title: "scan.pdf", state: "damaged", reason: "it holds no text", size: 3, passages: 0 }
       : { id: 1, source: "s1", path: "/docs/a.pdf", title: "a.pdf", state: "ready", reason: "", size: 3, passages: 1 }] });
   }
+  if (path === "/api/knowledge/c1/notes/n1" && method === "GET") return globalThis.__note ? reply(globalThis.__note) : reply({ error: "x", code: "source_not_found" }, 404);
+  if (path === "/api/knowledge/c1/notes/n1" && method === "PUT") {
+    if (!globalThis.__note) return reply({ error: "x", code: "source_not_found" }, 404);
+    return JSON.parse(init.body).version === globalThis.__note.version ? reply(state.collections[0]) : reply({ error: "x", code: "note_changed" }, 409);
+  }
+  if (path === "/api/knowledge/c1/notes" && method === "POST") return reply({ ...state.collections[0], source: "n2" });
   if (path.startsWith("/api/knowledge/search?")) return reply({ hits: [{ collection: "c1", collection_name: "Manuals", kind: "folder", source: "s1",
     path: "/docs/a.pdf", title: "a.pdf", place: { page: 12 }, heading: "", content: "Close the valve first.", state: "same" }] });
   return reply({}, 404);
@@ -136,6 +142,85 @@ test("a file sent under a name that is there is replaced only when the person sa
   assert.deepEqual(calls.filter(([, path]) => path.includes("/files?")).map(([, path]) => path.split("name=")[1]), ["a.txt", "big.txt", "c.txt"]);
   assert.ok(has("big.txt: The file is larger than 200 MB."));
   assert.equal(globalThis.__address, "/knowledge?collection=c1", "the address names the open collection");
+});
+
+const noteText = () => page.container.querySelector("#note-text");
+const save = () => page.act(() => noteText().closest("form").dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true })));
+const openNote = async (note) => {
+  globalThis.__note = note;
+  state.collections = [view({ status: "ready", updated_at: 1, sources: [source({ id: "n1", kind: "note", title: "Lift", target: "", kept: true })] })];
+  await page.act(() => globalThis.__changed());
+  await settle(page);
+  await page.act(() => page.container.querySelector('button[aria-label="Edit Lift"]').click());
+  await settle(page);
+  calls.length = 0;
+};
+const sent = () => calls.filter(([method, path]) => method !== "GET" && path.includes("/notes")).map(([method, , body]) => [method, body.text, body.version]);
+
+test("a note changed in another window is not replaced: the person sees both texts and chooses", async () => {
+  await openNote({ id: "n1", title: "Lift", text: "old", version: "v1" });
+  await typeInto(page, noteText(), "mine");
+  globalThis.__note = { id: "n1", title: "Lift", text: "theirs", version: "v2" };
+  await save();
+  await settle(page);
+  assert.ok(has("changed elsewhere while you edited it"));
+  assert.deepEqual([noteText().value, page.container.querySelector("#note-other").value], ["mine", "theirs"]);
+  await page.act(() => button(page.container, "Go on with this text").click());
+  assert.equal(noteText().value, "theirs");
+  await page.act(() => button(page.container, "Back to my text").click());
+  assert.equal(noteText().value, "mine", "the text left for the other one comes back");
+  await save();
+  await settle(page);
+  assert.deepEqual(sent(), [["PUT", "mine", "v1"], ["PUT", "mine", "v2"]], "it was made from the text now shown");
+  assert.equal(noteText(), null);
+});
+
+test("both texts are kept, or this one replaces the other", async () => {
+  for (const [press, last] of [["Keep both", ["POST", "mine", undefined]], ["Replace it with mine", ["PUT", "mine", "v2"]]]) {
+    await openNote({ id: "n1", title: "Lift", text: "old", version: "v1" });
+    await typeInto(page, noteText(), "mine");
+    globalThis.__note = { id: "n1", title: "Lift", text: "theirs", version: "v2" };
+    // Seen as it happens, before anything is saved.
+    state.collections = [{ ...state.collections[0], updated_at: 2 }];
+    await page.act(() => globalThis.__changed());
+    await settle(page);
+    assert.ok(has("changed elsewhere while you edited it"));
+    if (press === "Keep both") await save(); else await page.act(() => button(page.container, press).click());
+    await settle(page);
+    assert.deepEqual(sent(), [last]);
+  }
+});
+
+test("a note nobody edited here shows the new text, and one that was removed is saved as a new one", async () => {
+  await openNote({ id: "n1", title: "Lift", text: "old", version: "v1" });
+  globalThis.__note = { id: "n1", title: "Lift", text: "theirs", version: "v2" };
+  state.collections = [{ ...state.collections[0], updated_at: 2 }];
+  await page.act(() => globalThis.__changed());
+  await settle(page);
+  assert.equal(noteText().value, "theirs");
+  await typeInto(page, noteText(), "mine");
+  globalThis.__note = null;
+  await save();
+  await settle(page);
+  assert.ok(has("removed elsewhere while you edited it") && noteText().value === "mine");
+  await save();
+  await settle(page);
+  assert.deepEqual(sent().at(-1), ["POST", "mine", undefined]);
+});
+
+test("a text whose collection is removed elsewhere is offered by the App", async () => {
+  const { useReplyNote, closeReplyNote } = await import("../../lib/knowledge/note-from-reply.ts");
+  await openNote({ id: "n1", title: "Lift", text: "old", version: "v1" });
+  await typeInto(page, noteText(), "mine");
+  const [kept] = state.collections;
+  state.collections = [];
+  await page.act(() => globalThis.__changed());
+  await settle(page);
+  assert.deepEqual(useReplyNote.getState(), { text: "mine", title: "Lift" });
+  closeReplyNote();
+  state.collections = [kept];
+  await page.act(() => globalThis.__changed());
+  await settle(page);
 });
 
 test("a removed collection is offered back", async () => {

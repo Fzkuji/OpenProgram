@@ -22,6 +22,7 @@ from urllib.parse import urlsplit
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
+from openprogram.host.language import tr
 from openprogram.host.security import remote_access as ways
 from openprogram.host.security.backend_endpoint import canonicalize_origin, is_loopback_host
 
@@ -106,9 +107,11 @@ def pairing_warnings(request: Request, routes: list[str]) -> list[str]:
             and not is_loopback_host(host)
         ):
             warnings.append(
-                f"Server is only listening on loopback ({bind_host}:{auth.port}), so {route} is not "
-                "reachable from other devices. Switch on Same Wi-Fi (openprogram remote-access set --lan on) "
-                "or set web.host to 0.0.0.0 and restart."
+                tr(f"Server is only listening on loopback ({bind_host}:{auth.port}), so {route} is not "
+                   "reachable from other devices. Switch on Same Wi-Fi (openprogram remote-access set --lan on) "
+                   "or set web.host to 0.0.0.0 and restart.",
+                   f"服务器只监听回环地址（{bind_host}:{auth.port}），其他设备无法访问 {route}。请打开“同一 Wi-Fi”"
+                   "（openprogram remote-access set --lan on），或把 web.host 设为 0.0.0.0 并重启。")
             )
 
     if has_lan_http:

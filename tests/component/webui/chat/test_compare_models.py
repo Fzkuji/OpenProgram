@@ -103,7 +103,9 @@ def _columns(h, message_id):
 
 
 def _asked(h, *models, **extra):
-    ack = next(frame for frame in _ask(h, *models, **extra) if frame["type"] == "chat_ack")
+    frames = _ask(h, *models, **extra)
+    ack = next((frame for frame in frames if frame["type"] == "chat_ack"), None)
+    assert ack is not None, frames
     return ack["data"]["msg_id"]
 
 
@@ -319,45 +321,101 @@ def test_every_model_is_asked_with_what_the_message_was_sent_with(chat):
         ("Row 4 is selected.", "priority", None)] * 2
 
 
-def test_a_reply_a_restart_cut_off_is_followed_to_the_turn_that_continues_it(chat, monkeypatch):
-    """The Worker ended while a model answered: the column goes on with the new turn."""
+def _cut_off(h, first, index, model, *, unknown_tool_result=False):
+    """Column ``index`` answers with ``model`` when the Worker ends."""
     from openprogram.runtime.conversation import comparison
     from openprogram.runtime.conversation.production_driver import CanonicalAgentAdapter
-    from openprogram.runtime.execution import default_control_service
     from openprogram.runtime.execution.attempts import AttemptStore
-    from openprogram.runtime.execution.recovery import restart
     from openprogram.runtime.execution.recovery.effects import EffectClassification, EffectStatus, EffectStore
     from openprogram.runtime.permissions.authority import local_owner_authority
+
+    db = h.sessions
+    message_id = f"cut{index}"
+    asked = db.transcript_rows(h.session_id, [first])[0]
+    request, write, branch = comparison.column_request(
+        db, h.session_id, asked, column=comparison.Column(model, "high"), tools="none", message_id=message_id,
+        parent_branch_id=db.get_session(h.session_id)["active_branch_id"], authority=local_owner_authority())
+    adapter = CanonicalAgentAdapter(store=h.store)
+    admission = adapter.admit(request, trusted_actor=local_owner_authority(), user_message_id=message_id,
+                              assistant_message_id=f"{message_id}_reply", config_snapshot_ref="session:x", write_message=write)
+    comparison.change_column(db, h.session_id, first, index, {"msg_id": message_id, "branch_id": branch})
+    attempts, effects = AttemptStore(h.store), EffectStore(h.store)
+    leased, reserved = attempts.lease(admission.execution_id, expected_version=admission.status_version, owner_id="gone")
+    active, _ = attempts.activate(leased.attempt_id, generation=leased.generation,
+                                  expected_execution_version=reserved.status_version)
+    if unknown_tool_result:
+        effect = effects.register(
+            effect_id=f"e{index}", execution_id=admission.execution_id, attempt_id=active.attempt_id, action_id="a",
+            classification=EffectClassification.NONREPEATABLE, idempotency_key=None,
+            metadata={"kind": "tool.before", "payload": {"tool_name": "read", "tool_call_id": "a"}})
+        effects.mark_dispatched(effect.effect_id, expected_status=EffectStatus.PLANNED)
+    adapter.entry.control.recover_owner_loss(admission.execution_id, continuable=True)
+    return admission.execution_id
+
+
+def _restarted(h):
+    from openprogram.runtime.execution import default_control_service
+    from openprogram.runtime.execution.recovery import restart
     from types import SimpleNamespace
+
+    restart.reconcile(SimpleNamespace(_execution_store=h.store, _execution_control=default_control_service()))
+
+
+def test_a_reply_a_restart_cut_off_is_followed_to_the_turn_that_continues_it(chat, monkeypatch):
+    """The Worker ended while a model answered: the column goes on with the new turn."""
+    from openprogram.runtime.execution.recovery import restart
 
     h = chat
     monkeypatch.setattr(restart, "window_seconds", lambda: -1)
     first = _asked(h, "p/one", "p/two")
     _ended(h, first)
-    db = h.sessions
-    asked = db.transcript_rows(h.session_id, [first])[0]
-    request, write, branch = comparison.column_request(
-        db, h.session_id, asked, column=comparison.Column("p/two", "high"), tools="none", message_id="cut",
-        parent_branch_id=db.get_session(h.session_id)["active_branch_id"], authority=local_owner_authority())
-    adapter = CanonicalAgentAdapter(store=h.store)
-    admission = adapter.admit(request, trusted_actor=local_owner_authority(), user_message_id="cut",
-                              assistant_message_id="cut_reply", config_snapshot_ref="session:x", write_message=write)
-    comparison.change_column(db, h.session_id, first, 1, {"msg_id": "cut", "branch_id": branch})
-    attempts, effects = AttemptStore(h.store), EffectStore(h.store)
-    leased, reserved = attempts.lease(admission.execution_id, expected_version=admission.status_version, owner_id="gone")
-    active, _ = attempts.activate(leased.attempt_id, generation=leased.generation,
-                                  expected_execution_version=reserved.status_version)
-    effect = effects.register(effect_id="e", execution_id=admission.execution_id, attempt_id=active.attempt_id, action_id="a",
-                              classification=EffectClassification.NONREPEATABLE, idempotency_key=None,
-                              metadata={"kind": "tool.before", "payload": {"tool_name": "read", "tool_call_id": "a"}})
-    effects.mark_dispatched(effect.effect_id, expected_status=EffectStatus.PLANNED)
-    adapter.entry.control.recover_owner_loss(admission.execution_id, continuable=True)
-    assert _columns(h, first)[1]["status"] in ("running", "interrupted")
+    _cut_off(h, first, 1, "p/two", unknown_tool_result=True)
+    assert _columns(h, first)[1]["status"] == "running"
 
-    restart.reconcile(SimpleNamespace(_execution_store=h.store, _execution_control=default_control_service()))
+    _restarted(h)
     column = _wait(lambda: (c := _columns(h, first)[1])["status"] == "done" and c)
-    assert column["text"] == "two answers" and column["msg_id"] == "cut" and column["reply_id"] != "cut_reply"
+    assert column["text"] == "two answers" and column["msg_id"] == "cut1" and column["reply_id"] != "cut1_reply"
     assert _act(h, "compare_take", first, column=1)["head_id"] == column["reply_id"]
+
+
+def test_a_restart_continues_every_model_it_cut_off_at_the_same_time(chat, monkeypatch):
+    """One goes on as a new turn, the others from where they stood; none waits for another."""
+    from openprogram.runtime.execution.recovery import restart
+
+    h = chat
+    monkeypatch.setattr(restart, "window_seconds", lambda: -1)
+    first = _asked(h, "p/one", "p/two", "q/three", "p/sees")
+    _ended(h, first)
+    _cut_off(h, first, 1, "p/two", unknown_tool_result=True)
+    _cut_off(h, first, 2, "q/three")
+    _cut_off(h, first, 3, "p/sees")
+    h.answers.entered.clear()
+    h.answers.held = {"two", "three", "sees"}
+    assert [c["status"] for c in _columns(h, first)] == ["done", "running", "running", "running"]
+
+    _restarted(h)
+    _wait(lambda: sorted(h.answers.entered) == ["sees", "three", "two"])
+    h.answers.release.set()
+    assert [c["text"] for c in _ended(h, first)] == ["one answers", "two answers", "three answers", "sees answers"]
+
+
+def test_a_model_no_restart_continues_reads_as_interrupted_and_is_asked_again(chat, monkeypatch):
+    from openprogram.runtime.execution.recovery import restart
+
+    h = chat
+    monkeypatch.setattr(restart, "window_seconds", lambda: -1)
+    first = _asked(h, "p/one", "p/two")
+    _ended(h, first)
+    execution_id = _cut_off(h, first, 1, "p/two")
+    monkeypatch.setattr(restart, "window_seconds", lambda: 0)
+    _restarted(h)
+    assert h.store.get_execution(execution_id).status.value == "paused"
+    assert _columns(h, first)[1]["status"] == "interrupted"
+
+    assert _act(h, "compare_retry", first, column=1)["ok"]
+    assert _ended(h, first)[1]["text"] == "two answers"
+    # The replaced turn cannot be continued beside the new one.
+    assert h.store.get_execution(execution_id).status.value == "cancelled"
 
 
 def test_a_copied_conversation_shows_the_reply_it_holds_and_asks_the_others_again(chat):

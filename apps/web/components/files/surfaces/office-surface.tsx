@@ -11,6 +11,7 @@ import { useAppRouter } from "@/lib/nav/use-app-router";
 import { useEffect, useRef, useState } from "react";
 import type { DocumentController } from "@/lib/files/document/document-controller";
 import { createBoundOfficeEditor, IncompleteReadError, OFFICE_EDITOR_DISABLED, officeHostAvailability, type OfficeEditorInstance } from "@/lib/documents/office-editor";
+import { editorKind, type EditorSelection } from "@/lib/documents/editor-selection";
 import { OfficeContent } from "./office-content";
 import styles from "./document-window.module.css";
 import officeStyles from "./office-surface.module.css";
@@ -30,14 +31,17 @@ type OfficeSurfaceProps = {
   place?: Place;
   /** What the user picks in the content shown without ONLYOFFICE can be asked to change. */
   requests?: DocumentRequests;
+  /** Gets what tells the editor's selection while an editor is open, and null without one. */
+  onEditor?: (readSelection: ReadSelection | null) => void;
 };
+export type ReadSelection = () => Promise<EditorSelection | null>;
 
 export function OfficeSurface(props: OfficeSurfaceProps) {
   // The editor does not take these formats, so their content alone is shown.
   return officeCapability(props.path) ? <OfficeEditorSurface {...props} /> : <div className="h-full overflow-auto"><OfficeContent {...props} /></div>;
 }
 
-function OfficeEditorSurface({ controller, bytes, path, readOnly, mode, earlier, place, requests }: OfficeSurfaceProps) {
+function OfficeEditorSurface({ controller, bytes, path, readOnly, mode, earlier, place, requests, onEditor }: OfficeSurfaceProps) {
   const { text } = useTranslation();
   const router = useAppRouter();
   const [needsInstall, setNeedsInstall] = useState(false);
@@ -64,6 +68,7 @@ function OfficeEditorSurface({ controller, bytes, path, readOnly, mode, earlier,
   const editorOpening = useEffectEvent(() => ({ bytes, mode }));
   // A language switch must not reopen the editor and drop its state.
   const message = useEffectEvent(text);
+  const announce = useEffectEvent((read: ReadSelection | null) => onEditor?.(read));
   useEffect(() => {
     let active = true;
     const abort = new AbortController();
@@ -105,7 +110,7 @@ function OfficeEditorSurface({ controller, bytes, path, readOnly, mode, earlier,
         const instance = await createBoundOfficeEditor({ container: host.current, controller, bytes: openingBytes,
           fileName: fileName(path), hostUrl: available.hostUrl!, readonly: readOnly, initialMode: openingMode, moduleUrl: available.moduleUrl ?? "",
           packageVersion: available.packageVersion, hostBuildId: available.hostBuildId,
-          assetManifestDigest: available.assetManifestDigest, signal: abort.signal,
+          assetManifestDigest: available.assetManifestDigest, selection: earlier ? undefined : available.selection, signal: abort.signal,
           onReadonlyChange: (value) => { if (active) setConfirmedReadonly(value); },
           onError: (failure) => { if (active) setError(failure.message); } });
         if (!active) { await instance.destroy(); return; }
@@ -113,6 +118,7 @@ function OfficeEditorSurface({ controller, bytes, path, readOnly, mode, earlier,
         setOpened(true);
         instance.setReadonly(readOnly || currentMode.current === "preview");
         setLoading(false);
+        announce(async () => await instance.readSelection?.(editorKind(path)) ?? null);
       } catch (failure) {
         if (!active) return;
         if (failure instanceof IncompleteReadError) {
@@ -127,8 +133,8 @@ function OfficeEditorSurface({ controller, bytes, path, readOnly, mode, earlier,
         setLoading(false);
       }
     })();
-    return () => { active = false; abort.abort(); const instance = editor.current; editor.current = null; if (instance) void instance.destroy(); };
-  }, [controller, path, readOnly, attempt, installRequested]);
+    return () => { active = false; abort.abort(); announce(null); const instance = editor.current; editor.current = null; if (instance) void instance.destroy(); };
+  }, [controller, path, readOnly, attempt, installRequested, earlier]);
   useEffect(() => { if (editor.current) editor.current.setReadonly(wantReadonly); }, [wantReadonly]);
   const installing = loading && phase === "install";
   const progressKey = `${JSON.stringify(controller?.identity ?? null)}:${path}:${attempt}:${installRequested}`;

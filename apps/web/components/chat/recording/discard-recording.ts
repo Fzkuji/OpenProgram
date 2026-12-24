@@ -1,6 +1,7 @@
 /**
  * Remove a recording that waits in a composer. It was never sent, so nothing
- * else shows it: its steps and pictures are deleted, after a question.
+ * else shows it: its steps and pictures are deleted, after a question. One
+ * taken from the list of recordings goes back there.
  */
 import { confirmAction } from "@/components/ui/confirm-dialog";
 import type { RecordingSummary } from "@/lib/desktop/bridge/bridge-api";
@@ -9,6 +10,10 @@ import { translateText } from "@/lib/i18n";
 import { useRecordingStore } from "@/lib/recording/recording-store";
 
 export async function discardRecording(composer: string, recording: RecordingSummary): Promise<void> {
+  if (recording.saved) {
+    useRecordingStore.getState().setPending(composer, null);
+    return;
+  }
   if (recording.steps && !(await confirmAction({
     title: translateText("Delete this recording?", "删除这次录制？"),
     description: translateText("Its steps and pictures are deleted from this computer. This cannot be undone.", "它的步骤和截图会从这台电脑上删除。此操作无法撤销。"),

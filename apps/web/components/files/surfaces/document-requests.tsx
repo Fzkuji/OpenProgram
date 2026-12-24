@@ -1,6 +1,6 @@
 "use client";
 
-import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState, type RefObject } from "react";
 import { MessageSquarePlus, Languages } from "lucide-react";
 import { useTranslation } from "@/lib/i18n";
 import { changeMessage, translateMessage } from "@/lib/documents/document-places";
@@ -10,6 +10,10 @@ import type { DocumentController, DocumentControllerState } from "@/lib/files/do
 import { showToast } from "@/lib/format-utils/toast";
 import { useEffectEvent } from "@/lib/hooks/use-effect-event";
 import type { DocumentRequests } from "../preview/place-request";
+import type { FoundPlaces } from "@/lib/documents/editor-selection";
+import { useDelayedVisible } from "@/components/ui/delayed-skeleton";
+import { useEditorPlace } from "./editor-place";
+import type { ReadSelection } from "./office-surface";
 import type { MoreItem } from "../preview/toolbar/preview-toolbar";
 import styles from "./document-window.module.css";
 
@@ -17,7 +21,9 @@ const TranslateDialog = lazy(() => import("./translate-dialog").then((module) =>
 
 /** What a document's window needs to ask a conversation for changes and a translation, to show what changed, and to
  *  take it back. Office and PDF files only: text files have their own way (line comments and the source editor). */
-export function useDocumentRequests({ controller, state, projectId, path, sessionId, openedFrom, readOnly, active, savedPath, report }: {
+export function useDocumentRequests({ readSelection, controller, state, projectId, path, sessionId, openedFrom, readOnly, active, savedPath, report }: {
+  /** Tells what is selected in the ONLYOFFICE editor; null while none is open. */
+  readSelection: RefObject<ReadSelection | null>;
   controller: DocumentController; state: DocumentControllerState;
   projectId: string; path: string; sessionId?: string; readOnly: boolean;
   /** The conversation this file was opened from. */
@@ -34,6 +40,8 @@ export function useDocumentRequests({ controller, state, projectId, path, sessio
   const editing = state.status === "dirty" || state.status === "saving" || Boolean(state.draft);
   const asked = useAskedChange(key, active ? state.snapshot : null, editing);
   const [asking, setAsking] = useState(false);
+  // Why the content is shown although a place was selected in the editor, and where it opens.
+  const [picking, setPicking] = useState<{ note: string; near?: FoundPlaces["near"] } | null>(null);
   // What is typed in the request stays when the document is read again meanwhile.
   const typed = useRef("");
   const [translating, setTranslating] = useState(false);
@@ -46,7 +54,7 @@ export function useDocumentRequests({ controller, state, projectId, path, sessio
     if (controller.hasLocalChanges()) return;
     setUnread(false);
     // When it cannot be read now, the window's own notice offers to read it again.
-    void controller.refresh().then(() => { setAsking(true); report(""); }, (failure: unknown) => { setUnread(true); report(failure instanceof Error ? failure.message : String(failure)); });
+    void controller.refresh().then(() => { setPicking(null); setAsking(true); report(""); }, (failure: unknown) => { setUnread(true); report(failure instanceof Error ? failure.message : String(failure)); });
   });
   const waiting = active && Boolean(asked) && state.externalChanged === true;
   useEffect(() => { if (waiting) read(); }, [waiting]);
@@ -73,6 +81,11 @@ export function useDocumentRequests({ controller, state, projectId, path, sessio
     },
   } : undefined;
 
+  const editorPlace = useEditorPlace({ controller, state, documentKey: key, readOnly, readSelection, requests, report,
+    showContent: (note, near) => { setPicking({ note, near }); setAsking(true); } });
+  const pointing = editorPlace.looking || editorPlace.open;
+  const waitingLong = useDelayedVisible(editorPlace.looking, 400);
+
   /** Shows a change that was made without a request from here. */
   function showExternal() {
     if (state.snapshot) setAskedChange(key, { before: state.snapshot });
@@ -95,18 +108,18 @@ export function useDocumentRequests({ controller, state, projectId, path, sessio
   }
 
   const items: MoreItem[] = active ? [
-    { key: "ask-change", label: text("Ask for a change", "请求修改"), icon: MessageSquarePlus, checked: asking, disabled: !state.snapshot,
+    { key: "ask-change", label: text("Ask for a change", "请求修改"), icon: MessageSquarePlus, checked: asking || pointing, disabled: !state.snapshot,
       onSelect: () => {
-        if (asking) { setAsking(false); return; }
-        // The content that is picked from is read from the disk.
-        void (readOnly ? Promise.resolve() : controller.flush()).then(() => { setAsking(true); report(""); }, (failure: unknown) => report(failure instanceof Error ? failure.message : String(failure)));
+        if (pointing) editorPlace.cancel();
+        else if (asking) setAsking(false);
+        else void editorPlace.start();
       } },
     ...(canTranslate(path) ? [{ key: "translate", label: text("Translate…", "翻译…"), icon: Languages, disabled: !state.snapshot, onSelect: () => setTranslating(true) }] : []),
   ] : [];
 
   const bar = !active ? null : changed ? <div className={styles.updateNotice} role="status">
     <span>{text("This document was changed.", "此文档已被修改。")}</span>
-    {!asking ? <button type="button" className={styles.toolButton} onClick={() => setAsking(true)}>{text("Show what changed", "显示修改之处")}</button> : null}
+    {!asking ? <button type="button" className={styles.toolButton} onClick={() => { setPicking(null); setAsking(true); }}>{text("Show what changed", "显示修改之处")}</button> : null}
     {readOnly ? <span>{text("To undo it, use Undo below the reply that made the change.", "如需撤销，请在作出修改的回复下方点击“撤回”。")}</span>
       : <button type="button" className={styles.toolButton} disabled={undoing} onClick={() => void undo()}>{text("Undo", "撤销")}</button>}
     <button type="button" className={styles.toolButton} onClick={() => { setAskedChange(key, null); setAsking(false); }}>{text("Keep", "保留")}</button>
@@ -121,8 +134,17 @@ export function useDocumentRequests({ controller, state, projectId, path, sessio
       return "";
     }} /></Suspense> : null;
 
+  const note = !active ? null : waitingLong ? <div className={styles.updateNotice} role="status"><span>{text("Looking for the selected place…", "正在查找选中的位置…")}</span></div>
+    : asking && !changed && picking?.note ? <div className={styles.updateNotice} role="status"><span>{picking.note}</span></div> : null;
+
   return {
-    requests, bar, dialog, items, asking: active && asking,
+    requests, bar, dialog, note, items, asking: active && asking,
+    /** The editor waits while its selection is looked up and the request is written: an edit would move the place. */
+    pointing: active && pointing,
+    /** The request for the place selected in the editor, or the places to choose from. */
+    pointed: active && !asking ? editorPlace.panel : null,
+    /** Where the content opens. */
+    near: picking?.near,
     /** The document before the change, whose differences are marked. */
     before: active && changed ? asked!.before.bytes : undefined,
     /** The change on disk is being read here: the window's own notice of it says nothing more. */

@@ -377,20 +377,23 @@ def _choose_surface() -> str:
 
     if not (is_tty(sys.stdin) and is_tty(sys.stdout)):
         return "tui"
+    from openprogram.host.language import tr
+
     try:
         import questionary
         ans = questionary.select(
-            "Start OpenProgram in:",
+            tr("Start OpenProgram in:", "用哪种界面启动 OpenProgram："),
             choices=[
-                questionary.Choice("Terminal UI — chat right here", value="tui"),
-                questionary.Choice("Web UI — browser at http://localhost:18100", value="web"),
+                questionary.Choice(tr("Terminal UI — chat right here", "终端界面：直接在这里对话"), value="tui"),
+                questionary.Choice(tr("Web UI — browser at http://localhost:18100", "网页界面：浏览器打开 http://localhost:18100"), value="web"),
             ],
         ).ask()
         return ans if ans in ("tui", "web") else "tui"
     except Exception:
         try:
-            print("Start OpenProgram in:\n  1) Terminal UI (default)\n  2) Web UI (browser)")
-            return "web" if input("Choice [1]: ").strip() == "2" else "tui"
+            print(tr("Start OpenProgram in:\n  1) Terminal UI (default)\n  2) Web UI (browser)",
+                     "用哪种界面启动 OpenProgram：\n  1) 终端界面（默认）\n  2) 网页界面（浏览器）"))
+            return "web" if input(tr("Choice [1]: ", "选择 [1]：")).strip() == "2" else "tui"
         except (EOFError, KeyboardInterrupt):
             return "tui"
 
@@ -581,6 +584,10 @@ def _dispatch_maintenance_command(args) -> None:
     if args.command == "import":
         from openprogram.interfaces.cli.commands.maintenance.app_import import cmd_import
         sys.exit(cmd_import(args))
+
+    if args.command == "language":
+        from openprogram.interfaces.cli.language import cmd_language
+        sys.exit(cmd_language(args))
 
     if args.command == "gitlab":
         from openprogram.interfaces.cli.commands.maintenance.gitlab import cmd_gitlab
@@ -1170,6 +1177,8 @@ def _dispatch_execution_command(args) -> None:
 
 def _dispatch_settings_command(args) -> None:
     """Run the web, ports and config commands."""
+    from openprogram.host.language import tr
+
     if args.command == "web":
         if getattr(args, "web_verb", None) == "auth-url":
             from openprogram.interfaces.cli.commands.background_processes.web import _cmd_web_auth_url
@@ -1196,19 +1205,20 @@ def _dispatch_settings_command(args) -> None:
             return p is None or 1 <= p <= 65535
 
         if not _valid(args.port):
-            print("Port must be in 1–65535.")
+            print(tr("Port must be in 1–65535.", "端口必须在 1–65535 之间。"))
             return
         if args.port is None:
             from openprogram.operations.worker.lifecycle import resolve_worker_port
 
-            print(f"web UI (API + WebSocket + frontend):  {resolve_worker_port()}")
+            print(tr("web UI (API + WebSocket + frontend):  ", "网页界面（API、WebSocket 和前端）：  ") + str(resolve_worker_port()))
             print()
-            print("Change with:  openprogram ports --port <port>")
-            print("Override one run via env:  OPENPROGRAM_WEB_PORT")
+            print(tr("Change with:  openprogram ports --port <port>", "更改：  openprogram ports --port <端口>"))
+            print(tr("Override one run via env:  OPENPROGRAM_WEB_PORT", "只对一次运行生效的环境变量：  OPENPROGRAM_WEB_PORT"))
             return
         prefs = set_ui_ports(web_port=args.port)
-        print("Saved. Takes effect on the next `openprogram web` / `openprogram worker` start.")
-        print(f"  web UI:  {prefs['web_port']}")
+        print(tr("Saved. Takes effect on the next `openprogram web` / `openprogram worker` start.",
+                 "已保存。下次启动 `openprogram web` 或 `openprogram worker` 时生效。"))
+        print(tr("  web UI:  ", "  网页界面：  ") + str(prefs["web_port"]))
         return
 
     if args.command == "config":
@@ -1224,15 +1234,15 @@ def _dispatch_settings_command(args) -> None:
                     group = r["group"]
                     print(f"\n{group}")
                 val = "(set)" if r.get("set") else r.get("value")
-                tag = "  · next start" if r["apply"] == "next_start" else ""
+                tag = tr("  · next start", "  · 下次启动后生效") if r["apply"] == "next_start" else ""
                 print(f"  {r['key']:24} {str(val):>10}{tag}")
-            print("\nChange with:  openprogram config set <key> <value>")
+            print(tr("\nChange with:  openprogram config set <key> <value>", "\n更改：  openprogram config set <设置> <值>"))
             return
 
         if verb == "get":
             r = by_key.get(args.key)
             if r is None:
-                print(f"unknown setting: {args.key}  (see `openprogram config list`)")
+                print(tr(f"unknown setting: {args.key}  (see `openprogram config list`)", f"没有设置 {args.key}（见 `openprogram config list`）"))
                 sys.exit(1)
             print("(set)" if r.get("set") else r.get("value"))
             return
@@ -1724,6 +1734,7 @@ _COMMAND_DISPATCH = {
     "import": _dispatch_maintenance_command,
     "redaction": _dispatch_maintenance_command,
     "gitlab": _dispatch_maintenance_command,
+    "language": _dispatch_maintenance_command,
     "programs": _dispatch_catalog_command,
     "skills": _dispatch_catalog_command,
     "permissions": _dispatch_catalog_command,
@@ -1808,7 +1819,12 @@ def main():
     apply_base_environment()
     use_named_runtime_for_cli()
     _ensure_utf8_stdio()
+    from openprogram.interfaces.cli import language as cli_language
+
+    # Before the words are parsed: their help and what is wrong with them is told in the language too.
+    cli_language.begin(sys.argv[1:], profile=_early_profile_from_argv(sys.argv[1:]))
     parser, args = _parse_arguments()
+    cli_language.end_for_scripts(args)
     _prepare_environment(args)
     from openprogram.host.process_logging import configure_process_logging
 

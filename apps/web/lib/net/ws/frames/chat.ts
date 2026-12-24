@@ -496,7 +496,9 @@ export function handleChatResponse(data: ChatResponseData): void {
     // that run going. Only the command's own send settles here: it was
     // no message, so a bubble drawn for it (a command typed before the
     // registry loaded) goes, and only the reply line stays.
-    const content = String((data as { content?: unknown }).content ?? "");
+    // A reply is in this page's language already; a notice to every client brings both.
+    const said = data as { content?: unknown; content_zh?: unknown };
+    const content = translateText(String(said.content ?? ""), String(said.content_zh || said.content || ""));
     const store = useSessionStore.getState();
     if (sid) {
       const pendingId = getPendingUserMessageId(sid);

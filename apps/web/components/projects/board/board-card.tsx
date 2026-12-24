@@ -12,6 +12,7 @@ import { MENU_ITEM_STATES, MENU_PANEL, MENU_SEPARATOR, itemCls } from "@/compone
 import { Spinner } from "@/components/ui/spinner";
 import { useTranslation } from "@/lib/i18n";
 import { actionLabel, moneyText, problemText, stateLabel, stateTone, taskActions, type BoardTask, type TaskAction } from "@/lib/projects/project-board";
+import { stripPreviewMarkdown } from "@/lib/format-utils/inline-text";
 import { cn } from "@/lib/utils";
 
 const ITEM = `${itemCls(false)} ${MENU_ITEM_STATES}`;
@@ -110,7 +111,7 @@ export function BoardCard({ task, titles, busy, onOpen, onAction, onDropBefore }
       {tone && <Badge variant={tone} dot>{stateLabel(task.state, text)}</Badge>}
       {facts.length > 0 && <p className="text-fs-sm break-words text-text-secondary">{facts.join(" · ")}</p>}
       {task.problem_text && <p className="line-clamp-3 text-fs-sm break-words text-destructive">{problemText(task, text)}</p>}
-      {task.state === "review" && task.result && <p className="line-clamp-4 text-fs-sm break-words whitespace-pre-line text-text-secondary">{task.result}</p>}
+      {task.state === "review" && task.result && <p className="line-clamp-4 text-fs-sm break-words text-text-secondary">{stripPreviewMarkdown(task.result)}</p>}
       <TaskActions task={task} busy={busy} onAction={onAction} />
     </li>
   );

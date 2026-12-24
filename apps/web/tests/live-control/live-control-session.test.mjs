@@ -248,8 +248,9 @@ test("a step that was not sent is explained until it is dismissed", async () => 
   assert.equal(live().seenNotice, 5);
   await view.act(() => useLiveControlStore.setState({ snapshot: snapshot({ notice: { code: "covered", app: "", at: 6 } }) }));
   assert.match(view.container.textContent, /Drag it aside/);
-  for (const code of ["elevated", "protected", "password", "covered", "held", "no_input_monitor", "not_allowed", "of-a-later-version"]) {
+  for (const code of ["elevated", "protected", "password", "covered", "held", "no_input_monitor", "not_allowed", "own_page", "of-a-later-version"]) {
     assert.ok(liveControlNoticeText({ code, app: "X", at: 1 }).length > 10);
   }
+  assert.match(liveControlNoticeText({ code: "hold_ended", app: "mouse, shift", at: 1 }), /^Released: the mouse button and Shift\. /);
   await view.unmount();
 });

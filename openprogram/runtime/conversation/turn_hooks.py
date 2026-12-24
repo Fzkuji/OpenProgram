@@ -58,6 +58,14 @@ MOMENTS: dict[str, str] = {
         "system prompt of a turn that does not own its conversation (a "
         "background check-in)."
     ),
+    "task_command": (
+        "single: the command a scheduled task's prompt can begin with, an "
+        "object with check(text) (raises ValueError, with ``zh``, for one that "
+        "cannot run unattended), handles(text) -> bool, begin(session_id, "
+        "branch_id, text, task_id, beside) -> {'message'} or {'busy'} or None, "
+        "and outcome(session_id, execution_id, reply) -> {'text', 'files'}, "
+        "{'failed'} or None."
+    ),
     "outside_notes": (
         "(request) -> text or ''. A note sent with the message of a turn that "
         "runs in an outside agent (Claude Code, Codex), which gets none of the "
@@ -156,7 +164,7 @@ MOMENTS: dict[str, str] = {
 
 SINGLE = frozenset({
     "turn_admission", "verification_turn", "session_owner", "restart_pause",
-    "restart_continuation", "limit_reset", "wake",
+    "restart_continuation", "limit_reset", "task_command", "wake",
 })
 
 _handlers: dict[str, dict[str, Any]] = {moment: {} for moment in MOMENTS}

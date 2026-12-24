@@ -34,7 +34,27 @@
 </tbody>
 </table>
 <p>文字按内容块、行或幻灯片的最长公共序列比较，所以插入一行不会标出下面的行。对文字相同的位置，<code translate="no">office-preview?looks=true</code> 给出由 <code translate="no">places.looks</code> 计算的格式代码（包括样式）；代码不同的位置标为格式已更改。</p>
-<p>原生编辑器在可选取的内容后面保持加载。不在编辑器内部提供选取，因为它的文档模型对段落的编号不同。</p>
+<p>原生编辑器在可选取的内容后面保持加载。</p>
+<h2 id="editor">在编辑器中选中的位置</h2>
+<p>编辑器的文档模型对段落有自己的编号，它的资源包是固定的下载内容，并在另一个源（origin）上运行。所以位置由选中内容的文字在文件中查找得出，从不使用编辑器的编号。</p>
+<ol class="flow">
+  <li><strong>读取</strong><small>编辑器中的插件</small></li>
+  <li><strong>保存</strong><small>用户的修改</small></li>
+  <li><strong>查找</strong><small><code translate="no">office-place</code>，在文件中</small></li>
+  <li class="flow-end"><strong>采用或提供选择</strong><small>输入框、列表或内容</small></li>
+</ol>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">部分</th><th scope="col">规则</th></tr></thead>
+<tbody>
+<tr><th scope="row">插件</th><td><code translate="no">office_editor/selection/</code> 是没有窗口的 ONLYOFFICE 系统插件。Worker 在编辑器的源上、与资源包并列提供它；编辑器的宿主页面传递一次提问和一次回答。它只调用 ONLYOFFICE 9.3 为插件和宏公布的函数，缺少某个函数时省略对应的字段</td></tr>
+<tr><th scope="row">Word</th><td>选中段落的文字，以及前后各最多三个有文字的段落。必须只有一处与它们相符；这些段落出现不止一次时，前后的全部段落都必须一致</td></tr>
+<tr><th scope="row">PowerPoint</th><td>幻灯片的页码、选中的文字，以及光标所在形状的全部文字。在该页幻灯片及其备注中查找</td></tr>
+<tr><th scope="row">Excel</th><td>工作表和各个区域。单元格中的文字与文件中不同时视为不能确定；数字和日期有多种写法，不作比较。整行和整列以工作表的实际范围为止</td></tr>
+<tr><th scope="row">比较方式</th><td>忽略空格、换行和不可见字符。含有修订删除的段落，包含或不包含删除内容都算相符</td></tr>
+<tr><th scope="row">同一文件</th><td>回答中带有所读文件的摘要。它必须是编辑器显示的那个文件，发送请求之前会再次检查</td></tr>
+</tbody>
+</table>
+<p>查找选中的内容和填写请求期间，编辑器不接受输入。文字相同的两个页眉在这里是两个位置，尽管内容中只显示一次。</p>
 <h2 id="translation">翻译</h2>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">步骤</th><th scope="col">规则</th></tr></thead>
@@ -46,6 +66,8 @@
 <tr><th scope="row">失败</th><td>因网络或速率限制失败的请求会再发送两次；因账户或内容被拒绝的不会。提供方拒绝的文字保留原样，其余继续翻译。不会因为对话的提供方失败而把文档发给其他提供方</td></tr>
 <tr><th scope="row">保留</th><td>状态目录中的 <code translate="no">translations/</code>，按文件、语言和术语区分，每五秒和结束时写入，新文件就位后删除，否则在 14 天后由下一次翻译删除。同一文件到同一语言的翻译同时只运行一个</td></tr>
 <tr><th scope="row">放回</th><td><code translate="no">translate.py put</code> 写出新文件，重新计算公式，并与之前的结果比较</td></tr>
+<tr><th scope="row">工作表的名称</th><td><code translate="no">sheet_names.py</code> 按组成部分读取文件中的每个公式，因此文本、表格的列和其他文件的工作表不会被当成引用。名称和所有引用一次改完：公式、条件格式规则、数据验证列表、迷你图、已定义名称、图表、数据透视表来源、窗体控件、链接和文件属性</td></tr>
+<tr><th scope="row">保持不变的名称</th><td>只在计算工作簿时才拼出的引用无法找到。文件含有宏、<code translate="no">INDIRECT</code>、<code translate="no">SHEET("…")</code>、<code translate="no">CELL("filename")</code> 或拼接的 <code translate="no">HYPERLINK</code> 时，所有名称保持不变，并说明原因</td></tr>
 <tr><th scope="row">进度</th><td>调用所在的行显示 <code translate="no">tool_progress</code> 帧，包含两种语言的文字和百分比</td></tr>
 </tbody>
 </table>

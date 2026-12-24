@@ -1,6 +1,7 @@
 """The isolated local Office host: fixed, manifest-bound resources and availability."""
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import base64
 import json
@@ -25,6 +26,12 @@ from .assets import (
 
 
 _HOST_RE = re.compile(r"^host-([a-z0-9](?:[a-z0-9-]*[a-z0-9])?)\.office\.localhost$")
+#: The plugin that tells what is selected in the editor (``selection/``). The pack is a fixed download, so its files are
+#: served beside it on the same origin; the editor's service worker lets ``/internal/`` pass.
+SELECTION_PLUGIN = "asc.{7C1D0E52-3B6A-4E0B-9C55-2D5D1F6B8A31}"
+_SELECTION_PATH = "internal/openprogram-selection/"
+_SELECTION_FILES = {_SELECTION_PATH + name: Path(__file__).with_name("selection") / name
+                    for name in ("config.json", "index.html", "selection.js")}
 _INLINE_SCRIPT_RE = re.compile(r"<script(?:\s[^>]*)?>(.*?)</script>", re.IGNORECASE | re.DOTALL)
 _INLINE_HANDLER_RE = re.compile(r"\son[a-z]+\s*=\s*([\"'])(.*?)\1", re.IGNORECASE | re.DOTALL)
 
@@ -78,6 +85,9 @@ async def serve_asset(scope, receive, send, pack: OfficeAssetPack, port: int, fr
     except ValueError:
         await _send_error(send, 404, "office_asset_not_found")
         return
+    if relative in _SELECTION_FILES:
+        await (await asyncio.to_thread(_selection_file, _SELECTION_FILES[relative], frame_ancestors))(scope, receive, send)
+        return
     if relative not in pack.assets:
         if relative == _MANIFEST:
             return_response = Response(pack.manifest_bytes, media_type="application/json", headers={
@@ -114,7 +124,7 @@ async def serve_asset(scope, receive, send, pack: OfficeAssetPack, port: int, fr
     async def body():
         try:
             while True:
-                chunk = await __import__("asyncio").to_thread(os.read, fd, 1024 * 1024)
+                chunk = await asyncio.to_thread(os.read, fd, 1024 * 1024)
                 if not chunk:
                     break
                 yield chunk
@@ -122,6 +132,13 @@ async def serve_asset(scope, receive, send, pack: OfficeAssetPack, port: int, fr
             os.close(fd)
 
     await StreamingResponse(body(), headers=headers)(scope, receive, send)
+
+
+def _selection_file(path: Path, frame_ancestors: str) -> Response:
+    return Response(path.read_bytes(), headers={
+        "Content-Type": _media_type(path), "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
+        "Referrer-Policy": "no-referrer", "Content-Security-Policy": _asset_csp(path, frame_ancestors),
+    })
 
 
 def _media_type(path: Path) -> str:
@@ -209,6 +226,7 @@ def office_host_availability(request, pack: OfficeAssetPack) -> dict:
         "packageVersion": pack.manifest["packageVersion"],
         "hostBuildId": pack.manifest["hostBuildId"],
         "assetManifestDigest": hashlib.sha256(pack.runtime_manifest_bytes).hexdigest(),
+        "selection": {"plugin": SELECTION_PLUGIN, "configUrl": f"/{_SELECTION_PATH}config.json"},
     }
 
 

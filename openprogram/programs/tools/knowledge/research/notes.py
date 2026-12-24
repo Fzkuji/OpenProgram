@@ -82,7 +82,7 @@ def _report_shape(outside: bool) -> str:
             f"then what is uncertain, disputed or not found. {where}")
 
 
-def _planning(item: dict, outside: bool, bare: bool) -> str:
+def _planning(item: dict, outside: bool, bare: bool, alone: bool = False) -> str:
     parts = [f"<research stage=\"plan\">\nThe person asks for in-depth research with a written report. Question:\n{item['question']}\n"]
     if item.get("ask") and item.get("review"):
         parts.append(
@@ -101,14 +101,16 @@ def _planning(item: dict, outside: bool, bare: bool) -> str:
                      "The person sees the plan, can change it, and starts the research. End your reply with one sentence after the plan. "
                      "Do not start the research.")
     else:
-        parts.append("The person does not want to see the plan first: go on with the research in this same turn.\n\n" + _researching(item, outside, inner=True))
+        parts.append(("A scheduled task began this research and nobody is there. Ask nothing: decide what is open yourself, and say in the "
+                      "report what you assumed. Go on" if alone else "The person does not want to see the plan first: go on")
+                     + " with the research in this same turn.\n\n" + _researching(item, outside, inner=True, alone=alone))
     return "\n".join([*parts, _language(item), "</research>"])
 
 
-def _researching(item: dict, outside: bool, *, inner: bool = False) -> str:
-    agreed = f"The plan the person agreed to:\n{plan_text(item['plan'])}\n" if item.get("plan") else ""
+def _researching(item: dict, outside: bool, *, inner: bool = False, alone: bool = False) -> str:
+    agreed = f"{'Your plan' if alone else 'The plan the person agreed to'}:\n{plan_text(item['plan'])}\n" if item.get("plan") else ""
     plan = "" if inner else f"{agreed}In-depth research with a written report. Question as asked: {item['question']}\n"
-    helpers = "" if outside else (
+    helpers = "" if outside else "- Search and read yourself, without helper agents: what they read does not count here.\n" if alone else (
         "- Hand independent questions to helper agents that run at the same time (agent, for example the Agent deep-research) and tell each "
         "to return its findings with the [S..] numbers under its results; what they read counts as read here.\n")
     already = "" if inner or not item.get("sources") else (
@@ -148,20 +150,24 @@ def _planned(item: dict, outside: bool, bare: bool) -> str:
             f"{change} Otherwise answer the message and leave the plan as it is.\n</research>")
 
 
-def note(item: dict, *, outside: bool = False, missing: str = "", bare: bool = False) -> str:
-    """The note of the stage ``item`` is in, or ``""``. ``bare``: the client shows the reply and nothing of the research."""
+def note(item: dict, *, outside: bool = False, missing: str = "", bare: bool = False,
+         alone: bool = False) -> str:
+    """The note of the stage ``item`` is in, or ``""``. ``bare``: the client shows the reply and nothing of the research.
+    ``alone``: the run of a scheduled task, whose reply is sent with the report as a file."""
     status = item.get("status")
     text = ""
     if status == "planning":
-        text = _planning(item, outside, bare)
+        text = _planning(item, outside, bare, alone)
     elif status == "researching":
-        text = _researching(item, outside)
+        text = _researching(item, outside, alone=alone)
     elif status == "writing":
         text = _writing(item, outside)
     elif status == "planned":
         return _planned(item, outside, bare)
     if text and bare and not outside and (status != "planning" or not item.get("review")):
         text += "\nThe person sees only your reply here: say at its end that /research report shows the whole report."
+    if text and alone and not outside:
+        text += "\nThe person gets your last reply as a message with the report attached as a file."
     if text and missing:
         text += f"\n{_MISSING[missing]}"
     return text

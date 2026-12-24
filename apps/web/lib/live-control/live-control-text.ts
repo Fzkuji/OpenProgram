@@ -2,6 +2,7 @@
 import { translateText } from "@/lib/i18n";
 import { errorDetailText } from "@/lib/net/error-text";
 import { HttpError } from "@/lib/net/fetch-client";
+import { isMacPlatform } from "@/lib/shortcut-keys";
 import { microphoneErrorText } from "@/lib/voice/microphone-error";
 import type { LiveControlConfirmation, LiveControlNotice } from "./live-control-application";
 
@@ -85,7 +86,25 @@ export function liveControlQuestion(prompt: Pick<LiveControlConfirmation, "code"
   }
 }
 
-/** A step that was not sent, and what the user can do about it. */
+/** The key or the mouse button a session held, as the server names it. */
+function heldInputName(name: string): string {
+  switch (name) {
+    case "mouse":
+      return translateText("the mouse button", "鼠标键");
+    case "ctrl":
+      return "Ctrl";
+    case "shift":
+      return "Shift";
+    case "opt":
+      return isMacPlatform() ? "Option" : "Alt";
+    case "cmd":
+      return isMacPlatform() ? "Command" : translateText("the Windows key", "Windows 键");
+    default:
+      return name;
+  }
+}
+
+/** A step that was not sent, or input that ended by itself, and what the user can do about it. */
 export function liveControlNoticeText(notice: LiveControlNotice): string {
   const app = notice.app || translateText("This program", "该程序");
   switch (notice.code) {
@@ -103,6 +122,18 @@ export function liveControlNoticeText(notice: LiveControlNotice): string {
       return translateText("A password field has the keyboard. Type the password yourself.", "输入焦点在密码框中，请自己输入密码。");
     case "covered":
       return translateText("OpenProgram lies over the place to click. Drag it aside, then ask again.", "OpenProgram 挡住了要点击的位置，请把它拖开后重新下达指令。");
+    case "own_page":
+      return translateText(
+        "OpenProgram’s own page has the keyboard, and Live Control does not operate it. Click the window to work in, then ask again.",
+        "输入焦点在 OpenProgram 自己的页面中，实时控制不会操作它。请先点击要操作的窗口，再重新下达指令。",
+      );
+    case "hold_ended": {
+      const held = notice.app.split(", ").map(heldInputName).join(translateText(" and ", "、"));
+      return translateText(
+        `Released: ${held}. It had been held for too long.`,
+        `已释放：${held}。按住的时间过长。`,
+      );
+    }
     case "no_input_monitor":
       return translateText(
         "OpenProgram cannot detect your keyboard and mouse, so Esc does not stop Live Control and it cannot ask you. Restart OpenProgram, or stop with the button of this bar.",

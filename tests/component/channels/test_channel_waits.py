@@ -104,7 +104,7 @@ def test_a_wait_is_shown_answered_and_followed_by_the_reply(chat, kind):
     asked = [text for _, text, _ in chat.posted if f"/answer {question.id}" in text]
     assert len(asked) == 1
     # The working message says what was written and that the turn waits.
-    assert chat.edited[-1] == f"Let me run it.\n\n{_conversation.WAITING_REPLY}"
+    assert chat.edited[-1] == f"Let me run it.\n\n{_conversation.fixed_reply('waiting')}"
 
     chat.posted.clear()
     assert chat.says(f"/answer {question.id} 1", thread_id="55") == "✓ 已记录你的回答。"
@@ -112,7 +112,7 @@ def test_a_wait_is_shown_answered_and_followed_by_the_reply(chat, kind):
     # The resumed attempt answers in the same topic, without what was sent.
     chat.last_post("final answer")
     assert chat.posted == [("701", "final answer", "55")]
-    assert not any("(empty reply)" in text for text in chat.edited)
+    assert not any("（回复为空）" in text for text in chat.edited)
 
 
 def test_the_second_option_of_an_approval_refuses_it(chat):
@@ -178,9 +178,9 @@ def test_a_pause_nobody_in_the_chat_can_end_says_so(chat, monkeypatch):
         return SimpleNamespace(get_execution=lambda _id: SimpleNamespace(
             status=ExecutionStatus.PAUSED, reason_code=reason))
 
-    assert _conversation._pause_note(paused("system_access_required"), "e") == _conversation.SYSTEM_ACCESS_REPLY
-    assert _conversation._pause_note(paused("wait_open"), "e") == _conversation.WAITING_REPLY
-    assert _conversation._pause_note(paused("user_pause"), "e") == _conversation.PAUSED_REPLY
+    assert _conversation._pause_note(paused("system_access_required"), "e") == _conversation.fixed_reply("system_access")
+    assert _conversation._pause_note(paused("wait_open"), "e") == _conversation.fixed_reply("waiting")
+    assert _conversation._pause_note(paused("user_pause"), "e") == _conversation.fixed_reply("paused")
 
 
 def test_a_saved_message_is_left_for_the_next_start_while_the_worker_stops(chat, monkeypatch):
@@ -203,7 +203,7 @@ def test_a_saved_message_is_left_for_the_next_start_while_the_worker_stops(chat,
             set_worker_draining(True), post(*args, **options))[1])
         with pytest.raises(LeftForNextStart):
             chat.says("do it", **saved)
-        assert admitted == [] and chat.edited == [_conversation.RESTARTING_REPLY]
+        assert admitted == [] and chat.edited == [_conversation.fixed_reply("restarting")]
         monkeypatch.setattr(_transport, "post_message", post)
     finally:
         reset_worker_shutdown()

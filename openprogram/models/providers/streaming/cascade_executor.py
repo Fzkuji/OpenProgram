@@ -74,6 +74,7 @@ def _extract_valid_tool_calls(
             tc_id = str(item.get("id") or "")
             name = str((fn.get("name") if fn is not None else item.get("name")) or "").strip()
             raw_args = fn.get("arguments") if fn is not None else item.get("arguments", item.get("input"))
+            unreadable = item.get("unreadable")
         else:
             btype = getattr(item, "type", None)
             if btype != "toolCall":
@@ -81,8 +82,9 @@ def _extract_valid_tool_calls(
             tc_id = str(getattr(item, "id", "") or "")
             name = str(getattr(item, "name", "") or "").strip()
             raw_args = getattr(item, "arguments", None)
+            unreadable = getattr(item, "unreadable", None)
 
-        if not name:
+        if not name or unreadable is not None:
             continue
         if isinstance(raw_args, str):
             try:

@@ -11,11 +11,19 @@ import { folderTarget, targetQuery, type FolderTarget } from './CommandsPanel.js
 import { PanelNote, type PanelProps } from './panel.js';
 import { tr } from '../../../i18n.js';
 
-interface PendingFile { path: string; kind: string; sha256: string; size: number; text: string; cut: boolean; changed: boolean; marked?: boolean }
+interface PendingFile { path: string; kind: string; sha256: string; size: number; text: string; cut: boolean; changed: boolean; marked?: boolean; named_by?: string[] }
 export interface FolderReview {
   folder: string; state: 'ask' | 'all' | 'off'; by: string; pending: PendingFile[]; agreed: string[];
   /** Left out by the person when they agreed to others. */
   declined?: string[];
+  /** The machine the folder is on; "" for this computer. */
+  computer?: string;
+  /** The outside agent whose files were looked for too. */
+  engine?: string;
+  /** The folder is too large to be looked through completely. */
+  partial?: boolean;
+  /** False: the outside agent does not start while these files wait. */
+  starts?: boolean;
 }
 type Choice = 'files' | 'always' | 'off' | 'reset' | { show: PendingFile };
 type FileChoice = 'show' | 'switch' | 'back';
@@ -25,6 +33,7 @@ const SHOWN_LINES = 60;
 const KINDS: Record<string, string> = {
   get instructions() { return tr('instructions to the agent', '给 Agent 的指令'); }, get command() { return tr('slash command', '斜杠命令'); }, get agent() { return tr('agent', 'Agent'); }, get plugins() { return tr('plugins to load', '要加载的插件'); },
   get settings() { return tr('settings of an outside agent; can hold hooks', '外部 Agent 的设置，可能包含 hook'); }, get servers() { return tr('MCP servers to start', '要启动的 MCP 服务器'); }, get skill() { return tr('skill', '技能'); },
+  get script() { return tr('script that is run', '会运行的脚本'); },
   get setup() { return tr('command that prepares a new worktree', '准备新 worktree 的命令'); },
 };
 
@@ -40,6 +49,7 @@ export function standText(review: FolderReview): string {
     return [review.agreed.length ? tr(`Used as you agreed: ${names(review.agreed)}`, `经你同意使用：${names(review.agreed)}`) : '',
       left.length ? tr(`Left out as you chose: ${names(left)}`, `按你的选择不使用：${names(left)}`) : ''].filter(Boolean).join('\n');
   }
+  if (review.computer && !review.engine) return tr(`The files on ${plainText(review.computer, 60)} are looked at when an outside agent works there.`, `外部 Agent 在 ${plainText(review.computer, 60)} 上工作时才会查看其中的文件。`);
   return tr('This folder brings no file that instructs the agent or runs programs.', '此文件夹中没有指示 Agent 或运行程序的文件。');
 }
 
@@ -56,9 +66,10 @@ export function reviewItems(review: FolderReview, left: ReadonlySet<string> = ne
     ...(review.state !== 'off' ? [{ label: tr('Never use them', '始终不使用'), description: tr('and do not ask', '并且不再询问'), value: 'off' as const, section: tr('Your answer', '你的选择') }] : []),
     ...(!waiting.length && (review.state !== 'ask' || settled) ? [{ label: tr('Review again', '重新审查'), description: tr('forget the answer', '清除之前的选择'), value: 'reset' as const, section: tr('Your answer', '你的选择') }] : []),
   ];
+  const about = (file: PendingFile) => `${KINDS[file.kind] ?? file.kind}${file.named_by?.length ? tr(` · named by ${plainText(file.named_by.join(', '), 80)}`, ` · 由 ${plainText(file.named_by.join('、'), 80)} 引用`) : ''}${file.changed ? tr(' · changed since you agreed', ' · 在你同意后有更改') : ''}`;
   // The files stand first: an answer is chosen after they were seen.
   return [...waiting.map((file): PickerItem<Choice> => ({
-    label: plainText(file.path, 160), mark: left.has(fileKey(file)) ? { glyph: '○', tone: 'muted' } : { glyph: '●', tone: 'success' }, description: tr(`${KINDS[file.kind] ?? file.kind}${file.changed ? tr(' · changed since you agreed', ' · 在你同意后有更改') : ''} · enter shows it or leaves it out`, `${KINDS[file.kind] ?? file.kind}${file.changed ? tr(' · changed since you agreed', ' · 在你同意后有更改') : ''} · enter 可显示内容或将其排除`),
+    label: plainText(file.path, 160), mark: left.has(fileKey(file)) ? { glyph: '○', tone: 'muted' } : { glyph: '●', tone: 'success' }, description: tr(`${about(file)} · enter shows it or leaves it out`, `${about(file)} · enter 可显示内容或将其排除`),
     value: { show: file }, section: tr('Files that are not used until you agree', '在你同意之前不使用的文件'),
   })), ...answers];
 }
@@ -119,7 +130,9 @@ export function TrustPanel({ client, sessionId, say, close }: PanelProps) {
     return <Picker key={fileKey(chosen)} title={plainText(chosen.path, 160)} items={choices} labelShare={0.4}
       onSelect={({ value }) => act(value)} onCancel={() => setChosen(null)} />;
   }
-  return <Picker key="files" title={data.pending.length ? tr('Files of this folder', '此文件夹的文件') : plainText(standText(data), 160)} items={items} labelShare={0.4}
+  const place = data.computer ? tr(`Files of this folder on ${plainText(data.computer, 60)}`, `此文件夹（位于 ${plainText(data.computer, 60)}）的文件`) : tr('Files of this folder', '此文件夹的文件');
+  const title = `${data.pending.length ? place : plainText(standText(data), 160)}${data.partial ? tr(' · too large to look through completely, others may be there', ' · 文件夹过大，未能完整查看，可能还有其他文件') : ''}`;
+  return <Picker key="files" title={title} items={items} labelShare={0.4}
     onSelect={({ value }) => choose(value)} onCancel={close} />;
 }
 
@@ -140,7 +153,8 @@ export function useFolderNotice(client: BackendClient, sessionId: string | undef
         const names = review.pending.slice(0, 3).map((file) => plainText(file.path, 80)).join(', ');
         const count = review.pending.length;
         tell.current(tr(`This folder brings ${count === 1 ? tr('a file', '1 个文件') : tr(`${count} files`, `${count} 个文件`)} that instruct${count === 1 ? 's' : ''} the agent or run${count === 1 ? 's' : ''} programs: ${names}${count > 3 ? ', …' : ''}. `, `此文件夹包含 ${count === 1 ? tr('a file', '1 个文件') : tr(`${count} files`, `${count} 个文件`)}，会指示 Agent 或运行程序：${names}${count > 3 ? ', …' : ''}。`)
-          + tr(`${count === 1 ? 'It is' : 'They are'} not used until you agree. /trust shows ${count === 1 ? 'it' : 'them'}.`, `在你同意之前不会使用。/trust 可查看。`));
+          + tr(`${count === 1 ? 'It is' : 'They are'} not used until you agree. /trust shows ${count === 1 ? 'it' : 'them'}.`, `在你同意之前不会使用。/trust 可查看。`)
+          + (review.starts === false ? tr(' The outside agent of this chat does not start before that.', ' 在此之前，此对话的外部 Agent 不会启动。') : ''));
       }, () => { /* without an answer nothing is known, and nothing of the folder is used */ });
     };
     look();

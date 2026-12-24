@@ -36,6 +36,7 @@
 </tbody>
 </table>
 <p>Status, times, tokens and cost are not stored again: <code translate="no">comparison.state</code> reads them from the messages, runs and usage of these columns, whatever the length of the conversation. A run that a restart cut off is followed to the turn that continues it: its reply, texts and usage are the column's. A reply that is not in the conversation is <code translate="no">gone</code>.</p>
+<p>After a <a href="../reliability/goal-and-recovery.html">restart</a> all columns go on beside each other, whether a new turn continues them or their last recorded step: only a turn on the column's own branch holds it back or takes its place. One the restart has decided not to continue reads as interrupted, and <code translate="no">compare_retry</code> ends its paused run.</p>
 
 <h2 id="actions">Actions</h2>
 <table class="stack fixed">

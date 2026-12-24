@@ -64,7 +64,16 @@
   <li class="flow-end"><strong>Leave</strong><small>The source is archived and names the new place</small></li>
 </ol>
 <p>The source is archived only after the other side has confirmed. Finishing twice gives the same result, so a lost answer is asked for again, also by Cancel, which refuses when the conversation is there.</p>
-<p>What a finish that ended with its process left half made is removed by the next one. Trying again packs anew when a message or a file changed. If the source got new messages meanwhile, it is not archived, and the outcome says so.</p>
+<p>A finish that ended with its process goes on: after the next start of the Worker (<code translate="no">arrivals.go_on</code>, only when something is left in <code translate="no">arriving</code>), or when it is asked for again, also by Cancel once the project is in place. <code translate="no">making.json</code> says how far it was.</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">It ended</th><th scope="col">What the next one does</th></tr></thead>
+<tbody>
+<tr><th scope="row">While the conversation was made</th><td>Makes it anew. Until its last step a conversation has the field <code translate="no">arriving</code>, and no list and no search has it</td></tr>
+<tr><th scope="row">While the project was put in place</th><td>Removes the new folder or the worktree it had begun, which nobody was told of, and makes it again. In a project that only goes forward, files that are the ones that came are taken as placed</td></tr>
+<tr><th scope="row">After the project was in place</th><td>Keeps the folder and does the rest</td></tr>
+</tbody>
+</table>
+<p>The Worker does this once by itself for a move; if it fails, the move waits for Try again. Trying again packs anew when a message or a file changed, unless the project was in place already. If the source got new messages or other files meanwhile, it is not archived, and the outcome says so.</p>
 
 <h3 id="conversation">The conversation</h3>
 <table class="stack fixed">

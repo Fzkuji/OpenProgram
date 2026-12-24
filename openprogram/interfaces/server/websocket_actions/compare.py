@@ -317,6 +317,9 @@ def _ask_again(_s, db: Any, cmd: dict, comparison_id: str, compare: dict[str, An
     message_id = _start_column(
         _s, session_id, comparison_id, index, column, compare.get("tools") or rules.TOOLS_OFF, parent,
         restricted_mesh_peer_authority() or local_owner_authority())
+    if shown["status"] == "interrupted" and shown.get("execution_id"):
+        # A restart may have left it paused: nothing continues it beside the new turn.
+        _cancel(session_id, shown["execution_id"])
     followed = _follow_new_reply(_s, db, session_id, shown, message_id)
     if shown["status"] == "failed" and entry["msg_id"] != comparison_id and (followed or not shown["selected"]):
         # A branch per failed attempt is nothing to go back to, as with a retry.

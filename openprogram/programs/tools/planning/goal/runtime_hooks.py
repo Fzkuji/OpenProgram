@@ -106,6 +106,8 @@ def _turn_notes(request: Any, view: Any) -> list[tuple[str, str, dict]]:
 def _outside_notes(request: Any) -> str:
     from openprogram.programs.tools.planning.goal import chat as goal_chat
 
+    if getattr(request, "background", False):
+        return ""  # a scheduled run works on its task, not on the conversation's Goal
     try:
         return goal_chat.outside_note(request.session_id, getattr(request, "branch_id", None))
     except Exception:  # noqa: BLE001 - a Goal store that cannot be read sends no note

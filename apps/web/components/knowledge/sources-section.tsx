@@ -161,7 +161,7 @@ export function SourcesSection({ collection, onChanged }: { collection: Collecti
         </div>
       </div>
       {folderPickerDialog}
-      {note ? <NoteDialog key={note.source ?? "new"} collection={collection.id} source={note.source} onSaved={onChanged} onClose={() => setNote(null)} /> : null}
+      {note ? <NoteDialog key={note.source ?? "new"} collection={collection.id} source={note.source} revision={collection.updated_at} onSaved={onChanged} onClose={() => setNote(null)} /> : null}
     </SettingsSection>
   );
 }

@@ -369,7 +369,9 @@ def conversation_key(msgs: list[Msg]) -> str:
             if part["kind"] == "text":
                 words = "t:" + part["text"]
             elif part["kind"] == "call":
-                words = f"c:{part['id']}:{part['name']}:" + json.dumps(part["args"], sort_keys=True, ensure_ascii=False)
+                # unreadable arguments come back with the reading error or without it, by the caller's protocol
+                args = part["args"].get("_raw", part["args"])
+                words = f"c:{part['id']}:{part['name']}:" + json.dumps(args, sort_keys=True, ensure_ascii=False)
             elif part["kind"] == "result":
                 words = f"r:{part['id']}:{int(part['error'])}:" + part["text"]
             else:
@@ -1432,6 +1434,7 @@ class _Reading:
                                                         EventThinkingDelta, EventThinkingEnd, EventThinkingStart,
                                                         EventToolCallDelta, EventToolCallEnd, EventToolCallStart,
                                                         TextContent, ThinkingContent, ToolCall)
+        from openprogram.models.providers.streams.tool_arguments import read_tool_arguments
         kind = event.get("type")
         if kind == "message_start" and not whole:
             message = event.get("message") or {}
@@ -1505,11 +1508,8 @@ class _Reading:
             elif what == "thinking":
                 self.emit(EventThinkingEnd(content_index=at, content=content[at].thinking, partial=self.partial))
             else:
-                try:
-                    arguments = json.loads("".join(self.args.pop(index, [])) or "{}")
-                except ValueError:
-                    arguments = {}
-                content[at].arguments = arguments if isinstance(arguments, dict) else {}
+                read = read_tool_arguments("".join(self.args.pop(index, [])))
+                content[at].arguments, content[at].unreadable = read
                 self.emit(EventToolCallEnd(content_index=at, tool_call=content[at], partial=self.partial))
         elif kind == "message_delta":
             self._usage(event.get("usage") or {}, False)
@@ -1525,13 +1525,14 @@ class _Reading:
 
     def reply(self) -> Msg:
         """The reply so far as the caller keeps it: its words and its calls."""
+        from openprogram.models.providers.streams.tool_arguments import object_arguments
         parts: list[dict[str, Any]] = []
         for block in self.partial.content:
             kind = getattr(block, "type", "")
             if kind == "text" and block.text:
                 parts.append({"kind": "text", "text": block.text})
             elif kind == "toolCall":
-                parts.append({"kind": "call", "id": block.id, "name": block.name, "args": block.arguments or {}})
+                parts.append({"kind": "call", "id": block.id, "name": block.name, "args": object_arguments(block)})
         return Msg("assistant", parts)
 
     def end_segment(self, by_result: bool = False) -> None:

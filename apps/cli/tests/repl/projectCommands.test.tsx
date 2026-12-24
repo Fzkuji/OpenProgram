@@ -128,6 +128,19 @@ it('/trust leaves one file out and uses the others', async () => {
   } finally { view.unmount(); }
 });
 
+it('/trust says what names a script, where the folder is, and that the outside agent waits', async () => {
+  const script = { path: 'run.sh', kind: 'script', sha256: 'abc', size: 12, text: 'x', cut: false, changed: false, named_by: ['opencode.json'] };
+  workerRoutes({ 'GET /api/folder-trust': () => ({ ...nothing, pending: [script], computer: 'The box', partial: true, starts: false }) });
+  const { view, sendText } = interactive();
+  try {
+    await view.settle();
+    expect(output(view)).toContain('outside agent of this chat does not start before that');
+    await sendText('/trust');
+    await view.settle();
+    expect(screen(view)).toMatch(/on The box.*too large to look through.*script that is run · named by opencode\.json/);
+  } finally { view.unmount(); }
+});
+
 it('/run prepare runs what prepares the folder', async () => {
   const run = { id: 'p1', session_id: 'selected', name: '@prepare', command: 'npm ci', last_line: '', status: 'passed', exit_code: 0 };
   const shown = { folder: '/work', worktree: true, commands: [], prepare: { command: 'npm ci', source: '', for_new: false, due: true, run: null } };

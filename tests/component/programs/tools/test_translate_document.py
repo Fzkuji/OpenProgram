@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import json
 import re
+import subprocess
+import sys
 import threading
 
 import pytest
@@ -331,6 +333,31 @@ def test_a_second_translation_of_the_same_file_waits_for_the_first(report, tmp_p
 
     engine.translate(str(report), str(tmp_path / "out.docx"), "German", ask=Model(change))
     assert "being translated into German already" in seen[0]
+
+
+def test_another_process_does_not_pay_for_the_same_translation_again(report, tmp_path):
+    kept = engine._kept(f":{report}", "de", {})
+    # As the command line holds it while the Worker is asked, and the other way round.
+    other = subprocess.Popen([sys.executable, "-c", (
+        "import sys, pathlib\n"
+        "from openprogram.programs.tools.files import _translation as engine\n"
+        "with engine._only_one(pathlib.Path(sys.argv[1]), 'German'):\n"
+        "    print('has it', flush=True)\n"
+        "    sys.stdin.read()\n"), str(kept)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    make = lambda model: engine.translate(str(report), str(tmp_path / "out.docx"), "German", ask=model, known_as=f":{report}")  # noqa: E731
+    try:
+        assert "has it" in other.stdout.readline()
+        model = Model()
+        with pytest.raises(engine.TranslationError, match="already, by another OpenProgram process"):
+            make(model)
+        assert model.asked == [] and not (tmp_path / "out.docx").exists()
+    finally:
+        # It ends without a word, as in a crash.
+        other.kill()
+        other.wait(30)
+        other.stdin.close()
+        other.stdout.close()
+    assert make(Model()).texts and kept.with_suffix(".lock").exists()
 
 
 def test_a_file_that_cannot_be_written_costs_no_second_translation(report, tmp_path, called, monkeypatch):

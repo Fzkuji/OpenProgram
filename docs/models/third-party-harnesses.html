@@ -55,6 +55,7 @@
 <dt>Claude plan quota</dt><dd>Not shown: Claude Code's files do not record it.</dd>
 <dt>Files read</dt><dd><code translate="no">~/.claude/projects</code> (or <code translate="no">$CLAUDE_CONFIG_DIR</code>), every other <code translate="no">~/.claude…</code> folder with sessions and the Claude app's Cowork sessions; <code translate="no">~/.gemini/antigravity-cli</code> and <code translate="no">~/.gemini/antigravity</code>; and <code translate="no">~/.codex/sessions</code>, <code translate="no">~/.codex/archived_sessions</code> (or <code translate="no">$CODEX_HOME</code>)</dd>
 <dt>Through OpenProgram</dt><dd>The harness sends its model calls to the OpenProgram Worker, which must be running. The model's provider bills as usual, and the calls count in Token Usage.</dd>
+<dt>A call the model wrote wrongly</dt><dd>Through OpenProgram, a tool call whose arguments are no JSON object is repaired where it can mean only one thing. Otherwise the agent gets what the model wrote, never empty arguments, and tells the model itself.</dd>
 <dt>Kept</dt><dd>92 days, also after Claude Code deletes its own old transcripts</dd>
 <dt>Turn off</dt><dd><strong>Read Claude Code, Codex and Antigravity sessions</strong> at the top of Sessions and Usage, or <code translate="no">openprogram config set usage.third_party_harnesses false</code></dd>
 </dl>

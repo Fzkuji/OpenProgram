@@ -7,7 +7,7 @@
 <ol>
 <li>输入框 <strong>+ → 录制 Workflow</strong>。对话框说明录制内容，并提供麦克风开关和设备。<strong>开始</strong>。</li>
 <li>悬浮条始终置顶：用时、步数、麦克风、<strong>完成</strong>、<strong>丢弃</strong>。到时限前三十秒提示。</li>
-<li><strong>完成</strong>后回到对话，输入框有一个标签：“Recorded demonstration · 12 steps · 48.3 s · 9 images”。用户可补一句话；移除标签不删除磁盘内容。</li>
+<li><strong>完成</strong>后回到对话，输入框有一个标签：“Recorded demonstration · 12 steps · 48.3 s · 9 images”。用户可补一句话；移除标签会在确认后删除录制。</li>
 <li>发送后标签变成卡片，可展开为带缩略图的步骤列表。</li>
 <li>没有其他请求时，agent 询问含糊之处，编写 workflow，运行 <code translate="no">openprogram programs check</code>，总结步骤、输入和假设。</li>
 </ol>
@@ -138,6 +138,8 @@
 <tr><th scope="row"><code translate="no">GET /api/recordings/{id}</code></th><td>状态、用时、步数和图片数</td></tr>
 <tr><th scope="row"><code translate="no">POST …/{id}/stop</code></th><td>标签用的摘要</td></tr>
 <tr><th scope="row"><code translate="no">POST …/{id}/discard</code></th><td>停止并删除；已结束的录制也可以，例如从输入框移除时</td></tr>
+<tr><th scope="row"><code translate="no">GET /api/storage/recordings</code></th><td>磁盘上的全部录制及显示每个录制的会话；带 <code translate="no">unused</code> 时只列出没有会话显示的。供所有者在任何设备上使用，应用关闭时也可以。见<a href="../reliability/storage.zh.html#recordings">存储</a></td></tr>
+<tr><th scope="row"><code translate="no">POST /api/storage/recordings/{id}/delete</code></th><td>删除已结束的录制；正在进行时返回 <code translate="no">409</code></td></tr>
 <tr><th scope="row"><code translate="no">POST …/{id}/narration</code> <code translate="no">{t, text}</code></th><td>追加 <code translate="no">say</code></td></tr>
 <tr><th scope="row"><code translate="no">POST …/{id}/steps</code> <code translate="no">{events, image}</code></th><td><code translate="no">browser</code> 录制的步骤，最多 100 个，可带一张 Base64 的 JPEG</td></tr>
 <tr><th scope="row"><code translate="no">GET …/{id}/steps</code></th><td>步骤行及截图名</td></tr>

@@ -96,7 +96,7 @@ computer_use(type="screen", display="2", action="click", args={"x": 640, "y": 41
 <tr><th scope="row">何时用</th><td>一个窗口之外的东西：桌面、菜单栏、系统对话框、跨窗口拖动，以及忽略后台输入的窗口。只操作一个应用时，<code translate="no">type="window"</code> 不占用你的指针。</td></tr>
 <tr><th scope="row">只有像素</th><td><code translate="no">get_state</code> 是一块显示器的截图，不写 <code translate="no">display</code> 时是主显示器。<code translate="no">x</code>,<code translate="no">y</code> 是该显示器上次截图的像素；每个动作调用返回新截图。</td></tr>
 <tr><th scope="row">动作</th><td><code translate="no">click</code>、<code translate="no">type_text</code>、<code translate="no">press_key</code>、<code translate="no">scroll</code>、<code translate="no">drag</code>、<code translate="no">hover</code>、<code translate="no">wait</code>，以及 <code translate="no">list_displays</code>、<code translate="no">zoom</code> 和 <code translate="no">paste</code></td></tr>
-<tr><th scope="row">真实输入</th><td>指针在你眼前移动，按键和文字发给最前面的应用。一次调用占用这台电脑：其他调用等待。</td></tr>
+<tr><th scope="row">真实输入</th><td>指针在你眼前移动，按键和文字发给最前面的应用。一次调用占用这台电脑：其他调用等待。OpenProgram 在执行某一步时意外结束，它按住的按键和鼠标键会被释放。</td></tr>
 <tr><th scope="row">不包含</th><td>你拒绝的应用和 OpenProgram 的窗口不出现在截图里，对它们的步骤被拒绝（Bypass permissions 下允许操作 OpenProgram 的窗口）</td></tr>
 </tbody>
 </table>

@@ -55,6 +55,7 @@
 <li>在工具调用的 shell 命令里（<code translate="no">fitted_command</code>），引号内的值按 bash 或 PowerShell 的要求转义其中的引号、变量和转义符。here-document 里的值保持原样。</li>
 </ul>
 <p>参数里仍写着占位符的工具调用不会运行（<code translate="no">misnamed_placeholder</code>，由 <code translate="no">GuardedToolCall</code> 检查）：没有对应值的占位符，或缺少方括号的已知占位符。模型读到原因后重新复制占位符。会话自己的消息或文件里作为文字出现的占位符（例如本页）不算错误。</p>
+<p><a href="../../runtime/reliability/agent-loop-guards.zh.html#unreadable-arguments">不是 JSON 对象</a>的参数通过 <code translate="no">reading_error</code> 引用给模型，这个字段不恢复真实值，保留模型写的占位符。旁边的全文会恢复，只交给模型网关后面的智能体。</p>
 
 <h2 id="lifetime">生命周期</h2>
 <p>每次提供商调用一个 vault，从真实值的历史构建。进程还会记住最多 4096 个替换过的值，供回复提到来源已离开对话的值时使用。回复只会得到为同一方隐去的值：模型网关上的同一个 Agent，或 OpenProgram 自己的会话。</p>

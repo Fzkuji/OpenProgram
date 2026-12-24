@@ -52,6 +52,20 @@
 <p class="note">The marks are found by comparing text. They show where to look, not whether a statement is true: a cited sentence can still misread its source.</p>
 <p>A source is a page or file whose text the agent received: also a file you attached and a document of a <a href="knowledge.html">knowledge collection</a>. A search result alone is none, nor is a page only seen in a browser or on the screen.</p>
 <p>A page read by the model provider's own search counts as an excerpt, one an outside agent opened without passing on its text as opened; both are labelled.</p>
+<h2 id="tasks">In a scheduled task</h2>
+<p>A <a href="reminders.html">scheduled</a> or <a href="event-triggers.html">event</a> task whose prompt begins with <code translate="no">/research</code> does a research of its own at each run:</p>
+<pre translate="no" tabindex="0"><code>openprogram scheduler add --type recurring --cron "0 8 * * 1" --title "Trams" --prompt "/research --minutes 20 What changed in tram building last week?"</code></pre>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Topic</th><th scope="col">In a task</th></tr></thead>
+<tbody>
+<tr><th scope="row">Plan and questions</th><td>Nobody is there: it begins at once and asks nothing. The report says what the agent assumed.</td></tr>
+<tr><th scope="row">Limits</th><td>Those before the question, else those of the settings. At most 100 minutes of searching, also with <code translate="no">--minutes 0</code>, so that the report is written within a scheduled run's 2 hours.</td></tr>
+<tr><th scope="row">Permissions</th><td>It searches and opens the pages it found without asking. An address with something added to it, and everything else that needs approval, is refused, and your deny rules hold. It works without helper agents.</td></tr>
+<tr><th scope="row">Report</th><td>A short message with the report as a Word file, in the conversation and in the chat channel it is bound to. The task's branch has the whole research, with its sources.</td></tr>
+<tr><th scope="row">No report</th><td>The run counts as failed, with the reason. The next run begins anew; what was read stays.</td></tr>
+<tr><th scope="row">When it is saved</th><td>A question is needed. <code translate="no">--plan</code>, and words that control a conversation's research such as <code translate="no">/research start</code>, are refused with the reason. So is a reminder that wakes the agent: use a task with a prompt.</td></tr>
+</tbody>
+</table>
 <h2 id="models">Models and agents</h2>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">The Agent has</th><th scope="col">What happens</th></tr></thead>

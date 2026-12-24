@@ -110,6 +110,12 @@ def _mcp_hub_servers():
     return out
 
 
+def _mcp_tool_name(server: str, tool: str) -> str:
+    from openprogram.extensions.mcp.adapter import namespace_tool_name
+
+    return namespace_tool_name(server, tool)
+
+
 async def _mcp_call_tool(server: str, tool: str, arguments):
     from openprogram.extensions.mcp import registry
 
@@ -135,6 +141,7 @@ def register() -> None:
         bearer_token=_mcp_bearer_token,
         hub_servers=_mcp_hub_servers,
         call_tool=_mcp_call_tool,
+        tool_name=_mcp_tool_name,
     )
 
 

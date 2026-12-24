@@ -28,6 +28,7 @@ installLoader({
       export const isPermanent = (cause) => cause.status === 403;`,
     "@/lib/format-utils/toast": "export const showToast = (message) => globalThis.__routines.queued.push(['toast', message]);",
     "./show-once": "export const ShowOnceButton = () => null;",
+    "../chat/recording/saved-recordings": "export const SavedRecordingsSection = () => null;",
   },
   replace: {
     "/components/ui/dialog.tsx": `export const Dialog=({open,children})=>open?children:null; export const DialogContent=${pass}; export const DialogHeader=DialogContent, DialogTitle=DialogContent, DialogDescription=DialogContent, DialogFooter=DialogContent;`,

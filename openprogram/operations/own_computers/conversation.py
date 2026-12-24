@@ -23,6 +23,8 @@ from openprogram.state.store.record.files import HOME
 FILE = "conversation.zip"
 #: The computer and conversation this one goes on from, and the ones it went on to.
 FROM, ON = "continued_from", "continued_on"
+#: Set until everything of a conversation is here: no list and no search has it so long.
+ARRIVING = "arriving"
 _LINES = "record.jsonl"
 #: The conversation's own files in a text: whether the path is in the marker of an attachment, which is JSON, and how
 #: the record spelled the folder.
@@ -142,7 +144,8 @@ def new_id() -> str:
 
 
 def unpack(path: Path, session_id: str) -> None:
-    """Make the conversation ``session_id`` of a file from :func:`pack`. Nothing is left when it fails."""
+    """Make the conversation ``session_id`` of a file from :func:`pack`, marked as :data:`ARRIVING`.
+    Nothing is left when it fails."""
     from openprogram.state.store.record import import_record
     from openprogram.state.store.record.files import is_stored_name
 
@@ -167,6 +170,7 @@ def unpack(path: Path, session_id: str) -> None:
                             line = json.dumps(_with_texts(json.loads(line), _arriving), ensure_ascii=False).encode(
                                 "utf-8", "surrogatepass") + b"\n"
                         out.write(line)
+                    out.write(json.dumps({"item": {"space": "field", "key": ARRIVING, "value": True}}).encode() + b"\n")
         import_record(folder, session_id)
     finally:
         remove_tree(folder)
@@ -246,5 +250,5 @@ def remove(session_id: str) -> None:
     store().delete_session(session_id)
 
 
-__all__ = ["FILE", "FROM", "NoSuchConversation", "ON", "field", "fields", "fit", "holds_all_of", "lacking", "last_number",
+__all__ = ["ARRIVING", "FILE", "FROM", "NoSuchConversation", "ON", "field", "fields", "fit", "holds_all_of", "lacking", "last_number",
            "new_id", "pack", "remove", "size_of", "store", "tell_the_model", "unpack", "uses"]

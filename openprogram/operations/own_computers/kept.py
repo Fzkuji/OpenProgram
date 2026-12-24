@@ -283,14 +283,15 @@ def forget_move(move_id: str) -> None:
         changes.signal(TOPIC)
 
 
-def forget_old(name: str, seconds: float) -> None:
-    """Remove what nobody asked about for so long from ``arriving``, ``leaving`` or ``moves``."""
+def forget_old(name: str, seconds: float, before: Callable[[Path], None] = lambda _path: None) -> None:
+    """Remove what nobody asked about for so long from ``arriving``, ``leaving`` or ``moves``; ``before`` is called first."""
     now = time.time()
     for path in folder(name).iterdir():
         try:
             if now - path.stat().st_mtime > seconds:
+                before(path)
                 remove_tree(path) if path.is_dir() else path.unlink(missing_ok=True)
-        except OSError:
+        except Exception:  # noqa: BLE001 - it is tried again the next time
             _log.debug("%s was not removed", path, exc_info=True)
 
 

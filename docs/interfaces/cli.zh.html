@@ -72,6 +72,19 @@ openprogram sessions send a41c "use the new one"</code></pre>
 <h2>隔离环境</h2>
 <pre translate="no"><code>openprogram --profile ci --print "..."</code></pre>
 <p><code translate="no">--profile &lt;name&gt;</code> 把配置、会话和凭据换到 <code translate="no">~/.openprogram-&lt;name&gt;/</code>。环境变量：<code translate="no">OPENPROGRAM_PROFILE</code>。</p>
+<h2 id="language">语言</h2>
+<pre translate="no"><code>openprogram language          # 查看
+openprogram language zh       # auto、en 或 zh
+OPENPROGRAM_LANG=zh openprogram status   # 只用于一次启动</code></pre>
+<p>在终端中，帮助、命令写错时的提示和日常命令的回答使用英文或中文。默认的 <code translate="no">auto</code> 跟随电脑的语言。同一设置也用于<a href="tui.zh.html#language">终端界面</a>。</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">输出</th><th scope="col">语言</th></tr></thead>
+<tbody>
+<tr><th scope="row">写入管道或文件的输出、<code translate="no">--json</code>、<code translate="no">--output-format json</code></th><td>始终为英文，脚本读到的内容不会因运行者而不同</td></tr>
+<tr><th scope="row">帮助、命令写错时的提示、<code translate="no">status</code>、<code translate="no">sessions</code>、<code translate="no">storage</code>、<code translate="no">share</code>、<code translate="no">knowledge</code>、<code translate="no">research</code>、<code translate="no">routines</code>、<code translate="no">gitlab</code>、<code translate="no">config set</code>、<code translate="no">ports</code>、<code translate="no">restart</code>、<code translate="no">stop</code>、<code translate="no">uninstall</code>，以及 <code translate="no">--print</code> 的进度</th><td>所选的语言</td></tr>
+<tr><th scope="row">其他命令的回答、<code translate="no">setup</code>、不支持完整输入的终端中的纯文本聊天、日志，以及 Git、<code translate="no">gh</code> 等其他程序的消息</th><td>英文，或该程序自己的语言</td></tr>
+</tbody>
+</table>
 <h2>其他可脚本化的命令</h2>
 <pre translate="no"><code>openprogram sessions list
 openprogram providers list --json

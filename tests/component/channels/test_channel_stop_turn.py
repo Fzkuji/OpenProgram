@@ -167,7 +167,7 @@ def test_a_turn_that_fails_after_the_stop_does_not_read_as_an_error(edits, monke
     monkeypatch.setattr(turns, "persist_assistant_message", persist_fails)
     channel = _stop_a_running_turn(started)
     assert channel.sent == ["✓ 已停止正在进行的任务。"]
-    assert edits == [_conversation.STOPPED_REPLY]
+    assert edits == [_conversation.fixed_reply("stopped")]
 
 
 def test_a_stop_before_the_turn_activates_does_not_read_as_an_error(edits, monkeypatch) -> None:
@@ -184,7 +184,7 @@ def test_a_stop_before_the_turn_activates_does_not_read_as_an_error(edits, monke
     channel = _FakeChannel()
     channel._dispatch_and_reply(_direct("work", "m1"))
     assert channel.sent == []
-    assert edits == [_conversation.STOPPED_REPLY]
+    assert edits == [_conversation.fixed_reply("stopped")]
 
 
 def test_a_failing_stop_still_answers(edits, monkeypatch) -> None:
@@ -196,7 +196,7 @@ def test_a_failing_stop_still_answers(edits, monkeypatch) -> None:
     )
     channel = _FakeChannel()
     channel._dispatch_and_reply(_direct("/stop", "m1"))
-    assert channel.sent == ["[error] RuntimeError: store unavailable"]
+    assert channel.sent == ["[错误] RuntimeError: store unavailable"]
 
 
 def test_stop_on_an_idle_expired_session_starts_no_new_conversation(edits, monkeypatch) -> None:

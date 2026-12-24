@@ -40,6 +40,7 @@ from pathlib import Path
 from typing import Any
 from openprogram.host._platform.filesystem import replace_file
 from openprogram.host._platform.filesystem import text_digest
+from openprogram.host.language import tr
 from openprogram.interfaces.cli.print_mode import print_stop
 
 _log = logging.getLogger(__name__)
@@ -698,11 +699,14 @@ def limit_line(run: PrintRun) -> str:
         return time.strftime("%Y-%m-%d %H:%M", time.localtime(float(seconds)))
 
     if view["state"] == limit_continuation.WAITING:
-        return f"The conversation continues by itself in OpenProgram at {at(view['continues_at'])}."
+        return tr(f"The conversation continues by itself in OpenProgram at {at(view['continues_at'])}.",
+                  f"这个会话会在 {at(view['continues_at'])} 在 OpenProgram 中自动继续。")
     if run.private:
-        return f"The limit resets at {at(view['resets_at'])}."
-    return (f"The limit resets at {at(view['resets_at'])}. This run is not continued by itself; after that: "
-            f'openprogram -p --resume {run.session_id} "continue"')
+        return tr(f"The limit resets at {at(view['resets_at'])}.", f"限制在 {at(view['resets_at'])} 重置。")
+    return tr(f"The limit resets at {at(view['resets_at'])}. This run is not continued by itself; after that: "
+              f'openprogram -p --resume {run.session_id} "continue"',
+              f"限制在 {at(view['resets_at'])} 重置。这次运行不会自动继续；之后运行："
+              f'openprogram -p --resume {run.session_id} "继续"')
 
 
 def run_outcome(run: PrintRun) -> dict[str, Any]:

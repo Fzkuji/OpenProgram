@@ -9,7 +9,7 @@ import { jsonFetch } from "@/lib/net/fetch-client";
 import { useChanged } from "@/lib/net/ws/changes";
 import type { FolderTarget } from "./project-commands";
 
-export type TrustKind = "instructions" | "command" | "agent" | "plugins" | "settings" | "servers" | "skill" | "setup";
+export type TrustKind = "instructions" | "command" | "agent" | "plugins" | "settings" | "servers" | "skill" | "setup" | "script";
 export type PendingFile = {
   path: string; kind: TrustKind; sha256: string; size: number; text: string;
   /** `text` is only the beginning. */
@@ -18,6 +18,8 @@ export type PendingFile = {
   changed: boolean;
   /** Characters that a page does not show are written as their numbers in `text`. */
   marked?: boolean;
+  /** The files that name this one: a script is run by them, a text is imported. */
+  named_by?: string[];
 };
 export type FolderReview = {
   folder: string;
@@ -29,6 +31,14 @@ export type FolderReview = {
   agreed: string[];
   /** Left out by the person when they agreed to others; asked about again only when they change. */
   declined?: string[];
+  /** The machine the folder is on; "" for this computer. */
+  computer?: string;
+  /** The outside agent whose files were looked for too. */
+  engine?: string;
+  /** The folder is too large to be looked through: the agent can meet a file that is not listed. */
+  partial?: boolean;
+  /** False: the outside agent does not start while these files wait. */
+  starts?: boolean;
 };
 export type TrustAnswer = "files" | "always" | "off" | "reset";
 type Text = (en: string, zh: string) => string;
@@ -41,18 +51,9 @@ export const kindName = (kind: TrustKind, text: Text): string => ({
   settings: text("Settings of an outside agent; can hold hooks and permissions", "外部智能体的设置，可能包含 hook 和权限"),
   servers: text("MCP servers to start", "要启动的 MCP 服务器"),
   skill: text("Skill", "Skill"),
+  script: text("Script that is run", "会运行的脚本"),
   setup: text("Command that prepares a new worktree; offered to you, not run by itself", "准备新 worktree 的命令；只会提供给您选择，不会自动运行"),
 })[kind];
-
-/** Whether the outside agent `engine` does not start while `files` wait (openprogram/runtime/harnesses/execution.py):
- *  Claude Code can leave a folder's files out, Codex only its instructions, any other agent none of them. */
-export function refusesToStart(engine: string, files: readonly PendingFile[]): boolean {
-  if (!engine || engine === "claude-code-harness") return false;
-  const own = (file: PendingFile) => file.kind === "setup" || `/${file.path}`.includes("/.openprogram/")
-    || (file.kind === "skill" && !`/${file.path}`.includes("/."));
-  return files.some((file) => !own(file)
-    && (engine !== "codex-harness" || `/${file.path}`.includes("/.codex/") || file.kind === "skill"));
-}
 
 /** What was said about the folder, in a sentence. */
 export function reviewWords(review: FolderReview, text: Text): string {
@@ -71,6 +72,10 @@ export function reviewWords(review: FolderReview, text: Text): string {
     review.agreed.length ? text(`${review.agreed.length === 1 ? "1 file is" : `${review.agreed.length} files are`} used as you agreed.`, `按您的同意使用 ${review.agreed.length} 个文件。`) : "",
     left ? text(`${left === 1 ? "1 file is" : `${left} files are`} left out as you chose.`, `按您的选择不使用 ${left} 个文件。`) : "",
   ].filter(Boolean);
+  if (!parts.length && review.computer && !review.engine) {
+    return text(`The files on ${review.computer} are looked at when an outside agent works there. OpenProgram itself reads none of them.`,
+      `外部智能体在 ${review.computer} 上工作时才会查看其中的文件。OpenProgram 自身不读取它们。`);
+  }
   return parts.length ? [...parts, text("A change asks again.", "文件有改动时会再次询问。")].join(text(" ", ""))
     : text("The folder has no such files.", "文件夹中没有这类文件。");
 }

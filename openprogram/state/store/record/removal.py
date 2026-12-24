@@ -15,11 +15,12 @@ from collections.abc import Collection, Iterable
 from pathlib import Path
 from typing import Any
 
+from openprogram.host._platform.disk_space import DiskFull, has_room, is_disk_full
 from openprogram.host._platform.filesystem import (
-    read_json_or_none, remove_tree, retry_sharing_violation, sync_directory, write_json_atomic)
+    read_json_or_none, remove_file, remove_tree, retry_sharing_violation, sync_directory, write_json_atomic)
 
 from . import reading
-from .database import Busy, Damaged, Deleted, NeedsNewer, close_here
+from .database import Busy, Damaged, Deleted, NeedsNewer, StoreError, close_here
 from .files import IN_FILE, is_stored_name
 from .packing import dumps, loads, pack, unpack
 from .record import RECORD, Record, folder_name, id_of, open_record
@@ -32,6 +33,11 @@ _log = logging.getLogger(__name__)
 
 #: The old form of the conversations, kept beside the new one until the owner removes it.
 FORMER = "conversations-before"
+#: Ends the name of a folder in ``.trash`` whose deletion may not be noted in ``.deleted`` yet. The name itself says so
+#: as long as the disk had no room for the note.
+_NOT_NOTED = ".deleted"
+#: With less than this left SQLite can report an I/O error instead of a full disk: the index of a journal takes 32 KB.
+_NO_ROOM = 1024 ** 2
 _STALE = 24 * 3600
 #: How long a file is held for a node that is still to be written, in milliseconds: a message may wait in a queue.
 _HELD_FOR = 7 * 24 * 3600 * 1000
@@ -225,17 +231,86 @@ def delete(record: Record) -> bool:
     when Windows refuses because another process has a file open: the
     conversation is removed all the same, and :func:`finish_deletions`
     empties the folder later.
+
+    On a disk without room for these notes the folder goes first
+    (:func:`_delete_unnoted`). An error means that the conversation is there as
+    before, or removed in its record only, and that this can be called again.
     """
     folder = Path(record.folder)
     mark: dict[str, Any] = {"id": id_of(folder.name), "deleted": now()}
     try:
-        remove(record)
-        mark.update(id=record.session_id, sources=record.items("source"),
-                    forked_from=record.item("field", "forked_from"), forks=sorted(record.items("fork")))
-    except Damaged:
-        _log.warning("%s is damaged: what it followed and its forks are not known", record.path)
-    write_json_atomic(folder.parent / ".deleted" / folder.name, mark, durable=True)
+        try:
+            remove(record)
+            mark.update(record.read(_kept_of_deleted))
+        except Damaged:
+            _log.warning("%s is damaged: what it followed and its forks are not known", record.path)
+        _write_mark(folder, mark)
+    except (sqlite3.Error, StoreError, OSError) as error:
+        if not has_no_room(error, folder.parent):
+            raise
+        _log.warning("the disk is full, so %s is deleted before that is noted", folder)
+        return _delete_unnoted(record, mark)
     return _empty(record)
+
+
+def _kept_of_deleted(db: sqlite3.Connection) -> dict[str, Any]:
+    """What is still known of a conversation that is gone."""
+    found = {"sources": reading.items(db, "source"), "forked_from": reading.item(db, "field", "forked_from"),
+             "forks": sorted(reading.items(db, "fork"))}
+    id = reading.item(db, "field", "id")
+    return {**found, "id": id} if id else found
+
+
+def _write_mark(folder: Path, mark: dict[str, Any]) -> None:
+    write_json_atomic(folder.parent / ".deleted" / folder.name, mark, durable=True)
+
+
+def has_no_room(error: BaseException, root: Path) -> bool:
+    """Whether a conversation below ``root`` could not be read or written because the disk is full."""
+    if is_disk_full(error):
+        return True
+    code = getattr(error, "sqlite_errorcode", None) or getattr(error.__cause__, "sqlite_errorcode", None) or 0
+    return code & 0xFF in (sqlite3.SQLITE_IOERR, sqlite3.SQLITE_CANTOPEN) and not has_room(root, _NO_ROOM)
+
+
+def _delete_unnoted(record: Record, mark: dict[str, Any]) -> bool:
+    """Delete a conversation on a disk that has no room for a note of it.
+
+    Its folder is renamed, which is one step and takes no space: from then on
+    the conversation is gone, and the new name says that. What it held makes
+    room for the note. When the folder cannot be moved, nothing was deleted.
+    """
+    folder = Path(record.folder)
+    try:
+        mark.update(record.visit(_kept_of_deleted))     # reads a record at rest without a journal
+    except (StoreError, sqlite3.Error, OSError):
+        _log.warning("what %s followed and its forks are not known", folder, exc_info=True)
+    away = _trash_name(folder, _NOT_NOTED)
+    if not _move_away(record, away):
+        try:
+            restore(record)
+        except (StoreError, sqlite3.Error, OSError):
+            pass        # nothing was noted in it either, or it is deleted when that is asked for again
+        raise DiskFull("The disk is full and another program has files of this conversation open, so it was not deleted.")
+    noted = _note_and_empty(away, folder, mark)
+    return _remove(_former_folder(record)) and noted
+
+
+def _note_and_empty(away: Path, folder: Path, mark: dict[str, Any]) -> bool:
+    """Note the deletion of what is in the trash already, as early as there is room, and remove it. Whether all is done."""
+    noted = False
+    for contents in ((), (away / "files",), tuple(_entries(away))):
+        for path in contents:
+            _remove(path)
+        try:
+            _write_mark(folder, mark)
+            noted = True
+            break
+        except OSError as error:
+            if not is_disk_full(error):
+                raise
+    # Without the note its emptied folder stays: `finish_deletions` reads the name.
+    return noted and _remove(away)
 
 
 def discard_new(record: Record) -> None:
@@ -247,10 +322,20 @@ def discard_new(record: Record) -> None:
 
 
 def _empty(record: Record, *, only_new: bool = False) -> bool:
-    root = Path(record.folder).parent
-    trash = root / ".trash"
-    trash.mkdir(exist_ok=True)
-    away = trash / f"{Path(record.folder).name}.{now()}"
+    away = _trash_name(Path(record.folder))
+    if not _move_away(record, away, only_new=only_new):
+        return False
+    done = _remove(away)
+    return _remove(_former_folder(record)) and done
+
+
+def _trash_name(folder: Path, ending: str = "") -> Path:
+    return folder.parent / ".trash" / f"{folder.name}.{now()}{ending}"
+
+
+def _move_away(record: Record, away: Path, *, only_new: bool = False) -> bool:
+    """Rename the folder of a record into the trash. ``False`` when Windows refuses because a file in it is open."""
+    away.parent.mkdir(exist_ok=True)
     close_here(record.path)
     with record._locked():
         if only_new and reading.is_begun(record._writer()):
@@ -265,8 +350,7 @@ def _empty(record: Record, *, only_new: bool = False) -> bool:
                 raise
             return False
         record._close_gate()
-    done = _remove(away)
-    return _remove(_former_folder(record)) and done
+    return True
 
 
 def finish_deletions(root: str | os.PathLike[str]) -> int:
@@ -291,8 +375,21 @@ def finish_deletions(root: str | os.PathLike[str]) -> int:
             _remove(folder)
         left += folder.exists()
     for away in sorted((root / ".trash").glob("*")):
-        left += not _remove(away)
+        left += not (_finish_unnoted(away) if away.name.endswith(_NOT_NOTED) else _remove(away))
     return left
+
+
+def _finish_unnoted(away: Path) -> bool:
+    folder = away.parent.parent / away.name.removesuffix(_NOT_NOTED).rpartition(".")[0]
+    if (folder.parent / ".deleted" / folder.name).exists() or (folder / RECORD).exists():
+        return _remove(away)    # noted, or put back since, from a backup
+    mark: dict[str, Any] = {"id": id_of(folder.name), "deleted": now()}
+    if (away / RECORD).exists():
+        try:
+            mark.update(Record(away).visit(_kept_of_deleted))
+        except (StoreError, sqlite3.Error, OSError):
+            _log.warning("what %s followed and its forks are not known", folder, exc_info=True)
+    return _note_and_empty(away, folder, mark)
 
 
 def _former_folder(record: Record) -> Path:
@@ -300,10 +397,17 @@ def _former_folder(record: Record) -> Path:
     return folder.parent.parent / FORMER / folder.name
 
 
-def _remove(folder: Path) -> bool:
-    if folder.exists():
+def _entries(folder: Path) -> list[Path]:
+    try:
+        return sorted(folder.iterdir())
+    except OSError:
+        return []
+
+
+def _remove(path: Path) -> bool:
+    if path.exists():
         try:
-            remove_tree(folder)
+            remove_tree(path) if path.is_dir() else remove_file(path)
         except OSError:
             return False
     return True
@@ -377,4 +481,4 @@ def _family(forks: Iterable[str], origin: dict[str, Any] | None) -> list[str]:
     return [*forks, *([origin["conversation"]] if origin else ())]
 
 
-__all__ = ["clean", "copies_of", "delete", "finish_deletions", "purge", "remove", "restore", "sweep_files"]
+__all__ = ["clean", "copies_of", "delete", "finish_deletions", "has_no_room", "purge", "remove", "restore", "sweep_files"]

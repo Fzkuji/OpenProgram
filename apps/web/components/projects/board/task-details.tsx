@@ -3,6 +3,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { Badge } from "@/components/ui/badge";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { MarkdownText } from "@/components/chat/messages/bubbles/markdown-text";
 import { formatRelativeTime } from "@/lib/format-utils/format";
 import { useTranslation } from "@/lib/i18n";
 import { useSimpleView } from "@/lib/interface-view/store";
@@ -88,7 +89,7 @@ export function TaskDetails({ projectId, task, titles, busy, onAction, onClose }
         {task.result && (
           <section className="flex flex-col gap-1">
             <h3 className={section}>{text("Result", "结果")}</h3>
-            <p className="text-fs-base break-words whitespace-pre-wrap">{task.result}</p>
+            <MarkdownText text={task.result} />
           </section>
         )}
         {(names.length > 0 || task.changes?.branch) && (

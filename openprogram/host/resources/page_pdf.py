@@ -30,6 +30,7 @@ class NoBrowser(RuntimeError):
     """No installed program prints a page to a PDF."""
 
     def __init__(self) -> None:
+        self.zh = "生成 PDF 需要 Chrome、Edge 或 Chromium，此电脑上没有安装。可以先保存为网页，在浏览器中打开后选择“打印”，再存为 PDF。"
         super().__init__("A PDF is made with Chrome, Edge or Chromium, and none is installed here. "
                          + _BY_HAND)
 

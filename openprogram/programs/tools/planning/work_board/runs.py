@@ -374,6 +374,8 @@ def _show_conversation(session_id: str) -> None:
 
     try:
         interface_link.broadcast({"type": "session_updated", "data": default_db().get_session(session_id) or {"id": session_id}})
+        # The lists of projects say which conversations each one has.
+        interface_link.broadcast({"type": "projects_changed", "data": {}})
     except Exception:  # noqa: BLE001 - the list shows it at its next read
         _log.debug("conversation %s not announced", session_id, exc_info=True)
 

@@ -116,8 +116,8 @@ ACTIONS_OF: dict[str, tuple[str, ...]] = {
         "webtab_closed", "webtab_popup", "webtab_register", "webtab_result",
     ),
     "interface": (
-        "application_windows", "changes_since", "framework_interface_register", "framework_interface_result",
-        "reminder_shown",
+        "application_windows", "changes_since", "client_language", "framework_interface_register",
+        "framework_interface_result", "reminder_shown",
     ),
     "embedded_window": (
         "embedded_window_attach", "embedded_window_detach", "embedded_window_input",

@@ -12,8 +12,9 @@ from collections.abc import MutableMapping
 
 from openprogram.host import runtime_facts
 from openprogram.host._platform.disk_space import is_disk_full
+from openprogram.host.language import speaking
 
-from .. import server as state
+from .. import client_language, server as state
 from ..websocket_actions import interface
 from . import first_page
 from .slow_replies import note_ws_action
@@ -272,7 +273,8 @@ async def _run_command(ws, cmd: dict) -> None:
         return
 
     try:
-        await state._handle_ws_command(ws, cmd)
+        with speaking(client_language.of_socket(ws)):
+            await state._handle_ws_command(ws, cmd)
     except WebSocketDisconnect:
         raise
     except OperationError as operation_error:
@@ -474,6 +476,7 @@ async def _websocket_handler(ws):
                     continue
                 action = cmd.get("action")
                 _note_shown(ws, cmd)
+                client_language.note(ws, cmd)
                 prev_focus = getattr(ws, "_focused_session_id", None)
                 if _is_concurrent_command(action, cmd):
                     # The connection's protocol and focus are recorded before

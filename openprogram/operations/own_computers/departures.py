@@ -203,7 +203,7 @@ def go_on_here(session_id: str) -> None:
     db.set_archived(session_id, False)
     for move in kept.moves():
         if move.get("session_id") == session_id and move.get("archived"):
-            kept.save_move({**move, "archived": False})
+            kept.save_move({**move, "archived": False, "used_again": True})
     answers.conversations_changed([session_id])
 
 

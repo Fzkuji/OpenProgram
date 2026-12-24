@@ -333,7 +333,7 @@ def _call_part(model: Model, call: ToolCall) -> dict[str, Any]:
     part: dict[str, Any] = {"functionCall": {
         "id": cv.client_tool_call_id(model, call.id, prefix="call_", max_len=64),
         "name": call.name,
-        "args": call.arguments or {},
+        "args": cv.object_arguments(call),
     }}
     signature = _signature(model, call.thought_signature)
     if signature:

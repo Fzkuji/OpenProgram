@@ -12,6 +12,7 @@ installLoader({
     "@/lib/i18n": STUBS.i18n,
     "next/link": "import { createElement as h } from 'react'; export default (props) => h('a', props);",
     "next/navigation": "export const usePathname = () => '/settings/storage';",
+    "../../chat/recording/saved-recordings": "export const SavedRecordingsSection = () => null;",
   },
   replace: {
     "/lib/settings/settings-urls.ts": 'export const STORAGE_URL = "/api/storage"; export const SETTINGS_URL = "/api/settings";',

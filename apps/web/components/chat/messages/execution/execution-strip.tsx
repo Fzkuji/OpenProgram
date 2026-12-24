@@ -553,6 +553,15 @@ export function toolOutcome(
   return undefined;
 }
 
+/** Why a call did not start, in ordinary words. A refusal says so in its first
+ *  words (runtime/permissions/refusal.py); any other result means the call could
+ *  not be used: its arguments could not be read, or it repeated a failed one. */
+export function notStartedNote(result: unknown, text: (en: string, zh: string) => string): string {
+  return String(result ?? "").startsWith("[blocked by ")
+    ? text("Not allowed, so not done", "未获允许，没有执行")
+    : text("The call was not usable, so nothing was done", "调用无法使用，没有执行");
+}
+
 /** Whole tool outputs already read, so a remounted row (a conversation
  *  opened again) shows them at once. Bounded: oldest go first. */
 const fullOutputs = new Map<string, string>();
@@ -641,7 +650,7 @@ export const FunctionStep = memo(function FunctionStep({
     session_id: sessionId,
     tree_root: tree,
     name: outcome === "not_started"
-      ? `${name} (${text("denied before execution", "未开始执行")})`
+      ? `${name} (${text("not started", "未开始执行")})`
       : unknown
         ? `${name} (${text("result unknown", "结果未知")})`
         : name,
@@ -692,7 +701,7 @@ export const FunctionStep = memo(function FunctionStep({
         title={plainCall(block, text, ran, sessionId)}
         note={cancelled ? text("Interrupted", "已中断")
           : unknown ? text("It is not known whether this finished", "不清楚这一步是否完成")
-          : outcome === "not_started" ? text("Not allowed, so not done", "未获允许，没有执行")
+          : outcome === "not_started" ? notStartedNote(result, text)
           : isError ? text("This step did not work", "这一步没有成功") : undefined}
         error={isError || cancelled || unknown}
         running={running}

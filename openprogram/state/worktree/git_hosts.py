@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any, Mapping, NamedTuple, Optional
 from urllib.parse import quote, unquote, urlsplit
 
+from openprogram.host.language import tr
 from openprogram.state.user import config as user_config
 from openprogram.state.worktree import folder_git
 from openprogram.state.worktree.folder_git import FolderGitError
@@ -110,12 +111,15 @@ def _address(value: object) -> str:
     except ValueError:
         parts = urlsplit("")
     if parts.scheme == "http":
-        raise ValueError("the address must begin with https://, because the token is sent to it")
+        raise ValueError(tr("the address must begin with https://, because the token is sent to it",
+                            "地址必须以 https:// 开头，因为令牌会发送到这个地址"))
     if parts.scheme != "https" or not _HOST.fullmatch(parts.netloc) or parts.query or parts.fragment:
-        raise ValueError("enter the web address of the server, such as https://gitlab.example.com")
+        raise ValueError(tr("enter the web address of the server, such as https://gitlab.example.com",
+                            "请输入服务器的网页地址，例如 https://gitlab.example.com"))
     path = re.sub(r"/(?:api/v4|users/sign_in)?/*$", "", parts.path)
     if path and not re.fullmatch(r"(?:/[\w.~-]+)+", path):
-        raise ValueError("enter the web address of the server, such as https://gitlab.example.com")
+        raise ValueError(tr("enter the web address of the server, such as https://gitlab.example.com",
+                            "请输入服务器的网页地址，例如 https://gitlab.example.com"))
     return f"https://{parts.netloc.lower().removesuffix(':443')}{path}"
 
 

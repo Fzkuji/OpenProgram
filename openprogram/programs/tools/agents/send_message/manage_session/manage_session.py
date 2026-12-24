@@ -87,7 +87,7 @@ def _norm_harness(value: str) -> str:
     return agent.id if agent else folded.removesuffix("-harness")
 
 
-def _broadcast_session(session_id: str, row: dict | None = None) -> None:
+def _broadcast_session(session_id: str, row: dict | None = None, *, created: bool = False) -> None:
     if (row or {}).get("private"):
         return      # no list shows it
     try:
@@ -96,6 +96,8 @@ def _broadcast_session(session_id: str, row: dict | None = None) -> None:
             "type": "session_updated",
             "data": row or {"id": session_id},
         })
+        if created:  # The lists of projects say which conversations each one has.
+            interface_link.broadcast({"type": "projects_changed", "data": {}})
     except Exception:  # noqa: BLE001 - UI refresh only
         _log.debug("session_updated broadcast failed for %s", session_id, exc_info=True)
 
@@ -572,7 +574,7 @@ def _action_create(
         branch_patch["permission_mode"] = effective_perm
     if branch_patch:
         db.update_branch_config(new_sid, active_bid, branch_patch)
-    _broadcast_session(new_sid, _lookup_session_meta(db, new_sid))
+    _broadcast_session(new_sid, _lookup_session_meta(db, new_sid), created=True)
     return (
         f"[manage_session] created session_id={new_sid} "
         f"[agent={chosen_agent} | harness={chosen_harness}] "

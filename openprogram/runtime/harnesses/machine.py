@@ -26,7 +26,6 @@ Windows program found there is not the distribution's.
 from __future__ import annotations
 
 import hashlib
-import json
 import logging
 import shlex
 import threading
@@ -135,8 +134,8 @@ def kept_as(harness_id: str, machine: Optional["Machine"]) -> str:
 
 def connection_mark(machine: "Machine") -> str:
     """Changes when the machine is reached another way: what was read before is of another computer."""
-    raw = machine.connection.raw() if machine.connection is not None else {}
-    return hashlib.sha256(json.dumps(raw, sort_keys=True, default=str).encode("utf-8")).hexdigest()[:12]
+    from openprogram.host.machines import remote
+    return remote.connection_mark(machine)
 
 
 # -- what is installed there --------------------------------------------------

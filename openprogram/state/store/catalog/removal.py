@@ -45,7 +45,11 @@ def delete(record: Record) -> bool:
     done = removal.delete(record)
     mark = read_json_or_none(folder.parent / ".deleted" / folder.name) or {}
     id = id_in_mark(folder)
-    Catalog.at(folder.parent).forget(id, mark.get("sources") or ())
+    try:
+        forget(folder.parent, id, mark.get("sources") or ())
+    except (StoreError, sqlite3.Error):     # it is deleted all the same; the next comparison takes its row out
+        _log.warning("%s is still in the catalog", id, exc_info=True)
+        done = False
     try:
         Search.at(folder.parent).forget(id, wait=_PATIENCE)
     except (StoreError, sqlite3.Error):     # its lines go with the next update of the index, `Search.due` names it
@@ -54,10 +58,15 @@ def delete(record: Record) -> bool:
     return clean(folder.parent) and done
 
 
+def forget(root: str | os.PathLike[str], id: str, sources: Iterable[str] = ()) -> None:
+    """Take a conversation that is deleted out of the catalog."""
+    Catalog.at(root).forget(id, sources)
+
+
 def clean(root: str | os.PathLike[str]) -> bool:
     """``True`` when neither file holds anything that was removed. For the bulk process: repeat it until then."""
     cleaned = [store.clean() for store in (Catalog.at(root), Search.at(root))]
     return all(cleaned)
 
 
-__all__ = ["clean", "delete", "follow", "purge"]
+__all__ = ["clean", "delete", "follow", "forget", "purge"]

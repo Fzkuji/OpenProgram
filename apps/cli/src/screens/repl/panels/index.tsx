@@ -14,6 +14,7 @@ import { RewindPanel } from './RewindPanel.js';
 import { RunningPanel } from './RunningPanel.js';
 import { SharePanel } from './SharePanel.js';
 import { StoragePanel } from './StoragePanel.js';
+import type { SendsRecording } from './RecordingsList.js';
 import { FinishSignInPanel, ServicesPanel } from './ServicesPanel.js';
 import { TrustPanel } from './TrustPanel.js';
 
@@ -37,10 +38,11 @@ export type OpenPanel =
 
 /** Every panel but the side question, whose state the screen holds. `write` puts
  *  text into the input, `giveBack` a message with its files, and `reload` reads the
- *  conversation again and keeps the line it is given; `open` shows another one. */
-export function PanelHost({ panel, write, giveBack, reload, open, compare, ...props }: PanelProps & {
+ *  conversation again and keeps the line it is given; `open` shows another one.
+ *  `sendRecording` puts a recorded task into the next message. */
+export function PanelHost({ panel, write, giveBack, reload, open, compare, sendRecording, ...props }: PanelProps & {
   panel: Exclude<OpenPanel, { kind: 'side_question' }>; write: (text: string) => void; giveBack: GivesBack; reload: Reloads;
-  open: (sessionId: string) => void; compare: CompareChoice;
+  open: (sessionId: string) => void; compare: CompareChoice; sendRecording: SendsRecording;
 }) {
   switch (panel.kind) {
     case 'compare': return <ComparePanel {...props} {...compare} view={panel.view} messageId={panel.messageId} />;
@@ -52,7 +54,7 @@ export function PanelHost({ panel, write, giveBack, reload, open, compare, ...pr
     case 'computers': return <ComputersPanel {...props} moving={panel.moving} />;
     case 'board': return <BoardPanel {...props} projectId={panel.projectId} write={write} open={open} />;
     case 'share': return <SharePanel {...props} />;
-    case 'storage': return <StoragePanel {...props} />;
+    case 'storage': return <StoragePanel {...props} sendRecording={sendRecording} />;
     case 'rewind': return props.sessionId ? <RewindPanel {...props} sessionId={props.sessionId} giveBack={giveBack} reload={reload} /> : null;
     case 'import': return <ImportPanel {...props} />;
     case 'services': return <ServicesPanel {...props} name={panel.name} />;

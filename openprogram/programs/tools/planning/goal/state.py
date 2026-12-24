@@ -11,6 +11,7 @@ from typing import Callable, Optional
 
 # The two refusals are defined by the usage ledger's Goal port, which raises
 # them too; one class each keeps ``except`` clauses on either side matching.
+from openprogram.host.language import tr
 from openprogram.models.usage.goal_port import (  # noqa: F401
     GoalBusy, GoalConflictError, GoalStateUnavailable, GoalVersionConflict,
 )
@@ -40,13 +41,13 @@ def positive_int(value, *, name: str) -> int | None:
     if value in (None, ""):
         return None
     if isinstance(value, bool):
-        raise ValueError(f"{name} must be an integer")
+        raise ValueError(tr(f"{name} must be an integer", f"{name} 必须是整数"))
     try:
         parsed = int(value)
     except (TypeError, ValueError, OverflowError) as exc:
-        raise ValueError(f"{name} must be an integer") from exc
+        raise ValueError(tr(f"{name} must be an integer", f"{name} 必须是整数")) from exc
     if (not isinstance(value, str) and parsed != value) or parsed < 0:
-        raise ValueError(f"{name} must be a positive integer or zero")
+        raise ValueError(tr(f"{name} must be a positive integer or zero", f"{name} 必须是正整数或零"))
     return parsed or None
 
 
@@ -55,13 +56,13 @@ def positive_float(value, *, name: str) -> float | None:
     if value in (None, ""):
         return None
     if isinstance(value, bool):
-        raise ValueError(f"{name} must be a number")
+        raise ValueError(tr(f"{name} must be a number", f"{name} 必须是数字"))
     try:
         parsed = float(value)
     except (TypeError, ValueError) as exc:
-        raise ValueError(f"{name} must be a number") from exc
+        raise ValueError(tr(f"{name} must be a number", f"{name} 必须是数字")) from exc
     if not math.isfinite(parsed) or parsed < 0:
-        raise ValueError(f"{name} must be a finite positive number or zero")
+        raise ValueError(tr(f"{name} must be a finite positive number or zero", f"{name} 必须是有限的正数或零"))
     return parsed or None
 
 
@@ -73,7 +74,7 @@ def check_goal_preconditions(goal: dict, expected: dict | None) -> None:
     if not isinstance(expected, dict) or not expected or expected.keys() - fields:
         raise ValueError("Invalid Goal preconditions")
     if any(goal.get(key) != value for key, value in expected.items()):
-        raise GoalConflictError("Goal changed; reload its details before retrying")
+        raise GoalConflictError(tr("Goal changed; reload its details before retrying", "Goal 已发生变化；请重新加载后再试"))
 
 
 def _db():

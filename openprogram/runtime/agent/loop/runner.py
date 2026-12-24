@@ -620,6 +620,7 @@ async def _run_loop_with_recovery(
                     raise error
                 if submit_calls:
                     from openprogram.models.providers.structured_output import (
+                        StructuredOutputValidationError,
                         parse_and_validate_json_with_repair,
                     )
 
@@ -628,6 +629,15 @@ async def _run_loop_with_recovery(
                         schema=structured_plan.original_schema,
                     )
                     try:
+                        if submit_calls[0].unreadable is not None:
+                            raise StructuredOutputValidationError(
+                                "The submitted value is not one JSON object",
+                                code="invalid_json",
+                                issues=[{
+                                    "code": "invalid_json", "path": "",
+                                    "message": submit_calls[0].unreadable.reading_error,
+                                }],
+                            )
                         value = parse_and_validate_json_with_repair(
                             json.dumps(submit_calls[0].arguments, ensure_ascii=False),
                             validation_output,

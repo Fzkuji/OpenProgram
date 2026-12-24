@@ -37,7 +37,8 @@ function FileRow({ file, checked, onCheck, startOpen, whole }: {
           aria-expanded={open} aria-controls={id} onClick={() => setOpen((now) => !now)}>
           <span className="flex min-w-0 flex-1 flex-col">
             <span className="break-all">{file.path}{file.changed ? <span className="text-[var(--accent-orange)]"> · {text("changed", "有改动")}</span> : null}</span>
-            <span className="text-fs-sm font-normal text-text-muted">{kindName(file.kind, text)}</span>
+            <span className="text-fs-sm font-normal break-all text-text-muted">{kindName(file.kind, text)}{file.named_by?.length
+              ? text(` · named by ${file.named_by.join(", ")}, not used without it`, ` · 由 ${file.named_by.join("、")} 引用；不使用此文件时，引用它的文件也不会使用`) : null}</span>
           </span>
           <SolarIcon name="alt-arrow-down" size={16} aria-hidden="true" className="op-disclosure-chev" />
         </Button>
@@ -92,10 +93,10 @@ export function FolderTrustDialog({ state, onClose }: { state: ReviewState; onCl
         <DialogHeader>
           <DialogTitle className="pr-8">{waiting ? text("Use the Files This Folder Brings?", "使用这个文件夹带有的文件？") : text("Files This Folder Brings", "这个文件夹带有的文件")}</DialogTitle>
           <DialogDescription className="break-words">
-            <code>{review.folder}</code><br />
+            <code>{review.folder}</code>{review.computer ? text(` on ${review.computer}`, `（位于 ${review.computer}）`) : null}<br />
             {waiting ? text(
-              "Whoever wrote these files decides what they say. They instruct the agent or run programs on this computer without asking again. Until you agree they are not used, and the chat works without them.",
-              "这些文件的内容由编写它们的人决定。它们会向智能体下达指令，或在这台电脑上直接运行程序。在您同意之前不会使用它们，对话可以正常进行。",
+              "Whoever wrote these files decides what they say. They instruct the agent or run programs on that computer without asking again. Until you agree they are not used.",
+              "这些文件的内容由编写它们的人决定。它们会向智能体下达指令，或在该电脑上直接运行程序。在您同意之前不会使用它们。",
             ) : reviewWords(review, text)}
           </DialogDescription>
         </DialogHeader>
@@ -118,6 +119,9 @@ export function FolderTrustDialog({ state, onClose }: { state: ReviewState; onCl
                 <li key={path} className="break-all text-text-muted"><code>{path}</code> · {text("not used", "不使用")}</li>))}
             </ul>
           ) : null}
+          {review.partial ? <p className="mt-2 text-fs-sm text-text-muted">{text(
+            "The folder is too large to be looked through completely: the agent may come upon a file that is not listed here.",
+            "文件夹过大，无法完整查看：智能体可能会遇到未在此列出的文件。")}</p> : null}
           {error ? <p role="alert" className="mt-2 text-[var(--accent-orange)]">{error}</p> : null}
         </div>
         {review.by === "setting" ? null : (

@@ -242,6 +242,20 @@ def _workdir_for(
     return resolved or os.path.expanduser("~")
 
 
+def _leave_instructions_out(common: dict, session_id: str, branch_id: Optional[str], machine: Any) -> bool:
+    """Whether the folder brings instruction files that the person has not agreed to: ``common``, the parameters that
+    open a thread, leave them out then. While its settings or skills wait, the turn does not begin."""
+    from openprogram.runtime.conversation.session_settings.workdir import runtime_location_for
+    from openprogram.runtime.harnesses import folder_files
+    cwd = common["cwd"]
+    found = folder_files.require(PROVIDER, "Codex", cwd, machine, resumed=cwd != str(
+        runtime_location_for(session_id, branch_id=branch_id).get("workdir")))
+    if found is None or not any(item.kind == "instructions" for item in found.for_engine()):
+        return False
+    common["config"] = {**(common.get("config") or {}), "project_doc_max_bytes": 0}
+    return True
+
+
 def _there(machine: Any, model_id: Optional[str], cwd: str) -> dict[str, Any]:
     """What the pool takes for a process on ``machine`` (``start_app_server``); nothing for this computer."""
     if machine is None:
@@ -551,13 +565,7 @@ class CodexTurn:
             # Codex's own memory neither reads into a private conversation nor learns from it.
             common["config"] = {**(common.get("config") or {}), "memories.use_memories": False,
                                 "memories.generate_memories": False}
-        files_off = False
-        if self.machine is None:
-            from openprogram.state.store.project.folder_trust import pending_for_engine
-            if files_off := bool(pending_for_engine(cwd, PROVIDER)):
-                # Its AGENTS.md files are read once the person agreed to them; for its settings
-                # the turn does not begin (``execution.ExternalTurn``).
-                common["config"] = {**(common.get("config") or {}), "project_doc_max_bytes": 0}
+        files_off = _leave_instructions_out(common, self.req.session_id, getattr(self.req, "branch_id", None), self.machine)
         loaded: set = server.__dict__.setdefault("loaded_threads", set())
         loaded_at: dict = server.__dict__.setdefault("loaded_at", {})
         note: Optional[str] = None
@@ -1212,6 +1220,8 @@ class CodexCompaction:
         from openprogram.runtime.context.session_database import default_db
         from openprogram.runtime.harnesses import branch_setting
 
+        from openprogram.models.providers.failures.errors import LLMError
+
         db = default_db()
         try:
             machine = machines.of_session(self.session_id)
@@ -1269,6 +1279,7 @@ class CodexCompaction:
             }
             if model:
                 common["model"] = model
+            _leave_instructions_out(common, self.session_id, self.branch_id, machine)
             loaded: set = server.__dict__.setdefault("loaded_threads", set())
             loaded_at: dict = server.__dict__.setdefault("loaded_at", {})
             thread_id: Optional[str] = None
@@ -1353,6 +1364,8 @@ class CodexCompaction:
                     str(exc) if not crashed
                     else "Codex stopped unexpectedly" + (f": {tail[0]}" if tail else ".")
                 )
+        except LLMError as exc:    # the folder's settings wait for the person (``folder_files``)
+            error_message = exc.message
         finally:
             unlisten()
             if crashed or not server.alive:

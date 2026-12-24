@@ -106,7 +106,7 @@ export function handleChatResponse(
   if (d.type === 'local_command' && typeof d.content === 'string') {
     c.transcript.withdrawOutput();
     c.transcript.close();
-    c.pushSystem(d.content);
+    c.pushSystem(tr(d.content, d.content_zh || d.content));
     c.finishTurn();
     return;
   }
@@ -220,7 +220,7 @@ function routeForeignConv(
       ...m,
       [dConvId]: {
         ...(m[dConvId] ?? { convId: dConvId }),
-        finalText: d.content,
+        finalText: tr(d.content ?? '', d.content_zh || d.content || ''),
         streaming: false,
         lastUpdate: Date.now(),
       },

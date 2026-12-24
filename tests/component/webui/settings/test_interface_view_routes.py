@@ -36,7 +36,7 @@ def test_a_new_install_is_asked_and_an_imported_conversation_does_not_count(inst
     _stored, rows = install
     first = _settings()
     assert {row["key"]: row["value"] for row in first["settings"]} == {
-        "interface.view": "full", "interface.hide_personal": False}
+        "interface.language": "auto", "interface.view": "full", "interface.hide_personal": False}
     assert first["offer"] is True
     rows.append({"id": "c", "imported_from": "claude-code"})
     assert _settings()["offer"] is True

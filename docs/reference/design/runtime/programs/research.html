@@ -34,7 +34,19 @@
 <tr><th scope="row"><code translate="no">execution_terminal</code></th><td>Records the stop</td></tr>
 </tbody>
 </table>
-<p>The listeners exist only while a research turn runs. Checks of a Goal, check-ins and update steps are not bound to a research.</p>
+<p>The listeners exist only while a research turn runs. Checks of a Goal, check-ins, update steps and other runs of scheduled tasks are not bound to a research.</p>
+<h2 id="unattended">A run of a scheduled task</h2>
+<p>A task's prompt that begins with <code translate="no">/research</code> is handled by <code translate="no">research/unattended.py</code>, registered as the turn hook <code translate="no">task_command</code>; the Scheduler does not know the command.</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Moment</th><th scope="col">What happens</th></tr></thead>
+<tbody>
+<tr><th scope="row">The task is saved</th><td><code translate="no">check</code> refuses a text that cannot run: no question, a control word, <code translate="no">--plan</code>, more minutes than a run has</td></tr>
+<tr><th scope="row">A run begins</th><td><code translate="no">begin</code> ends what the run before left open on the task's branch and creates a research without review and questions. The run's message is that of the research, with the event behind it</td></tr>
+<tr><th scope="row">The turn</th><td>The record names the task, so the hooks bind this background turn and no other. Its note is a part of its system prompt (<code translate="no">turn_prompt</code>). A gate refuses helper agents: those of a scheduled run work in the Worker's process, where the ledger and the limits of this run do not reach</td></tr>
+<tr><th scope="row">Reading</th><td>The dataflow firewall would ask about each address that a search returned. <code translate="no">policy._reads_for_a_task</code> lets this run search, and open an address that is the whole of one it read; the run keeps these and answers through <code translate="no">permissions/found_addresses.py</code>. An address with anything added, one of the event that has a query, a conversation that holds a secret, and every rule are treated as elsewhere</td></tr>
+<tr><th scope="row">The run ends</th><td><code translate="no">run_finish.conclude</code> asks <code translate="no">outcome</code>: the message with the report as a Word file that the conversation keeps, or the reason why there is none. This holds for a run that a restart or a usage limit continued, too</td></tr>
+</tbody>
+</table>
 <h2 id="sources">What counts as a source</h2>
 <p>The ledger, not the model, numbers sources. An address is one source whatever link led to it: fragment, tracking parameters and a trailing slash do not count.</p>
 <table class="stack fixed">

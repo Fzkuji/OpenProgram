@@ -56,6 +56,7 @@ Design: docs/reference/design/integrations/computer-use/machines-and-targets.htm
 ## Files in this directory
 
 - **`check.py`** — Reachability checks: one quick round trip to a machine
+- **`folder_trust.py`** — The review of a folder on another machine, for an outside agent that works there
 - **`git_folders.py`** — Git and ``gh`` for a folder on another machine
 - **`here.py`** — Whether an address reaches this computer
 - **`kinds.py`** — Connection methods: how a device is reached

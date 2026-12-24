@@ -54,7 +54,12 @@ def test_a_collection_from_its_first_source_to_its_removal(client, tmp_path, upd
     noted = client.post(f"{at}/notes", json={"text": "The lift is broken"}).json()
     note = f"{at}/notes/{noted['source']}"
     assert client.get(note).json()["text"] == "The lift is broken\n"
-    assert client.put(note, json={"text": "It works", "title": "Lift"}).json()["sources"][1]["title"] == "Lift"
+    read = client.get(note).json()["version"]
+    assert client.put(note, json={"text": "It works", "title": "Lift", "version": read}).json()["sources"][1]["title"] == "Lift"
+    # A second window that read the note before is told, and nothing is replaced.
+    late = client.put(note, json={"text": "Still broken", "title": "Lift", "version": read})
+    assert (late.status_code, late.json()["code"]) == (409, "note_changed")
+    assert client.get(note).json()["text"] == "It works\n"
     sent = client.post(f"{at}/files?name=b.txt", content=b"sent").json()["sources"][2]
     assert (sent["title"], sent["kept"]) == ("b.txt", True)
     assert not list(store.root().glob(".upload-*"))

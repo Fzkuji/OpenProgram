@@ -24,7 +24,7 @@ from openprogram.state.store.catalog.derived import STATE, Derived, set_state
 from openprogram.state.store.record.database import Transaction
 
 #: Raised when the same document gives other passages or words: every document is then read again.
-RULE = f"1.{WORDS_RULE}"
+RULE = f"2.{WORDS_RULE}"
 _CONTENTLESS = "content='', contentless_delete=1, " if sqlite3.sqlite_version_info >= (3, 43) else ""
 
 #: Pages of the word index merged in one transaction.

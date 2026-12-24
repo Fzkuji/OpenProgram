@@ -15,7 +15,7 @@ import { Button } from "@/components/ui/button";
 import { showToast } from "@/lib/format-utils/toast";
 import { useTranslation } from "@/lib/i18n";
 import { agentName, harnessOf, harnessProvider, isHarnessProvider } from "@/lib/models/harnesses";
-import { refusesToStart, useFolderReview, type PendingFile } from "@/lib/projects/folder-trust";
+import { useFolderReview, type PendingFile } from "@/lib/projects/folder-trust";
 import { onOpenFolderReview } from "@/lib/projects/open-folder-review";
 import { FolderTrustDialog } from "./folder-trust-dialog";
 import styles from "../chat/composer/harness-sign-in/harness-sign-in.module.css";
@@ -58,7 +58,7 @@ export function FolderTrustNotice() {
                 : `This folder brings ${count} files that instruct the agent or run programs. They are not used until you agree.`,
               count === 1 ? `这个文件夹带有一个会向智能体下达指令或运行程序的文件：${waiting[0].path}。您同意之前不会使用它。`
                 : `这个文件夹带有 ${count} 个会向智能体下达指令或运行程序的文件。您同意之前不会使用它们。`)}
-            {refusesToStart(engine, waiting) ? text(` ${agent} does not start in this folder before that.`, `在此之前，${agent} 不会在这个文件夹中启动。`) : ""}
+            {agent && review.starts === false ? text(` ${agent} does not start in this folder before that.`, `在此之前，${agent} 不会在这个文件夹中启动。`) : ""}
           </span>
           <Button variant="ghost" size="xs" onClick={() => { putAside.set(review.folder, about(waiting)); setAside((n) => n + 1); }}>
             {text("Not Now", "以后再说")}

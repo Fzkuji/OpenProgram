@@ -60,7 +60,8 @@ import type {
   ThinkingEffort,
 } from './types.js';
 import { PERMISSION_MODES, PERMISSION_LABELS } from './types.js';
-import { LANGUAGES, languageName, languageSetting, setLanguage, tr, type LanguageSetting } from '../../i18n.js';
+import { LANGUAGES, languageName, languageSetting, tr, type LanguageSetting } from '../../i18n.js';
+import { chooseLanguage } from '../../utils/languageSetting.js';
 
 const THINKING_EFFORTS: ThinkingEffort[] = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh'];
 
@@ -363,7 +364,6 @@ export function buildPickerNode(ctx: PickerCtx): React.ReactElement | null {
           { label: tr('Thinking effort', '思考强度'), command: '/effort', hint: 'off … xhigh' },
           { label: tr('Permission mode', '权限模式'), command: '/permissions', hint: 'bypass … plan' },
           { label: tr('Theme', '主题'), command: '/theme', hint: tr('live preview', '实时预览') },
-          { label: tr('Language', '语言'), command: '/language', hint: languageName(languageSetting()) },
           { label: tr('Claude accounts', 'Claude 账号'), command: '/login', hint: tr('add · switch · rename · remove', '添加 · 切换 · 重命名 · 移除') },
         ]}
         onSet={(key, value) => client.send({ action: 'set_setting', key, value })}
@@ -619,14 +619,13 @@ export function buildPickerNode(ctx: PickerCtx): React.ReactElement | null {
   if (pickerKind === 'language') {
     return (
       <Picker
-        title={tr('Language of this terminal interface', '此终端界面的语言')}
+        title={tr('Language of the terminal interface and the command line', '终端界面和命令行的语言')}
         items={LANGUAGES.map((value): PickerItem<LanguageSetting> => ({
           value, label: languageName(value), description: value === languageSetting() ? tr('current', '当前') : undefined,
         }))}
         onSelect={(it) => {
           setPickerKind(null);
-          setLanguage(it.value);
-          pushSystem(tr(`Language of this terminal interface: ${languageName(it.value)}.`, `此终端界面的语言：${languageName(it.value)}。`));
+          void chooseLanguage(it.value, pushSystem);
         }}
         onCancel={() => setPickerKind(null)}
       />

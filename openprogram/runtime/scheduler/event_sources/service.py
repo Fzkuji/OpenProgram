@@ -7,6 +7,9 @@ listing things. Only a tool that reads is called: one that says so
 servers are the ones OpenProgram is connected to; no sign-in is asked for
 here.
 
+A deny rule for the tool holds here as it does for a call of an agent
+(:func:`refuse_denied`), in every permission mode.
+
 An argument may hold ``{now}``, ``{now+24h}`` or ``{today}``, which become
 the time of the call.
 """
@@ -102,6 +105,40 @@ def _filled(value: Any, now: float) -> Any:
         return at.date().isoformat() if match[1] == "today" else at.replace(microsecond=0).isoformat()
 
     return _TIME.sub(moment, value)
+
+
+def tool_call(event: Any, now: float | None = None) -> tuple[str, dict[str, Any]] | None:
+    """The call a look makes, under the name agents and permission rules know the tool by.
+
+    ``event`` may be one that nobody checked yet: the argument of a tool call."""
+    from openprogram.models.gateway.mcp import port
+
+    chosen = event.get("service") if isinstance(event, dict) else None
+    if not isinstance(chosen, dict) or not chosen.get("server") or not chosen.get("tool"):
+        return None
+    arguments = chosen.get("arguments")
+    arguments = arguments if isinstance(arguments, dict) else {}
+    return (port.tool_name(str(chosen["server"]).strip(), str(chosen["tool"]).strip()),
+            arguments if now is None else _filled(arguments, now))
+
+
+def refuse_denied(event: dict[str, Any], session_id: str, now: float) -> None:
+    """Raise :class:`SourceError` when a deny rule names the tool of ``event``."""
+    from openprogram.runtime.permissions.policy import match_rule
+    from openprogram.runtime.permissions.rule import load_merged_rules, rule_origin
+
+    call = tool_call(event, now)
+    if call is None:
+        return
+    try:
+        verdict, rule = match_rule(load_merged_rules(session_id), *call, session_id=session_id)
+        where = rule_origin(session_id, rule, "deny") if verdict == "deny" else ""
+    except Exception as exc:  # noqa: BLE001 - rules that cannot be read allow nothing
+        raise SourceError(f"The permission rules could not be read: {one_line(exc, 200)}", f"无法读取权限规则：{one_line(exc, 200)}") from exc
+    if verdict == "deny":
+        where_zh = {"this conversation": "此对话", "this project": "此项目"}.get(where, "全局设置")
+        raise SourceError(f"The deny rule {rule} of {where} forbids {call[0]}, so it is not called.",
+                          f"{where_zh}中的拒绝规则 {rule} 禁止使用 {call[0]}，因此不会调用它。")
 
 
 def _asked(event: dict[str, Any], now: float) -> Any:
@@ -316,4 +353,4 @@ def calendar_entries(event: dict[str, Any], after: float, until: float) -> list[
     return sorted(out, key=lambda entry: entry.begins)
 
 
-__all__ = ["calendar_entries", "check", "check_mail", "newest", "newest_mail", "reads", "services"]
+__all__ = ["calendar_entries", "check", "check_mail", "newest", "newest_mail", "reads", "refuse_denied", "services", "tool_call"]

@@ -86,27 +86,18 @@ class ExternalTurn:
         if tracker and (restrictions := tracker.envelope.restricted_fields()):
             self._refuse("subagent restrictions " + ", ".join(restrictions))
 
-    def _check_folder(self, req, label: str) -> None:
+    def _check_folder(self, req, label: str, machine) -> None:
         """An outside agent reads the folder's own files by itself. Claude Code can leave them out, and
-        Codex its instruction files; any other agent does not start before the person agreed to them."""
+        Codex its instruction files; any other agent does not start before the person agreed to them.
+        The engine asks again with the folder it resumes a session in."""
         from openprogram.runtime.conversation.session_settings.workdir import runtime_location_for
-        from openprogram.state.store.project.folder_trust import pending_for_engine
 
-        if self.provider == "claude-code-harness":
-            return
-        folder = runtime_location_for(req.session_id, branch_id=getattr(req, "branch_id", None)).get("workdir")
-        files = pending_for_engine(str(folder), self.provider) if folder else []
-        if self.provider == "codex-harness":
-            files = [item for item in files if "/.codex/" in f"/{item.path}" or item.kind == "skill"]
-        if not files:
-            return
-        from openprogram.models.providers.failures.errors import ErrorReason, LLMError
+        from . import folder_files
 
-        shown = ", ".join(item.path for item in files[:4]) + (", ..." if len(files) > 4 else "")
-        raise LLMError(
-            message=f"{label} would use files of this folder that you have not agreed to: {shown}. "
-                    "Review them with /trust, then send the message again.",
-            provider=self.provider, reason=ErrorReason.INVALID_REQUEST)
+        # Those two look at the folder themselves, as it says how they are started.
+        if self.provider != "claude-code-harness" and (self.provider != "codex-harness" or machine is not None):
+            folder = runtime_location_for(req.session_id, branch_id=getattr(req, "branch_id", None)).get("workdir")
+            folder_files.require(self.provider, label, str(folder) if folder else None, machine)
 
     def run_turn(
         self, *, req, history: list[dict], cancel_event, execution_context, continuation=None, **kwargs,
@@ -161,8 +152,7 @@ class ExternalTurn:
                 message=f"{engine.label} runs on this computer only, and this conversation's folder is on {there.name}. "
                         "Choose another agent in the Harness menu.",
                 provider=self.provider, reason=ErrorReason.INVALID_REQUEST)
-        if there is None:
-            self._check_folder(req, engine.label)
+        self._check_folder(req, engine.label, there)
         # The tools given act on a project folder of this computer.
         tools_given = host_tools.turn(
             req, harness, on_event=kwargs.get("on_event"), cancel_event=cancel_event,

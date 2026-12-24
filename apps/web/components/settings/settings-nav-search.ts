@@ -14,7 +14,7 @@ export type SettingsSearchGroup<T extends SettingsSearchTab> = {
  *  from the SecondaryRail search input. */
 export const SETTINGS_TAB_KEYWORDS: Record<string, readonly string[]> = {
   general: [
-    "language", "simple view", "full view", "interface", "beginner", "hide personal information", "privacy", "screen sharing",
+    "language", "command line language", "terminal language", "cli", "命令行语言", "终端语言", "simple view", "full view", "interface", "beginner", "hide personal information", "privacy", "screen sharing",
     "share screen", "简洁视图", "完整视图", "界面", "隐藏个人信息", "隐私", "共享屏幕", "locale", "profile", "avatar", "name", "user", "notifications",
     "desktop attention", "web push", "port", "ports", "server", "web server",
     "host", "origins", "projects", "sessions", "archive", "suggestions",
@@ -121,7 +121,7 @@ export const SETTINGS_TAB_KEYWORDS: Record<string, readonly string[]> = {
     "备份", "恢复", "还原", "导出", "迁移", "自动备份", "快照", "回退",
   ],
   storage: [
-    "disk", "space", "size", "full", "free", "clear", "cache", "caches", "logs", "trash", "delete", "conversations", "uninstall",
+    "disk", "space", "size", "full", "free", "clear", "cache", "caches", "logs", "trash", "delete", "conversations", "uninstall", "recordings", "show a task once", "录制", "演示一遍",
     "存储", "磁盘", "空间", "大小", "已满", "清除", "清理", "缓存", "日志", "回收站", "删除", "卸载",
   ],
   versions: [

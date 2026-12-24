@@ -301,12 +301,16 @@ include = ["openprogram", "openprogram.*"]
     "programs/_host/framework/interface_commands.json",
     # The keyboard action table every surface shares (state/user/keybindings.py).
     "state/user/keybinding_actions.json",
+    # The Chinese help of the command line (interfaces/cli/help_language.py).
+    "interfaces/cli/help_zh.json",
     # The vocabulary of the tokenizer (state/tokenizer).
     "state/tokenizer/o200k_base.tiktoken",
     "host/sandbox/shims/*.cjs",
     "host/sandbox/shims/*.py",
     "host/sandbox/shims/*.sh",
     "programs/applications/browser/*.cjs",
+    # The plugin that tells what is selected in the ONLYOFFICE editor (office_editor/host.py).
+    "programs/applications/office_editor/selection/*",
     # The Meetings application package: manifest, backend and its built window
     # (the folder is not a Python package; the runner loads it from its path).
     "programs/applications/meeting/application.json",

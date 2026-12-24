@@ -13,11 +13,14 @@ each kind is looked at. This module decides what comes of a look:
 * After sleep or a stop of the Worker the next tick looks at once. What came
   meanwhile is found by the comparison with the last look; what is older than
   :data:`OLD_S` is listed and starts nothing.
-* A run must not start itself. A file that the task's own run saved in the
-  folder it watches is listed and starts nothing. Where nothing tells whose an
-  event is (a command wrote the file, the run commented with the owner's
-  account), runs that each bring about the next event are held further and
-  further apart (:func:`_chain_pause`).
+* Tasks must not start themselves or each other. A file that a run of any task
+  saved in the watched folder is listed with that task's name and starts
+  nothing (``task_files``); the event's ``task_files`` lets in those of tasks
+  that nothing starts but the clock or a webhook. Where nothing tells whose an
+  event is (a command wrote the file outside the project, the run commented
+  with the owner's account), runs that each bring about the next event are
+  held further and further apart (:func:`_chain_pause`), also when they are
+  runs of two tasks in turn.
 * Three failed looks in a row are told to the user (``task_runs``), and from
   then on the looks are further apart, up to an hour.
 
@@ -56,7 +59,8 @@ _HOUR = 3600.0
 #: Runs that may each bring about the next one before they are held apart, by this much at first.
 _CHAIN = 3
 _CHAIN_PAUSE_S = 300.0
-_OWN_RUNS = 3
+#: Turns of a waking reminder that are remembered, to know the files they save.
+_WAKES = 5
 #: A run that was refused (its folder is gone, a spending limit) is tried again after this long.
 _REFUSED_S = 600.0
 
@@ -132,6 +136,11 @@ def _event(entry: dict[str, Any]) -> tuple[dict[str, Any] | None, dict[str, Any]
     if not isinstance(spec.get("event"), dict):
         return spec, None, "the task names no event"
     return spec, spec["event"], ""
+
+
+def _session(spec: dict[str, Any] | None) -> str:
+    """The conversation whose permission rules hold for the task's looks."""
+    return str((spec or {}).get("session_id") or "")
 
 
 def _in_own_words(entry: dict[str, Any], en: str, zh: str) -> str:
@@ -274,6 +283,7 @@ def _look(entry: dict[str, Any], *, by_hand: bool) -> None:
         failure = (f"The task cannot run: {refused}", f"任务无法运行：{refused}")
     else:
         try:
+            sources.refuse_denied(event, _session(_spec), now)
             reading = sources.check(event, None if first else seen, now)
         except sources.SourceError as exc:
             failure = (exc.en, exc.zh)
@@ -317,7 +327,8 @@ def _failed(state: dict[str, Any], failure: tuple[str, str], now: float) -> None
 def _found(entry: dict[str, Any], state: dict[str, Any], reading: sources.Reading, seen: Any, *, first: bool, now: float) -> None:
     """Put what a look found with what waits, and say it in the list. The caller holds the task's files."""
     task_id = str(entry["id"])
-    during = not first and _ran_since(task_id, state, float(state["checked_at"]), now)
+    looked = float(state.get("checked_at") or 0)
+    during = not first and _ran_since(task_id, state, looked, now)
     if first or reading.begun_again:
         en, zh = reading.note
         _row(state, BASELINE, f"Waiting from now on. {en}".strip(), f"从现在开始等待。{zh}", now=now)
@@ -338,7 +349,8 @@ def _found(entry: dict[str, Any], state: dict[str, Any], reading: sources.Readin
             _row(state, PASSED, "it is more than 7 days old", "已超过 7 天", title=item.title, now=now)
         else:
             items.append(item)
-    _wait(task_id, state, items, now, during=during)
+    marks = {"during": during, "after": _linked(entry, looked, now) if items else 0, "looked": looked}
+    _wait(task_id, state, items, now, marks)
     # Last what the next look is compared with: a stop before this finds the same again, and _wait knows it.
     if first or reading.seen != seen:
         _write(_path(task_id, ".seen"), {"seen": reading.seen})
@@ -363,13 +375,35 @@ def _ran_since(task_id: str, state: dict[str, Any], last_look: float, now: float
     return last_look <= (ended if ended >= started[-1] else now)
 
 
-def _wait(task_id: str, state: dict[str, Any], items: list[sources.Item], now: float, *, during: bool = False) -> None:
+def _linked(entry: dict[str, Any], last_look: float, now: float) -> int:
+    """How many runs led to what came while another task that could have made it ran; 0 when none did.
+
+    Only a task that is itself started by such events counts: a file for this one is the next link
+    of the chain of runs that the other's run was part of."""
+    from openprogram.runtime.scheduler import service
+
+    event, most = entry.get("event") or {}, 0
+    if event.get("kind") not in ("folder", "repository") or entry.get("reminder"):
+        return 0
+    for other in service.list_tasks():
+        its, other_id = other.get("event") or {}, str(other.get("id"))
+        if other_id == str(entry["id"]) or its.get("kind") != event["kind"] or other.get("reminder") \
+                or its.get("repository") != event.get("repository"):
+            continue
+        state = _read(_path(other_id))
+        if _ran_since(other_id, state, last_look, now):
+            most = max(most, 1 + int((state.get("chain") or [0])[0]))
+    return most
+
+
+def _wait(task_id: str, state: dict[str, Any], items: list[sources.Item], now: float,
+          marks: dict[str, Any] | None = None) -> None:
     if not items:
         return
     held = _waiting_rows(task_id)
     recent = list(state.get("recent") or [])
     waiting, known = {row["key"] for row in held}, set(recent)
-    new = [{"key": item.key, "title": item.title, "text": item.text, "at": item.at, "by": item.by, "during": during}
+    new = [{"key": item.key, "title": item.title, "text": item.text, "at": item.at, "by": item.by, **(marks or {})}
            for item in items if item.key not in waiting and (item.again or item.key not in known)]
     held += new
     if len(held) > MOST_WAITING:
@@ -425,47 +459,55 @@ def _busy(entry: dict[str, Any], spec: dict[str, Any]) -> bool:
     return False
 
 
-def _not_by_own_runs(entry: dict[str, Any], spec: dict[str, Any], event: dict[str, Any], state: dict[str, Any],
-                     held: list[dict[str, Any]], now: float) -> list[dict[str, Any]]:
-    """The waiting files without those that the task's last runs saved, which are listed."""
-    if event["kind"] != "folder" or spec["kind"] != "prompt" or not any(row.get("during") for row in held):
+def _not_by_tasks(entry: dict[str, Any], event: dict[str, Any], state: dict[str, Any],
+                  held: list[dict[str, Any]], now: float) -> list[dict[str, Any]]:
+    """The waiting files without those that runs of tasks saved, which are listed. Each is judged once."""
+    if event["kind"] != "folder":
         return held
-    from openprogram.runtime.scheduler import task_runs
+    from openprogram.runtime.scheduler import task_files
     from openprogram.runtime.scheduler.event_sources import folder
-    from openprogram.state.store.session.session_store import default_store
-    from openprogram.state.store.snapshot.checkpoint.paths import path_key
-    from openprogram.state.store.snapshot.checkpoint.store import CheckpointStore
 
-    saved: dict[str, float] = {}
-    try:
-        journal = CheckpointStore(default_store()._session_dir(spec["session_id"]))
-        for run in [run for run in task_runs.recent(str(entry["id"])) if run.get("tip")][:_OWN_RUNS]:
-            for change in journal.list_mutations(str(run["tip"])):
-                saved.setdefault(path_key(str(change.get("path") or "")), float(run.get("at") or 0))
-    except (OSError, ValueError, KeyError) as exc:
-        _LOG.warning("files saved by task %s not read: %s: %s", entry["id"], type(exc).__name__, exc)
-        return held
+    paths, files = {}, {}
+    for row in held:
+        if not row.get("judged"):
+            path, changed = folder.path_of(event, str(row["key"]))
+            paths[row["key"]] = path
+            files[path] = (changed, float(row.get("looked") or 0))
+    saved = task_files.saved_by_tasks(files)
     kept = []
     for row in held:
-        path, changed = folder.path_of(event, str(row["key"])) if row.get("during") else ("", 0.0)
-        # A file put there under the same name after the run is somebody else's.
-        ended = saved.get(path_key(path)) if path else None
-        if ended is not None and changed <= ended + 5:
-            _row(state, PASSED, "this task's own run saved it", "由此任务自己的运行保存", title=row["title"], now=now)
+        by = saved.get(paths.get(row["key"], ""))
+        if by is not None and not (event.get("task_files") and not task_files.started_by_events(by.task)):
+            _row(state, PASSED, *_saved_by(by, own=str(by.task.get("id")) == str(entry["id"]),
+                                           let_in=not task_files.started_by_events(by.task)), title=row["title"], now=now)
         else:
-            kept.append(row)
+            kept.append({**row, "judged": True})
     return kept
+
+
+def _saved_by(saved: Any, *, own: bool, let_in: bool) -> tuple[str, str]:
+    """Why a file of a task starts nothing. ``let_in``: the event can be set to start for this one."""
+    title = sources.one_line(saved.task.get("title") or saved.task.get("id"), 60)
+    if saved.observed:
+        en, zh = (("it appeared while a command of this task's own run went on", "在此任务自己的运行执行命令期间出现") if own else
+                  (f"it appeared while a command of the task “{title}” ran", f"在任务“{title}”执行命令期间出现"))
+    else:
+        en, zh = (("this task's own run saved it", "由此任务自己的运行保存") if own else
+                  (f"the task “{title}” saved it", f"由任务“{title}”保存"))
+    return (f"{en}; files of scheduled and webhook tasks are switched off here",
+            f"{zh}；此处未开启定时任务和 webhook 任务保存的文件") if let_in else (en, zh)
 
 
 def _chain_after(event: dict[str, Any], spec: dict[str, Any], state: dict[str, Any], batch: list[dict[str, Any]]) -> list[Any]:
     """[how many runs each found only what came during the one before, all by one person; that person]."""
     who = {str(row.get("by") or "") for row in batch}
     if event["kind"] not in ("folder", "repository") or spec["kind"] == "reminder" \
-            or len(who) != 1 or not all(row.get("during") for row in batch):
+            or len(who) != 1 or not all(row.get("during") or row.get("after") for row in batch):
         return [0, ""]
     count, before = state.get("chain") or [0, ""]
     name = who.pop()
-    return [int(count) + 1 if not count or before == name else 1, name]
+    own = int(count) + 1 if not count or before == name else 1
+    return [max(own if any(row.get("during") for row in batch) else 0, *(int(row.get("after") or 0) for row in batch)), name]
 
 
 def _chain_pause(chain: list[Any]) -> float:
@@ -474,7 +516,7 @@ def _chain_pause(chain: list[Any]) -> float:
 
 #: Told to a run with its event. OpenProgram's own words, beside the event and not in it.
 _ADVICE = {
-    "folder": "A file that this run saves in the watched folder can start the task again: save results elsewhere, unless the task says where.",
+    "folder": "A file that a command of this run writes in the watched folder can start a task again: save results elsewhere, unless the task says where.",
     "repository": "What this run posts in the repository can start the task again: do not answer what this task wrote itself.",
 }
 
@@ -517,12 +559,10 @@ def _start(entry: dict[str, Any], log_dir: str, *, by_hand: bool = False) -> int
     with _data(task_id):
         state, held = _read(_path(task_id)), _waiting_rows(task_id)
         started = [at for at in state.get("started") or [] if 0 <= now - at < _HOUR]
-        if held and not busy:
-            left = _not_by_own_runs(entry, spec, event, state, held, now)
-            if len(left) != len(held):
-                held = left
-                _write(_path(task_id), state)
-                _write(_path(task_id, ".waiting"), {"events": held})
+        if not busy and not all(row.get("judged") for row in held):
+            held = _not_by_tasks(entry, event, state, held, now)
+            _write(_path(task_id), state)
+            _write(_path(task_id, ".waiting"), {"events": held})
         if not held:
             _drop_waiting(task_id)
             return 0
@@ -532,9 +572,13 @@ def _start(entry: dict[str, Any], log_dir: str, *, by_hand: bool = False) -> int
         if busy or apart or len(started) >= most:
             if apart and not busy and len(started) < most:
                 state["held_until"] = started[-1] + pause
-                _row(state, HELD, f"the last {chain[0]} runs each found only what came while the one before ran, as if the task "
-                     f"started itself; the next run waits {round(pause / 60)} minutes",
-                     f"最近 {chain[0]} 次运行都只发现上一次运行期间出现的内容，任务可能在触发自己；下一次运行等待 {round(pause / 60)} 分钟", now=now)
+                mutual = max(int(row.get("after") or 0) for row in held[:MOST_IN_RUN]) == chain[0]
+                _row(state, HELD, f"the last {chain[0]} runs each found only what came while the one before ran, as if "
+                     + ("this task and another one started each other" if mutual else "the task started itself")
+                     + f"; the next run waits {round(pause / 60)} minutes",
+                     f"最近 {chain[0]} 次运行都只发现上一次运行期间出现的内容，"
+                     + ("此任务可能在与另一个任务互相触发" if mutual else "任务可能在触发自己")
+                     + f"；下一次运行等待 {round(pause / 60)} 分钟", now=now)
             elif busy:
                 state["held_until"] = now
                 _row(state, HELD, "the previous run has not finished; the events wait for it",
@@ -581,6 +625,20 @@ def _start(entry: dict[str, Any], log_dir: str, *, by_hand: bool = False) -> int
             _drop_waiting(task_id)
     task_runs.tasks_changed()
     return len(batch)
+
+
+def note_wake(task_id: str, turn: str) -> None:
+    """An event woke the agent with a reminder: ``turn`` begins, whose files are the task's."""
+    with _data(task_id):
+        state = _read(_path(task_id))
+        if state:  # empty when the task was deleted meanwhile
+            state["wakes"] = [*(state.get("wakes") or []), [turn, time.time()]][-_WAKES:]
+            _write(_path(task_id), state)
+
+
+def wakes(task_id: str) -> list[tuple[str, float]]:
+    """The last turns a task's reminders began, and when."""
+    return [(str(turn), float(at)) for turn, at in _read(_path(task_id)).get("wakes") or []]
 
 
 def chat_message(message: dict[str, Any]) -> None:
@@ -641,6 +699,7 @@ def run_newest(entry: dict[str, Any], log_dir: str | None = None) -> dict[str, A
         raise sources.SourceError(f"The task cannot run: {refused}", f"任务无法运行：{refused}")
     if _busy(entry, spec):
         raise sources.SourceError("The previous run has not finished.", "上一次运行尚未结束。")
+    sources.refuse_denied(event, _session(spec), time.time())
     reading = sources.newest(event, time.time())
     if not reading.items:
         raise sources.SourceError(*(reading.note if reading.note[0] else (
@@ -662,10 +721,13 @@ def run_newest(entry: dict[str, Any], log_dir: str | None = None) -> dict[str, A
 
 # --- for the clients -------------------------------------------------------
 
-def attempt(event: Any) -> dict[str, Any]:
-    """What an event would find now, for the form's test. ``ValueError`` names a wrong field."""
+def attempt(event: Any, session_id: str = "") -> dict[str, Any]:
+    """What an event would find now, for the form's test. ``ValueError`` names a wrong field.
+
+    ``session_id`` is the conversation whose agent asks; its deny rules hold."""
     checked = sources.normalized(event)
     try:
+        sources.refuse_denied(checked, session_id, time.time())
         reading = sources.newest(checked, time.time())
     except sources.SourceError as exc:
         return {"items": [], "passed_over": [], "note": ["", ""], "error": [exc.en, exc.zh]}
@@ -718,7 +780,7 @@ def restart(task_id: str) -> None:
         with contextlib.suppress(FileNotFoundError):
             os.unlink(_path(task_id, ".seen"))
         _write(_path(task_id), {"since": uuid.uuid4().hex, "activity": state.get("activity") or [],
-                                "started": state.get("started") or []})
+                                "started": state.get("started") or [], "wakes": state.get("wakes") or []})
 
 
 def forget(task_id: str) -> None:
@@ -733,4 +795,4 @@ def forget(task_id: str) -> None:
 
 
 __all__ = ["attempt", "begin", "begin_soon", "chat_message", "due", "forget", "look", "next_check", "next_due",
-           "restart", "run_event", "run_newest", "view"]
+           "note_wake", "restart", "run_event", "run_newest", "view", "wakes"]

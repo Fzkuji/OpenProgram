@@ -523,10 +523,13 @@ class System:
         if not inputs:
             return
         array = (_INPUT * len(inputs))(*inputs)
-        sent = int(self._dll("user32").SendInput(len(inputs), array, ctypes.sizeof(_INPUT)))
-        send_input.last_sent = time.monotonic()
+        from ..cross_platform import held_input
         from .delivery import check_accepted
-        check_accepted(sent, len(inputs))
+        user32 = self._dll("user32")
+        with held_input.sending((change for item in inputs for change in send_input.held_changes(item)), through=user32):
+            sent = int(user32.SendInput(len(inputs), array, ctypes.sizeof(_INPUT)))
+            send_input.last_sent = time.monotonic()
+            check_accepted(sent, len(inputs))
 
     def clipboard_text(self) -> str | None:
         from .clipboard import _clipboard_text

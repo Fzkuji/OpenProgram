@@ -21,6 +21,7 @@ from typing import Any, Callable
 
 from openprogram.host._platform import changes
 from openprogram.host._platform.filesystem import replace_file
+from openprogram.state.store.recordings import NOT_STEPS
 
 from . import page_events
 
@@ -33,8 +34,6 @@ WARN_SECONDS = 30
 MAX_IMAGES = 60
 MAX_RETAINED_RECORDINGS = 32
 SCREENSHOT_GAP = 0.6
-#: Events that say something about the steps and are none themselves.
-NOT_STEPS = frozenset({"say", "note", "landed"})
 TYPING_PAUSE = 1.5
 PURPOSES = ("workflow", "context", "routine")
 SOURCES = ("screen", "browser")

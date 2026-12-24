@@ -38,6 +38,7 @@ from typing import Any, Iterable, Mapping
 
 from openprogram.host._platform.filesystem import deep_directory, remove_tree, replace_file
 from openprogram.host._platform.locking import advisory_lock
+from openprogram.host.language import tr
 from openprogram.state.files.frontmatter import dump_frontmatter, parse_frontmatter
 
 from . import loader
@@ -802,7 +803,7 @@ def titles(items: Iterable[Saved]) -> str:
         inputs = " ".join(f"{entry.name}={entry.default!r}" if entry.default else f"{entry.name}=…"
                           for entry in item.routine.inputs)
         task = schedule_of(item, tasks)
-        when = f"  [{task['cron']}{'' if task['enabled'] else ', paused'}]" if task else ""
+        when = f"  [{task['cron']}{'' if task['enabled'] else tr(', paused', '，已暂停')}]" if task else ""
         lines.append(f"{item.leaf}{f' ({inputs})' if inputs else ''}{when}  {item.routine.description}")
     return "\n".join(lines)
 

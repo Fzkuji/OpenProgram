@@ -11,7 +11,7 @@ import subprocess
 import threading
 from typing import Any
 
-from ..cross_platform import audio
+from ..cross_platform import audio, held_input
 from ..cross_platform import ocr
 from ..cross_platform.base import ComputerUseError
 from ..cross_platform.tree import Node, Snapshot
@@ -110,12 +110,17 @@ def _gio():
 
 def _x(*args: Any, check: bool = True, timeout: float = 5.0) -> str:
     """Run xdotool; its stdout, stripped."""
+    # What the command leaves pressed or lets go of: the X server keeps it down after xdotool has ended.
+    held = {"keydown": ("key", False), "keyup": ("key", True),
+            "mousedown": ("button", False), "mouseup": ("button", True)}.get(str(args[0]))
+    changes = [(f"{held[0]} {args[-1]}", held[1])] if held else []
     try:
-        done = subprocess.run(["xdotool", *map(str, args)], capture_output=True, text=True, timeout=timeout)
+        with held_input.sending(changes):
+            done = subprocess.run(["xdotool", *map(str, args)], capture_output=True, text=True, timeout=timeout)
+            if check and done.returncode != 0:
+                raise ComputerUseError(f"xdotool {args[0]} failed: {done.stderr.strip() or done.returncode}")
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise ComputerUseError(f"xdotool failed: {exc}") from exc
-    if check and done.returncode != 0:
-        raise ComputerUseError(f"xdotool {args[0]} failed: {done.stderr.strip() or done.returncode}")
     return done.stdout.strip()
 
 

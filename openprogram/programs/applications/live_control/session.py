@@ -207,6 +207,7 @@ class LiveControlSession:
             live=(mode != "dry-run"),
         )
         self.gate.elements = self.elements
+        self.executor.on_holds_ended = self.gate.held.clear
         self.planner = LivePlanner(
             model_ref=self.planner_model,
             ring=self.ring,
@@ -1010,6 +1011,7 @@ class LiveControlSession:
                         # A key of the real keyboard that the task left down would change what the user types next.
                         self.executor.release_all()
                         self.gate.held.clear()
+                    self.executor.let_go = ""  # the next task has not held anything
                     with self._lock:
                         self._overlay_active = False
                         if self.state != "stopped":

@@ -10,7 +10,8 @@ import { stringWidth } from '../runtime/ink/stringWidth.js';
 import { askWorker } from './controlRequests.js';
 import { cancelSignIn, connectServer, serverLine, serverText, signInAgain, type McpServer } from './mcpConnect.js';
 import { backendBase, backendFetch, openInBrowser, webUiUrls } from '../utils/backend.js';
-import { LANGUAGES, languageName, languageSetting, setLanguage, tr, type LanguageSetting } from '../i18n.js';
+import { LANGUAGES, tr, type LanguageSetting } from '../i18n.js';
+import { chooseLanguage } from '../utils/languageSetting.js';
 
 /** An execution command typed as a slash command, with its payload. */
 type ExecutionRequest =
@@ -557,8 +558,7 @@ export function handleSlash(line: string, ctx: SlashContext): boolean {
         ctx.pushSystem(tr(`Unknown language '${args[0]}'. Usage: /language [en|zh|auto]`, `未知语言“${args[0]}”。用法：/language [en|zh|auto]`));
         return true;
       }
-      setLanguage(chosen as LanguageSetting);
-      ctx.pushSystem(tr(`Language of this terminal interface: ${languageName(languageSetting())}.`, `此终端界面的语言：${languageName(languageSetting())}。`));
+      void chooseLanguage(chosen as LanguageSetting, ctx.pushSystem);
       return true;
     }
 

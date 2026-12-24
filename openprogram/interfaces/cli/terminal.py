@@ -16,6 +16,7 @@ import unicodedata
 from contextlib import contextmanager
 from typing import Any, Iterable
 
+from openprogram.host.language import tr
 from openprogram.state.files.text_encoding import decoded
 
 MARKS = {
@@ -25,6 +26,7 @@ MARKS = {
 ASCII_MARKS = {"needs_input": "!", "failed": "x", "working": "*", "unread": "o", "idle": "-", "done": "+"}
 #: The same states for a screen reader.
 WORDS = {"needs_input": "Needs you", "failed": "Failed", "working": "Running", "unread": "Unread", "idle": "Idle", "done": "Done"}
+_WORDS_ZH = {"needs_input": "等待你处理", "failed": "失败", "working": "正在运行", "unread": "未读", "idle": "空闲", "done": "完成"}
 _SPIN, _ASCII_SPIN = "◐◓◑◒", "|/-\\"
 #: Seconds between two frames of a live line.
 TICK = 0.25
@@ -74,7 +76,7 @@ def ago(then: float, now: float) -> str:
     for size, unit in ((604800, "w"), (86400, "d"), (3600, "h"), (60, "m")):
         if seconds >= size:
             return f"{int(seconds // size)}{unit}"
-    return "now"
+    return tr("now", "刚刚")
 
 
 def clock(seconds: float) -> str:
@@ -206,7 +208,7 @@ class Style:
     def mark(self, state: str) -> str:
         glyph, code = MARKS[state]
         if self.words:
-            return f"{WORDS[state]}:"
+            return f"{tr(WORDS[state], _WORDS_ZH[state])}:"
         return self.paint(glyph if self.unicode else ASCII_MARKS[state], code)
 
     def spin(self, frame: int) -> str:

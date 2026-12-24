@@ -25,7 +25,7 @@ import { rawFileUrl, absRawFileUrl } from "@/lib/files/files-shared";
 import { convertOfficeDocument } from "@/lib/documents/office-editor";
 import { useCenterTabs } from "@/lib/tabs/center-tabs-store";
 import { OfficeContent } from "./office-content";
-import { OfficeSurface } from "./office-surface";
+import { OfficeSurface, type ReadSelection } from "./office-surface";
 import { useDocumentRequests } from "./document-requests";
 import { convertRasterToPng } from "@/lib/documents/raster-format";
 import { PdfSurface } from "./pdf-surface";
@@ -470,7 +470,8 @@ export function DocumentWindow({ projectId, path, sessionId, readOnly = false, s
     return absolute && isAbsolutePath(absolute) ? absolute : null;
   }
 
-  const documentRequests = useDocumentRequests({ controller, state, projectId, path, sessionId, readOnly, savedPath: savedDiskPath,
+  const readSelection = useRef<ReadSelection | null>(null);
+  const documentRequests = useDocumentRequests({ readSelection, controller, state, projectId, path, sessionId, readOnly, savedPath: savedDiskPath,
     openedFrom: previewSessionId ?? sessionId, active: (isOffice || isPdf) && !selected, report: (problem) => setError(problem || null) });
 
   // Another program and a page read the file from this computer's disk.
@@ -727,6 +728,7 @@ export function DocumentWindow({ projectId, path, sessionId, readOnly = false, s
     </PreviewToolbar>
     {documentRequests.bar}
     {documentRequests.dialog}
+    {documentRequests.note}
     {state.externalChanged && !documentRequests.followed && <div className={styles.updateNotice} role="status">
       {text("File changed. Refresh to load the latest version.", "文件已修改。点击刷新加载最新版本。")}
       {controller.hasLocalChanges() && <span>{text("Your local edits are preserved.", "本地编辑已保留。")}</span>}
@@ -827,10 +829,11 @@ export function DocumentWindow({ projectId, path, sessionId, readOnly = false, s
         </Suspense>
       </div>}
 
-      {isPdf && currentBytes ? <><div className="h-full min-h-0 overflow-auto" hidden={Boolean(selected)}><PdfSurface saveStatus={state.status} page={shownPlace?.at.page} pageSequence={shownPlace?.sequence} key={state.editorRevision} controller={controller} bytes={currentBytes} path={path} readOnly={readOnly} hideDownload requests={documentRequests.requests} asking={documentRequests.asking} before={documentRequests.asking ? documentRequests.before : undefined} /></div>{selected && <div className="h-full min-h-0 overflow-auto"><FileViewer projectId={projectId} path={path} abs={readOnly} sessionId={sessionId} sourceBlob={selected.blob} inDocumentWindow snapshot={{ project_id: projectId, path, binary: true, size: selected.blob.size, mtime: 0 }} /></div>}</> : isOffice && currentBytes ? <><div className="relative h-full min-h-0 overflow-hidden" hidden={Boolean(selected)}><div className="h-full min-h-0 overflow-auto" inert={documentRequests.asking}><OfficeSurface requests={documentRequests.requests} key={state.editorRevision} controller={controller} bytes={currentBytes} path={path} place={shownPlace?.at} readOnly={readOnly || !office?.editable} mode={mode === "edit" ? "edit" : "preview"} /></div>
+      {isPdf && currentBytes ? <><div className="h-full min-h-0 overflow-auto" hidden={Boolean(selected)}><PdfSurface saveStatus={state.status} page={shownPlace?.at.page} pageSequence={shownPlace?.sequence} key={state.editorRevision} controller={controller} bytes={currentBytes} path={path} readOnly={readOnly} hideDownload requests={documentRequests.requests} asking={documentRequests.asking} before={documentRequests.asking ? documentRequests.before : undefined} /></div>{selected && <div className="h-full min-h-0 overflow-auto"><FileViewer projectId={projectId} path={path} abs={readOnly} sessionId={sessionId} sourceBlob={selected.blob} inDocumentWindow snapshot={{ project_id: projectId, path, binary: true, size: selected.blob.size, mtime: 0 }} /></div>}</> : isOffice && currentBytes ? <><div className="relative h-full min-h-0 overflow-hidden" hidden={Boolean(selected)}><div className="h-full min-h-0 overflow-auto" inert={documentRequests.asking || documentRequests.pointing}><OfficeSurface onEditor={(read) => { readSelection.current = read; }} requests={documentRequests.requests} key={state.editorRevision} controller={controller} bytes={currentBytes} path={path} place={shownPlace?.at} readOnly={readOnly || !office?.editable} mode={mode === "edit" ? "edit" : "preview"} /></div>
         {/* The editor keeps its place behind the content that is picked from. */}
         {documentRequests.asking && <div className="absolute inset-0 z-(--z-sticky) overflow-auto bg-(--bg-primary)"><OfficeContent key={state.editorRevision} controller={controller} bytes={currentBytes} path={path}
-          place={shownPlace?.at} requests={documentRequests.requests} asking before={documentRequests.before} /></div>}</div>{selected && <div className="h-full min-h-0 overflow-auto"><OfficeSurface key={`${selected.version ?? "disk"}:${selected.side ?? "after"}`} controller={controller} bytes={selected.blob} path={path} readOnly={true} mode="preview" earlier /></div>}</> : selected ? <div className="h-full min-h-0 overflow-auto"><FileViewer projectId={projectId} path={path} abs={readOnly} sessionId={sessionId} sourceBlob={selected.blob} inDocumentWindow
+          place={documentRequests.near?.place ?? shownPlace?.at} pick={documentRequests.near?.pick} requests={documentRequests.requests} asking before={documentRequests.before} /></div>}
+        {documentRequests.pointed}</div>{selected && <div className="h-full min-h-0 overflow-auto"><OfficeSurface key={`${selected.version ?? "disk"}:${selected.side ?? "after"}`} controller={controller} bytes={selected.blob} path={path} readOnly={true} mode="preview" earlier /></div>}</> : selected ? <div className="h-full min-h-0 overflow-auto"><FileViewer projectId={projectId} path={path} abs={readOnly} sessionId={sessionId} sourceBlob={selected.blob} inDocumentWindow
         snapshot={{ project_id: projectId, path, content: selected.content, binary: !isText, size: selected.blob.size, mtime: 0 }} /></div> : <div className={isSplit ? `${styles.splitPane} grid grid-cols-2 h-full min-h-0 overflow-hidden` : "h-full min-h-0 overflow-auto"}>
       {!isRaster && editorOpened && (!otherEncoding || isSvg) && <div hidden={(isSvg ? mode !== "source" : mode !== "edit" && !isSplit) || Boolean(selected)} style={isSplit ? undefined : { height: "100%" }}>
         {fixedText && isSvg ? (

@@ -13,6 +13,7 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
+from openprogram.host.language import tr
 from openprogram.host._platform.disk_space import bytes_below
 
 from .categories import BY_ID
@@ -72,12 +73,16 @@ def clear(identifier: str) -> dict[str, Any]:
     global _now
     category = BY_ID.get(identifier)
     if category is None or not category.loses:
-        raise ClearError("not_clearable", "This cannot be cleared here.")
+        raise ClearError("not_clearable", tr("This cannot be cleared here.", "这一项不能在这里清理。"))
     if not _one_at_a_time.acquire(blocking=False):
-        raise ClearError("busy", "Something is being cleared already.")
+        raise ClearError("busy", tr("Something is being cleared already.", "正在进行另一项清理。"))
+    from openprogram.state import disk_reserve
+
     try:
         _now = identifier
+        disk_reserve.use()      # locks and journals take a little room before anything is freed
         freed, left = _CLEAR[identifier]()
+        disk_reserve.keep()
     finally:
         _now = None
         _one_at_a_time.release()
@@ -136,7 +141,8 @@ def _former() -> tuple[int, int]:
     from openprogram.state.store.record.removal import FORMER
 
     if conversion.waiting(_state()):
-        raise ClearError("in_use", "Some conversations are still to be converted from these files.")
+        raise ClearError("in_use", tr("Some conversations are still to be converted from these files.",
+                                      "还有会话需要从这些文件转换。"))
     # Loose files say which projects the old conversations were in, and take no space.
     return _remove([path for path in _children(_state() / FORMER) if path.is_dir()])
 
@@ -172,7 +178,7 @@ def _backups() -> tuple[int, int]:
     from openprogram.operations import backup_requests
 
     if backup_requests.running() or backup_requests.pending_restore():
-        raise ClearError("in_use", "A backup or a restore is running.")
+        raise ClearError("in_use", tr("A backup or a restore is running.", "正在备份或恢复。"))
     return _remove([path for path, _size in _older_backups()])
 
 

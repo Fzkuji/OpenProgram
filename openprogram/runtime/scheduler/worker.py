@@ -316,8 +316,12 @@ DELIVERY_WAIT_S = 180.0
 _PARENT_CHECK_S = 1.0
 
 
+#: Frames of a prompt job that the windows show while it runs, beside those of a failed delivery.
+_LIVE_FRAMES = frozenset({"research_update"})
+
+
 def _forward_delivery_notices(notices: Any) -> Callable[[], None]:
-    """Hand this process's "reply not delivered" frames to the parent.
+    """Hand this process's "reply not delivered" and :data:`_LIVE_FRAMES` frames to the parent.
 
     A prompt job runs in its own process, whose event bus no WebSocket
     client listens to; the parent (the worker, where the Server runs)
@@ -328,7 +332,7 @@ def _forward_delivery_notices(notices: Any) -> Callable[[], None]:
 
     def _forward(event: Any) -> None:
         frame = (getattr(event, "payload", None) or {}).get("frame")
-        if is_failure_frame(frame):
+        if is_failure_frame(frame) or isinstance(frame, dict) and frame.get("type") in _LIVE_FRAMES:
             try:
                 notices.put(frame)
             except Exception:  # noqa: BLE001 - the run log keeps the warning
@@ -708,6 +712,16 @@ def _close_pages_if_ended(adapter: Any, execution_id: str) -> None:
         run_finish.close_run_tabs(execution_id, wait=True)
 
 
+def _begin_command(spec: dict[str, Any], branch_id: str | None, task: dict[str, Any], beside: str) -> dict[str, str] | None:
+    """What a prompt that is a command (``/research``) begins (``turn_hooks`` ``task_command``); ``None`` for any other."""
+    if not spec["prompt"].lstrip().startswith("/"):
+        return None
+    from openprogram.runtime.conversation import turn_hooks
+
+    command = turn_hooks.provider("task_command")
+    return command.begin(spec["session_id"], branch_id, spec["prompt"], str(task["id"]), beside) if command is not None else None
+
+
 def _run_prompt_turn(
     spec: dict[str, Any], log_path: str, event: dict[str, Any] | None, window_id: str = "",
     task: dict[str, Any] | None = None,
@@ -729,6 +743,7 @@ def _run_prompt_turn(
                     return _archived_run_outcome(spec["session_id"], task)
                 job_authority = spec["job_authority"]
                 prompt = spec["prompt"] + event_note(event)
+                begun: dict[str, str] | None = None
                 memory_refs = spec.get("memory_refs") or []
                 if memory_refs:
                     from openprogram.state.memory.references import render_context
@@ -761,10 +776,17 @@ def _run_prompt_turn(
                     from openprogram.runtime.scheduler import task_branch
 
                     placement = task_branch.prepare(spec["session_id"], task)
+                    begun = _begin_command(spec, placement.branch_id, task, prompt[len(spec["prompt"]):])
+                    if begun is not None and begun.get("busy"):
+                        print(f"# skipped: {begun['busy']}")  # noqa: T201 - task run log
+                        return {**_archived_run_outcome(spec["session_id"], task), "text": begun["busy"]}
+                    if begun is not None:
+                        # Kept in the admitted turn: wherever the run ends, its report is looked for.
+                        prompt, task = begun["message"], {**task, "command": True}
                     placed = {"user_msg_id": placement.msg_id, "branch_from": placement.parent,
                               "history_override": [], "background": True, "quiet_finish": True,
                               "run_note": task_branch.run_note(spec["session_id"], placement,
-                                                               agent_id=spec["agent_id"]),
+                                                               agent_id=spec["agent_id"], report=begun is not None),
                               "scheduled_task": task}
                 # The run's own branch decides its permission and Sandbox:
                 # a change on the branch the person has selected does not
@@ -841,6 +863,8 @@ def _run_prompt_turn(
                     return outcome
             except Exception as exc:
                 error = f"{type(exc).__name__}: {exc}"
+                if admission is None and getattr(exc, "zh", ""):  # a prompt that cannot run says so in a sentence
+                    error = exc.zh if re.search(r"[一-鿿]", spec.get("prompt") or "") else str(exc)
                 print(f"# failed: {error}")  # noqa: T201 - task run log
                 if task is None:
                     return None

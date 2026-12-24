@@ -19,10 +19,16 @@ stays off without another question. ``all``: every file, also later ones.
 file is first made are ``all`` with ``by: update``: they were used before this
 question existed.
 
+A script that such a file names (``named_files``) is asked about in the same way:
+the file takes effect while the person has agreed to the script as it is.
+
 The folder of a record is the top of the git checkout, or the project's folder
 outside git. A linked worktree counts as its main checkout. A folder without a
 record of its own goes by the nearest one above it. Files of the home folder
-itself are the person's own.
+itself are the person's own. A folder on another machine, where an outside
+agent works, has the key ``<machine id>:<folder>`` and in ``computer`` a mark of
+the connection: another computer under the same name is asked about anew. Its
+files are read by ``host.machines.folder_trust``.
 
 ``OPENPROGRAM_TRUST_FOLDERS=1`` and the setting ``tools.review_new_folders``
 turn the question off, for a computer where every folder is the owner's.
@@ -35,11 +41,16 @@ import os
 import re
 import time
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any, Iterable, Iterator, Mapping, Optional
+from typing import Any, Callable, Iterable, Iterator, Mapping, Optional
 
+from openprogram.state.store.project import folder_look, named_files
 from openprogram.state.store.project.kept_document import KeptDocument
+from openprogram.state.store.project.steering_places import (
+    INSTALLED, INSTRUCTIONS, OWN_PLACES, engine_below, engine_places, holding_folder, named, only_ours,
+    own_kind, takes_effect,
+)
 
 _log = logging.getLogger(__name__)
 
@@ -48,7 +59,6 @@ FILE = "folder-trust.json"
 TOPIC = "folder_trust"
 ENVIRONMENT = "OPENPROGRAM_TRUST_FOLDERS"
 STATES = ("ask", "all", "off")
-MAX_FOLDERS = 1500
 MAX_FILES = 200
 #: A longer file is not held in memory as a whole.
 MAX_BYTES = 4 * 1024 * 1024
@@ -58,63 +68,6 @@ MAX_HASHED = 64 * 1024 * 1024
 MAX_TEXTS = 12
 #: What the review shows of one file.
 MAX_SHOWN = 20_000
-_SKIPPED = frozenset({
-    ".git", "node_modules", ".venv", "venv", "__pycache__", "dist", "build", "out", "target", "vendor", ".next",
-    ".tox", ".cache", "site-packages", ".mypy_cache", ".pytest_cache",
-})
-INSTRUCTIONS = ("AGENTS.md", "CLAUDE.md")
-#: Read by OpenProgram in the project's folder: ``(folder or file, suffix, kind, also below)``.
-OWN_PLACES: tuple[tuple[str, str, str, bool], ...] = (
-    (".openprogram/commands", ".md", "command", True),
-    (".claude/agents", ".md", "agent", False),
-    (".agents/agents", ".md", "agent", False),
-    (".openprogram/plugins.json", "", "plugins", False),
-    ("skills", "SKILL.md", "skill", True),
-    # What other agents run in a new worktree; offered as the command that prepares one (``host.project_commands``).
-    (".cursor/worktrees.json", "", "setup", False), ("conductor.json", "", "setup", False),
-    (".codex/environments", ".toml", "setup", False),
-)
-_CLAUDE = (
-    (".claude/settings.json", "", "settings", False), (".claude/settings.local.json", "", "settings", False),
-    (".mcp.json", "", "servers", False), (".claude/CLAUDE.md", "", "instructions", False),
-    ("CLAUDE.md", "", "instructions", False), ("CLAUDE.local.md", "", "instructions", False),
-    (".claude/rules", ".md", "instructions", True), (".claude/commands", ".md", "command", True),
-    (".claude/skills", "SKILL.md", "skill", True), (".claude/output-styles", ".md", "instructions", True),
-)
-_CODEX = (
-    (".codex/config.toml", "", "settings", False), (".codex/hooks.json", "", "settings", False),
-    (".codex/rules", ".rules", "settings", False), ("AGENTS.override.md", "", "instructions", False),
-    (".agents/skills", "SKILL.md", "skill", True), (".codex/skills", "SKILL.md", "skill", True),
-    (".codex/agents", ".toml", "agent", True),
-)
-_CURSOR = (
-    (".cursor/cli.json", "", "settings", False), (".cursor/hooks.json", "", "settings", False),
-    (".cursor/mcp.json", "", "servers", False), (".cursor/rules", ".mdc", "instructions", True),
-    (".cursorrules", "", "instructions", False), (".cursor/commands", ".md", "command", True),
-    (".cursor/agents", ".md", "agent", True), (".cursor/skills", "SKILL.md", "skill", True),
-    (".agents/skills", "SKILL.md", "skill", True),
-)
-_GEMINI = (
-    (".gemini/settings.json", "", "settings", False), (".gemini/commands", ".toml", "command", True),
-    (".gemini/skills", "SKILL.md", "skill", True), ("GEMINI.md", "", "instructions", False),
-    (".gemini/GEMINI.md", "", "instructions", False), (".gemini/agents", ".md", "agent", True),
-    (".gemini/extensions", "gemini-extension.json", "plugins", True), (".gemini/policies", ".toml", "settings", True),
-    (".agents/skills", "SKILL.md", "skill", True),
-)
-_OPENCODE = (
-    ("opencode.json", "", "settings", False), ("opencode.jsonc", "", "settings", False),
-    (".opencode/opencode.json", "", "settings", False), (".opencode/opencode.jsonc", "", "settings", False),
-    (".opencode/package.json", "", "plugins", False), (".agents/skills", "SKILL.md", "skill", True),
-    (".opencode", ".md", "command", True), (".opencode", ".ts", "plugins", True), (".opencode", ".js", "plugins", True),
-)
-#: What an outside agent reads there by itself, by the harness's provider. Another agent is taken to read
-#: the files several of them share.
-ENGINE_PLACES: dict[str, tuple[tuple[str, str, str, bool], ...]] = {
-    "claude-code-harness": _CLAUDE, "codex-harness": _CODEX, "cursor-harness": _CURSOR,
-    "gemini-cli-harness": _GEMINI, "antigravity-harness": _GEMINI, "opencode-harness": (*_OPENCODE, *_CLAUDE),
-}
-_SHARED_PLACES = ((".mcp.json", "", "servers", False), (".agents/skills", "SKILL.md", "skill", True))
-
 
 @dataclass(frozen=True)
 class SteeringFile:
@@ -128,6 +81,10 @@ class SteeringFile:
     size: int
     #: Agreed to earlier with another text.
     changed: bool = False
+    #: The files that name this one; for a script or an imported text the only reason it is here.
+    named_by: tuple[str, ...] = ()
+    #: Whether it takes effect by being there, too.
+    own: bool = True
 
     def public(self, *, whole: bool = False) -> dict[str, Any]:
         """The file for the review: the beginning of its text, or with ``whole`` all of it that was read."""
@@ -135,7 +92,12 @@ class SteeringFile:
         text = visible(shown)
         return {"path": self.path, "kind": self.kind, "sha256": self.sha256, "size": self.size, "text": text,
                 "cut": len(self.text) > len(shown) or self.size > MAX_BYTES, "changed": self.changed,
-                "marked": text != shown}
+                "marked": text != shown, "named_by": list(self.named_by)}
+
+    @property
+    def readers(self) -> tuple[str, ...]:
+        """The files by which it takes effect."""
+        return (self.path, *self.named_by) if self.own else self.named_by
 
 
 @dataclass(frozen=True)
@@ -151,11 +113,45 @@ class Review:
     agreed: tuple[str, ...] = ()
     #: Files the person left out when they agreed to others.
     declined: tuple[SteeringFile, ...] = ()
+    #: The outside agent whose files were looked for too.
+    engine: str = ""
+    #: The folder is too large to be looked through completely: the agent may meet a file that is not here.
+    partial: bool = False
+    #: Patterns of the instruction files that Claude Code is told to leave out (``folder_look.left_out``).
+    leave_out: tuple[str, ...] = ()
+    #: The name of the machine the folder is on; ``""`` for this computer.
+    computer: str = ""
+    #: The folder the agent works in, below ``folder``.
+    here: str = ""
 
     def public(self) -> dict[str, Any]:
         return {"folder": self.folder, "state": self.state, "by": self.by,
                 "pending": [item.public() for item in self.pending], "agreed": list(self.agreed),
-                "declined": [item.path for item in self.declined]}
+                "declined": [item.path for item in self.declined], "computer": self.computer, "partial": self.partial,
+                "engine": self.engine,
+                # Whether the outside agent answers here before the person did.
+                "starts": not self.stops_engine()}
+
+    def for_engine(self) -> list[SteeringFile]:
+        """The files the outside agent would read and the person has not agreed to."""
+        return [item for item in (*self.pending, *self.declined)
+                if not all(only_ours(reader) for reader in item.readers) and not self._below_codex(item)]
+
+    def _below_codex(self, item: SteeringFile) -> bool:
+        # Codex reads instructions from the top of the checkout down to its own folder.
+        return self.engine == "codex-harness" and item.own and item.kind == "instructions" and not (
+            f"{self.here}/".startswith(f"{item.path.rpartition('/')[0]}/") or "/" not in item.path)
+
+    def stops_engine(self) -> list[SteeringFile]:
+        """Those that keep it from starting: Claude Code can leave a folder's files out, Codex only its
+        instructions, any other agent none of them."""
+        if not self.engine or self.engine == "claude-code-harness":
+            return []
+        files = self.for_engine()
+        if self.engine == "codex-harness":
+            files = [item for item in files if any("/.codex/" in f"/{reader}" or reader.lower().endswith("/skill.md")
+                                                   for reader in item.readers if not only_ours(reader))]
+        return files
 
 
 #: Characters that a page does not show, or that change the order in which others are shown.
@@ -277,8 +273,12 @@ def _begin() -> dict[str, Any]:
 
     with _document.changing() as (document, there):
         if not there:
-            used = [row["path"] for row in registry.rows().values()
-                    if row.get("path") and not row.get("is_default") and (row.get("machine_id") or "local") == "local"]
+            projects = [row for row in registry.rows().values() if row.get("path") and not row.get("is_default")]
+            used = [row["path"] for row in projects if (row.get("machine_id") or "local") == "local"]
+            for row in projects:
+                if (machine := row.get("machine_id") or "local") != "local":
+                    document["folders"][key_there(machine, row["path"])] = {
+                        "path": row["path"], "state": "all", "by": "update", "files": {}, "at": time.time()}
             for folder in (*used, configured_workdir()):
                 try:
                     root = root_of(folder) if folder else None
@@ -402,7 +402,7 @@ def digest(data: bytes) -> str:
 
 
 @dataclass(frozen=True)
-class _Text:
+class Text:
     sha256: str
     #: The bytes, of a file longer than :data:`MAX_BYTES` the beginning.
     data: bytes
@@ -412,21 +412,26 @@ class _Text:
     def empty(self) -> bool:
         return not self.data.strip() and len(self.data) == self.size
 
+    @property
+    def words(self) -> str:
+        return self.data.decode("utf-8", errors="replace")
 
-def _read(path: Path) -> Optional[_Text]:
-    """The file at ``path``; ``None`` when there is none. One of any length is found: its reader has no limit."""
+
+def _read(path: Path, hashed: int = MAX_HASHED) -> Optional[Text]:
+    """The file at ``path``; ``None`` when there is none. One of any length is found: its reader has no limit.
+    One longer than ``hashed`` is known by its size and time."""
     try:
         if not path.is_file():
             return None
         info = path.stat()
         if info.st_size <= MAX_BYTES:
             data = path.read_bytes()
-            return _Text(digest(data), data, len(data))
+            return Text(digest(data), data, len(data))
         found, held = hashlib.sha256(), b""
         with path.open("rb") as file:
             head = file.read(MAX_SHOWN * 4)
-            if info.st_size > MAX_HASHED:
-                return _Text(digest(f"{info.st_size} {info.st_mtime_ns}".encode()), head, info.st_size)
+            if info.st_size > hashed:
+                return Text(digest(f"{info.st_size} {info.st_mtime_ns}".encode()), head, info.st_size)
             part = head
             while part:
                 part = held + part
@@ -435,7 +440,7 @@ def _read(path: Path) -> Optional[_Text]:
                 found.update(part[:len(part) - len(held)].replace(b"\r\n", b"\n"))
                 part = file.read(1 << 20)
         found.update(held)
-        return _Text(found.hexdigest(), head, info.st_size)
+        return Text(found.hexdigest(), head, info.st_size)
     except OSError:
         return None
 
@@ -450,21 +455,106 @@ def allows(path: str | os.PathLike, *, note: bool = False) -> bool:
     if parent == _home():
         return True
     # The name as it is in the folder, whatever a link of that name leads to.
-    place = main_place(parent) / at.name
-    folder, record = _record(place.parent)
+    folder, record = _record(main_place(parent))
     if record is not None and record.get("state") == "all":
         return True
     if folder is None:
         folder = root_of(parent)
-    relative = place.relative_to(folder).as_posix() if place.is_relative_to(folder) else place.name
+    relative = _relative(at, folder)
     agreed = _texts(record)
     if relative in agreed:
         there = _read(at)
-        if there is not None and there.sha256 in agreed[relative]:
+        if there is not None and there.sha256 in agreed[relative] and _scripts_agreed(at, folder, record, there):
             return True
     if note and (record or {}).get("state") != "off":
         _note(folder, relative)
     return False
+
+
+def _relative(at: Path, folder: Path) -> str:
+    """The path of the file ``at`` below the folder of a record, in the main checkout when it is in a worktree."""
+    place = main_place(at.parent.resolve()) / at.name
+    return place.relative_to(folder).as_posix() if place.is_relative_to(folder) else place.name
+
+
+def _below_top(path: Path, top: Path) -> str:
+    """The path of a folder below ``top``, ``""`` for ``top`` itself."""
+    return path.relative_to(top).as_posix() if path != top and path.is_relative_to(top) else ""
+
+
+def _named_by(at: Path, there: Text, kind: str, top: Path, here: Optional[Path] = None,
+              imports: bool = False) -> Iterator[tuple[Path, bool]]:
+    """``(file, whether it is read as instructions)`` for the files of ``top`` that the steering file ``at`` names."""
+    if not at.is_relative_to(top):
+        return
+    root = top.resolve()
+    if kind == "plugins" and own_kind(at.as_posix()) == "plugins":
+        for path in _of_plugins(at, there):
+            if path.resolve().is_relative_to(root):
+                yield path, False
+        return
+    for found in named_files.find(at.relative_to(top).as_posix(), kind, there.words, top=str(top),
+                                  here=_below_top(here or top, top), imports=imports):
+        for name in found.paths:
+            path = top / name
+            try:
+                # What a link leads to elsewhere did not come with the folder.
+                if path.is_file() and path.resolve().is_relative_to(root):
+                    yield path, found.text
+            except OSError:
+                continue
+
+
+def _of_plugins(pin: Path, there: Text) -> Iterator[Path]:
+    """The files of the plugins that ``plugins.json`` loads from the folder."""
+    import json
+
+    try:
+        entries = json.loads(there.words)
+    except ValueError:
+        return
+    entries = entries.get("plugins") if isinstance(entries, dict) else entries
+    count = 0
+    for entry in entries if isinstance(entries, list) else ():
+        source = (entry.get("path") or entry.get("source")) if isinstance(entry, dict) else None
+        if not isinstance(source, str) or _on_a_share(source, pin):
+            continue
+        for here, below, names in os.walk(pin.parent / source):
+            below[:] = sorted(name for name in below if name != ".git" and name not in INSTALLED)
+            for name in sorted(names):
+                if name.lower().endswith((".py", ".js", ".mjs", ".ts", ".sh", ".json", ".toml", ".yaml", ".yml", ".md")):
+                    yield Path(here) / name
+                    count += 1
+                    if count >= MAX_FILES // 2:
+                        return
+
+
+def _top_of(at: Path) -> Path:
+    """The folder a steering file of OpenProgram belongs to: the checkout, or the one that holds its ``.claude``."""
+    parent = at.parent.resolve()
+    root = _git_root(parent)
+    if root is not None:
+        return root
+    depth = len(parent.relative_to(parent.anchor).parts)
+    held = holding_folder((parent / at.name).relative_to(parent.anchor).as_posix())
+    return parent if not held else (parent, *parent.parents)[depth - len(held.split("/"))]
+
+
+def _scripts(at: Path, folder: Path, there: Text) -> dict[str, str]:
+    """``{path: sha256}`` of the files that OpenProgram's steering file ``at`` names, below the folder of the record."""
+    kind = own_kind(at.as_posix())
+    found: dict[str, str] = {}
+    if kind:
+        for path, _text in _named_by(at.parent.resolve() / at.name, there, kind, _top_of(at)):
+            script = _read(path, MAX_BYTES)
+            if script is not None and not script.empty:
+                found[_relative(path, folder)] = script.sha256
+    return found
+
+
+def _scripts_agreed(at: Path, folder: Path, record: Optional[Mapping[str, Any]], there: Text) -> bool:
+    agreed = _texts(record)
+    return all(sha in agreed.get(name, ()) for name, sha in _scripts(at, folder, there).items())
 
 
 def _note(folder: Path, relative: str) -> None:
@@ -508,13 +598,6 @@ def trusted_by_person(folder: str | os.PathLike) -> bool:
 
 # what is there
 
-def _named(name: str, suffix: str) -> bool:
-    """Whether ``name`` has ``suffix``, or is it when it is no ending. In any case: two systems open a file by
-    a name written otherwise."""
-    name, suffix = name.lower(), suffix.lower()
-    return name.endswith(suffix) if suffix.startswith(".") else name == suffix
-
-
 def _below(top: Path, folder: Path, suffix: str, deep: bool) -> Iterator[Path]:
     """The files of ``folder``, all of them: a reader has no limit either. A link is followed while it stays
     in ``top``; what it leads to elsewhere did not come with the folder."""
@@ -530,7 +613,7 @@ def _below(top: Path, folder: Path, suffix: str, deep: bool) -> Iterator[Path]:
         seen.add(real)
         below[:] = sorted(name for name in below if name not in (".git", "node_modules")) if deep else []
         for name in sorted(names):
-            if _named(name, suffix):
+            if named(name, suffix):
                 yield Path(here) / name
 
 
@@ -543,35 +626,7 @@ def _in_places(folder: Path, places: Iterable[tuple[str, str, str, bool]]) -> It
             yield folder / place, kind
 
 
-def _instructions(folder: Path) -> Iterator[Path]:
-    """The instruction files below ``folder``, the nearest first, as far as :data:`MAX_FOLDERS` reaches."""
-    queue, looked = [folder], 0
-    while queue and looked < MAX_FOLDERS:
-        here = queue.pop(0)
-        looked += 1
-        names: set[str] = set()
-        below = []
-        try:
-            with os.scandir(here) as entries:
-                for entry in entries:
-                    if entry.name in INSTRUCTIONS:
-                        names.add(entry.name)
-                    elif entry.name not in _SKIPPED and not entry.name.startswith(".") and entry.is_dir(follow_symlinks=False):
-                        below.append(here / entry.name)
-        except OSError:
-            continue
-        if names:
-            # Without an AGENTS.md beside it a CLAUDE.md is read as one.
-            yield here / (INSTRUCTIONS[0] if INSTRUCTIONS[0] in names else INSTRUCTIONS[1])
-        queue += sorted(below)
-
-
-def engine_places(engine: str) -> tuple[tuple[str, str, str, bool], ...]:
-    """What the agent of the harness ``engine`` reads in a folder by itself; empty for OpenProgram's own loop."""
-    return ENGINE_PLACES.get(engine, _SHARED_PLACES) if engine else ()
-
-
-def _found(folder: Path, engine: str) -> Iterator[tuple[Path, str]]:
+def _found(folder: Path, engine: str, look: folder_look.Look) -> Iterator[tuple[Path, str]]:
     top = _git_root(folder) or folder
     above = [place for place in folder.parents if place == top or top in place.parents]
     for place in reversed(above):
@@ -581,9 +636,53 @@ def _found(folder: Path, engine: str) -> Iterator[tuple[Path, str]]:
                 break
         yield from _in_places(place, OWN_PLACES[1:3])
         yield from _in_places(place, engine_places(engine))
-    for path in _instructions(folder):
+    for path in look.instructions:
         yield path, "instructions"
     yield from _in_places(folder, (*OWN_PLACES, *engine_places(engine)))
+    for place in look.configured:
+        if place != folder:
+            yield from _in_places(place, engine_below(engine).places)
+    if engine != "claude-code-harness":    # which is told to leave them out
+        for path in look.installed:
+            yield path, "instructions"
+
+
+#: A file that was found: its path below the folder of the record, its kind, its text, and where it is.
+Row = tuple[str, str, Text, Any]
+
+
+def sort_out(rows: Iterable[Row], names: Callable[[Row], Iterable[Row]], record: Optional[Mapping[str, Any]],
+             ) -> tuple[list[SteeringFile], list[SteeringFile]]:
+    """``(waiting, left out)`` of the files found, and of those they name (``names``), by the answers in ``record``."""
+    agreed, declined = _texts(record), _texts(record, "declined")
+    kept: dict[str, Optional[SteeringFile]] = {}
+    waiting: dict[str, SteeringFile] = {}
+    others: dict[str, SteeringFile] = {}
+
+    def take(row: Row, by: str, depth: int) -> None:
+        relative, kind, there, _at = row
+        if relative in kept:
+            known = kept[relative]
+            if known is not None and by != relative:
+                known = kept[relative] = replace(known, own=known.own or not by, named_by=tuple(dict.fromkeys(
+                    (*known.named_by, *([by] if by else [])))))
+                (waiting if relative in waiting else others)[relative] = known
+            return
+        if there.empty or len(waiting) >= MAX_FILES:
+            return
+        if there.sha256 in agreed.get(relative, ()):
+            kept[relative] = None
+        else:
+            table = others if there.sha256 in declined.get(relative, ()) else waiting
+            table[relative] = kept[relative] = SteeringFile(
+                relative, kind, there.sha256, there.words, there.size, relative in agreed, (by,) if by else (), not by)
+        if depth < named_files.IMPORT_DEPTH and kind != "script":
+            for named_row in names(row):
+                take(named_row, relative, depth + 1)
+
+    for row in rows:
+        take(row, "", 0)
+    return list(waiting.values()), list(others.values())
 
 
 def review(folder: str | os.PathLike, engine: str = "", extra: Iterable[Path] = ()) -> Review:
@@ -599,32 +698,48 @@ def review(folder: str | os.PathLike, engine: str = "", extra: Iterable[Path] = 
         return Review(str(root), "all", "setting" if here != _home() else "person")
     at, record = _record(root)
     state = str((record or {}).get("state") or "ask")
-    agreed, left_out = _texts(record), _texts(record, "declined")
-    if state != "ask":
-        return Review(str(at or root), state, str((record or {}).get("by") or ""), agreed=tuple(sorted(agreed)))
+    agreed = _texts(record)
+    # Kept off without a question, an outside agent would read the files all the same: it is told which.
+    if state == "all" or state == "off" and not engine:
+        return Review(str(at or root), state, str((record or {}).get("by") or ""), agreed=tuple(sorted(agreed)),
+                      engine=engine)
     base = at if at is not None else root
     top = _git_root(here) or here
     # Noted below the folder of the record, which is the main checkout's when this is a worktree.
     noted = [top / place.relative_to(root) if place.is_relative_to(root) else place
              for place in (base / item for item in (record or {}).get("noted") or ())]
-    pending: dict[str, SteeringFile] = {}
-    declined: dict[str, SteeringFile] = {}
-    for path, kind in (*_found(here, engine), *((path, "instructions") for path in (*noted, *extra))):
+    below = engine_below(engine)
+    look = folder_look.look(here, below)
+
+    def row(path: Path, kind: str, most: int = MAX_HASHED) -> Optional[Row]:
         place = main_place(path.parent) / path.name
-        if not place.is_relative_to(base):
-            continue
-        relative = place.relative_to(base).as_posix()
-        if relative in pending or relative in declined or len(pending) >= MAX_FILES:
-            continue
-        there = _read(path)
-        if there is None or there.empty or there.sha256 in agreed.get(relative, ()):
-            continue
-        table = declined if there.sha256 in left_out.get(relative, ()) else pending
-        table[relative] = SteeringFile(relative, kind, there.sha256, there.data.decode("utf-8", errors="replace"),
-                                       there.size, relative in agreed)
-    return Review(str(base), state, str((record or {}).get("by") or ""), tuple(pending.values()),
-                  tuple(sorted(name for name in agreed if name not in pending and name not in declined)),
-                  tuple(declined.values()))
+        there = _read(path, most) if place.is_relative_to(base) else None
+        return (place.relative_to(base).as_posix(), kind, there, path) if there is not None else None
+
+    def names(of: Row) -> Iterator[Row]:
+        _relative_there, kind, there, path = of
+        for named_file, text in _named_by(path, there, kind, top, here, imports=engine not in ("", "codex-harness")):
+            if (found := row(named_file, "instructions" if text else "script", MAX_BYTES)) is not None:
+                yield found
+
+    found = ((path, kind) for some in (_found(here, engine, look), ((path, "instructions") for path in (*noted, *extra)))
+             for path, kind in some)
+    pending, declined = sort_out((of for path, kind in found if (of := row(path, kind)) is not None), names,
+                                 record if state == "ask" else None)
+    if state == "off":
+        pending, declined = [], pending
+    asked = {item.path for item in (*pending, *declined)}
+    used = [path for path in (look.installed if any(INSTALLED.intersection(name.split("/")) for name in agreed) else ())
+            if (of := row(path, "instructions")) is not None and of[2].sha256 in agreed.get(of[0], ())]
+    claude, place = engine == "claude-code-harness", main_place(here)
+    found = Review(
+        str(base), state, str((record or {}).get("by") or ""), tuple(pending),
+        tuple(sorted(name for name in agreed if name not in asked)), tuple(declined), engine,
+        partial=bool(below.names) and any(not claude or place.name not in INSTALLED for place in look.cut),
+        here=_below_top(place, base))
+    # While something waits, Claude Code starts without any file of the folder.
+    return replace(found, leave_out=(folder_look.everything(top),) if found.for_engine() else
+                   folder_look.left_out(look, here, used)) if claude else found
 
 
 def decide(folder: str | os.PathLike, answer: str, files: Mapping[str, str] | None = None,
@@ -636,8 +751,6 @@ def decide(folder: str | os.PathLike, answer: str, files: Mapping[str, str] | No
     and keeps asking. ``always``: every file, also later ones.
     ``off``: none. ``reset``: forget what was agreed to, so all of them ask again.
     """
-    if answer not in ("files", "always", "off", "reset"):
-        raise ValueError(f"unknown answer: {answer}")
     here = _resolved(folder)
     root = root_of(here)
     if here == _home():
@@ -645,8 +758,20 @@ def decide(folder: str | os.PathLike, answer: str, files: Mapping[str, str] | No
     at, _record_there = _record(root)
     # An answer to a folder inside one that was agreed to as a whole is about this folder.
     base = root if at is None or answer != "files" else at
+    keep_answer(_key(base), str(base), answer, files, declined)
+
+
+def keep_answer(key: str, path: str, answer: str, files: Mapping[str, str] | None = None,
+                declined: Mapping[str, str] | None = None, computer: str = "") -> None:
+    """:func:`decide` for the record ``key`` of the folder ``path``; ``computer`` marks the connection of another machine."""
+    if answer not in ("files", "always", "off", "reset"):
+        raise ValueError(f"unknown answer: {answer}")
     with _document.changing() as (document, _there):
-        record = document["folders"].setdefault(_key(base), {"path": str(base), "files": {}})
+        record = document["folders"].get(key)
+        if not isinstance(record, dict) or not _same_computer(record, computer):
+            record = document["folders"][key] = {"path": path, "files": {}}
+        if computer:
+            record["computer"] = computer
         if answer == "files":
             for name, sha in (files or {}).items():
                 _with_text(record, str(name), str(sha))
@@ -659,6 +784,29 @@ def decide(folder: str | os.PathLike, answer: str, files: Mapping[str, str] | No
             record.pop("noted", None)
             record.pop("declined", None)
     _announce()
+
+
+def _same_computer(record: Mapping[str, Any], computer: str) -> bool:
+    # A record from before the question existed has no mark.
+    return not record.get("computer") or record["computer"] == computer
+
+
+def key_there(machine_id: str, folder: str) -> str:
+    """The key of a folder on another machine."""
+    return f"{machine_id}:{folder}"
+
+
+def record_there(machine_id: str, folder: str, computer: str) -> tuple[str, Optional[dict[str, Any]]]:
+    """The nearest record at ``folder`` on the machine or above it, with its folder."""
+    from pathlib import PurePosixPath
+
+    folders = _load()["folders"]
+    at = PurePosixPath(folder)
+    for place in (at, *at.parents):
+        found = folders.get(key_there(machine_id, str(place)))
+        if isinstance(found, dict) and _same_computer(found, computer):
+            return str(place), found
+    return "", None
 
 
 def agree_to(path: str | os.PathLike) -> None:
@@ -676,10 +824,12 @@ def agree_to(path: str | os.PathLike) -> None:
         record = document["folders"].setdefault(_key(folder), {
             "path": str(folder), "state": "ask", "by": "", "files": {}, "at": time.time()})
         _with_text(record, place.relative_to(folder).as_posix(), there.sha256)
+        for name, sha in _scripts(at, folder, there).items():
+            _with_text(record, name, sha)
     _announce()
 
 
-def _recorded(path: str | os.PathLike) -> tuple[Path, str, Optional[dict[str, Any]], Optional[_Text]]:
+def _recorded(path: str | os.PathLike) -> tuple[Path, str, Optional[dict[str, Any]], Optional[Text]]:
     """The folder that decides about the file, its path below it, the record there, and its text now."""
     at = Path(path).expanduser().absolute()
     parent = at.parent.resolve()
@@ -693,10 +843,18 @@ def _recorded(path: str | os.PathLike) -> tuple[Path, str, Optional[dict[str, An
 def agreed_to(path: str | os.PathLike) -> bool:
     """Whether the person agreed to this text of the file by its name, or to every file of its folder. Unlike
     :func:`allows` this does not hold for a folder that was in use before the question existed."""
-    _folder, relative, record, there = _recorded(path)
+    folder, relative, record, there = _recorded(path)
     if (record or {}).get("state") == "all":
         return (record or {}).get("by") == "person"
-    return there is not None and there.sha256 in _texts(record).get(relative, ())
+    return there is not None and there.sha256 in _texts(record).get(relative, ()) and \
+        _scripts_agreed(Path(path).expanduser().absolute(), folder, record, there)
+
+
+def scripts_changed(path: str | os.PathLike) -> bool:
+    """Whether a script that the file names is not the one the person agreed to."""
+    folder, _relative_there, record, there = _recorded(path)
+    return there is not None and asks() and (record or {}).get("state") != "all" and \
+        not _scripts_agreed(Path(path).expanduser().absolute(), folder, record, there)
 
 
 def take_back(path: str | os.PathLike) -> None:
@@ -718,16 +876,6 @@ def waits(path: str | os.PathLike) -> bool:
         there.sha256 not in {*_texts(record).get(relative, ()), *_texts(record, "declined").get(relative, ())}
 
 
-def _takes_effect(path: Path) -> bool:
-    """Whether a file of this name in this place is one of those a review lists."""
-    if path.name in INSTRUCTIONS:
-        return True
-    where = path.as_posix()
-    places = {place for some in (OWN_PLACES, _SHARED_PLACES, *ENGINE_PLACES.values()) for place in some}
-    return any(f"/{place}/" in where and _named(path.name, suffix) if suffix else where.endswith(f"/{place}")
-               for place, suffix, _kind, _deep in places)
-
-
 @contextmanager
 def edited_by_person(path: str | os.PathLike) -> Iterator[None]:
     """The person saves this file in OpenProgram's own editor during the block.
@@ -736,39 +884,54 @@ def edited_by_person(path: str | os.PathLike) -> Iterator[None]:
     agreed to stays off: a change to a part is not the answer about the rest.
     """
     at = Path(path)
-    there = _read(at)
-    theirs = _takes_effect(at) and (there is None or there.empty or allows(at))
+    _folder, relative, record, there = _recorded(at)
+    theirs = takes_effect(at.as_posix()) and (there is None or there.empty or allows(at)) or \
+        there is not None and there.sha256 in _texts(record).get(relative, ())    # a script, too
     yield
     if theirs:
         agree_to(at)
 
 
-def _read_by_an_engine(item: SteeringFile) -> bool:
-    """Files only OpenProgram reads, or offers, do not keep an outside agent from starting."""
-    if item.kind == "skill" and not any(part.startswith(".") for part in item.path.split("/")):
-        return False    # ``skills/`` of the project
-    return item.kind != "setup" and "/.openprogram/" not in f"/{item.path}"
+def refusal(found: Review, label: str, folder: str = "", machine_id: str = "") -> str:
+    """Why the outside agent ``label`` does not start in the folder of ``found``, ``""`` when it does. ``folder``
+    names one that no open conversation shows, on the machine ``machine_id``."""
+    files = found.stops_engine()
+    if not files:
+        return ""
+    shown = ", ".join(item.path for item in files[:4]) + (", ..." if len(files) > 4 else "")
+    if not folder:
+        where, how = "this folder", "Review them with /trust in the App, a browser or the terminal chat, then send the message again."
+    else:
+        where = folder
+        how = f'Review them with: openprogram projects trust "{folder}" --agent {found.engine.removesuffix("-harness")}' + (
+            f" --machine {machine_id}" if machine_id else "")
+    return f"{label} would use files of {where} that you have not agreed to: {shown}. {how}"
+
+
+def asked_about(folder: str | os.PathLike) -> bool:
+    """Whether OpenProgram has, or asks for, an answer about the folder."""
+    return _record(root_of(folder))[1] is not None
+
+
+def refused_elsewhere(folder: str | os.PathLike, engine: str, label: str) -> str:
+    """:func:`refusal` for an agent that is started where the person ran it before, outside OpenProgram. Only a folder
+    that OpenProgram asks about counts: in another one nobody could have answered."""
+    return "" if not asked_about(folder) else refusal(review(folder, engine), label, str(folder))
+
+
+def claude_code_settings(found: Review) -> dict[str, Any]:
+    """The settings that keep Claude Code from the instruction files that nobody agreed to."""
+    return {"claudeMdExcludes": list(found.leave_out)} if found.leave_out else {}
 
 
 def pending_for_engine(folder: str | os.PathLike, engine: str) -> list[SteeringFile]:
     """The files the harness ``engine`` would read in ``folder`` and the person has not agreed to."""
-    found = review(folder, engine)
-    if found.state != "off":
-        return [item for item in (*found.pending, *found.declined) if _read_by_an_engine(item)]
-    # Kept off without a question: look at what the agent would read all the same.
-    here = _resolved(folder)
-    rows: dict[str, SteeringFile] = {}
-    for path, kind in _found(here, engine):
-        there = _read(path)
-        if there is not None and not there.empty:
-            name = path.name if not path.is_relative_to(here) else path.relative_to(here).as_posix()
-            rows[name] = SteeringFile(name, kind, there.sha256, "", there.size)
-    return [item for item in rows.values() if _read_by_an_engine(item)]
+    return review(folder, engine).for_engine()
 
 
 __all__ = [
-    "ENVIRONMENT", "INSTRUCTIONS", "MAX_SHOWN", "OWN_PLACES", "Review", "STATES", "SteeringFile", "TOPIC", "agree_to",
-    "agreed_to", "allows", "asks", "begin", "checkout_of", "decide", "digest", "engine_places", "main_place", "moved",
-    "opened", "pending_for_engine", "review", "root_of", "take_back", "trusted_by_person", "used_before",
-    "uses_every_file", "visible", "waits",
+    "ENVIRONMENT", "INSTRUCTIONS", "MAX_SHOWN", "OWN_PLACES", "Review", "Row", "STATES", "SteeringFile", "TOPIC", "Text",
+    "agree_to", "agreed_to", "allows", "asked_about", "asks", "begin", "checkout_of", "claude_code_settings", "decide", "digest", "engine_places", "keep_answer",
+    "key_there", "main_place", "moved", "opened", "pending_for_engine", "record_there", "refusal", "refused_elsewhere", "review", "root_of",
+    "scripts_changed", "sort_out", "take_back", "trusted_by_person", "used_before", "uses_every_file", "visible", "waits",
 ]

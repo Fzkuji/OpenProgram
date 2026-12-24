@@ -33,9 +33,9 @@
 <thead class="sr"><tr><th scope="col">来源</th><th scope="col">段落标明的位置</th></tr></thead>
 <tbody>
 <tr><th scope="row">PDF</th><td>页。扫描页的文字在您的电脑上识别。</td></tr>
-<tr><th scope="row">PowerPoint 和 OpenDocument 演示文稿</th><td>幻灯片</td></tr>
-<tr><th scope="row">Excel 和 OpenDocument 电子表格</th><td>工作表和行；每个段落以标题行开头</td></tr>
-<tr><th scope="row">Word 和 OpenDocument 文本、EPUB、Jupyter notebook</th><td>标题、章或单元格</td></tr>
+<tr><th scope="row">PowerPoint 和 OpenDocument 演示文稿</th><td>幻灯片，包括其中图片里的文字</td></tr>
+<tr><th scope="row">Excel 和 OpenDocument 电子表格</th><td>工作表和行；每个段落以标题行开头。图片中的文字标明图片起始的行</td></tr>
+<tr><th scope="row">Word 和 OpenDocument 文本、EPUB、Jupyter notebook</th><td>标题、章或单元格。Word 和 OpenDocument 文件中图片里的文字位于图片所在的行</td></tr>
 <tr><th scope="row">Markdown、纯文本、代码、CSV</th><td>行。可识别 UTF-8、UTF-16、GB 18030、Big5、Shift JIS 等编码。</td></tr>
 <tr><th scope="row">作为文件添加的 PNG、JPEG、WebP、BMP、GIF 和 TIFF 图片</th><td>无位置；其中的文字在您的电脑上识别</td></tr>
 <tr><th scope="row">网页</th><td>网址。只抓取该网页本身，不抓取它链接的网页。</td></tr>
@@ -65,7 +65,16 @@
 <tr><th scope="row">Linux</th><td>已安装的 <code translate="no">tesseract</code> 及其语言包</td></tr>
 </tbody>
 </table>
-<p class="note">一个文档最多识别 1,000 个扫描页。添加语言后，请点击<strong>更新</strong>以重新读取这些文档。</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Office 文件中的图片</th><th scope="col">读取的内容</th></tr></thead>
+<tbody>
+<tr><th scope="row">Word、PowerPoint、Excel 或 OpenDocument 文件中的图片</th><td>其中的文字，按图片在文件中显示的样子读取：方向与显示一致，不含裁剪掉的部分。同一图片只读取一次</td></tr>
+<tr><th scope="row">小于 200 × 200 像素、位于页眉或幻灯片版式中的图片</th><td>不读取：这些是徽标和装饰</td></tr>
+<tr><th scope="row">矢量图（EMF、WMF）</th><td>不读取。文档含有大于 5 × 5 厘米的矢量图时，会列在<strong>未完整读取</strong>中</td></tr>
+<tr><th scope="row">.doc、.xls、.ppt 或 .rtf 文件中的图片</th><td>不读取。请将文件另存为当前格式</td></tr>
+</tbody>
+</table>
+<p class="note">一个文档最多识别 1,000 个扫描页或图片。添加语言后，请点击<strong>更新</strong>以重新读取这些文档。</p>
 <h2 id="choose">选择会话搜索哪些知识库</h2>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">位置</th><th scope="col">作用</th></tr></thead>
@@ -81,6 +90,13 @@
 <p>回复中的链接会在对话旁打开文件：PDF 打开到该页，文本打开到该行，演示文稿或工作簿打开到该幻灯片或该工作表和行，notebook 打开到该单元格。ONLYOFFICE 从开头打开文件，上方的提示栏会标明幻灯片或行。没有查看器的文件类型（例如 EPUB）由提示栏标明章。</p>
 <h2 id="keep-a-reply">保存回复</h2>
 <p>回复下方的<strong>添加到知识库</strong>把回复保存为笔记，保存前可以编辑。在对话中，<code translate="no">/knowledge note NAME</code> 不带正文时保存最近一条回复。</p>
+<p>编辑笔记时，如果它在另一个窗口中被修改，会同时显示两份内容，在您选择之前不会替换任何内容：</p>
+<dl class="pairs">
+<dt>两者都保留</dt><dd>把您的内容保存为新笔记</dd>
+<dt>用我的内容替换</dt><dd>用您的内容替换原笔记</dd>
+<dt>改用此内容继续编辑</dt><dd>把另一份内容放入编辑器。<strong>恢复我的内容</strong>可换回您的内容</dd>
+</dl>
+<p>如果笔记或知识库在此期间被移除，您的内容可以保存为新笔记。</p>
 <h2 id="updates">更新</h2>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">时机</th><th scope="col">行为</th></tr></thead>

@@ -28,9 +28,11 @@ import os
 import threading
 import time
 import uuid
-from typing import Callable, Optional, Sequence
+from typing import Callable, Iterator, Optional, Sequence
 
+from openprogram.host.language import tr
 from openprogram.runtime.events import emit_ws_frame as _emit_ws_frame
+from openprogram.state import disk_room
 from openprogram.runtime.agent_registry import manager as _agents
 from openprogram.interfaces.channels.delivery import _format
 from openprogram.interfaces.channels import bindings as _bindings
@@ -60,18 +62,33 @@ from openprogram.interfaces.channels.inbound._session_store import (
 # 回收表项, 防止长期运行内存无限增长.
 _log = logging.getLogger(__name__)
 
-#: 一轮被 ``/stop`` 停下, 又没有可发的文本时, 占位变成这句.
-STOPPED_REPLY = "已停止。"
-#: 回复只有附件、没有文字时, 占位变成这句.
-FILES_SENT_REPLY = "文件已发送。"
-#: 一轮停在审批或提问上, 请求本身由 _question_bridge 另发一条.
-WAITING_REPLY = "⏸ 等你处理下面的请求，处理后会继续。"
-#: 只能在电脑上完成的系统授权.
-SYSTEM_ACCESS_REPLY = "⏸ 需要在电脑上打开 OpenProgram 授予系统权限，授权后会继续。"
-#: 在别处被暂停.
-PAUSED_REPLY = "⏸ 已暂停，继续运行后回复会发到这里。"
-#: 占位已经发出、轮次还没准入时 worker 要停: 消息留给下次启动.
-RESTARTING_REPLY = "OpenProgram 正在重启，重启后会回答这条消息。"
+_REPLIES = {
+    #: 一轮被 ``/stop`` 停下, 又没有可发的文本时, 占位变成这句.
+    "stopped": ("Stopped.", "已停止。"),
+    #: 回复只有附件、没有文字时, 占位变成这句.
+    "files_sent": ("The files are sent.", "文件已发送。"),
+    #: 一轮停在审批或提问上, 请求本身由 _question_bridge 另发一条.
+    "waiting": ("⏸ Waiting for your answer to the request below; it goes on after that.", "⏸ 等你处理下面的请求，处理后会继续。"),
+    #: 只能在电脑上完成的系统授权.
+    "system_access": ("⏸ Open OpenProgram on the computer and grant the system permission; it goes on after that.",
+                      "⏸ 需要在电脑上打开 OpenProgram 授予系统权限，授权后会继续。"),
+    #: 在别处被暂停.
+    "paused": ("⏸ Paused. When it goes on, the reply comes here.", "⏸ 已暂停，继续运行后回复会发到这里。"),
+    #: 占位已经发出、轮次还没准入时 worker 要停: 消息留给下次启动.
+    "restarting": ("OpenProgram is restarting and answers this message afterwards.", "OpenProgram 正在重启，重启后会回答这条消息。"),
+    "busy": ("This conversation is handling another message, so this one was not given to it. Send it again when that has ended.",
+             "这个对话正在处理别的消息，这条没有发给它。请等它结束后再发一次。"),
+    #: 会话被占着（比如正在加载或搬动）、等不到它时回这句: 消息没进对话, 可以重发.
+    "locked": ("This conversation cannot be opened right now, so this message was not given to it. Send it again in a moment.",
+               "这个对话暂时打不开，这条没有发给它。请稍后再发一次。"),
+    "empty": ("(empty reply)", "（回复为空）"),
+}
+
+
+def fixed_reply(name: str) -> str:
+    """One of the fixed replies, in the language of the chat (:mod:`._language`)."""
+    return tr(*_REPLIES[name])
+
 
 _SESSION_LOCKS: dict[str, list] = {}
 _SESSION_LOCKS_GUARD = threading.Lock()
@@ -138,9 +155,6 @@ def _acquire_session_lock(
 # 而不是让发消息的人一直等到另一轮结束.
 RUN_SLOT_WAIT_SECONDS = 30.0
 RUN_SLOT_POLL_SECONDS = 0.5
-BUSY_REPLY = "这个对话正在处理别的消息，这条没有发给它。请等它结束后再发一次。"
-#: 会话被占着（比如正在加载或搬动）、等不到它时回这句: 消息没进对话, 可以重发.
-LOCKED_REPLY = "这个对话暂时打不开，这条没有发给它。请稍后再发一次。"
 
 
 _RUN_SLOT_COND = threading.Condition()
@@ -307,7 +321,7 @@ def dispatch_inbound(
         "execution_actions": ["execution.wait.answer", "execution.wait.decline"],
     })
     from openprogram.interfaces.channels.inbound._question_commands import (
-        NOT_YOURS_REPLY, try_handle_question_command,
+        not_yours_reply, try_handle_question_command,
     )
     from openprogram.interfaces.channels.inbound import _active_turns
     _running = _active_turns.get(session_key)
@@ -315,7 +329,7 @@ def dispatch_inbound(
             and _running.speaker_id != (speaker_id or "")
             and (user_text or "").lstrip().lower().startswith(("/answer", "/decline"))):
         # 群里一轮停在提问上时, 只有发起这一轮的人能回答.
-        return NOT_YOURS_REPLY
+        return not_yours_reply()
     _receipt = try_handle_question_command(
         user_text, session_key, actor=_question_actor,
     )
@@ -405,20 +419,20 @@ def _route(channel: str, account_id: str, peer: dict, *, rotate: bool = True):
             _aliases.detach_session(session_key)
         else:
             if _agents.get(agent_id) is None:
-                return (f"[unknown agent {agent_id!r}] — alias points at a "
-                        f"deleted agent.")
+                return tr(f"[unknown agent {agent_id!r}] — alias points at a deleted agent.",
+                          f"[没有 Agent {agent_id!r}] 这个聊天绑定的 Agent 已删除。")
             return agent_id, session_key, None
     try:
         agent_id = _bindings.route(channel, account_id, peer)
     except Exception as e:  # noqa: BLE001
-        return f"[routing error] {type(e).__name__}: {e}"
+        return tr("[routing error] ", "[路由错误] ") + f"{type(e).__name__}: {e}"
     if not agent_id:
-        return ("[no agent configured] Run `openprogram agents add "
-                "main` and configure a provider.")
+        return tr("[no agent configured] Run `openprogram agents add main` and configure a provider.",
+                  "[没有配置 Agent] 请在电脑上运行 `openprogram agents add main` 并配置模型服务。")
     agent = _agents.get(agent_id)
     if agent is None:
-        return (f"[unknown agent {agent_id!r}] — binding points at a "
-                f"deleted agent.")
+        return tr(f"[unknown agent {agent_id!r}] — binding points at a deleted agent.",
+                  f"[没有 Agent {agent_id!r}] 这个账号绑定的 Agent 已删除。")
     base_key = _session_key_for_agent(agent, channel, account_id, peer)
     resolve_key = _apply_reset_policy if rotate else _current_session_key
     return agent_id, resolve_key(agent, base_key), base_key
@@ -435,13 +449,13 @@ def start_new_conversation(
         return route
     agent_id, _session_key, base_key = route
     if base_key is None:
-        return "这个对话固定绑定在一个会话上，不能重开。"
+        return tr("This chat is bound to one conversation and cannot start another.", "这个对话固定绑定在一个会话上，不能重开。")
     # 这个锁在一轮期间一直被持有, 不限时等就等于等这一轮跑完.
     with _acquire_session_lock(_session_key, timeout=RUN_SLOT_WAIT_SECONDS) as acquired:
         if not acquired:
-            return BUSY_REPLY
+            return fixed_reply("busy")
         start_new_generation(_agents.get(agent_id), base_key)
-    return "✓ 已开始新对话，之前的内容不会带进来。"
+    return tr("✓ A new conversation has started, without what came before.", "✓ 已开始新对话，之前的内容不会带进来。")
 
 
 def stop_current_work(
@@ -462,8 +476,9 @@ def stop_current_work(
     except Exception as e:  # noqa: BLE001
         # 这条命令在 handle_inbound 的线程里跑, 抛出去用户什么也收不到.
         _log.exception("[%s:%s] /stop failed", channel, account_id)
-        return f"[error] {type(e).__name__}: {e}"
-    return "✓ 已停止正在进行的任务。" if stopped else "现在没有正在进行的任务。"
+        return tr("[error] ", "[错误] ") + f"{type(e).__name__}: {e}"
+    return tr("✓ The work in progress is stopped.", "✓ 已停止正在进行的任务。") if stopped else tr(
+        "Nothing is in progress.", "现在没有正在进行的任务。")
 
 
 def continue_after_limit(
@@ -478,7 +493,7 @@ def continue_after_limit(
         return _limits.continue_command(route[1], arg)
     except Exception as e:  # noqa: BLE001
         _log.exception("[%s:%s] /continue failed", channel, account_id)
-        return f"[error] {type(e).__name__}: {e}"
+        return tr("[error] ", "[错误] ") + f"{type(e).__name__}: {e}"
 
 
 def pull_requests(*, channel: str, account_id: str, peer_kind: str, peer_id: str, arg: str) -> str:
@@ -491,7 +506,7 @@ def pull_requests(*, channel: str, account_id: str, peer_kind: str, peer_id: str
         return run(arg, session_id=route[1])
     except Exception as e:  # noqa: BLE001
         _log.exception("[%s:%s] /pull-requests failed", channel, account_id)
-        return f"[error] {type(e).__name__}: {e}"
+        return tr("[error] ", "[错误] ") + f"{type(e).__name__}: {e}"
 
 
 def routine(*, channel: str, account_id: str, peer_kind: str, peer_id: str, arg: str) -> tuple[str, str]:
@@ -504,7 +519,7 @@ def routine(*, channel: str, account_id: str, peer_kind: str, peer_id: str, arg:
         out = routine_handler({"session_id": route[1]}, arg)
     except Exception as e:  # noqa: BLE001
         _log.exception("[%s:%s] /routine failed", channel, account_id)
-        return f"[error] {type(e).__name__}: {e}", ""
+        return tr("[error] ", "[错误] ") + f"{type(e).__name__}: {e}", ""
     return str(out.get("text") or ""), str(out.get("send_text") or "")
 
 
@@ -528,7 +543,7 @@ def research(*, channel: str, account_id: str, peer_kind: str, peer_id: str, use
         out = research_command({"session_id": session_key, "scoped": True}, arg)
     except Exception as e:  # noqa: BLE001
         _log.exception("[%s:%s] /research failed", channel, account_id)
-        return f"[error] {type(e).__name__}: {e}", ""
+        return tr("[error] ", "[错误] ") + f"{type(e).__name__}: {e}", ""
     return str(out.get("text") or ""), str(out.get("send_text") or "")
 
 
@@ -547,7 +562,7 @@ def _stopped_on_request(store, execution_id: str) -> bool:
 
 def _empty_reply_text(store, execution_id: str) -> str:
     """A turn with no text: stopped on request, or the model said nothing."""
-    return STOPPED_REPLY if _stopped_on_request(store, execution_id) else "(empty reply)"
+    return fixed_reply("stopped" if _stopped_on_request(store, execution_id) else "empty")
 
 
 def _run_session_turn(
@@ -610,14 +625,14 @@ def _run_session_turn(
             _log.info("[%s:%s] room event skipped: conversation locked",
                       channel, account_id)
             return None
-        return LOCKED_REPLY
+        return fixed_reply("locked")
     if not reserved:
         slot["on_busy"]()
         if ambient:
             _log.info("[%s:%s] room event skipped: conversation busy",
                       channel, account_id)
             return None
-        return BUSY_REPLY
+        return fixed_reply("busy")
     _active_turns.begin(session_key, _active_turns.ActiveTurn(
         channel=channel, account_id=account_id, peer_id=str(peer_id),
         peer_kind=peer.get("kind") or "direct",
@@ -663,11 +678,11 @@ def _run_turn_body(*, channel: str, account_id: str, ambient: bool,
         if turn["streamer"] is not None:
             turn["streamer"].close()
         if turn["placeholder"] is not None:
-            _finish_placeholder(turn["placeholder"], RESTARTING_REPLY, thread_id=thread_id)
+            _finish_placeholder(turn["placeholder"], fixed_reply("restarting"), thread_id=thread_id)
         raise
     except Exception as e:  # noqa: BLE001
         _log.exception("[%s:%s] channel turn failed", channel, account_id)
-        err_text = f"[error] {type(e).__name__}: {e}"
+        err_text = tr("[error] ", "[错误] ") + f"{type(e).__name__}: {e}"
         if turn["streamer"] is not None:
             try:
                 turn["streamer"].close()
@@ -943,10 +958,10 @@ def _run_turn_core(
             if ambient:
                 return None
             if progress_handle is not None:
-                _finish_placeholder(progress_handle, BUSY_REPLY,
+                _finish_placeholder(progress_handle, fixed_reply("busy"),
                                     thread_id=thread_id)
                 return None
-            return BUSY_REPLY
+            return fixed_reply("busy")
         slot["execution_id"] = admission.execution_id
         activated = asyncio.run(adapter.activate(admission))
         # ``None``: /stop reached the turn before it ran; handled as no result below.
@@ -954,12 +969,12 @@ def _run_turn_core(
     except Exception as e:  # noqa: BLE001
         # /stop 落在准入和启动之间时, 启动会因版本冲突失败 — 那不是错误.
         err_text = (
-            STOPPED_REPLY
+            fixed_reply("stopped")
             if admission is not None
             and _stopped_on_request(adapter.store, admission.execution_id)
             # A refusal for a full disk is a sentence for the sender as it stands.
-            else f"[error] {e}" if getattr(e, "code", None) == "disk_full"
-            else f"[error] {type(e).__name__}: {e}"
+            else tr("[error] ", "[错误] ") + disk_room.for_person(str(e)) if getattr(e, "code", None) == "disk_full"
+            else tr("[error] ", "[错误] ") + f"{type(e).__name__}: {e}"
         )
         if slot["execution_id"]:
             # 没能开始的轮次要收尾, 否则它的记录一直占着这个会话. 已经开始
@@ -991,9 +1006,9 @@ def _run_turn_core(
             return None
         # 轮次在取消后抛异常时没有结果; 占位不能留在 "⏳".
         err_text = (
-            STOPPED_REPLY
+            fixed_reply("stopped")
             if _stopped_on_request(adapter.store, admission.execution_id)
-            else "[error] canonical Agent activation produced no result"
+            else tr("[error] canonical Agent activation produced no result", "[错误] 这一轮没有产生结果")
         )
         if progress_handle is not None:
             _finish_placeholder(progress_handle, err_text, thread_id=thread_id)
@@ -1006,7 +1021,8 @@ def _run_turn_core(
             streamer.close()
         if ambient:
             return None
-        err_text = f"[error] {getattr(result, 'error', '') or 'the agent run failed'}"
+        err_text = tr("[error] ", "[错误] ") + disk_room.for_person(
+            str(getattr(result, "error", "") or tr("the agent run failed", "Agent 运行失败")))
         from openprogram.interfaces.channels.inbound import _limits
         if goes_on := _limits.after_failure(session_key, admission.execution_id):
             err_text = f"{err_text}\n\n{goes_on}"
@@ -1044,7 +1060,7 @@ def _run_turn_core(
                 thread_id=thread_id)
             return None
         # 没有占位时请求自己那一条就够了, 只有别的停法要说明.
-        return note if note != WAITING_REPLY else None
+        return note if note != fixed_reply("waiting") else None
     reply_text = (result.final_text or "").strip() or _empty_reply_text(
         adapter.store, admission.execution_id,
     )
@@ -1090,7 +1106,7 @@ def _run_turn_core(
     # 按渲染后长度判断; 放不下时占位放第一段, 余下用新消息追加.
     if progress_handle is not None:
         # 只有附件的回复没有文字, 附件已经发到, 占位也要有个结尾.
-        _finish_placeholder(progress_handle, channel_text or FILES_SENT_REPLY,
+        _finish_placeholder(progress_handle, channel_text or fixed_reply("files_sent"),
                             thread_id=thread_id)
         return None
 
@@ -1098,7 +1114,7 @@ def _run_turn_core(
         return None
     if streamer is not None and streamer.sent_any:
         # 已经分段发出去一部分: 余下的也走这里发掉, adapter 不用再发.
-        if channel_text and channel_text != "(empty reply)":
+        if channel_text and channel_text != fixed_reply("empty"):
             streamer.send(channel_text)
         return None
     return channel_text or None
@@ -1128,10 +1144,10 @@ def _pause_note(store, execution_id: str) -> str:
     execution = store.get_execution(execution_id)
     if execution is None or execution.status not in (ExecutionStatus.PAUSING, ExecutionStatus.PAUSED):
         # 已经有人答复, 正接着跑.
-        return WAITING_REPLY
+        return fixed_reply("waiting")
     if execution.reason_code == "system_access_required":
-        return SYSTEM_ACCESS_REPLY
-    return WAITING_REPLY if execution.reason_code in WAITING_PAUSE_REASONS else PAUSED_REPLY
+        return fixed_reply("system_access")
+    return fixed_reply("waiting" if execution.reason_code in WAITING_PAUSE_REASONS else "paused")
 
 
 def _origin_to_keep(session: Optional[dict], *, channel: str, account_id: str,
@@ -1402,15 +1418,18 @@ def _deliver_outbound_files(
         if path not in recorded:
             _log.warning("[%s:%s] attachment marker %r refused: no send_file call recorded it",
                          channel, account_id, name)
-            out = out.replace(marker, f"(附件 {name} 没有发送：这个文件不是用 send_file 交出的)")
+            out = out.replace(marker, tr(
+                f"(Attachment {name} not sent: the file was not handed over with send_file)",
+                f"(附件 {name} 没有发送：这个文件不是用 send_file 交出的)"))
             continue
         try:
-            result = (
-                _transport.post_file(channel, account_id, peer_id, path,
-                                     thread_id=thread_id)
-                if thread_id else
-                _transport.post_file(channel, account_id, peer_id, path)
-            )
+            with _named_copy(path, name) as sent:
+                result = (
+                    _transport.post_file(channel, account_id, peer_id, sent,
+                                         thread_id=thread_id)
+                    if thread_id else
+                    _transport.post_file(channel, account_id, peer_id, sent)
+                )
         except Exception as e:  # noqa: BLE001
             result = _transport.SendResult.fail("unknown", f"{type(e).__name__}: {e}")
         if result.ok:
@@ -1418,12 +1437,31 @@ def _deliver_outbound_files(
             continue
         _log.warning("[%s:%s] send_file %r failed: %s: %s",
                      channel, account_id, name, result.error_kind, result.error_detail)
-        note = (f"(附件 {name} 没能发出来，这个平台不支持文件上传；"
-                f"文件在 {path})"
+        note = (tr(f"(Attachment {name} not sent: this platform takes no files. The file is at {path})",
+                   f"(附件 {name} 没能发出来，这个平台不支持文件上传；文件在 {path})")
                 if result.error_kind == "not_supported"
-                else f"(附件 {name} 发送失败：{result.error_kind}；文件在 {path})")
+                else tr(f"(Attachment {name} not sent: {result.error_kind}. The file is at {path})",
+                        f"(附件 {name} 发送失败：{result.error_kind}；文件在 {path})"))
         out = out.replace(marker, note)
     return _collapse_blank_lines(out)
+
+
+@contextmanager
+def _named_copy(path: str, name: str) -> Iterator[str]:
+    """``path`` 是会话自己保存的文件 (文件名是内容的哈希) 时, 给出一份以 ``name`` 命名的临时副本, 聊天里显示的
+    才是文件的名字; 其他文件原样给出."""
+    import re
+    import shutil
+    import tempfile
+
+    from openprogram.state.store.record.files import is_stored_name
+    if not is_stored_name(os.path.basename(path)) or not os.path.isfile(path):
+        yield path
+        return
+    with tempfile.TemporaryDirectory(prefix="openprogram-send-", ignore_cleanup_errors=True) as folder:
+        copy = os.path.join(folder, re.sub(r'[\\/:*?"<>|\x00-\x1f]+', " ", name).strip(" .") or os.path.basename(path))
+        shutil.copyfile(path, copy)
+        yield copy
 
 
 def _collapse_blank_lines(text: str) -> str:

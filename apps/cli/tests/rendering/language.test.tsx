@@ -32,6 +32,17 @@ afterEach(() => {
 });
 
 const stored = () => JSON.parse(readFileSync(join(folder, 'cli-config.json'), 'utf8')) as Record<string, unknown>;
+/** The Worker's settings route; what was sent to it. */
+const settingsRoute = (answer: () => Response = () => Response.json({ applied: 'live' })) => {
+  const sent: Array<{ body: unknown; language: string | null }> = [];
+  vi.stubEnv('OPENPROGRAM_BACKEND_URL', 'http://worker.invalid');
+  vi.stubEnv('OPENPROGRAM_BACKEND_TOKEN', 'token');
+  vi.stubGlobal('fetch', vi.fn(async (_url: string, init: RequestInit) => {
+    sent.push({ body: JSON.parse(String(init.body)), language: new Headers(init.headers).get('Accept-Language') });
+    return answer();
+  }));
+  return sent;
+};
 const context = (): SlashContext & { pushSystem: ReturnType<typeof vi.fn>; openPicker: ReturnType<typeof vi.fn> } => ({
   client: { send: vi.fn() } as never, pushSystem: vi.fn(), openPicker: vi.fn(),
 } as never);
@@ -60,32 +71,71 @@ describe('the language of the terminal interface', () => {
     vi.restoreAllMocks();
   });
 
-  it('changes at once with /language, stays for the next start and leaves the theme alone', () => {
+  it('changes at once with /language, is saved as the setting and leaves the theme alone', async () => {
     saveThemeSetting('light');
+    writeFileSync(join(folder, 'cli-config.json'), '{"theme":"light","language":"en"}');
+    const sent = settingsRoute();
     const ctx = context();
     expect(handleSlash('/language zh', ctx)).toBe(true);
     expect(language()).toBe('zh');
-    expect(ctx.pushSystem).toHaveBeenLastCalledWith('此终端界面的语言：中文。');
-    expect(stored()).toEqual({ theme: 'light', language: 'zh' });
+    expect(ctx.pushSystem).toHaveBeenLastCalledWith('终端界面和命令行的语言：中文。');
+    await vi.waitFor(() => expect(stored(), 'the setting has the place of what an earlier version kept').toEqual({ theme: 'light' }));
+    expect(sent).toEqual([{ body: { key: 'interface.language', value: 'zh' }, language: 'zh' }]);
     expect(loadThemeSetting()).toBe('light');
     handleSlash('/language klingon', ctx);
     expect(ctx.pushSystem.mock.lastCall![0]).toContain('未知语言“klingon”');
     expect(language()).toBe('zh');
     handleSlash('/language auto', ctx);
     expect(languageSetting()).toBe('auto');
-    expect(stored()).toEqual({ theme: 'light' });
+    await vi.waitFor(() => expect(sent.at(-1)!.body).toEqual({ key: 'interface.language', value: 'auto' }));
     handleSlash('/language', ctx);
     expect(ctx.openPicker).toHaveBeenLastCalledWith('language');
   });
 
-  it('is read from the file, unless it is given for this start', async () => {
-    writeFileSync(join(folder, 'cli-config.json'), '{"language":"zh"}');
-    vi.resetModules();
+  it('holds until the end when it cannot be saved, and says so', async () => {
+    settingsRoute(() => Response.json({ error: 'the disk is full' }, { status: 400 }));
+    const ctx = context();
+    handleSlash('/language zh', ctx);
+    await vi.waitFor(() => expect(ctx.pushSystem).toHaveBeenLastCalledWith('未能保存，只在关闭此界面之前有效：the disk is full'));
+    expect(language()).toBe('zh');
+  });
+
+  it('is read from the setting, else from what an earlier version kept, unless it is given for this start', async () => {
+    const said = async () => {
+      vi.resetModules();
+      return (await import('../../src/i18n.js')).tr('Yes', '是');
+    };
+    vi.stubEnv('LC_ALL', 'en_US.UTF-8');
     vi.stubEnv('OPENPROGRAM_LANGUAGE', '');
-    expect((await import('../../src/i18n.js')).tr('Yes', '是')).toBe('是');
-    vi.resetModules();
-    vi.stubEnv('OPENPROGRAM_LANGUAGE', 'en');
-    expect((await import('../../src/i18n.js')).tr('Yes', '是')).toBe('Yes');
+    writeFileSync(join(folder, 'cli-config.json'), '{"language":"zh"}');
+    expect(await said()).toBe('是');
+    writeFileSync(join(folder, 'config.json'), '{"interface":{"language":"auto"}}');
+    expect(await said()).toBe('Yes');
+    writeFileSync(join(folder, 'config.json'), '{"interface":{"language":"zh"}}');
+    expect(await said()).toBe('是');
+    vi.stubEnv('OPENPROGRAM_LANG', 'en');
+    expect(await said()).toBe('Yes');
+  });
+
+  it('follows the setting that another window changed, but not in a start with its own language', async () => {
+    const opened = async () => {
+      vi.resetModules();
+      return import('../../src/i18n.js');
+    };
+    vi.stubEnv('LC_ALL', 'en_US.UTF-8');
+    vi.stubEnv('OPENPROGRAM_LANGUAGE', '');
+    const free = await opened();
+    free.followLanguage('zh');
+    expect(free.language()).toBe('zh');
+    free.followLanguage('auto');
+    expect(free.languageSetting()).toBe('auto');
+    vi.stubEnv('OPENPROGRAM_LANG', 'en');
+    const fixed = await opened();
+    fixed.followLanguage('zh');
+    expect(fixed.language()).toBe('en');
+    fixed.setLanguage('zh');
+    fixed.followLanguage('en');
+    expect(fixed.language(), 'chosen here, so the setting counts from then on').toBe('en');
   });
 
   it('draws what is on the screen again', async () => {
@@ -174,10 +224,10 @@ it('/scheduler events tells what started a task, in the language of the interfac
   };
   expect(eventStateText('t1', state, now).split('\n')).toEqual([
     'Scheduled task t1: checked 11:59 · next 12:04 · 1 of 12 runs this hour · 2 waiting',
-    '  11:59  Started a run — Rent', '  5/31 11:00  Did not fit — Offer — the sender is another',
+    '  11:59  Started a run — Rent', '  5/31 11:00  Started nothing — Offer — the sender is another',
   ]);
   setLanguage('zh');
-  expect(eventStateText('t1', state, now)).toContain('不符合条件 — Offer — 发件人不符');
+  expect(eventStateText('t1', state, now)).toContain('未启动运行 — Offer — 发件人不符');
 
   vi.stubEnv('OPENPROGRAM_BACKEND_URL', 'http://worker.invalid');
   const fetch = vi.fn(async (_url: string, _init: RequestInit) => Response.json(state));

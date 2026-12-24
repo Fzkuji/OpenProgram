@@ -64,7 +64,7 @@ def research_plan(title: str = "", questions: list[str] | None = None, approach:
     run = current_run.get()
     if before == "planned" and run is not None and not run.active:
         run.activate()
-    return "The plan is saved. Go on with the research now.\n\n" + notes.note(item)
+    return "The plan is saved. Go on with the research now.\n\n" + notes.note(item, alone=run is not None and run.alone)
 
 
 @function(name="research_sources", toolset=["research"], unsafe_in=["wechat", "telegram"], description=(

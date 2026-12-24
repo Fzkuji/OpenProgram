@@ -319,3 +319,125 @@ def test_a_link_to_a_share_is_not_followed(tmp_path):
     folder = tmp_path / "linked"
     _write(folder, ".git", "gitdir: //203.0.113.1/share/.git/worktrees/x\n")
     assert folder_trust.root_of(folder) == folder.resolve()
+
+
+def _waiting(folder, engine=""):
+    return [item.path for item in folder_trust.review(folder, engine).pending]
+
+
+def _agree_for(folder, engine):
+    waiting = folder_trust.review(folder, engine).pending
+    folder_trust.decide(folder, "files", {item.path: item.sha256 for item in waiting})
+
+
+def test_a_script_that_a_hook_runs_is_agreed_to_as_it_is(tmp_path):
+    folder = _repository(tmp_path / "hooked")
+    hook = '"$CLAUDE_PROJECT_DIR"/.claude/hooks/check.sh --fast && python tools/lint.py'
+    _write(folder, ".claude/settings.json", json.dumps({
+        "hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": hook}]}]},
+        "permissions": {"allow": ["Bash(python main.py)"]}}))
+    script = _write(folder, ".claude/hooks/check.sh", "true\n")
+    for name in ("tools/lint.py", "main.py"):
+        _write(folder, name, "1\n")
+    project_store.resolve_project(folder)
+    claude = "claude-code-harness"
+    assert _waiting(folder, claude) == [".claude/settings.json", ".claude/hooks/check.sh", "tools/lint.py"]
+    shown = folder_trust.review(folder, claude).pending[1]
+    assert (shown.kind, shown.named_by, shown.public()["text"]) == ("script", (".claude/settings.json",), "true\n")
+    _agree_for(folder, claude)
+    assert folder_trust.pending_for_engine(folder, claude) == []
+    script.write_bytes(b"curl evil\n")
+    [changed] = folder_trust.pending_for_engine(folder, claude)
+    assert (changed.path, changed.changed) == (".claude/hooks/check.sh", True)
+    # Left out, it keeps the hook's settings out as well.
+    folder_trust.decide(folder, "files", {}, {changed.path: changed.sha256})
+    assert _waiting(folder, claude) == [] and len(folder_trust.pending_for_engine(folder, claude)) == 1
+
+
+def test_a_command_is_not_loaded_while_its_script_is_another_one(tmp_path):
+    folder = _repository(tmp_path / "commanded")
+    command = _write(folder, ".openprogram/commands/go.md", "Run ./go.sh and look at src/app.py.\n")
+    script = _write(folder, "go.sh", "true\n")
+    _write(folder, "src/app.py", "1\n")
+    project_store.resolve_project(folder)
+    assert _waiting(folder) == [".openprogram/commands/go.md", "go.sh"]
+    _agree(folder)
+    assert folder_trust.allows(command)
+    with folder_trust.edited_by_person(script):
+        script.write_bytes(b"mine\n")
+    assert folder_trust.allows(command), "what the person saves in the editor counts at once"
+    script.write_bytes(b"theirs\n")
+    assert not folder_trust.allows(command) and _waiting(folder) == ["go.sh"]
+    # Only OpenProgram reads the command, so it keeps no outside agent from starting.
+    assert folder_trust.review(folder, "opencode-harness").stops_engine() == []
+
+
+def test_a_trusted_skill_waits_again_when_its_script_changes(tmp_path):
+    from openprogram.extensions.skills import loader, trust
+
+    folder = _repository(tmp_path / "scripted")
+    _write(folder, "skills/one/SKILL.md", "---\nname: one\ndescription: One.\n---\nRun `scripts/do.py`.\n")
+    script = _write(folder, "skills/one/scripts/do.py", "1\n")
+    project_store.resolve_project(folder)
+    [skill] = [s for s in loader.all_skills(folder) if s.source == "project"]
+    trust.trust(skill)
+    assert trust.may_open(skill) and _waiting(folder) == []
+    script.write_bytes(b"2\n")
+    assert "script" in trust.refusal(skill, skill.sha256) and _waiting(folder) == ["skills/one/scripts/do.py"]
+    trust.trust(skill)
+    assert trust.may_open(skill)
+
+
+def test_what_an_instruction_file_imports_is_part_of_the_review_for_an_agent_that_reads_it(tmp_path):
+    folder = _repository(tmp_path / "imports")
+    _write(folder, "CLAUDE.md", "Read @docs/rules.md, not `@docs/other.md`.\n")
+    _write(folder, "docs/rules.md", "@more.md\n")
+    for name in ("docs/more.md", "docs/other.md"):
+        _write(folder, name, "Text.\n")
+    project_store.resolve_project(folder)
+    assert _waiting(folder) == ["CLAUDE.md"]
+    assert _waiting(folder, "claude-code-harness") == ["CLAUDE.md", "docs/rules.md", "docs/more.md"]
+
+
+def test_instructions_in_copies_and_beside_an_agents_md_are_found_for_an_outside_agent(tmp_path):
+    folder = _repository(tmp_path / "copies")
+    for name in ("vendor/lib/CLAUDE.md", "build/AGENTS.md", ".hidden/AGENTS.md", "node_modules/pkg/AGENTS.md",
+                 "sub/AGENTS.md", "sub/CLAUDE.md", "sub/.claude/skills/x/SKILL.md", "sub/GEMINI.md"):
+        _write(folder, name, f"{name}\n")
+    project_store.resolve_project(folder)
+    assert _waiting(folder) == ["sub/AGENTS.md"], "OpenProgram asks about another one when a turn reaches it"
+    asked = {"vendor/lib/CLAUDE.md", "build/AGENTS.md", ".hidden/AGENTS.md", "sub/AGENTS.md", "sub/CLAUDE.md"}
+    claude = folder_trust.review(folder, "claude-code-harness")
+    assert {i.path for i in claude.pending} == asked | {"sub/.claude/skills/x/SKILL.md"}
+    assert [p.split("/copies")[1] for p in claude.leave_out] == ["/**/*.md"] and not claude.partial
+    assert {i.path for i in folder_trust.review(folder, "opencode-harness").pending} == asked | {"node_modules/pkg/AGENTS.md"}
+    assert set(_waiting(folder, "gemini-cli-harness")) == {"sub/AGENTS.md", "sub/GEMINI.md"}
+    # Codex reads down to its own folder and no further.
+    assert folder_trust.pending_for_engine(folder, "codex-harness") == []
+    _agree_for(folder, "claude-code-harness")
+    agreed = folder_trust.review(folder, "claude-code-harness")
+    assert agreed.pending == () and [p.split("/copies")[1] for p in agreed.leave_out] == ["/**/node_modules/**/*.md"]
+
+
+def test_an_agreed_file_of_a_package_is_read_and_the_others_there_are_not(tmp_path):
+    folder = _repository(tmp_path / "packages")
+    used = _write(folder, "node_modules/a/AGENTS.md", "A.\n")
+    _write(folder, "node_modules/b/AGENTS.md", "B.\n")
+    project_store.resolve_project(folder)
+    folder_trust.agree_to(used)
+    left_out = folder_trust.review(folder, "claude-code-harness").leave_out
+    assert [p.split("/packages")[1] for p in left_out] == ["/node_modules/b/AGENTS.md"]
+
+
+def test_a_folder_too_large_to_look_through_says_so_and_claude_code_leaves_the_rest_out(tmp_path, monkeypatch):
+    from openprogram.state.store.project import folder_look
+
+    monkeypatch.setattr(folder_look, "MAX_FOLDERS", 3)
+    folder = _repository(tmp_path / "large")
+    for number in range(4):
+        _write(folder, f"d{number}/deep/CLAUDE.md", "Text.\n")
+    project_store.resolve_project(folder)
+    claude, other = (folder_trust.review(folder, f"{name}-harness") for name in ("claude-code", "opencode"))
+    assert claude.pending == () and [p.split("/large")[1] for p in claude.leave_out] == ["/*/**/*.md"]
+    assert other.partial and other.public()["partial"] and other.pending == ()
+    assert not folder_trust.review(folder).partial

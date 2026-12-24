@@ -58,6 +58,12 @@ def _q(path: str) -> str:
     return shlex.quote(path)
 
 
+def connection_mark(machine: Machine) -> str:
+    """Changes when the machine is reached another way: what was read or answered before is about another computer."""
+    raw = machine.connection.raw() if machine.connection is not None else {}
+    return hashlib.sha256(json.dumps(raw, sort_keys=True, default=str).encode("utf-8")).hexdigest()[:12]
+
+
 class ChangedThere(OSError):
     """The file on the machine does not have the content it was expected to have."""
 

@@ -11,6 +11,7 @@
 <tr><th scope="row">改变方向</th><td>直接说出或输入接下来要做的事。正在执行的一步会先完成</td></tr>
 <tr><th scope="row">暂停</th><td>按控制条上的暂停按钮。边框变为警告色，恢复之前不发送任何操作</td></tr>
 <tr><th scope="row">停止</th><td>在任何程序中连按两次 <kbd>Esc</kbd>（Windows 上以管理员身份运行的程序除外）、关闭控制条、再次使用快捷键或托盘图标，或运行 <code translate="no">openprogram live-control stop</code>。按住的按键和鼠标键会被释放</td></tr>
+<tr><th scope="row">按住的按键</th><td>它为任务按住的按键或鼠标键，会在任务结束时、最后一步之后 30 秒、最迟 5 分钟后释放，控制条会说明。OpenProgram 意外结束时也会释放</td></tr>
 </tbody>
 </table>
 <p>在 Windows 上，实时控制开启期间，正在操作的显示器四周会显示边框，暂停时也不消失。边框和提示不接收点击，也不会出现在截图和录屏里。</p>
@@ -35,6 +36,7 @@
 <tr><th scope="row">以管理员身份运行的程序（Windows）</th><td>Windows 会丢弃其他程序的输入，因此不发送操作，控制条会提示这一步需要你自己完成</td></tr>
 <tr><th scope="row">锁屏、用户帐户控制</th><td>任何程序都无法读取或操作它们。控制条会请你解锁屏幕或答复该窗口</td></tr>
 <tr><th scope="row">要点击的位置被控制条挡住</th><td>不发送操作，控制条会请你把它拖开</td></tr>
+<tr><th scope="row">浏览器中的 OpenProgram 页面</th><td>绝不操作。如果它挡住了要点击的位置，或输入焦点在其中，请把它移开，或点击要操作的窗口。页面按地址识别；只有浏览器不提供地址时，才按窗口标题判断</td></tr>
 <tr><th scope="row">把内容拖到另一个程序</th><td>两个程序都会询问</td></tr>
 </tbody>
 </table>

@@ -6,7 +6,7 @@ import { useTranslation } from "@/lib/i18n";
 import type { DocumentIdentity } from "@/lib/files/document/document-types";
 import { columnName, localizedMarks, sheetGrid, type OfficeBlock, type OfficeChart, type OfficePreviewPayload, type OfficeSheet } from "@/lib/documents/office-preview";
 import { blockKey, cellKey, documentChanges, type DocumentChanges } from "@/lib/documents/document-changes";
-import { cellPlaces, textPlaces } from "@/lib/documents/document-places";
+import { cellPlaces, holdingPlace, textPlaces } from "@/lib/documents/document-places";
 import type { Place } from "@/lib/files/file-place";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -134,9 +134,11 @@ function SheetTable({ sheet, formulas, changes }: { sheet: OfficeSheet; formulas
 
 /** Read-only content of a document, workbook or presentation, without its layout: shown where ONLYOFFICE
  *  is turned off, not installed or cannot open the file, and for formats it does not take. */
-export function OfficeFallbackPreview({ place, requests, asking = false, before, ...source }: Source & {
+export function OfficeFallbackPreview({ place, pick, requests, asking = false, before, ...source }: Source & {
   /** The slide, or the sheet and row, to show first. */
   place?: Place;
+  /** The paragraph to show first (`p12`, `slide3:p4`). */
+  pick?: string;
   /** Lets the user pick a place and ask for a change there. */
   requests?: DocumentRequests;
   /** The user wants to ask for a change: how a place is picked is said above the content. */
@@ -200,11 +202,17 @@ export function OfficeFallbackPreview({ place, requests, asking = false, before,
   const showFirst = useEffectEvent(() => showChange(0));
   useEffect(() => { if (changes?.count || changes?.looks.size) showFirst(); }, [changes]);
   useEffect(() => {
-    if (!loaded || !place) return;
+    if (!loaded || !pick) return;
+    const shownPlaces = [...shown.current?.querySelectorAll<HTMLElement>("[data-pick]") ?? []];
+    const id = holdingPlace(shownPlaces.map((element) => element.dataset.pick!), pick);
+    shownPlaces.find((element) => element.dataset.pick === id)?.scrollIntoView?.({ block: "center" });
+  }, [loaded, pick]);
+  useEffect(() => {
+    if (!loaded || !place || pick) return;
     const found = place.slide ? shown.current?.querySelector(`[data-slide="${place.slide}"]`)
       : place.row && place.row > 1 ? [...shown.current?.querySelectorAll<HTMLElement>("[data-row]") ?? []].find((row) => Number(row.dataset.row) >= place.row!) : null;
     found?.scrollIntoView({ block: "start" });
-  }, [loaded, place]);
+  }, [loaded, place, pick]);
   if (active?.failure) {
     const reasons: Record<string, string> = {
       password: text("This file is protected by a password. Open it in the program it was made with, or save a copy without a password.",

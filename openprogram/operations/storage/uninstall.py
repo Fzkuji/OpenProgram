@@ -23,6 +23,8 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from openprogram.host.language import tr
+
 _log = logging.getLogger(__name__)
 
 #: What the installer puts behind the line it adds to a shell profile (scripts/release/install-release.sh).
@@ -30,6 +32,16 @@ PATH_MARK = "# Added by the OpenProgram installer"
 #: Why a data folder is not deleted when ``own_folder`` is False.
 WHY_KEPT = ("It is a folder you chose with OPENPROGRAM_DATA_DIR, or a link to another one, and may hold something "
             "else. Delete it yourself.")
+_WHY_KEPT_ZH = "它是你用 OPENPROGRAM_DATA_DIR 选择的文件夹，或指向其他文件夹的链接，其中可能有别的内容。请自行删除。"
+
+
+def why_kept() -> str:
+    return tr(WHY_KEPT, _WHY_KEPT_ZH)
+
+
+def says_kept(problem: str) -> bool:
+    """Whether one of the problems of :func:`remove` says that the data is still there."""
+    return "was kept" in problem or "未删除，仍然保留" in problem
 
 
 @dataclass
@@ -112,16 +124,17 @@ def remove(found: Install, *, data: bool, say: Callable[[str], object] = print) 
         return problems
     stranded = _disconnect()
     if stranded:
-        problems.append("These Apps still use OpenProgram's models, and their own settings could not be put back: "
-                        + "; ".join(stranded))
+        problems.append(tr("These Apps still use OpenProgram's models, and their own settings could not be put back: "
+                           + "; ".join(stranded), "以下 App 仍在使用 OpenProgram 的模型，无法恢复它们自己的设置：" + "；".join(stranded)))
     if found.command is not None:
         _remove_command(found.command, problems)
-        say(f"Removed the command {found.command}.")
+        say(tr(f"Removed the command {found.command}.", f"已移除命令 {found.command}。"))
     if data and stranded:
-        problems.append(f"Your data in {found.state} was kept, because it holds what those Apps had before.")
+        problems.append(tr(f"Your data in {found.state} was kept, because it holds what those Apps had before.",
+                           f"{found.state} 中的数据未删除，仍然保留，因为其中有这些 App 原来的设置。"))
         data = False
     if data and not found.own_folder:
-        problems.append(f"{found.state} was kept. {WHY_KEPT}")
+        problems.append(tr(f"{found.state} was kept. ", f"{found.state} 未删除，仍然保留。") + why_kept())
         data = False
     late: list[Path] = []
     store_goes = found.store is not None and not found.apps
@@ -129,16 +142,21 @@ def remove(found: Install, *, data: bool, say: Callable[[str], object] = print) 
         late.append(found.store)
     elif found.store is not None:
         _leave_store(found.store)
-        say(f"The downloaded versions in {found.store} stay: {', '.join(found.apps)} uses them.")
+        say(tr(f"The downloaded versions in {found.store} stay: {', '.join(found.apps)} uses them.",
+               f"{found.store} 中下载的版本会保留：{'、'.join(found.apps)} 正在使用它们。"))
     if data:
         left = _delete_data(found)
         if left:
-            problems.append("These files are in use and were not deleted: " + ", ".join(left[:5])
-                            + (f" and {len(left) - 5} more" if len(left) > 5 else ""))
-        say(f"Deleted your data in {found.state}" + (", except the files named below." if left else "."))
+            problems.append(tr("These files are in use and were not deleted: " + ", ".join(left[:5])
+                               + (f" and {len(left) - 5} more" if len(left) > 5 else ""),
+                               "以下文件正在使用，未删除：" + "、".join(left[:5])
+                               + (f"，还有 {len(left) - 5} 个" if len(left) > 5 else "")))
+        say(tr(f"Deleted your data in {found.state}" + (", except the files named below." if left else "."),
+               f"已删除 {found.state} 中的数据" + ("，下面列出的文件除外。" if left else "。")))
     if late:
         _delete_afterwards(late, found.state if data else None)
-        say(f"The downloaded versions in {found.store} are deleted a few seconds after this command ends.")
+        say(tr(f"The downloaded versions in {found.store} are deleted a few seconds after this command ends.",
+               f"{found.store} 中下载的版本会在此命令结束几秒后删除。"))
     elif data and found.store is None:
         _delete_empty(found.state)
     return problems
@@ -150,10 +168,11 @@ def _stop(problems: list[str]) -> bool:
     from openprogram.operations.worker.lifecycle import stop_worker
 
     if services.is_installed() and services.uninstall() != 0:
-        problems.append("The start at login could not be removed.")
+        problems.append(tr("The start at login could not be removed.", "无法移除登录时启动。"))
     if stop_worker() != 0:
-        problems.append("The background service could not be stopped, so nothing was deleted. Stop it with "
-                        "`openprogram worker stop`, then run this again.")
+        problems.append(tr("The background service could not be stopped, so nothing was deleted. Stop it with "
+                           "`openprogram worker stop`, then run this again.",
+                           "无法停止后台服务，因此没有删除任何内容。请用 `openprogram worker stop` 停止它，然后重新运行此命令。"))
         return False
     return True
 
@@ -176,7 +195,8 @@ def _remove_command(command: Path, problems: list[str]) -> None:
         try:
             command.with_name(name).unlink(missing_ok=True)
         except OSError as error:
-            problems.append(f"{command.with_name(name)} could not be deleted: {error.strerror or error}")
+            problems.append(tr(f"{command.with_name(name)} could not be deleted: {error.strerror or error}",
+                               f"无法删除 {command.with_name(name)}：{error.strerror or error}"))
     try:
         if sys.platform == "win32":
             if not any(command.parent.iterdir()):
@@ -185,7 +205,8 @@ def _remove_command(command: Path, problems: list[str]) -> None:
         else:
             _forget_profile_line()
     except OSError as error:
-        problems.append(f"{command.parent} could not be taken out of PATH: {error.strerror or error}")
+        problems.append(tr(f"{command.parent} could not be taken out of PATH: {error.strerror or error}",
+                           f"无法从 PATH 中移除 {command.parent}：{error.strerror or error}"))
 
 
 def without_mark(text: str) -> str:

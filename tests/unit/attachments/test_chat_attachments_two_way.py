@@ -623,6 +623,22 @@ def test_channel_uploads_the_file_and_drops_the_marker(monkeypatch):
     assert out == "Here is the chart."
 
 
+def test_a_file_the_conversation_keeps_is_sent_under_its_own_name(monkeypatch, tmp_path):
+    from openprogram.interfaces.channels.inbound import _conversation
+    from openprogram.interfaces.channels.delivery import _transport
+    from openprogram.state.store.record.files import stored_name
+    kept = tmp_path / stored_name(hashlib.sha256(b"report").hexdigest(), "Trams.docx")
+    kept.write_bytes(b"report")
+    sent = []
+    monkeypatch.setattr(_transport, "post_file", lambda ch, acct, target, path, caption="":
+                        sent.append((path, Path(path).name, Path(path).read_bytes())) or _transport.SendResult.success("m1"))
+    out = _conversation._deliver_outbound_files(
+        "telegram", "default", "42", "Done.\n\n" + lexicon.format_marker("Trams 1/2.docx", str(kept), 6), attached_files=[str(kept)])
+    [(path, name, content)] = sent
+    assert (out, name.endswith("2.docx"), content) == ("Done.", True, b"report")
+    assert not Path(path).exists() and kept.exists()
+
+
 def test_channel_without_file_upload_says_so_in_words(monkeypatch):
     """WeChat's iLink has no upload API. Leaking the raw marker to the
     user is the failure this whole lexicon exists to avoid, and silently

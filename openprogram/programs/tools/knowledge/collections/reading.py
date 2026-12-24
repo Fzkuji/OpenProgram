@@ -27,8 +27,10 @@ MOST_PASSAGES = 5000
 #: Larger files are not read. A text is held in memory whole; the others are read in parts.
 MOST_TEXT, MOST_BYTES = 16 * 1024 * 1024, 200 * 1024 * 1024
 _MOST_ROWS = 100_000
-#: Pages of a scanned document whose text is recognized, and the letters that make a page one with text of its own.
+#: Pages or pictures of a document whose text is recognized, and the letters that make a page one with text of its own.
 _MOST_SCANNED, _OWN_TEXT = 1000, 20
+#: A picture with fewer letters says nothing: they were seen in a drawing or a photo.
+_LEAST_LETTERS = 3
 
 #: Pictures whose text is recognized when a person adds one by itself; a folder's are left out.
 _PICTURES = frozenset((".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff", ".gif"))
@@ -164,7 +166,7 @@ def read_file(path: str, size: int, alive: Callable[..., None] = _quiet) -> Read
         elif suffix == ".epub":
             title, passages = _epub(native, alive)
         elif _office.is_office(path, native):
-            title, passages = "", _office_passages(native, path, alive)
+            title, passages = "", _office_passages(native, path, alive, lacking)
         else:
             title, passages = _text(native, suffix, size, head)
         kept, more = _first(passages, alive)
@@ -333,18 +335,107 @@ def _pdf(source: Any, alive: Callable[..., None], lacking: list[str] | None = No
     return "" if re.search(r"\.\w{2,5}$|^untitled|^microsoft word", title, re.IGNORECASE) or len(title) > 200 else title, pages()
 
 
-def _office_passages(native: str, path: str, alive: Callable[..., None]) -> Iterator[Passage]:
+class _Recognizer:
+    """The text in the pictures of an Office file, recognized several at a time. A picture that is there more than
+    once, such as a logo, is read where it is first."""
+
+    def __init__(self, member: Callable[[str], bytes] | None, alive: Callable[..., None]) -> None:
+        self._member = member
+        self._alive = alive
+        self._seen: set[Any] = set()
+        self._batch: list[tuple[int, Any]] = []
+        self._texts: dict[int, list[str]] = {}
+        self._count = self._unread = 0
+        self._missing = False
+
+    def beside(self, items: Iterable[tuple[Any, Iterable[Any]]]) -> Iterator[tuple[Any, list[str]]]:
+        """Each of ``items``, given with its pictures, with the lines recognized in them."""
+        from . import pictures
+
+        held: list[tuple[Any, list[int]]] = []
+        for item, shown in items:
+            asked = [number for picture in shown if (number := self._ask(picture)) is not None]
+            held.append((item, asked))
+            if not self._batch or len(self._batch) >= pictures.AT_ONCE:
+                self._recognize()
+                yield from self._answered(held)
+                held = []
+        self._recognize()
+        yield from self._answered(held)
+
+    def _answered(self, held: list[tuple[Any, list[int]]]) -> Iterator[tuple[Any, list[str]]]:
+        for item, asked in held:
+            yield item, [line for number in asked for line in self._texts.pop(number, ())]
+
+    def _ask(self, picture: Any) -> int | None:
+        from . import pictures
+
+        if self._member is None or picture in self._seen:
+            return None
+        self._seen.add(picture)
+        try:
+            shown = pictures.of_member(self._member(picture.part), picture.crop, picture.turns)
+        except Exception:  # noqa: BLE001 - a picture in a form that cannot be decoded here
+            self._count += 1
+            self._unread += 1
+            return None
+        if shown is None:
+            return None
+        self._count += 1
+        if self._missing or self._count > _MOST_SCANNED:
+            self._unread += 1
+            return None
+        if len(self._batch) >= pictures.AT_ONCE:
+            self._recognize()
+        self._batch.append((self._count, shown))
+        return self._count
+
+    def _recognize(self) -> None:
+        from . import pictures
+
+        batch, self._batch = self._batch, []
+        if not batch:
+            return
+        self._alive()
+        try:
+            found = pictures.texts([shown for _number, shown in batch], self._alive)
+        except pictures.NoRecognizer:
+            self._missing = True
+            self._unread += len(batch)
+            return
+        for (number, _shown), text in zip(batch, found, strict=True):
+            text = page_text(text)
+            if len(_WORD.findall(text)) >= _LEAST_LETTERS:
+                # A line that begins like a heading or a fence of Markdown is neither.
+                self._texts[number] = [line.lstrip("#`~ ") for line in text.splitlines()]
+
+    def lacking(self) -> str:
+        """What to say of the pictures that were not read; empty when there are none."""
+        from . import pictures
+
+        if not self._unread:
+            return ""
+        why = pictures.MISSING if self._missing else (
+            f"the text of {_MOST_SCANNED} pictures is recognized at most" if self._count > _MOST_SCANNED
+            else "they are stored in a form that cannot be decoded")
+        return f"the text in {self._unread} of its {self._count} pictures is not searched: {why}"
+
+
+def _office_passages(native: str, path: str, alive: Callable[..., None], lacking: list[str]) -> Iterator[Passage]:
     from openprogram.programs.tools.files import _office
 
     with _office.opened(native, path) as reader:
+        recognizer = _Recognizer(getattr(reader, "member", None), alive)
         if isinstance(reader, _office.Document):
-            yield from divided(enumerate(_office.document_lines(reader), 1), markdown=True)
+            lines = (((number, line), shown) for number, (line, shown) in enumerate(_office.lines_and_pictures(reader), 1))
+            # What a picture says stands at the line that names it.
+            yield from divided(((number, line) for (number, own), said in recognizer.beside(lines) for line in (own, *said)),
+                               markdown=True)
         elif hasattr(reader, "count"):
-            for number in range(1, reader.count + 1):
-                alive()
-                slide = reader.slide(number)
+            for (number, slide), said in recognizer.beside(_slides(reader, alive)):
                 lines = [line for line in _office.block_lines(slide.blocks) if line]
                 heading = lines[0].strip()[:120] if lines else ""
+                lines += said
                 if slide.notes:
                     lines.append(slide.notes)
                 yield from divided(enumerate(lines, 1), place={"slide": number}, heading=heading)
@@ -352,10 +443,20 @@ def _office_passages(native: str, path: str, alive: Callable[..., None]) -> Iter
             for sheet in reader.sheets:
                 alive()
                 if not sheet.hidden:
-                    yield from _sheet(reader, sheet)
+                    yield from _sheet(reader, sheet, recognizer)
+        if why := recognizer.lacking():
+            lacking.append(why)
 
 
-def _sheet(book: Any, sheet: Any) -> Iterator[Passage]:
+def _slides(deck: Any, alive: Callable[..., None]) -> Iterator[tuple[tuple[int, Any], Iterable[Any]]]:
+    for number in range(1, deck.count + 1):
+        slide = deck.slide(number)
+        # How far it is, where pictures make it take longer.
+        alive(**({"page": number, "pages": deck.count} if slide.pictures else {}))
+        yield (number, slide), slide.pictures
+
+
+def _sheet(book: Any, sheet: Any, recognizer: _Recognizer) -> Iterator[Passage]:
     """The rows of a sheet, those of a passage led by the sheet's header row."""
     header = ""
     held: list[str] = []
@@ -388,6 +489,8 @@ def _sheet(book: Any, sheet: Any) -> Iterator[Passage]:
     for row, _column, text in extras.charts:
         if text and _WORD.search(text):
             yield from divided([(1, " ".join(str(text).split()))], place={"sheet": sheet.name, "row": max(row, 1)}, heading=sheet.name)
+    for row, said in recognizer.beside((row, (picture,)) for row, picture in extras.pictures):
+        yield from divided(enumerate(said, 1), place={"sheet": sheet.name, "row": max(row, 1)}, heading=sheet.name)
 
 
 def _epub(native: str, alive: Callable[..., None]) -> tuple[str, Iterator[Passage]]:

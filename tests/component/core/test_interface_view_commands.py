@@ -13,7 +13,7 @@ def test_both_are_off_until_somebody_chooses(config):
     assert setting_value("interface.view") == "full"
     assert setting_value("interface.hide_personal") is False
     rows = {row["key"]: row["widget"] for row in get_settings(key_prefix="interface.")}
-    assert rows == {"interface.view": "enum", "interface.hide_personal": "toggle"}
+    assert rows == {"interface.language": "enum", "interface.view": "enum", "interface.hide_personal": "toggle"}
 
 
 def test_a_command_toggles_and_tells_the_open_windows(isolated_commands, config):

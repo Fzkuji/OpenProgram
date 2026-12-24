@@ -31,7 +31,7 @@ _TEXT_OPTIONS = (
     ("--channel", "channel", "Chat channel: telegram, wechat, discord, or slack"),
     ("--chat", "chat", "Only messages of this chat, by its id"),
 )
-_WHAT = {"started": "started", "passed": "did not fit", "held": "waits", "dropped": "left out", "refused": "not started",
+_WHAT = {"started": "started", "passed": "no run", "held": "waits", "dropped": "left out", "refused": "not started",
          "failed": "check failed", "gap": "was off", "baseline": "begins"}
 
 
@@ -47,6 +47,8 @@ def add_event_options(parser: Any) -> None:
                        help="Minutes before a calendar entry begins (default: 10)")
     group.add_argument("--all-day", dest="event_all_day", action="store_true", help="Also all-day calendar entries")
     group.add_argument("--subfolders", dest="event_subfolders", action="store_true", help="Also look in subfolders")
+    group.add_argument("--task-files", dest="event_task_files", action="store_true",
+                       help="Also start for files that recurring, one-time and webhook tasks save")
     group.add_argument("--service", dest="event_service", default=None, metavar="SERVER/TOOL",
                        help="Connected MCP server and the tool that lists things")
     group.add_argument("--arguments", dest="event_arguments", default=None, metavar="JSON", help="Arguments of the service's tool")
@@ -66,7 +68,7 @@ def event_of(args: Any) -> dict[str, Any] | None:
     for name in ("minutes_before", "most_runs"):
         if getattr(args, f"event_{name}", None) is not None:
             event[name] = getattr(args, f"event_{name}")
-    for name in ("all_day", "subfolders"):
+    for name in ("all_day", "subfolders", "task_files"):
         if getattr(args, f"event_{name}", False):
             event[name] = True
     chosen = getattr(args, "event_service", None)

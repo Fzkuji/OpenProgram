@@ -22,6 +22,7 @@ import { showToast } from "@/lib/format-utils/toast";
 import { useTranslation } from "@/lib/i18n";
 import { deleteRoutine, routineFileUrl, runRoutine, useRoutines, type Routine } from "@/lib/routines/routines";
 import { ruleText } from "@/lib/routines/schedule-rule";
+import { SavedRecordingsSection } from "../chat/recording/saved-recordings";
 import { ShowOnceButton } from "./show-once";
 import { ImportRoutineDialog } from "./import-dialog";
 import { RoutineDialog } from "./routine-dialog";
@@ -166,6 +167,7 @@ export function RoutinesList({ query = "", importing, onImport }: {
           />
         ))}
       </div>
+      {words ? null : <div className="mt-6 empty:hidden"><SavedRecordingsSection unused /></div>}
       {open?.kind === "edit" ? (
         <RoutineDialog key={open.slug} slug={open.slug} onClose={() => setOpen(null)}
           onRun={(routine) => { setOpen(null); run(routine); }} />

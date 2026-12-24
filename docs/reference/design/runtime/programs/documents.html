@@ -34,7 +34,27 @@
 </tbody>
 </table>
 <p>Texts are compared in the longest common order of the blocks, rows or slides, so that an inserted row does not mark the rows below it. For places that say the same, <code translate="no">office-preview?looks=true</code> gives a code of the formats, styles included, which <code translate="no">places.looks</code> computes; another code marks the place as one whose look was changed.</p>
-<p>The native editor stays loaded behind the content that is picked from. Picking inside the editor itself is not offered, because its document model numbers paragraphs differently.</p>
+<p>The native editor stays loaded behind the content that is picked from.</p>
+<h2 id="editor">A place selected in the editor</h2>
+<p>The editor's document model numbers paragraphs its own way, and its pack is a fixed download on another origin. So a place goes from what the selection reads to the file, never from the editor's numbers.</p>
+<ol class="flow">
+  <li><strong>Read</strong><small>plugin in the editor</small></li>
+  <li><strong>Save</strong><small>the user's edits</small></li>
+  <li><strong>Look up</strong><small><code translate="no">office-place</code>, in the file</small></li>
+  <li class="flow-end"><strong>Take or offer</strong><small>field, list or content</small></li>
+</ol>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Part</th><th scope="col">Rule</th></tr></thead>
+<tbody>
+<tr><th scope="row">Plugin</th><td><code translate="no">office_editor/selection/</code> is an ONLYOFFICE system plugin without a window. The Worker serves it beside the pack, on the editor's origin; the editor's host page passes one question and one answer. It calls only functions that ONLYOFFICE 9.3 publishes for plugins and macros, and a missing one leaves its field out</td></tr>
+<tr><th scope="row">Word</th><td>The text of the selected paragraphs, and up to three with words on each side. One place alone has to fit them; when the paragraphs occur more than once, all of the surroundings have to agree</td></tr>
+<tr><th scope="row">PowerPoint</th><td>The slide's number, the selected text, and all text of the shape with the cursor. Looked up on that slide and in its notes</td></tr>
+<tr><th scope="row">Excel</th><td>The sheet and the ranges. A cell whose words are others than in the file makes it uncertain; numbers and dates are written in many ways and are not compared. Whole rows and columns end where the sheet does</td></tr>
+<tr><th scope="row">Compared</th><td>Without spaces, line breaks and invisible characters. A paragraph with tracked deletions fits with and without them</td></tr>
+<tr><th scope="row">Same file</th><td>The answer has the digest of the file that was read. It has to be the one the editor shows, and it is checked again before the request is sent</td></tr>
+</tbody>
+</table>
+<p>The editor takes no input while its selection is looked up and the request is written. Two page headers with the same words are two places here, although the content shows them once.</p>
 <h2 id="translation">Translation</h2>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Step</th><th scope="col">Rule</th></tr></thead>
@@ -46,6 +66,8 @@
 <tr><th scope="row">Failure</th><td>A request that failed for the network or a rate limit is sent again twice; one refused for the account or its content is not. A text the provider refuses is left, the others go on. No other provider gets the document because the conversation's fails</td></tr>
 <tr><th scope="row">Keep</th><td><code translate="no">translations/</code> in the state folder, by file, language and terms, written every five seconds and at the end, removed once the new file is in its place, or by the next translation after 14 days. One translation of a file into a language runs at a time</td></tr>
 <tr><th scope="row">Put</th><td><code translate="no">translate.py put</code> writes the new file, calculates formulas again and compares the results with those before</td></tr>
+<tr><th scope="row">Names of sheets</th><td><code translate="no">sheet_names.py</code> reads each formula of the file by its parts, so that a text, a column of a table or the sheet of another file is not taken for a reference. It changes the names and all references at once: formulas, rules, lists, sparklines, defined names, charts, pivot sources, form controls, links and the file's properties</td></tr>
+<tr><th scope="row">Names that stay</th><td>References that are only built while the workbook is calculated cannot be found. With macros, <code translate="no">INDIRECT</code>, <code translate="no">SHEET("…")</code>, <code translate="no">CELL("filename")</code> or a composed <code translate="no">HYPERLINK</code>, all names stay, and a remark names the reason</td></tr>
 <tr><th scope="row">Progress</th><td>The call's row shows <code translate="no">tool_progress</code> frames with the text in both languages and the percentage</td></tr>
 </tbody>
 </table>

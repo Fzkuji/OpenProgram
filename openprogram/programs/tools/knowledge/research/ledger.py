@@ -81,6 +81,14 @@ def addresses(text: str) -> list[str]:
     return [found.group().rstrip(".,;:!?)*_，。；：！？）") for found in _ADDRESS.finditer(text or "")]
 
 
+def exact(address: str) -> str:
+    """An address as it is asked for: no fragment, closing slash or punctuation of a sentence; all else counts."""
+    address = str(address or "").strip().partition("#")[0].rstrip(".,;:!?)*_，。；：！？）").rstrip("/")
+    scheme, _, rest = address.partition("://")
+    host = re.match(r"[^/?]*", rest).group()
+    return f"{scheme.lower()}://{host.lower()}{rest[len(host):]}"
+
+
 def _arguments(value: Any) -> dict:
     if isinstance(value, str):
         try:

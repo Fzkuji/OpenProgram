@@ -17,6 +17,8 @@ from . import win32
 from .win32 import CONTROL_TYPES
 
 # Property ids of UIAutomationClient.h.
+_VALUE = 30045  # ValueValue
+_PAGE = ("http://", "https://", "file://")
 _BOUNDS, _CONTROL_TYPE, _NAME, _ENABLED, _HELP, _PASSWORD, _OFFSCREEN = 30001, 30003, 30005, 30010, 30013, 30019, 30022
 _CACHED = (_BOUNDS, _CONTROL_TYPE, _NAME, _ENABLED, _HELP, _PASSWORD, _OFFSCREEN)
 _DESCENDANTS = 0x4
@@ -92,6 +94,36 @@ def read_again(element: Any) -> Reading | None:
         return None
 
 
+def page_addresses(hwnd: int) -> list[str]:
+    """The addresses of the web pages a browser window shows, or else what its text fields hold, the address bar among them."""
+    automation, _ = win32._uia()
+    root = automation.ElementFromHandle(hwnd)
+    if not root:
+        return []
+    request = automation.CreateCacheRequest()
+    request.AddProperty(_VALUE)
+    shown = automation.CreatePropertyCondition(_OFFSCREEN, False)
+
+    def of_kind(kind: str) -> Any:
+        number = next(number for number, name in CONTROL_TYPES.items() if name == kind)
+        return automation.CreateAndCondition(automation.CreatePropertyCondition(_CONTROL_TYPE, number), shown)
+
+    def value(element: Any) -> str:
+        return str(element.GetCachedPropertyValue(_VALUE) or "")
+
+    def values(kind: str) -> list[str]:
+        found = root.FindAllBuildCache(_DESCENDANTS, of_kind(kind), request)
+        return [value(found.GetElement(index)) for index in range(min(int(found.Length), MAX_CONTROLS))] if found else []
+
+    # A page is a document whose value is its address. The first one is found without reading what the page contains;
+    # the browser's own panels are documents too, with addresses of their own scheme.
+    first = root.FindFirstBuildCache(_DESCENDANTS, of_kind("document"), request)
+    if first and value(first).startswith(_PAGE):
+        return [value(first)]
+    # Without any page, the browser has not opened its tree to others.
+    return (first and [page for page in values("document") if page.startswith(_PAGE)]) or values("edit")
+
+
 def name_at(point: tuple[float, float]) -> str:
     """The name of the control a click at a point of the screen reaches, or "".
 
@@ -113,4 +145,4 @@ def name_at(point: tuple[float, float]) -> str:
     return first
 
 
-__all__ = ["INTERACTIVE", "MAX_CONTROLS", "name_at", "read_again", "read_controls"]
+__all__ = ["INTERACTIVE", "MAX_CONTROLS", "name_at", "page_addresses", "read_again", "read_controls"]

@@ -29,6 +29,7 @@ from collections import deque
 from dataclasses import dataclass, replace
 from typing import Optional
 
+from openprogram.host.language import speaking, tr
 from openprogram.state.identity_header import (
     IDENTITY_HEADER_PART_MAX_CHARS,
     normalize_identity_header_part,
@@ -167,8 +168,11 @@ class _InboundTicket:
 
 _INBOUND_ORDER = _InboundOrder()
 
-#: Sent for a saved message that is too old to answer.
-UNANSWERED_NOTICE = "OpenProgram 停止运行期间，你之前发来的消息没有得到处理。如果还需要，请再发一次。"
+
+def unanswered_notice() -> str:
+    """Sent for a saved message that is too old to answer."""
+    return tr("Your earlier message was not handled, because OpenProgram was not running. Send it again if you still need it.",
+              "OpenProgram 停止运行期间，你之前发来的消息没有得到处理。如果还需要，请再发一次。")
 
 
 @dataclass(frozen=True)
@@ -421,7 +425,9 @@ class Channel(abc.ABC):
             place = (self.peer_id_for(entry.message), entry.message.thread_id)
             if place not in told and self._may_write_to(entry.message):
                 told.add(place)
-                self._reply(place[0], UNANSWERED_NOTICE, entry.message.thread_id)
+                with speaking(self._language_of(entry.message)):
+                    notice = unanswered_notice()
+                self._reply(place[0], notice, entry.message.thread_id)
             entry.remove()
 
     def _may_write_to(self, ch_msg) -> bool:
@@ -450,10 +456,17 @@ class Channel(abc.ABC):
                 ticket.leave()
             raise
 
+    def _language_of(self, ch_msg) -> str:
+        """What OpenProgram itself answers this message in."""
+        from openprogram.interfaces.channels.inbound import _language, _room
+        return _language.hear(self.platform_id, self.account_id, self.peer_id_for(ch_msg), ch_msg.text or "",
+                              peer_kind=ch_msg.chat_type, command=bool(_room.command_verb(ch_msg.text)))
+
     def _dispatch_in_order(self, ch_msg, ticket, entry=None) -> None:
         from openprogram.interfaces.channels.inbound._journal import LeftForNextStart
         try:
-            self._dispatch_and_reply(ch_msg, ticket, entry)
+            with speaking(self._language_of(ch_msg)):
+                self._dispatch_and_reply(ch_msg, ticket, entry)
         except LeftForNextStart:
             entry.leave()
             entry = None
@@ -522,11 +535,16 @@ class Channel(abc.ABC):
             # 只能聊天的人不能改全群的设置, 也不能替全群清空对话或停掉任务.
             if in_room and group_level != "full":
                 self._reply(peer_id, {
-                    "/stop": "你在这个群里只能聊天，不能停止正在进行的任务。",
-                    "/continue": "你在这个群里只能聊天，不能让任务继续或取消继续。",
-                    "/pull-requests": "你在这个群里只能聊天，不能使用主人的 GitHub 登录。",
-                    "/help": "你在这个群里只能聊天，这些命令需要完全访问权限。",
-                }.get(verb, "你在这个群里只能聊天，不能改设置或开始新对话。"),
+                    "/stop": tr("In this group you may only chat, not stop the work in progress.",
+                                "你在这个群里只能聊天，不能停止正在进行的任务。"),
+                    "/continue": tr("In this group you may only chat, not continue work or cancel its continuation.",
+                                    "你在这个群里只能聊天，不能让任务继续或取消继续。"),
+                    "/pull-requests": tr("In this group you may only chat, not use the owner's GitHub sign-in.",
+                                         "你在这个群里只能聊天，不能使用主人的 GitHub 登录。"),
+                    "/help": tr("In this group you may only chat. These commands need full access.",
+                                "你在这个群里只能聊天，这些命令需要完全访问权限。"),
+                }.get(verb, tr("In this group you may only chat, not change settings or start a new conversation.",
+                               "你在这个群里只能聊天，不能改设置或开始新对话。")),
                             ch_msg.thread_id)
                 return
             self._reply(peer_id, self._room_command(
@@ -535,7 +553,9 @@ class Channel(abc.ABC):
             return
         if verb == "/routine":
             if in_room and group_level != "full":
-                self._reply(peer_id, "你在这个群里只能聊天，不能查看或运行主人保存的 routine。", ch_msg.thread_id)
+                self._reply(peer_id, tr(
+                    "In this group you may only chat, not see or run the owner's saved routines.",
+                    "你在这个群里只能聊天，不能查看或运行主人保存的 routine。"), ch_msg.thread_id)
                 return
             from openprogram.interfaces.channels.inbound._conversation import routine
             answer, request = routine(
@@ -549,7 +569,9 @@ class Channel(abc.ABC):
             ch_msg, verb = replace(ch_msg, text=request, mentioned=True), ""
         if verb in ("/research", "/deep-research"):
             if in_room and group_level != "full":
-                self._reply(peer_id, "你在这个群里只能聊天，不能开始或查看研究。", ch_msg.thread_id)
+                self._reply(peer_id, tr(
+                    "In this group you may only chat, not start or see research.",
+                    "你在这个群里只能聊天，不能开始或查看研究。"), ch_msg.thread_id)
                 return
             from openprogram.interfaces.channels.inbound._conversation import research
             words = _room.command_arg(ch_msg.text).lower().split()
@@ -703,11 +725,13 @@ class Channel(abc.ABC):
                                      peer_kind=ch_msg.chat_type, peer_id=peer_id, form=form, folder=folder)
             except Exception as e:  # noqa: BLE001 - 回给用户, 不让命令无声结束
                 _log.warning("[%s:%s] research report not made", self.platform_id, self.account_id, exc_info=True)
-                self._reply(peer_id, getattr(e, "zh", "") or f"报告没有生成：{e}", ch_msg.thread_id)
+                self._reply(peer_id, tr(str(e), getattr(e, "zh", "") or f"报告没有生成：{e}"), ch_msg.thread_id)
                 return
             sent = self.send_file(peer_id, path, thread_id=ch_msg.thread_id or None)
         if not sent:
-            self._reply(peer_id, f"报告文件没有发出：{sent.error_detail or sent.error_kind}。/research report 可以直接显示正文。",
+            why = sent.error_detail or sent.error_kind
+            self._reply(peer_id, tr(f"The report file was not sent: {why}. /research report shows its text here.",
+                                    f"报告文件没有发出：{why}。/research report 可以直接显示正文。"),
                         ch_msg.thread_id)
 
     def _room_command(self, verb: str, ch_msg, peer_id: str,
@@ -715,7 +739,7 @@ class Channel(abc.ABC):
         """/new · /reset · /activation · /memory · /stop · /continue · /pull-requests · /help — 回执文本."""
         from openprogram.interfaces.channels.inbound import _room
         if verb == "/help":
-            return _room.HELP_TEXT
+            return _room.help_text()
         if verb == "/stop":
             from openprogram.interfaces.channels.inbound._conversation import stop_current_work
             return stop_current_work(
@@ -737,50 +761,55 @@ class Channel(abc.ABC):
             )
         if verb in ("/new", "/reset"):
             from openprogram.interfaces.channels.inbound._conversation import (
-                BUSY_REPLY, start_new_conversation,
+                fixed_reply, start_new_conversation,
             )
             receipt = start_new_conversation(
                 channel=self.platform_id, account_id=self.account_id,
                 peer_kind=ch_msg.chat_type, peer_id=peer_id,
             )
-            if receipt != BUSY_REPLY:
+            if receipt != fixed_reply("busy"):
                 _room.clear_pending(room_key)
             return receipt
         arg = _room.command_arg(ch_msg.text).lower()
         if verb == "/memory":
             if not in_room:
-                return "私聊沿用 agent 自己的记忆设置，不需要设置。"
+                return tr("A direct chat uses the agent's own Memory settings; there is nothing to set.",
+                          "私聊沿用 agent 自己的记忆设置，不需要设置。")
             return self._memory_command(ch_msg.chat_id, arg)
         if not in_room:
-            return "私聊里我会回复每一条消息，不需要设置。"
-        labels = {"mention": "只在 @我 或回复我时回应",
-                  "always": "回应每一条消息",
-                  "ambient": "每条消息都看，有话要说时才开口"}
-        usage = "/activation mention、/activation always 或 /activation ambient"
+            return tr("In a direct chat I answer every message; there is nothing to set.",
+                      "私聊里我会回复每一条消息，不需要设置。")
+        labels = {"mention": tr("answers only when mentioned or replied to", "只在 @我 或回复我时回应"),
+                  "always": tr("answers every message", "回应每一条消息"),
+                  "ambient": tr("reads every message, speaks when it has something to say", "每条消息都看，有话要说时才开口")}
+        usage = tr("/activation mention, /activation always or /activation ambient",
+                   "/activation mention、/activation always 或 /activation ambient")
         if not arg:
             mode = _room.activation(self.platform_id, self.account_id,
                                     ch_msg.chat_id)
-            return f"当前模式：{mode}（{labels[mode]}）。用 {usage} 切换。"
+            return tr(f"Current mode: {mode} ({labels[mode]}). Change it with {usage}.",
+                      f"当前模式：{mode}（{labels[mode]}）。用 {usage} 切换。")
         if arg not in _room.ACTIVATION_MODES:
-            return f"用法：{usage}"
+            return tr(f"Usage: {usage}", f"用法：{usage}")
         _room.set_activation(self.platform_id, self.account_id,
                              ch_msg.chat_id, arg)
-        return f"✓ 已切换为 {arg}：{labels[arg]}。"
+        return tr(f"✓ Now {arg}: {labels[arg]}.", f"✓ 已切换为 {arg}：{labels[arg]}。")
 
     def _memory_command(self, chat_id: str, arg: str) -> str:
         """/memory on|read|off — 这个群的轮次能否读写主人的记忆."""
         from openprogram.interfaces.channels.inbound import _room
-        labels = {"on": "按 agent 的记忆设置读写",
-                  "read": "只读记忆，不写入",
-                  "off": "不读也不写记忆"}
-        usage = "/memory on、/memory read 或 /memory off"
+        labels = {"on": tr("read and written as the agent's settings say", "按 agent 的记忆设置读写"),
+                  "read": tr("read, never written", "只读记忆，不写入"),
+                  "off": tr("neither read nor written", "不读也不写记忆")}
+        usage = tr("/memory on, /memory read or /memory off", "/memory on、/memory read 或 /memory off")
         if not arg:
             mode = _room.memory_mode(self.platform_id, self.account_id, chat_id)
-            return f"这个群的记忆：{mode}（{labels[mode]}）。用 {usage} 切换。"
+            return tr(f"Memory in this group: {mode} ({labels[mode]}). Change it with {usage}.",
+                      f"这个群的记忆：{mode}（{labels[mode]}）。用 {usage} 切换。")
         if arg not in _room.MEMORY_MODES:
-            return f"用法：{usage}"
+            return tr(f"Usage: {usage}", f"用法：{usage}")
         _room.set_memory_mode(self.platform_id, self.account_id, chat_id, arg)
-        return f"✓ 记忆已设为 {arg}：{labels[arg]}。"
+        return tr(f"✓ Memory is now {arg}: {labels[arg]}.", f"✓ 记忆已设为 {arg}：{labels[arg]}。")
 
     def _ack(self, ch_msg) -> None:
         """账号开了 ``ack_reaction`` 时给接手的消息加一个 👀."""

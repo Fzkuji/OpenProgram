@@ -334,7 +334,9 @@ def _follow(service: Any, args: Any, move: dict[str, Any]) -> int:
                        f"`openprogram computers cancel {move['id']}` gives it up.")
     print(f"It is the conversation {move['new_session_id']} {'on ' + move['name'] if move['way'] == 'there' else 'here'}.")
     if move.get("archived") is False:
-        print("  It went on where it was meanwhile, so it is on both computers now.")
+        print("  The project's files were changed where it came from before the move was complete. The changes did not go along, "
+              "so the conversation is on both computers now." if move.get("files_changed") else
+              "  It went on where it was meanwhile, so it is on both computers now.")
     project = move.get("project") or {}
     if project.get("folder"):
         print(f"  project folder: {project['folder']}")

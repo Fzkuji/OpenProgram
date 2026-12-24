@@ -1,6 +1,6 @@
 """What is kept within a limit without being asked: logs, preview pictures and code indexes.
 
-The Worker's daily pass calls :func:`apply`. Snapshots, automatic backups, the
+The Worker's daily pass calls :func:`apply`, which also makes the space that is kept for deleting. Snapshots, automatic backups, the
 trash, versions and recordings keep their own limits, where each of them is written.
 """
 from __future__ import annotations
@@ -22,6 +22,7 @@ INDEX_SECONDS = 90 * 86400
 
 def apply() -> None:
     from openprogram.operations.worker.lifecycle import rotate_worker_log
+    from openprogram.state import disk_reserve
     from openprogram.state.paths import get_state_dir
 
     state = Path(get_state_dir())
@@ -32,6 +33,7 @@ def apply() -> None:
         rotate_worker_log(log, limit_bytes=LOG_BYTES, keep=1)
     remove_oldest(state / "cache" / "file-thumbnails", limit_bytes=THUMBNAIL_BYTES)
     remove_old_indexes(state / "repo_index", unused_seconds=INDEX_SECONDS)
+    disk_reserve.keep()
 
 
 def _files(folder: Path, pattern: str = "*") -> list[tuple[Path, os.stat_result]]:

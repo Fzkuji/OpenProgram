@@ -14,7 +14,7 @@ from openprogram.extensions.skills import loader
 from .test_office_places import BODY, SPACES
 
 SCRIPTS = loader.BUILTIN_DIR / "office-files" / "scripts"
-NAMES = ("ooxml", "formulas", "recalculate", "markup", "paragraphs", "cells", "places", "translate", "word", "excel", "powerpoint", "check",
+NAMES = ("ooxml", "formulas", "recalculate", "markup", "paragraphs", "cells", "places", "sheet_names", "translate", "word", "excel", "powerpoint", "check",
          "pdf_text", "pdf_places", "pdf_to_word")
 
 
@@ -122,7 +122,8 @@ def test_a_workbook_keeps_its_numbers_when_its_words_change(scripts, tmp_path):
                          ["South", datetime.date(2026, 1, 2), 900, "SKU-123", '=IF(D2="Good",1,0)'], ["North", None, 5, "https://example.com/a", '=VLOOKUP("south",A2:C4,3,FALSE)']])
     book.save(tmp_path / "in.xlsx")
     texts, answer = _all(scripts, tmp_path / "in.xlsx", tmp_path / "out.xlsx")
-    assert "North" in texts and "SKU-123" not in texts and not [text for text in texts if "example" in text] and answer["remarks"] == []
+    assert "North" in texts and "SKU-123" not in texts and not [text for text in texts if "example" in text]
+    assert answer["remarks"] == ["New names of sheets, also in the formulas, charts and links of the file: Sales = Sß."]
     from openprogram.programs.tools.files import _office
     with _office.opened(str(tmp_path / "out.xlsx"), "out.xlsx") as reader:
         rows = dict(reader.rows(reader.sheets[0].key))
@@ -135,7 +136,7 @@ def test_a_formula_that_compares_with_a_part_of_a_word_is_named(scripts, tmp_pat
     book.save(tmp_path / "in.xlsx")
     texts = scripts["translate"].take(tmp_path / "in.xlsx")
     answer = scripts["translate"].put(tmp_path / "in.xlsx", tmp_path / "out.xlsx", {text: "x" + text for text in texts}, "de")
-    assert "1 formula has another result than before (Sales!C2)" in answer["remarks"][0]
+    assert "1 formula has another result than before (xSales!C2)" in answer["remarks"][-1]
 
 
 def test_the_columns_of_a_table_choices_and_filters_follow_the_words(scripts, tmp_path):

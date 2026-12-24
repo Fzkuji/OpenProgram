@@ -1,4 +1,4 @@
-"""The text in pictures: the pages of a scanned PDF, and a picture a person adds by itself.
+"""The text in pictures: the pages of a scanned PDF, the pictures in Office files, and a picture a person adds by itself.
 
 The recognizer is the one of the system that the screenshot tool uses too:
 Windows Media OCR, Vision on macOS, tesseract on Linux when it is installed. It
@@ -16,6 +16,13 @@ AT_ONCE = 8
 _LONGEST = 2500
 #: A smaller picture on a page is a logo or a stamp.
 _LEAST_AREA = 200 * 200
+#: The forms a picture in an Office file is read in. Drawings (EMF, WMF) hold commands for the system that made them:
+#: they are not run, only their size is looked at.
+_POINTS, _DRAWN = ("PNG", "JPEG", "GIF", "BMP", "DIB", "TIFF", "WEBP", "JPEG2000"), ("WMF",)
+#: In square inches: 5 by 5 cm.
+_LEAST_DRAWN = 4.0
+#: The brightness from which the opaque parts of a picture were made for a dark page.
+_LIGHT = 160
 _MOST_FRAMES = 200
 
 #: Why pictures give no text, by system.
@@ -60,8 +67,23 @@ def _size(picture: Any) -> tuple[int, int]:
     return max(1, round(picture.width * share)), max(1, round(picture.height * share))
 
 
+def _grey(picture: Any) -> Any:
+    """The picture in shades of grey. Behind transparent parts it gets white, or black where what is there is light."""
+    if "A" not in picture.getbands() and "transparency" not in picture.info:
+        return picture.convert("L")
+    from PIL import Image, ImageStat
+
+    both = picture.convert("LA")
+    grey, opaque = both.getchannel("L"), both.getchannel("A")
+    shown = opaque.point(lambda value: 255 if value > 127 else 0)
+    light = shown.getbbox() is not None and ImageStat.Stat(grey, shown).mean[0] > _LIGHT
+    whole = Image.new("L", picture.size, 0 if light else 255)
+    whole.paste(grey, mask=opaque)
+    return whole
+
+
 def _png(picture: Any) -> bytes:
-    grey = picture.convert("L")
+    grey = _grey(picture)
     if _size(picture) != picture.size:
         grey = grey.resize(_size(picture))
     out = io.BytesIO()
@@ -103,6 +125,33 @@ def of_page(page: Any) -> Any | None:
     return whole.rotate(-turned, expand=True) if turned else whole
 
 
+def of_member(data: bytes, crop: tuple[float, float, float, float], turns: int) -> Any | None:
+    """A picture of an Office file as it is shown there, in shades of grey and no larger than it is recognized;
+    ``None`` for one without room for text. Raises what the decoder does for a form it cannot read."""
+    from PIL import Image, ImageOps, UnidentifiedImageError
+
+    try:
+        opened = Image.open(io.BytesIO(data), formats=_POINTS)
+    except UnidentifiedImageError:
+        with Image.open(io.BytesIO(data), formats=_DRAWN) as drawing:
+            dpi = drawing.info.get("dpi") or 72
+            across, down = dpi if isinstance(dpi, tuple) else (dpi, dpi)
+            if drawing.width / across * drawing.height / down < _LEAST_DRAWN:
+                return None
+        raise
+    with opened as picture:
+        left, top, right, bottom = crop
+        box = (round(picture.width * left), round(picture.height * top),
+               round(picture.width * (1 - right)), round(picture.height * (1 - bottom)))
+        if (box[2] - box[0]) * (box[3] - box[1]) < _LEAST_AREA or box[2] <= box[0]:
+            return None
+        # Office turns a photo itself and leaves the note of its camera in place, which then says nothing any more.
+        shown = _grey(picture if turns else ImageOps.exif_transpose(picture)) if not any(crop) else _grey(picture.crop(box))
+    if _size(shown) != shown.size:
+        shown = shown.resize(_size(shown))
+    return shown.rotate(-90 * turns, expand=True) if turns else shown
+
+
 def of_file(path: str, alive: Callable[..., None]) -> list[str]:
     """The text of a picture file, one for each page of a TIFF. Raises :class:`NoRecognizer` and what Pillow does."""
     from PIL import Image, ImageOps, ImageSequence
@@ -123,4 +172,4 @@ def of_file(path: str, alive: Callable[..., None]) -> list[str]:
     return read
 
 
-__all__ = ["AT_ONCE", "MISSING", "NoRecognizer", "of_file", "of_page", "texts"]
+__all__ = ["AT_ONCE", "MISSING", "NoRecognizer", "of_file", "of_member", "of_page", "texts"]

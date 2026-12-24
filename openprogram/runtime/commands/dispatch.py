@@ -14,6 +14,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Optional
 
+from openprogram.host.language import tr
+
 from . import registry as _reg
 from . import template as _tpl
 
@@ -56,7 +58,7 @@ def invoke(
     """
     s = (text or "").strip()
     if not s:
-        return InvokeResult(ok=False, kind="error", error="empty command")
+        return InvokeResult(ok=False, kind="error", error=tr("empty command", "命令为空"))
     if s.startswith("/"):
         s = s[1:]
     # Split off args from the (possibly tagged) head.
@@ -71,7 +73,7 @@ def invoke(
     if spec is None:
         return InvokeResult(
             ok=False, kind="error",
-            error=f"unknown command: /{head}",
+            error=tr(f"unknown command: /{head}", f"没有命令 /{head}"),
             command_name=head,
         )
 
@@ -108,7 +110,7 @@ def invoke(
     if not spec.raw or not spec.raw.body:
         return InvokeResult(
             ok=False, kind="error",
-            error=f"command /{spec.name} has no body",
+            error=tr(f"command /{spec.name} has no body", f"命令 /{spec.name} 没有内容"),
             command_name=spec.name, source=spec.source,
         )
 

@@ -50,6 +50,7 @@ import threading
 import time
 from urllib.parse import quote
 
+from openprogram.host.language import tr
 from openprogram.interfaces.server.websocket_actions.replies import request_reference
 from openprogram.state.store.session.conversation_work import run_for_conversation
 
@@ -193,7 +194,7 @@ def _projects_snapshot(session_id: str | None, *, local_only: bool = False) -> d
         # project-scoped state for projects that still exist.
         return {"projects": None, "current_project_id": None, "status": "error",
                 "error_code": "PROJECT_REGISTRY_UNAVAILABLE",
-                "error": "Project registry is unavailable."}
+                "error": tr("Project registry is unavailable.", "项目列表不可用。")}
 
 
 #: Listing projects is an access, so it also reconciles them (finds a moved
@@ -299,7 +300,7 @@ async def handle_create_project(ws, cmd: dict):
     if not path:
         error = "path is required"
     elif _folder_on_this_disk(machine_id) and not os.path.isdir(os.path.expanduser(path)):  # noqa: ASYNC240 - one stat of a local folder
-        error = f"not a directory: {path}"
+        error = tr(f"not a directory: {path}", f"不是文件夹：{path}")
     else:
         try:
             # A folder on another machine is checked there, over its shell: off the loop.
@@ -328,13 +329,13 @@ def _list_machine_folder(machine_id: str, path: str) -> dict:
     from openprogram.host.machines.remote import list_folders
     machine = get_environment(machine_id)
     if machine is None or not machine.remote_files:
-        return {"ok": False, "error": f"no folders to list on {machine_id!r}"}
+        return {"ok": False, "error": tr(f"no folders to list on {machine_id!r}", f"{machine_id!r} 上没有可以列出的文件夹")}
     try:
         folder, names = list_folders(machine, path)
     except ConnectionError as exc:
         return {"ok": False, "error": str(exc)}
     if folder is None:
-        return {"ok": False, "error": f"not a folder on {machine.name}: {path}"}
+        return {"ok": False, "error": tr(f"not a folder on {machine.name}: {path}", f"{machine.name} 上没有这个文件夹：{path}")}
     parent = None if folder == "/" else (folder.rstrip("/").rsplit("/", 1)[0] or "/")
     return {"ok": True, "path": folder, "parent": parent, "folders": names}
 
@@ -416,7 +417,7 @@ def _set_session_project(session_id: str, project_id: str) -> tuple[bool, str | 
             else _projects.get_project(project_id)
         )
         if target is None:
-            return False, "unknown project"
+            return False, tr("unknown project", "没有这个项目")
         default_db().assign_project(session_id, project_id)
         return True, None
     except Exception as e:  # noqa: BLE001
@@ -468,7 +469,7 @@ def _move_session_to_project(session_id: str, project_id: str):
             else _projects.get_project(project_id)
         )
         if target is None:
-            return False, "unknown project", None, None
+            return False, tr("unknown project", "没有这个项目"), None, None
         if is_turn_running(session_id):
             return False, RUNNING_ERROR, None, None
         db = default_db()
@@ -542,12 +543,13 @@ async def handle_relocate_project(ws, cmd: dict):
             if not _projects.folder_is_here(before):
                 return (
                     False,
-                    "a project on another machine keeps its folder; open the new folder as a project",
+                    tr("a project on another machine keeps its folder; open the new folder as a project",
+                       "其他机器上的项目不能更换文件夹；请把新文件夹作为项目打开"),
                     None,
                     project_id,
                 )
             if not os.path.isdir(os.path.expanduser(path)):
-                return False, f"not a directory: {path}", None, project_id
+                return False, tr(f"not a directory: {path}", f"不是文件夹：{path}"), None, project_id
             prev_path = before.path if before else None
             exp_path = before.path if (expected_path is None and before is not None) else expected_path
             exp_rev = (
@@ -662,13 +664,14 @@ def _workdir_problem(session_id: str, path: str) -> tuple[str | None, str]:
         return str(e), path
     if machine is None:
         resolved = _safe_resolve_local(path)
-        return (None, resolved) if os.path.isdir(resolved) else (f"not a directory: {path}", path)
+        return (None, resolved) if os.path.isdir(resolved) else (tr(f"not a directory: {path}", f"不是文件夹：{path}"), path)
     from openprogram.host.machines.remote import resolve_folder
     try:
         found = resolve_folder(machine, path)
     except ConnectionError as exc:
         return str(exc), path
-    return (None, found) if found else (f"not a folder on {machine.name}: {path}", path)
+    return (None, found) if found else (tr(f"not a folder on {machine.name}: {path}",
+                                           f"{machine.name} 上没有这个文件夹：{path}"), path)
 
 
 def _edit_workdirs(session_id: str, path: str, add: bool) -> tuple[bool, str | None]:
@@ -872,7 +875,7 @@ async def handle_project_operation(ws, cmd: dict):
     result = {"ok": False, "project_id": project_id}
     try:
         if not isinstance(project_id, str) or not await asyncio.to_thread(projects.get_project, project_id):
-            raise ValueError("unknown project")
+            raise ValueError(tr("unknown project", "没有这个项目"))
         if action in ("remove_project", "restore_project"):
             project = await asyncio.to_thread(projects.set_project_hidden, project_id, action == "remove_project")
             result.update(ok=True, project=await asyncio.to_thread(_project_dict, project))
@@ -941,7 +944,7 @@ async def handle_project_operation(ws, cmd: dict):
             )
             result["ok"] = True
         else:
-            raise ValueError("unknown project operation")
+            raise ValueError(tr("unknown project operation", "不支持的项目操作"))
     except Exception as exc:
         result["error"] = str(exc)
     if result["ok"]:

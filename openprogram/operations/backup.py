@@ -167,6 +167,7 @@ REGENERATED: tuple[str, ...] = (
     "limit_continuations.json",  # conversations that go on when a usage limit resets
     "translations",  # what unfinished translations of documents have done, fourteen days
     "own-computers",  # conversations on their way to or from a paired computer, and what the last runs replaced
+    "disk-reserve",  # space kept for deleting on a full disk
     "opened-files.json",  # files opened from the Explorer: paths of this computer, outside every project
     "shares",  # links this computer serves and their copies: a restored one would open again
     "private-chats.json",  # sessions of ended private chats that are still to be deleted

@@ -70,6 +70,8 @@ _SKIP_FIELDS = frozenset({
     "data", "thought_signature", "thinking_signature", "text_signature", "signature", "encrypted_content",
     "id", "tool_call_id", "api", "provider", "model", "mime_type", "type", "role", "name", "tool_name",
     "cache_control", "redacted", "raw", "caller",
+    # What the model is told of arguments it wrote wrongly, with the placeholders as it wrote them.
+    "reading_error",
 })
 
 # Names of strings a provider sealed, in a request's own JSON: never words.

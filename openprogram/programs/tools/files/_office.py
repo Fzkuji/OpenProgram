@@ -99,6 +99,17 @@ class OlderFormat(Unreadable):
 # ---- what every reader gives ----------------------------------------------
 
 
+class Picture(NamedTuple):
+    """A picture in a file, as it is shown there. ``read`` names it only; the knowledge collections recognize its text."""
+
+    #: Its part of the archive.
+    part: str
+    #: What is cut off at the left, the top, the right and the bottom, as shares of its size.
+    crop: tuple[float, float, float, float] = (0.0, 0.0, 0.0, 0.0)
+    #: Quarter turns, clockwise.
+    turns: int = 0
+
+
 @dataclass
 class Block:
     """A paragraph, or a table when ``rows`` is there."""
@@ -112,6 +123,7 @@ class Block:
     place: str = ""
     #: The same for each cell of a table.
     places: list[list[str]] | None = None
+    pictures: tuple[Picture, ...] = ()
 
 
 @dataclass
@@ -123,6 +135,8 @@ class Document:
     notes: list[str] = field(default_factory=list)
     #: The place of each line of ``notes``.
     note_places: list[str] = field(default_factory=list)
+    #: The bytes of a :class:`Picture`'s part, as long as the file is open.
+    member: Callable[[str], bytes] | None = None
 
 
 @dataclass
@@ -132,6 +146,7 @@ class Slide:
     hidden: bool = False
     #: The place of the speaker notes.
     notes_place: str = ""
+    pictures: tuple[Picture, ...] = ()
 
 
 class Deck(Protocol):
@@ -170,6 +185,8 @@ class Extras:
     comments: list[tuple[int, int, str]] = field(default_factory=list)
     #: Charts, text boxes and pictures: ``(row, column, what it shows)``.
     charts: list[tuple[int, int, str]] = field(default_factory=list)
+    #: The row each picture begins at.
+    pictures: list[tuple[int, Picture]] = field(default_factory=list)
 
 
 class Book(Protocol):
@@ -497,6 +514,7 @@ class _Package:
     def __init__(self, archive: zipfile.ZipFile):
         self.archive = archive
         self._relations: dict[str, dict[str, tuple[str, str]]] = {}
+        self._with_pictures: dict[str, bool] = {}
 
     def tree(self, part: str) -> ET.Element | None:
         """A part's XML, or None when the file has no such part."""
@@ -521,6 +539,14 @@ class _Package:
         with self.archive.open(info) as stream:
             yield from ET.iterparse(stream, events=("start", "end"))
 
+    def member(self, part: str) -> bytes:
+        """The bytes of a picture. A part may say it is smaller than it is."""
+        with self.archive.open(part) as stream:
+            data = stream.read(MAX_PART_BYTES + 1)
+        if len(data) > MAX_PART_BYTES:
+            raise ValueError(f"{part} is larger than {MAX_PART_BYTES // 1024 // 1024} MiB")
+        return data
+
     def relations(self, part: str) -> dict[str, tuple[str, str]]:
         """``{id: (kind, target)}``; a target is a part's name, or the address of a link."""
         if part not in self._relations:
@@ -539,6 +565,11 @@ class _Package:
 
     def of_kind(self, part: str, kind: str) -> list[str]:
         return [target for found, target in self.relations(part).values() if found == kind]
+
+    def has_pictures(self, part: str) -> bool:
+        if part not in self._with_pictures:
+            self._with_pictures[part] = bool(self.of_kind(part, "image"))
+        return self._with_pictures[part]
 
     def main(self, default: str) -> str:
         """The document, workbook or presentation part."""
@@ -608,6 +639,39 @@ def _graphic(package: _Package, part: str, element: ET.Element, cells: Callable[
                 texts = ["".join(t.text or "" for t in _all(point, "t")) for point in _all(package.tree(target), "pt")]
                 found.append("[diagram: " + "; ".join(text for text in texts if text.strip()) + "]")
     return found
+
+
+def _pictures(package: _Package, part: str, element: ET.Element | None) -> tuple[Picture, ...]:
+    """The pictures the file holds itself in ``element``, in their order, each once. Deleted ones are left out."""
+    found: dict[Picture, None] = {}
+
+    def add(relation: str, fill: ET.Element | None, turns: int) -> None:
+        target = package.target(part, relation) if relation else ""
+        if target in package.archive.NameToInfo:
+            cut = _child(fill, "srcRect")
+            crop = tuple(max(0, _number(_attr(cut, side))) / 100_000 for side in ("l", "t", "r", "b"))
+            found[Picture(target, crop, turns)] = None      # type: ignore[arg-type]
+
+    def look(node: ET.Element, turns: int) -> None:
+        name = _name(node)
+        if name in ("del", "moveFrom"):
+            return
+        if name == "AlternateContent":      # the same content twice, for newer and for older versions
+            chosen = _child(node, "Choice")
+            node = _child(node, "Fallback") if chosen is None else chosen
+            if node is None:
+                return
+        elif name in ("pic", "sp", "wsp"):
+            turns = round(_number(_attr(_child(node, "spPr", "xfrm"), "rot")) / 5_400_000) % 4
+        elif name == "blipFill":
+            add(_attr(_child(node, "blip"), "embed"), node, turns)
+        elif name == "imagedata":
+            add(_attr(node, "id"), None, 0)
+        for child in node:
+            look(child, turns)
+    if element is not None and package.has_pictures(part):
+        look(element, 0)
+    return tuple(found)
 
 
 # ---- Word -----------------------------------------------------------------
@@ -803,7 +867,7 @@ class _Word:
                 out += self._paragraph(node, part)
             elif name == "tbl":
                 rows, places = self._rows(node, part)
-                out.append(Block(rows=rows, places=places))
+                out.append(Block(rows=rows, places=places, pictures=_pictures(self.package, part, node)))
             elif name not in self._SKIPPED and name not in ("del", "moveFrom"):
                 out += self.blocks(node, part)
         return out
@@ -813,7 +877,8 @@ class _Word:
         heading = self._heading(node, properties)
         level, label = self._label(properties)
         text = "\n".join(line.rstrip() for line in self.text(node, part).split("\n")).rstrip("\n")
-        return [Block(text, heading, level if label else 0, label, place=self._place(node))] if text else []
+        return [Block(text, heading, level if label else 0, label, place=self._place(node),
+                      pictures=_pictures(self.package, part, node))] if text else []
 
     def _rows(self, table: ET.Element, part: str) -> tuple[list[list[str]], list[list[str]]]:
         rows, places = [], []
@@ -864,7 +929,8 @@ class _Word:
             notes += [(f"[page {kind}] {text}", place) for text, place in texts.items()]
         if self.tracked:
             notes.append(("[the document has tracked changes; the text above reads as if all are accepted]", ""))
-        return Document("Word document", blocks, [text for text, _place in notes], [place for _text, place in notes])
+        return Document("Word document", blocks, [text for text, _place in notes], [place for _text, place in notes],
+                        self.package.member)
 
 
 def _wrapped(line: str) -> list[str]:
@@ -878,11 +944,23 @@ def _wrapped(line: str) -> list[str]:
 
 def document_lines(document: Document) -> list[str]:
     """The document as Markdown lines, numbered from 1 as ``read`` shows them."""
-    lines: list[str] = []
-    for line in [*block_lines(document.blocks), *(["", *document.notes] if document.notes else [])]:
-        if line or (lines and lines[-1]):  # one empty line at most between two blocks
-            lines += _wrapped(line)
-    return lines
+    return [line for line, _pictures_there in lines_and_pictures(document)]
+
+
+def lines_and_pictures(document: Document) -> Iterator[tuple[str, tuple[Picture, ...]]]:
+    """:func:`document_lines`, each with the pictures of the paragraph or the table that ends with it."""
+    before = ""
+    notes = ["", *document.notes] if document.notes else []
+    for lines, pictures in itertools.chain(((block_lines([block]), block.pictures) for block in document.blocks), [(notes, ())]):
+        # The empty line behind a table may be left out, so its pictures are given with the last line that has text.
+        last = max((at for at, line in enumerate(lines) if line), default=-1)
+        for at, line in enumerate(lines):
+            if not line and not before:  # one empty line at most between two blocks
+                continue
+            before = line
+            *parts, end = _wrapped(line)
+            yield from ((part, ()) for part in parts)
+            yield end, pictures if at == last else ()
 
 
 def _document_page(document: Document, offset: int, limit: int, shown: str, path: str, warning: str | None) -> str:
@@ -947,7 +1025,11 @@ class _Slides:
         for sheet in self.package.of_kind(part, "comments"):
             blocks += [Block(f"[comment] {one_line(text)}") for comment in _all(self.package.tree(sheet), "cm")
                        if (text := "".join(node.text or "" for node in comment.iter() if _name(node) in ("text", "t")))]
-        return Slide(blocks, "\n".join(block_lines(notes)), _attr(root, "show") in ("0", "false"), joined_place(notes))
+        return Slide(blocks, "\n".join(block_lines(notes)), _attr(root, "show") in ("0", "false"), joined_place(notes),
+                     _pictures(self.package, part, tree))
+
+    def member(self, part: str) -> bytes:
+        return self.package.member(part)
 
     def _blocks(self, part: str, tree: ET.Element) -> list[Block]:
         out: list[Block] = []
@@ -1279,7 +1361,11 @@ class _Workbook:
                 for picture in _all(anchor, "pic"):
                     label = _child(picture, "nvPicPr", "cNvPr")
                     found.charts.append((row, column, f"[image: {_attr(label, 'descr') or _attr(label, 'name')}]"))
+                found.pictures += [(row, picture) for picture in _pictures(self.package, held, anchor)]
         return found
+
+    def member(self, part: str) -> bytes:
+        return self.package.member(part)
 
 
 def _sheet_and_box(workbook: Book, cells: str) -> tuple[int | None, tuple[int, int, int, int] | None]:

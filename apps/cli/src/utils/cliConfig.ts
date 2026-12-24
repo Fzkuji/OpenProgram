@@ -5,6 +5,7 @@ import { tuiStateDir } from './stateDir.js';
 /** What the terminal interface remembers about itself, in `cli-config.json`. */
 export interface CliConfig {
   theme?: string;
+  /** Written by earlier versions; the setting `interface.language` has its place. */
   language?: string;
 }
 

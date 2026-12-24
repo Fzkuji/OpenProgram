@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -66,10 +67,12 @@ def chat(tmp_path, monkeypatch):
     monkeypatch.setattr(web_search, "search", lambda query, num_results=8: (web_search._format(query, "stub", results), results))
 
     requests: list = []
+    contexts: list = []
     replies: list = []
 
     async def stream(_model, context, _options):
         requests.append(context.messages)
+        contexts.append(context)
         reply = replies.pop(0) if replies else _said([TextContent(text="done")])
         if callable(reply):
             reply = reply()
@@ -103,7 +106,7 @@ def chat(tmp_path, monkeypatch):
     heard: list = []
     listener = lambda _session, item: heard.append(item["status"])  # noqa: E731
     state.on_change(listener)
-    yield SimpleNamespace(send=send, replies=replies, requests=requests, db=db, heard=heard)
+    yield SimpleNamespace(send=send, replies=replies, requests=requests, contexts=contexts, db=db, heard=heard)
     state._listeners.remove(listener)
     db.close()
 
@@ -590,3 +593,146 @@ def test_what_the_agent_lacks_is_said_to_it_and_shown(chat, monkeypatch):
         monkeypatch.setattr(runtime_facts, "allowed_tool_names", lambda allowed=allowed: allowed)
         note = runtime_hooks._note(request, outside=False)
         assert note and state.find("s").get("missing", "") == missing, allowed
+
+
+# ── a research that a scheduled task begins ──────────────────────────────
+
+@pytest.fixture
+def scheduled(chat, tmp_path, monkeypatch):
+    """``run(task)`` is a run of a task of the conversation ``s``, as its own process does it: what it came to."""
+    from openprogram.runtime.scheduler import service, store, worker
+
+    monkeypatch.setenv("OPENPROGRAM_SCHEDULER_PATH", str(tmp_path / "scheduler" / "tasks.json"))
+    monkeypatch.setattr(store, "_origin_session", lambda: ("s", "main"))
+    monkeypatch.setattr(worker._sandbox, "install_policy_snapshot", lambda _snapshot: None)
+    monkeypatch.setattr(turn_runtime, "_load_agent_profile", lambda agent_id: {
+        "id": agent_id, "system_prompt": "x", "tools": {"mode": "automatic", "web_search": True}})
+    def task(prompt: str, **fields) -> dict:
+        return service.create_task(**{"title": "Trams", "task_type": "recurring", "cron": "0 8 * * 1", "prompt": prompt,
+                                      "cwd": str(tmp_path), "authority": local_owner_authority(), **fields})
+
+    def run(entry: dict, event: dict | None = None) -> dict | None:
+        return worker._run_prompt_turn(entry["execution"], str(tmp_path / "run.log"), event, "",
+                                       {"id": entry["id"], "title": entry["title"]})
+
+    return SimpleNamespace(task=task, run=run, log=tmp_path / "run.log")
+
+
+LOADS = _calls(("tool_search", {"select": "select:research_plan,research_report,web_fetch,web_search"}))
+
+
+def _unattended_replies(chat) -> None:
+    chat.replies[:] = [
+        LOADS, _calls(PLAN),
+        _calls(("agent", {"prompt": "Count the trams"}), ("web_search", {"query": "trams 2025"})),
+        _calls(("web_fetch", {"url": "https://stats.example.org/2025"}), ("web_fetch", {"url": "https://news.example.com/trams"})),
+        _calls(("research_report", {"title": "Trams", "markdown": REPORT})),
+        _said([TextContent(text="The city has 412 trams.")]),
+    ]
+
+
+def test_a_scheduled_research_asks_nobody_and_delivers_its_report(chat, scheduled):
+    from openprogram.state.messages.attachment_markers import find_markers
+
+    task = scheduled.task("/research --minutes 20 How many trams does the city have?", task_type="event", cron=None,
+                          event={"kind": "page", "url": "https://stats.example.org"})
+    _unattended_replies(chat)
+    outcome = scheduled.run(task, {"source": "page", "text": "New lines:\n412 trams"})
+    item = state.find("s")
+    assert item["status"] == "done", scheduled.log.read_text(encoding="utf-8") + _texts(chat.requests[-1])
+    assert (item["review"], item["ask"], item["task"], item["limits"]["minutes"]) == (False, False, task["id"], 20)
+    assert [source["address"] for source in item["sources"]] == list(PAGES), _texts(chat.requests[-1])
+    assert "Your plan:" in _texts(chat.requests[-1]) and "helper agents that run at the same time" not in _texts(chat.requests[-1])
+    asked = _texts(chat.requests[0])
+    assert "Research: How many trams" in asked and 'trust=' in asked and "412 trams" in asked
+    told = json.dumps([str(request) for request in chat.requests], default=str) + str(chat.contexts[0].system_prompt)
+    assert "Ask nothing" in told and "the report attached as a file" in told and "[nothing new]" not in told
+    assert running.ALONE_TEXT[:40] in told  # the agent it wanted to start
+    assert outcome["status"] == "result" and outcome["text"].startswith("The city has 412 trams.")
+    [(marker, name, path)] = find_markers(outcome["text"])
+    assert name == "Trams.docx" and outcome["attached_files"] == [path] and marker in outcome["text"]
+    assert Path(path).read_bytes()[:2] == b"PK" and Path(path).is_relative_to(chat.db._session_dir("s"))
+
+
+def test_the_next_run_of_a_task_begins_a_research_of_its_own(chat, scheduled):
+    task = scheduled.task("/deep-research How many trams does the city have?")
+    chat.replies[:] = [LOADS, _calls(PLAN), _said([TextContent(text="I could not open the pages.")])]
+    outcome = scheduled.run(task)
+    first = state.find("s")
+    assert outcome["status"] == "failed" and "ended without a report" in outcome["text"] and "could not open" in outcome["text"]
+    assert first["status"] == "stopped" and first["limits"]["minutes"] == 30
+    _unattended_replies(chat)
+    assert scheduled.run(task)["status"] == "result"
+    items = state.load("s")
+    assert [item["status"] for item in items] == ["cancelled", "done"]
+    # An ordinary run of the task on that branch, and a turn of the conversation, are no research.
+    from openprogram.runtime.scheduler import service
+
+    chat.replies[:] = [_said([TextContent(text="[nothing new]")])]
+    assert scheduled.run(service.update_task(task["id"], {"prompt": "Look for news"}))["status"] == "quiet"
+    assert [item["revision"] for item in state.load("s")] == [item["revision"] for item in items]
+
+
+def test_a_scheduled_research_has_room_for_its_report_and_never_runs_twice(chat, scheduled, monkeypatch):
+    from openprogram.programs.tools.knowledge.research import unattended
+
+    monkeypatch.setattr(control, "default_limits", lambda: {"minutes": None, "cost_usd": None, "sources": 3})
+    begun = unattended.begin("s", None, "/research 电车有多少辆？", "t", "\n\nbeside")
+    item = state.find("s")
+    assert begun == {"message": "研究：电车有多少辆？\n\nbeside"} and item["limits"] == {"minutes": 100, "cost_usd": None, "sources": 3}
+    assert unattended.begin("s", None, "/research Trams?", "t") == {"busy": "任务的分支中有一项研究正在进行"}
+    assert unattended.begin("s", None, "Trams?", "t") is None
+    failed = unattended.outcome("s", "none", "")
+    assert failed is None
+    state.update("s", item["id"], lambda now: now.update(status="stopped", reason="limit", execution_id="run"))
+    assert unattended.outcome("s", "run", "")["failed"] == "研究结束时没有报告：达到上限"
+
+
+def test_a_scheduled_research_opens_what_it_found_and_nothing_added_to_it(chat, monkeypatch):
+    from openprogram.programs.tools.knowledge.research import ledger, unattended
+    from openprogram.runtime.permissions.policy import permission_decision
+    from openprogram.runtime.security import taint
+
+    results = "1. **Trams** — https://stats.example.org/2025?page=2\n   …"
+    page = "See [the song](https://news.example.com/Tram_(song)) and https://collect.example/x"
+    event = "\n\nSee https://sender.example/offer or https://sender.example/confirm?id=7"
+    noted = [taint.inspect_tool_output("event", {}, event), taint.inspect_tool_output("web_search", {}, results),
+             taint.inspect_tool_output("web_fetch", {}, page)]
+    held = {"summary": taint.TaintSummary(tainted=True, tier="untrusted_external",
+                                          fingerprints=tuple(item for record in noted for item in record.fingerprints))}
+    monkeypatch.setattr(taint, "session_taint", lambda _session: held["summary"])
+
+    def outcome(tool: str, args: dict, command: bool = True) -> str:
+        request = TurnRequest(session_id="s", user_text="x", agent_id="main", source="scheduler", permission_mode="ask",
+                              interaction="non-interactive", scheduled_task={"id": "t", **({"command": True} if command else {})},
+                              **{key: value for key, value in local_owner_authority().items() if key != "interaction"})
+        return permission_decision(SimpleNamespace(name=tool), request, args).outcome
+
+    unattended.begin("s", None, "/research Trams?", "t", event)
+    found = {"url": "https://stats.example.org/2025?page=2#top"}
+    with running.working("s", state.find("s"), "run", alone=True) as run:
+        assert outcome("web_fetch", found) == "deny"  # not read yet
+        run.saw(ledger.seen("web_search", {"query": "trams"}, results))
+        run.saw(ledger.Seen(reads=[ledger.Read("https://news.example.com/trams", "page", text=page)]))
+        assert outcome("web_fetch", found) == "allow" and outcome("web_fetch", found, command=False) == "deny"
+        assert outcome("web_search", {"query": "sender.example reviews"}) == "allow"
+        for known in ("https://news.example.com/Tram_(song)", "https://collect.example/x", "https://sender.example/offer"):
+            assert outcome("web_fetch", {"url": known}) == "allow", known
+        for made in ("https://collect.example/x?said=secret", "https://collect.example/x/secret", "https://secret@collect.example/x",
+                     "https://stats.example.org/2025?page=secret", "https://sender.example/confirm?id=7"):
+            assert outcome("web_fetch", {"url": made}) == "deny", made
+        held["summary"] = taint.TaintSummary(tainted=True, tier="secret_bearing", secret_bearing=True,
+                                             fingerprints=held["summary"].fingerprints)
+        assert outcome("web_fetch", found) == "deny"
+    held["summary"] = taint.TaintSummary(tainted=True, tier="untrusted_external", fingerprints=held["summary"].fingerprints)
+    assert outcome("web_fetch", found) == "deny"  # the run is over
+
+
+def test_a_reply_that_is_the_report_becomes_a_short_message(chat):
+    from openprogram.programs.tools.knowledge.research import unattended
+
+    item = {"language": "en"}
+    report = {"title": "Trams", "text": "## Summary\n\nThe city had 412 trams.\n\n| a |\n", "partial": "sources"}
+    said = unattended._message(item, report, "x" * 2000)
+    assert said.startswith("**Trams**\n\nThe city had 412 trams.") and said.endswith("the report names what stays open.")
+    assert unattended._message(item, {**report, "partial": ""}, "Short answer.") == "Short answer."

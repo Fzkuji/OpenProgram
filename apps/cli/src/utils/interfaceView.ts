@@ -6,7 +6,8 @@
  * The first frame takes them from config.json, so a restart shows no name
  * while the Worker is still being reached. After that they are read from the
  * Worker, together with the names to cover, whenever it connects or says the
- * settings changed; a failed read keeps what holds.
+ * settings changed; a failed read keeps what holds. The setting
+ * `interface.language` comes with the same answer.
  */
 import { createContext, useContext, useEffect, useMemo, useState } from 'react';
 import { readFileSync } from 'node:fs';
@@ -14,6 +15,7 @@ import { homedir, hostname, userInfo } from 'node:os';
 import { basename, join } from 'node:path';
 import { personalMatcher, type PersonalMatcher } from '../../../web/lib/interface-view/personal-text.ts';
 import { backendBase, backendFetch } from './backend.js';
+import { followLanguage } from '../i18n.js';
 import { tuiStateDir } from './stateDir.js';
 import type { BackendClient } from '../ws/client.js';
 
@@ -78,6 +80,7 @@ export function useInterfaceView(client: BackendClient): InterfaceView & { cover
       const newest = () => live && ticket === asked;
       const answer = await read<SettingsAnswer>('/api/settings?scope=interface');
       if (!answer || !newest()) return;
+      followLanguage(answer.settings?.find((row) => row.key === 'interface.language')?.value);
       const next = viewIn(answer);
       setView((now) => (now.simple === next.simple && now.hidePersonal === next.hidePersonal ? now : next));
       if (!next.hidePersonal) return;

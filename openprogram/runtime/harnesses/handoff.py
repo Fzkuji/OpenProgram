@@ -286,7 +286,7 @@ def argument_text(missed: list[dict], text_of: Callable[[Optional[str]], str],
 def outside_notes(req: Any) -> str:
     """What Programs tell an outside agent beside this turn's message (an active
     Goal and how to report on it: the agent has none of OpenProgram's tools), or ''."""
-    if getattr(req, "advance_head", True) is False:
+    if getattr(req, "advance_head", True) is False and not getattr(req, "scheduled_task", None):
         return ""  # a helper beside the conversation is not the Goal's turn
     try:
         from openprogram.runtime.conversation import turn_hooks

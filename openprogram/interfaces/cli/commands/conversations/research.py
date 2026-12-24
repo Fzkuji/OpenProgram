@@ -13,6 +13,7 @@ import uuid
 from pathlib import Path
 from urllib.parse import quote
 
+from openprogram.host.language import said, tr
 from openprogram.interfaces.cli import terminal
 from openprogram.interfaces.cli.commands._output import emit_error, emit_json
 
@@ -42,7 +43,9 @@ def _change(session_id: str, item: dict, action: str, values: dict) -> dict:
     path = f"/api/sessions/{quote(session_id, safe='')}/research/{item['id']}"
     status, answer = worker_client.request(endpoint, "POST", path, {"action": action, **values})
     if status != 200:
-        raise state.ResearchError(str((answer or {}).get("error") or f"The Worker answered with {status}."))
+        answer = answer or {}
+        reason = tr(str(answer.get("error") or ""), str(answer.get("error_zh") or answer.get("error") or ""))
+        raise state.ResearchError(reason or tr(f"The Worker answered with {status}.", f"Worker 返回了 {status}。"))
     return state.require(session_id, item["id"])
 
 
@@ -52,18 +55,19 @@ def _checked_output(name: str | None, form: str | None) -> tuple[Path | None, st
     path = Path(name).expanduser().resolve() if name else None
     form = form or (path.suffix.lstrip(".").lower() if path else "md")
     if form not in export.FORMATS:
-        raise state.ResearchError(f"--output ends in one of {', '.join('.' + one for one in export.FORMATS)}, or give --format.")
+        raise state.ResearchError(f"--output ends in one of {', '.join('.' + one for one in export.FORMATS)}, or give --format.",
+                                  f"--output 的文件名以 {'、'.join('.' + one for one in export.FORMATS)} 之一结尾，或使用 --format 指定格式。")
     if path is None and form in ("pdf", "docx"):
-        raise state.ResearchError(f"A {form} report needs --output FILE.")
+        raise state.ResearchError(f"A {form} report needs --output FILE.", f"{form} 格式的报告需要 --output 文件。")
     if form == "pdf":
         from openprogram.host.resources.page_pdf import NoBrowser, browser_program
 
         if not browser_program():
             raise NoBrowser()
     if path is not None and path.exists():
-        raise state.ResearchError(f"{path} exists already. Name another file.")
+        raise state.ResearchError(f"{path} exists already. Name another file.", f"{path} 已存在，请换一个文件名。")
     if path is not None and not path.parent.is_dir():
-        raise state.ResearchError(f"{path.parent} is not a folder.")
+        raise state.ResearchError(f"{path.parent} is not a folder.", f"{path.parent} 不是文件夹。")
     return path, form
 
 
@@ -74,17 +78,19 @@ def _give(session_id: str, item: dict, output: Path | None, form: str) -> None:
     _, control, export, state = _parts()
     report = control.read_report(session_id, item["id"])
     if report is None:
-        raise state.ResearchError("This research has no report yet.")
+        raise state.ResearchError("This research has no report yet.", "这项研究还没有报告。")
     try:
         content = export.export(report, form, report.get("language") or "en")
     except (OSError, RuntimeError) as exc:
         raise state.ResearchError(f"{exc} The report is kept: openprogram research --session {session_id} --output FILE.docx "
-                                  "(or .md, .html) writes it.") from exc
+                                  "(or .md, .html) writes it.",
+                                  f"{getattr(exc, 'zh', '') or exc} 报告已保留，可以写入其他格式：openprogram research --session {session_id} "
+                                  "--output 文件.docx（或 .md、.html）") from exc
     if output is None:
         _write_stdout_utf8(content.decode("utf-8").rstrip("\n"))
         return
     output.write_bytes(content)
-    terminal.say("done", f"The report is in {output}", stream=sys.stderr)
+    terminal.say("done", tr(f"The report is in {output}", f"报告已写入 {output}"), stream=sys.stderr)
 
 
 def _send(session_id: str, text: str, *, new: bool, args) -> int:
@@ -111,7 +117,7 @@ def _show(session_id: str, item: dict | None, as_json: bool, *, ended: bool = Fa
     else:
         print(command.status_text(item), file=sys.stderr if ended else sys.stdout)
         if item and item["status"] in ("planned", "stopped"):
-            terminal.say("idle", "Go on with it:", hint=f"openprogram research --session {session_id} --start", stream=sys.stderr)
+            terminal.say("idle", tr("Go on with it:", "继续这项研究："), hint=f"openprogram research --session {session_id} --start", stream=sys.stderr)
     return int(item is None)
 
 
@@ -128,7 +134,7 @@ def dispatch_research(args, parser) -> int:
     try:
         return _run(args, parser)
     except (state.ResearchError, OSError, RuntimeError) as exc:
-        return emit_error(str(exc), as_json=as_json)
+        return emit_error(said(exc), as_json=as_json)
 
 
 def _run(args, parser) -> int:
@@ -143,7 +149,8 @@ def _run(args, parser) -> int:
 
     if args.question is not None:
         if args.start or args.finish or args.cancel:
-            return emit_error("--start, --finish and --cancel are for the research of --session, without a question.", as_json=as_json, code=2)
+            return emit_error(tr("--start, --finish and --cancel are for the research of --session, without a question.",
+                                 "--start、--finish 和 --cancel 用于 --session 指定的研究，不能同时给出问题。"), as_json=as_json, code=2)
         try:
             question = resolve_prompt(args.question)
         except PromptInputError as exc:
@@ -153,7 +160,8 @@ def _run(args, parser) -> int:
                    if key in limits), "--question", question]
         new = not session_id
         session_id = session_id or f"local_{uuid.uuid4().hex[:10]}"
-        terminal.say("idle", f"Conversation {session_id}. If this command is stopped, go on with:",
+        terminal.say("idle", tr(f"Conversation {session_id}. If this command is stopped, go on with:",
+                                     f"会话 {session_id}。如果这个命令被中断，可以继续："),
                      hint=f"openprogram research --session {session_id} --start", stream=sys.stderr)
         code = _send(session_id, " ".join(words), new=new, args=args)
     elif not session_id:
@@ -162,7 +170,7 @@ def _run(args, parser) -> int:
     else:
         item = control.current(session_id)
         if item is None:
-            return emit_error(f"Conversation {session_id} has no research.", as_json=as_json)
+            return emit_error(tr(f"Conversation {session_id} has no research.", f"会话 {session_id} 没有研究。"), as_json=as_json)
         if limits:
             item = _change(session_id, item, "limits", limits)
         if args.cancel:

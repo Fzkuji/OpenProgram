@@ -19,6 +19,7 @@ from .mutations import _write_file
 from .query import _query_error
 from .query import _search_query
 from .query import _tree_query
+from .reasons import reply
 
 async def handle_project_file_tree(ws, cmd: dict) -> None:
     raw_project_id = cmd.get("project_id")
@@ -34,7 +35,7 @@ async def handle_project_file_tree(ws, cmd: dict) -> None:
         )
         await ws.send_text(json.dumps({
             "type": "project_file_tree_result", "data": {
-                **result, "action": "project_file_tree", "request_id": _request_id(cmd),
+                **reply(result), "action": "project_file_tree", "request_id": _request_id(cmd),
             },
         }, default=str))
         return
@@ -46,7 +47,7 @@ async def handle_project_file_tree(ws, cmd: dict) -> None:
     )
     await ws.send_text(json.dumps({
         "type": "project_file_tree_result",
-        "data": {**result, "action": "project_file_tree", "request_id": _request_id(cmd)},
+        "data": {**reply(result), "action": "project_file_tree", "request_id": _request_id(cmd)},
     }, default=str))
 
 
@@ -63,7 +64,7 @@ async def handle_project_file_search(ws, cmd: dict) -> None:
         )
         await ws.send_text(json.dumps({
             "type": "project_file_search_result", "data": {
-                **result, "action": "project_file_search", "request_id": _request_id(cmd),
+                **reply(result), "action": "project_file_search", "request_id": _request_id(cmd),
             },
         }, default=str))
         return
@@ -76,7 +77,7 @@ async def handle_project_file_search(ws, cmd: dict) -> None:
     )
     await ws.send_text(json.dumps({
         "type": "project_file_search_result",
-        "data": {**result, "action": "project_file_search", "request_id": _request_id(cmd)},
+        "data": {**reply(result), "action": "project_file_search", "request_id": _request_id(cmd)},
     }, default=str))
 
 
@@ -102,7 +103,7 @@ async def handle_project_text_search(ws, cmd: dict) -> None:
     result = await asyncio.to_thread(_text_search, project_id, cmd, _newer_query_asked(ws, cmd))
     await ws.send_text(json.dumps({
         "type": "project_text_search_result",
-        "data": {**result, "action": "project_text_search", "request_id": _request_id(cmd)},
+        "data": {**reply(result), "action": "project_text_search", "request_id": _request_id(cmd)},
     }, default=str))
 
 
@@ -115,7 +116,7 @@ async def handle_project_file_read(ws, cmd: dict) -> None:
               else await loop.run_in_executor(None, lambda: _read_file(project_id, path)))
     payload = {"project_id": project_id, "path": path,
                "action": "project_file_read", "request_id": _request_id(cmd)}
-    payload.update(_normalise_file_result(result))
+    payload.update(reply(_normalise_file_result(result)))
     await ws.send_text(json.dumps({
         "type": "project_file_read_result",
         "data": payload,
@@ -199,7 +200,7 @@ async def handle_project_file_write(ws, cmd: dict) -> None:
         )
     payload = {"project_id": project_id, "path": path,
                "action": "project_file_write", "request_id": _request_id(cmd)}
-    payload.update(_normalise_mutation_result(result))
+    payload.update(reply(_normalise_mutation_result(result)))
     await ws.send_text(json.dumps({
         "type": "project_file_write_result",
         "data": payload,
@@ -220,7 +221,7 @@ async def handle_project_file_create(ws, cmd: dict) -> None:
     )
     payload = {"project_id": project_id, "path": path, "kind": kind,
                "action": "project_file_create", "request_id": _request_id(cmd)}
-    payload.update(_normalise_mutation_result(result))
+    payload.update(reply(_normalise_mutation_result(result)))
     await ws.send_text(json.dumps({
         "type": "project_file_create_result",
         "data": payload,
@@ -241,7 +242,7 @@ async def handle_project_file_rename(ws, cmd: dict) -> None:
     )
     payload = {"project_id": project_id, "path": path, "new_path": new_path,
                "action": "project_file_rename", "request_id": _request_id(cmd)}
-    payload.update(_normalise_mutation_result(result))
+    payload.update(reply(_normalise_mutation_result(result)))
     await ws.send_text(json.dumps({
         "type": "project_file_rename_result",
         "data": payload,
@@ -262,7 +263,7 @@ async def handle_project_file_copy(ws, cmd: dict) -> None:
     )
     payload = {"project_id": project_id, "path": path, "new_path": new_path,
                "action": "project_file_copy", "request_id": _request_id(cmd)}
-    payload.update(_normalise_mutation_result(result))
+    payload.update(reply(_normalise_mutation_result(result)))
     await ws.send_text(json.dumps({
         "type": "project_file_copy_result",
         "data": payload,
@@ -281,7 +282,7 @@ async def handle_project_file_delete(ws, cmd: dict) -> None:
     )
     payload = {"project_id": project_id, "path": path,
                "action": "project_file_delete", "request_id": _request_id(cmd)}
-    payload.update(_normalise_mutation_result(result))
+    payload.update(reply(_normalise_mutation_result(result)))
     await ws.send_text(json.dumps({
         "type": "project_file_delete_result",
         "data": payload,
@@ -297,7 +298,7 @@ async def handle_project_file_reveal(ws, cmd: dict) -> None:
               else await loop.run_in_executor(None, lambda: _reveal_entry(project_id, path)))
     payload = {"project_id": project_id, "path": path,
                "action": "project_file_reveal", "request_id": _request_id(cmd)}
-    payload.update(_normalise_file_result(result))
+    payload.update(reply(_normalise_file_result(result)))
     await ws.send_text(json.dumps({
         "type": "project_file_reveal_result",
         "data": payload,

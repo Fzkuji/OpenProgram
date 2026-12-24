@@ -37,6 +37,7 @@ from typing import Any, Callable
 from openprogram.host._platform.filesystem import PRIVATE_DIRECTORY_MODE
 from openprogram.host._platform.processes import console_text
 from openprogram.host._platform.runtime_layout import running_base
+from openprogram.host.language import tr
 from openprogram.host.security import http_proxy
 
 #: Home and office networks. A VPN or proxy tunnel (198.18.0.0/15) and Tailscale (100.64.0.0/10) are not
@@ -93,7 +94,7 @@ _PHYSICAL_LAN_MARKERS = (
     "本地连接",
 )
 _FIREWALL_CACHE_TTL_S = 60.0
-_firewall_cache: dict[tuple[int, str], tuple[float, str | None]] = {}
+_firewall_cache: dict[tuple[int, str], tuple[float, tuple[str, ...]]] = {}
 _firewall_cache_lock = threading.Lock()
 
 
@@ -281,10 +282,25 @@ def lan_firewall_command(port: int) -> str:
 
 
 def lan_firewall_warning(port: int) -> str | None:
-    """Return an actionable Windows Defender Firewall warning when inbound LAN access is likely blocked."""
+    """An actionable Windows Defender Firewall warning, in the reader's language, when inbound LAN access is likely blocked."""
     if sys.platform != "win32":
         return None
     clean_port = int(port)
+    blocked = _blocked_profiles(clean_port)
+    if not blocked:
+        return None
+    cmd, profiles = lan_firewall_command(clean_port), "/".join(blocked)
+    en = (f"Windows Firewall is blocking inbound connections on TCP port {clean_port} "
+          f"(active network profile: {profiles}). ")
+    zh = f"Windows 防火墙阻止了 TCP 端口 {clean_port} 的入站连接（当前网络配置文件：{profiles}）。"
+    if "Public" in blocked:
+        return tr(f"{en}Switch your Wi-Fi network to Private in Windows Settings or run in Administrator PowerShell: {cmd}",
+                  f"{zh}请在 Windows 设置中把 Wi-Fi 网络改为“专用”，或在管理员 PowerShell 中运行：{cmd}")
+    return tr(f"{en}Allow it in Administrator PowerShell: {cmd}", f"{zh}请在管理员 PowerShell 中允许它：{cmd}")
+
+
+def _blocked_profiles(clean_port: int) -> tuple[str, ...]:
+    """The active network profiles in which the Windows firewall lets nobody reach the port."""
     exe = str(sys.executable or "")
     key = (clean_port, exe)
     now = time.monotonic()
@@ -326,7 +342,7 @@ def lan_firewall_warning(port: int) -> str | None:
         "};"
         "if(-not $allowed){Write-Output ($blocked -join ',')}"
     )
-    warning: str | None = None
+    blocked: tuple[str, ...] = ()
     try:
         env = dict(os.environ)
         env["OPENPROGRAM_FW_PORT"] = str(clean_port)
@@ -344,27 +360,14 @@ def lan_firewall_warning(port: int) -> str | None:
             env=env,
             creationflags=int(getattr(subprocess, "CREATE_NO_WINDOW", 0)),
         )
-        blocked_profiles = [p.strip() for p in reply.stdout.strip().split(",") if p.strip()]
-        if reply.returncode == 0 and blocked_profiles:
-            profiles_label = "/".join(blocked_profiles)
-            cmd = lan_firewall_command(clean_port)
-            if "Public" in blocked_profiles:
-                warning = (
-                    f"Windows Firewall is blocking inbound connections on TCP port {clean_port} "
-                    f"(active network profile: {profiles_label}). Switch your Wi-Fi network to Private "
-                    f"in Windows Settings or run in Administrator PowerShell: {cmd}"
-                )
-            else:
-                warning = (
-                    f"Windows Firewall is blocking inbound connections on TCP port {clean_port} "
-                    f"(active network profile: {profiles_label}). Allow it in Administrator PowerShell: {cmd}"
-                )
+        if reply.returncode == 0:
+            blocked = tuple(p.strip() for p in reply.stdout.strip().split(",") if p.strip())
     except (OSError, subprocess.SubprocessError):
-        warning = None
+        blocked = ()
 
     with _firewall_cache_lock:
-        _firewall_cache[key] = (now, warning)
-    return warning
+        _firewall_cache[key] = (now, blocked)
+    return blocked
 
 
 def _global_v6(text: str) -> bool:

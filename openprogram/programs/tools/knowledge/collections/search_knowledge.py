@@ -11,8 +11,11 @@ import re
 from typing import Any
 from urllib.parse import quote
 
+from openprogram.host.language import tr
 from openprogram.programs._host.runtime import function
 from openprogram.state.knowledge.collections import NOTE, PAGE, Collection, KnowledgeError, any_collections, folder_of
+
+from .reasons import reason_text
 
 NAME = "search_knowledge"
 MOST_RESULTS, RESULTS = 20, 8
@@ -31,14 +34,17 @@ DESCRIPTION = (
 def _place_text(place: dict[str, Any]) -> str:
     """``page 12``, ``sheet Costs, rows 5-20`` or ``line 40``; "" where a document has no places."""
     parts = []
-    for key in ("page", "slide", "sheet", "chapter", "cell"):
+    for key, zh in (("page", "第 {} 页"), ("slide", "第 {} 张幻灯片"), ("sheet", "工作表 {}"), ("chapter", "第 {} 章"),
+                    ("cell", "单元格 {}")):
         if key in place:
-            parts.append(f"{key} {place[key]}")
+            parts.append(tr(f"{key} {place[key]}", zh.format(place[key])))
     for key in ("row", "line"):
         if key in place:
             end = place.get(f"end_{key}", place[key])
-            parts.append(f"{key} {place[key]}" if end <= place[key] else f"{key}s {place[key]}-{end}")
-    return ", ".join(parts)
+            one = end <= place[key]
+            parts.append(tr(f"{key} {place[key]}" if one else f"{key}s {place[key]}-{end}",
+                            f"第 {place[key] if one else f'{place[key]}-{end}'} 行"))
+    return tr(", ", "，").join(parts)
 
 
 def _fragment(place: dict[str, Any]) -> str:
@@ -80,27 +86,30 @@ def _passage(number: int, hit: Any, several: bool, linked: bool) -> str:
         # Said so also for ``runtime/security/taint.py``: others wrote this text.
         lines.append(f"[{number}] [{label}]({hit.path.replace(')', '%29')}) {KNOWLEDGE_WEB_PAGE}" if linked
                      else f"[{number}] {hit.title}  {hit.path}")
-        read_on = f"text: {kept}, {_place_text(hit.place)}"
+        read_on = tr("text: ", "正文：") + f"{kept}, {_place_text(hit.place)}"
     else:
         shown = _place_text(hit.place)
         lines.append(f"[{number}] " + (link_of(hit.path, hit.title, hit.place) if linked else
-                                       f"{hit.title}{', ' + shown if shown else ''}") + (" (note)" if kind == NOTE else ""))
-        read_on = "" if kind == NOTE else f"file: {hit.path}"
+                                       f"{hit.title}{', ' + shown if shown else ''}") + (tr(" (note)", "（笔记）") if kind == NOTE else ""))
+        read_on = "" if kind == NOTE else tr("file: ", "文件：") + hit.path
         state = file_state(hit.path, hit.stamp)
         if state == "changed":
-            read_on += "; it has changed since it was read, so check it before you rely on this"
+            read_on += tr("; it has changed since it was read, so check it before you rely on this",
+                          "；读取之后文件已被修改，使用前请核对")
         elif state == "gone":
-            read_on += "; it cannot be reached now, so this is its text as it was last read"
-    details = [part for part in (f"collection: {hit.collection.name}" if several else "",
-                                 f"section: {hit.heading}" if hit.heading else "", read_on) if part]
+            read_on += tr("; it cannot be reached now, so this is its text as it was last read",
+                          "；现在无法访问，这是上次读取时的内容")
+    details = [part for part in (tr("collection: ", "知识库：") + hit.collection.name if several else "",
+                                 tr("section: ", "章节：") + hit.heading if hit.heading else "", read_on) if part]
     if details:
-        lines.append("; ".join(details))
+        lines.append(tr("; ", "；").join(details))
     lines.append(hit.content)
     return "\n".join(lines)
 
 
-def _condition(collections: list[Collection]) -> list[str]:
-    """What keeps an answer from being complete: an update that goes on, sources and documents not read."""
+def _condition(collections: list[Collection], *, updates_only: bool = False) -> list[str]:
+    """What keeps an answer from being complete: an update that goes on or was stopped and, without
+    ``updates_only``, sources and documents that were not read."""
     from openprogram.operations import knowledge_updates
 
     notes = []
@@ -108,21 +117,29 @@ def _condition(collections: list[Collection]) -> list[str]:
         view = knowledge_updates.view(item)
         name = item.name
         now = view["running"]
-        if view["status"] == "empty":
-            notes.append(f"{name} has no documents yet.")
-        elif now is not None:
-            done = f" ({now['done']} of {now['total']})" if now["total"] else ""
-            notes.append(f"{name} is being read now{done}; search again in a moment for what is missing.")
+        if now is not None and view["status"] != "empty":
+            done = tr(f" ({now['done']} of {now['total']})", f"（{now['done']} / {now['total']}）") if now["total"] else ""
+            notes.append(tr(f"{name} is being read now{done}; search again in a moment for what is missing.",
+                            f"正在读取 {name}{done}，稍后再搜索可以找到其余内容。"))
         elif view["status"] == "interrupted":
-            notes.append(f"Not all documents of {name} have been read.")
+            notes.append(tr(f"Not all documents of {name} have been read.", f"{name} 的文档还没有全部读取。"))
+        if updates_only:
+            continue
+        if view["status"] == "empty":
+            notes.append(tr(f"{name} has no documents yet.", f"{name} 还没有文档。"))
+        elif now is not None or view["status"] == "interrupted":
+            pass
         elif view["status"] == "failed":
-            notes.append(f"The last update of {name} failed: {view['error']['message']}")
+            notes.append(tr(f"The last update of {name} failed: {view['error']['message']}",
+                            f"{name} 的上次更新失败：{reason_text(view['error']['message'])}"))
         elif view["not_read"]:
-            notes.append(f"{view['not_read']} of {view['documents']} documents of {name} have no text that can be searched "
-                         "or could not be read completely.")
+            notes.append(tr(f"{view['not_read']} of {view['documents']} documents of {name} have no text that can be searched "
+                            "or could not be read completely.",
+                            f"{name} 的 {view['documents']} 个文档中有 {view['not_read']} 个没有可搜索的文字，或未能完整读取。"))
         missing = [source["title"] for source in view["sources"] if source["state"] in ("missing", "failed")]
         if missing:
-            notes.append(f"{name}: not reachable now: {', '.join(missing[:5])}{' and others' if len(missing) > 5 else ''}.")
+            notes.append(tr(f"{name}: not reachable now: {', '.join(missing[:5])}{' and others' if len(missing) > 5 else ''}.",
+                            f"{name}：现在无法访问：{'、'.join(missing[:5])}{' 等' if len(missing) > 5 else ''}。"))
     return notes
 
 
@@ -133,12 +150,13 @@ def _listing(collections: list[Collection], offset: int) -> str:
     for item in collections:
         index = KnowledgeIndex.existing(folder_of(item.id))
         found = index.documents(offset=offset, limit=_LISTED) if index is not None else {"total": 0, "documents": []}
-        head = f"{item.name}: {found['total']} {'document' if found['total'] == 1 else 'documents'}" + (f". {item.description}" if item.description else "")
+        head = tr(f"{item.name}: {found['total']} {'document' if found['total'] == 1 else 'documents'}",
+                  f"{item.name}：{found['total']} 个文档") + (tr(". ", "。") + item.description if item.description else "")
         lines = [f"- {document['title']}  ({document['path']})"
-                 + (f"  not searched: {document['reason']}" if not document["passages"] else "")
+                 + (tr("  not searched: ", "  未纳入搜索：") + reason_text(document["reason"]) if not document["passages"] else "")
                  for document in found["documents"]]
         if found["total"] > offset + len(found["documents"]):
-            lines.append(f"(more: offset={offset + len(found['documents'])})")
+            lines.append(tr("(more: ", "（更多：") + f"offset={offset + len(found['documents'])}" + tr(")", "）"))
         parts.append("\n".join([head, *lines]))
     return "\n\n".join([*parts, *_condition(collections)])
 
@@ -166,10 +184,11 @@ def answer(collections: list[Collection], query: str, *, limit: int = RESULTS, o
     knowledge_updates.update_if_due(collections)
     names = ", ".join(item.name for item in collections)
     if not hits:
-        return "\n".join([f"No passage in {names} holds these words. Try other words, or fewer.", *_condition(collections)])
+        return "\n".join([tr(f"No passage in {names} holds these words. Try other words, or fewer.",
+                            f"{names} 中没有包含这些词的段落。请换用其他词，或减少词数。"), *_condition(collections)])
     several = len(collections) > 1
     parts = [_passage(number, hit, several, linked) for number, hit in enumerate(hits, 1)]
-    unfinished = [note for note in _condition(collections) if "being read now" in note or "Not all" in note]
+    unfinished = _condition(collections, updates_only=True)
     use = ("Give the link of a passage, as it stands above, where you use it. To read on around a passage, open its file "
            "with read: offset is the line, page or slide.")
     return "\n\n".join([*parts, *unfinished, *([use] if linked else [])])

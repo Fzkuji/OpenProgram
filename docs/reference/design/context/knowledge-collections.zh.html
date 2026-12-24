@@ -43,8 +43,11 @@
 <tr><th scope="row">导致进程结束的文档</th><td>单独再读一次；第二次仍导致进程结束时，标记为无法读取并写明原因，其余内容继续读取</td></tr>
 <tr><th scope="row">停止或中断</th><td>段落随读取写入。索引会记录更新已开始，因此重启后能看到未完成的更新。索引也会记录更新由用户停止，此后搜索不会再启动它。</td></tr>
 <tr><th scope="row">多个程序</th><td>锁文件保证同一知识库只由一个进程更新；其他程序显示它正在别处读取。命令行不需要 Worker 即可更新。</td></tr>
+<tr><th scope="row">在两个窗口中编辑同一笔记</th><td>读取笔记时附带 <code translate="no">version</code>，即其标题和正文的摘要。修改所基于的版本与笔记当前版本不同时，在知识库的锁内以 <code translate="no">note_changed</code>（409）拒绝；重复发送相同内容则不拒绝。页面随后同时显示两份内容，收到变更通知时也会立即显示</td></tr>
 <tr><th scope="row">无法访问的来源</th><td>段落保留。只有在文件夹已成功列出、而其中的文件不存在时才移除段落。无法列出的文件夹保留其文件；来源文件夹没有任何条目时也保留，因为 Linux 上未挂载的磁盘就是这样；用户自己执行的更新则按实际情况处理。</td></tr>
 <tr><th scope="row">扫描页</th><td>文字少于 20 个字符且内容为图片的页，交给截图工具使用的识别器（<code translate="no">pictures.py</code>）：Windows Media OCR、Vision 或 tesseract，每次八页。在 Windows 上会尝试每种已安装的语言，采用识别出明显更多文字的一种。</td></tr>
+<tr><th scope="row">Office 文件中的图片</th><td><code translate="no">read</code> 工具的读取器给出段落、表格、幻灯片或行中有哪些图片（<code translate="no">_office.Picture</code>：部件、裁剪和旋转）。图片以灰度和识别所用的尺寸保存在内存中，每次八张；识别出的文字放在标出该图片的那一行之后，因此行号和标题与 <code translate="no">read</code> 一致</td></tr>
+<tr><th scope="row">徽标和矢量图</th><td>多次出现的同一部件（例如徽标）只在首次出现处读取。EMF 和 WMF 矢量图不会执行，只读取文件头中的尺寸，大于 5 × 5 厘米的会报告</td></tr>
 <tr><th scope="row">网页</th><td>网址由所有者指定，因此可以位于自己的网络中。但不会跟随互联网上的网页进入该网络：重定向到私有地址会被拒绝。</td></tr>
 </tbody>
 </table>

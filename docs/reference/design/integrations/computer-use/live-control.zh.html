@@ -63,6 +63,9 @@
 <tr><th scope="row">并发确认</th><td>服务端对每项请求只接受一次有效决定。物理输入检查失败后可重新点击。同一请求的批准操作正在验证时，再次批准会收到 409 <code translate="no">confirmation_in_progress</code>，用户此时仍可拒绝并撤销该请求。请求已处理或已过期时返回 404，客户端移除对应卡片。</td></tr>
 <tr><th scope="row">跨进程执行锁</th><td><code translate="no">LiveExecutor</code> 在工作线程通过 <code translate="no">routing/locks.py</code> 与 <code translate="no">computer_use</code> 互斥（上限 3 秒；冲突返回 <code translate="no">screen_busy</code>，暂停/停止/切模式返回 <code translate="no">stopped</code>）：<code translate="no">dry-run</code> 不加锁；<code translate="no">drive</code> 独占 <code translate="no">machine/local</code>；<code translate="no">background</code> 申请共享 <code translate="no">machine/local</code>、独占 <code translate="no">application/local/&lt;key&gt;</code>（<code translate="no">Cmd+C</code>/<code translate="no">X</code>/<code translate="no">V</code> 加 <code translate="no">local:clipboard</code>），随后复查安全性与目标归属（变更返回 <code translate="no">target_changed</code>）。文件锁先于 <code translate="no">MacScreen._lock</code> / <code translate="no">MacComputer._lock</code>；<code translate="no">release_all()</code> 永不阻塞。</td></tr>
 <tr><th scope="row">取消与资源清理</th><td>关闭 HUD、停止会话或禁用应用时同步终止抓屏线程、规划流、实时连接、标注定时器与 <code translate="no">CGEventTap</code> 监听，向系统补发全部已按下键鼠的释放事件，清空内存 <code translate="no">FrameRing</code>，且最多仅保留最近 5 条已停止会话的元数据快照。</td></tr>
+<tr><th scope="row">按住输入的时限</th><td><code translate="no">hold</code> 按住的按键或鼠标键在最后一步之后 30 秒释放，最迟在按下后 5 分钟释放，所有模式和传输方式相同；正在发送的一步会先完成。会话显示通知（<code translate="no">hold_ended</code>），释放机器锁；下一步不会发送，而是返回 <code translate="no">hold_ended</code>，避免模型在按键已释放的情况下继续操作。</td></tr>
+<tr><th scope="row">进程被强制结束</th><td>被强制结束的 Worker 不执行任何清理，系统会一直保持它按下的按键。<code translate="no">held_input.py</code> 在每次真实按下之前、每次释放之后，通过管道告知一个辅助进程。Worker 结束时系统关闭该管道，辅助进程随即释放剩余的按键并退出。<code translate="no">computer_use</code> 在 macOS、Windows 和 X11 上使用同一个辅助进程。</td></tr>
+<tr><th scope="row">辅助进程的生命周期</th><td>它在第一次按下时启动，60 秒内没有按住任何按键就退出。它不是 Worker 的后代进程（Windows 上其父进程已结束，其他系统上它有自己的会话），因此结束整个进程树不会先结束它。Windows 不接受输入时（锁屏、提权提示），它会在 2 分钟内重试。</td></tr>
 <tr><th scope="row">OpenAI Realtime GA 与凭据</th><td><code translate="no">GatewayRealtimeBackend</code> 采用 OpenAI Realtime GA 格式（<code translate="no">session.type="realtime"</code>，不发 <code translate="no">OpenAI-Beta</code>，10 秒等待 <code translate="no">session.updated</code>，仅从 <code translate="no">response.output_item.done</code> 读工具调用，用 <code translate="no">conversation.item.delete</code> 删除旧图，跟踪活动回复）。支持 <code translate="no">openai</code>、<code translate="no">azure-*</code> 及兼容端点，仅限 API 密钥：拒绝 Codex/ChatGPT 订阅登录，DashScope 直接提示暂不支持。</td></tr>
 <tr><th scope="row">打断、重连与节流</th><td>收到 <code translate="no">barge_in</code> 时先停止音频播放并清空待执行队列，当前步完成后再调用 <code translate="no">release_all()</code>（双击 <code translate="no">Esc</code> 急停立即释放）。断线重试最多 3 次（0.5/1/2 秒，最多缓存 2 秒音频，优先 <code translate="no">resume_handle</code> 或补入最近 6 轮历史），绝不重做执行中动作。精确匹配 <code translate="no">voice_commands.py</code> 处理暂停/恢复/退出；暂停停发音频与画面，截图仅在开说、批次完成或执行期间每 2 秒最多发一张。</td></tr>
 <tr><th scope="row">Gemini Live 数据与启用边界</th><td><code translate="no">GeminiLiveBackend</code> 默认 <code translate="no">gemini-live-1</code>（16 kHz 上行 / 24 kHz 下行、滑动窗口压缩、跨 <code translate="no">GoAway</code> 与 100 秒静默断开的 <code translate="no">session_resumption</code>、<code translate="no">thinking_level="minimal"</code>、<code translate="no">BLOCKING</code> / <code translate="no">NON_BLOCKING</code>+<code translate="no">SILENT</code> 工具），通过 <code translate="no">media._key("google")</code> 鉴权；Google 免费额度内容会被用于改进产品，在真实密钥验证前保持按需选用。</td></tr>
@@ -108,8 +111,21 @@
 </tbody>
 </table>
 <p>会话的控制条和所有页面断开连接后，不再发送任何步骤，满 20 秒会话停止，各平台相同。从未有窗口接入的会话同样会停止；启动失败的会话会释放截屏、边框和输入监听。</p>
-<p>显示 OpenProgram 页面的浏览器窗口按标题识别，视为 OpenProgram：在其中的物理点击可以回答询问，任何步骤都不会发送到该窗口。网页中的密码框是否持有输入焦点，会在窗口切换到前台后、按下第一个键之前再次检查。</p>
+<p>网页中的密码框是否持有输入焦点，会在窗口切换到前台后、按下第一个键之前再次检查。</p>
 <p>麦克风改用实时语音模型时需要新建会话，新会话沿用原来的对话、模式和用户已允许的程序。语音连接失败时，由不带实时语音的会话接替，语音改为转写。</p>
+
+<h2 id="own-page">浏览器中的 OpenProgram 页面</h2>
+<p>在 macOS 和 Windows 上，显示 OpenProgram 页面的浏览器窗口都视为 OpenProgram：在其中的物理点击可以回答询问，任何步骤都不会发送到该窗口。由 <code translate="no">own_page.py</code> 判断是哪个窗口。</p>
+<table class="stack">
+<thead><tr><th scope="col">问题</th><th scope="col">答案</th></tr></thead>
+<tbody>
+<tr><th scope="row">查看哪些窗口</th><td>标题开头与该页面相同的浏览器窗口。读取标题没有额外开销</td></tr>
+<tr><th scope="row">地址从哪里来</th><td>Windows：UI Automation 树中的文档。macOS：窗口的 <code translate="no">AXDocument</code>，或网页的 <code translate="no">AXURL</code>。两者都读不到时取自地址栏</td></tr>
+<tr><th scope="row">是谁的页面</th><td>主机是这台电脑（任意端口），或是 Worker 对外发布的地址之一，就是 OpenProgram 的页面。该结果保留 10 秒，判断为其他网站的结果只保留 1 秒</td></tr>
+<tr><th scope="row">半秒内没有地址</th><td>仅凭标题判断</td></tr>
+<tr><th scope="row">针对该页面的步骤</th><td>macOS：拒绝并显示通知。Windows：以消息发送的点击和按键会发送到它下方的窗口，需要真实输入的步骤会被拒绝并显示通知</td></tr>
+</tbody>
+</table>
 
 <h2 id="实现状态">实现状态</h2>
 <table class="stack fixed">
@@ -117,6 +133,7 @@
 <tbody>
 <tr><th scope="row">已实现</th><td>内建应用 <code translate="no">openprogram/programs/applications/live_control/</code>（命令 DSL、精确匹配 <code translate="no">voice_commands.py</code>、<code translate="no">FrameRing</code>、macOS 与 Windows 抓屏、决策器、<code translate="no">SafetyGate</code>、急停开关、<code translate="no">LiveExecutor</code>、<code translate="no">LivePlanner</code>、OpenAI Realtime GA <code translate="no">GatewayRealtimeBackend</code>、<code translate="no">GeminiLiveBackend</code>、<code translate="no">RealtimeLiveSession</code> 与 <code translate="no">LiveControlSession</code>）、异步路由 <code translate="no">live_control.py</code>、桌面控制条 <code translate="no">live-control-bar.js</code>、<code translate="no">openprogram live-control status</code> 与 <code translate="no">stop</code>、<code translate="no">agent-control</code> 标注，以及 Nova UI 悬浮页 <code translate="no">live-control/page.tsx</code>。</td></tr>
 <tr><th scope="row">尚未由人在 Windows 上试用</th><td>Windows 测试使用模拟桌面。截取画面、UI Automation 和监听只在真实桌面上读取过；没有测试发送真实输入或显示边框。</td></tr>
+<tr><th scope="row">尚未在真实桌面上试用</th><td>处理进程被强制结束的辅助进程已用真实进程测试，但测试不产生按键。它发送的事件，以及各浏览器如何给出地址，都用系统的替代对象测试。</td></tr>
 <tr><th scope="row">未实现</th><td>Linux。浏览器页面只有页面内的控制条：边框和提示是 App 的窗口，App 打开时由它绘制。</td></tr>
 <tr><th scope="row">未在线基准测试</th><td>可选在线冒烟测试（<code translate="no">test_openai_realtime_smoke.py</code>、<code translate="no">test_gemini_live_smoke.py</code>）在配置密钥后验证厂商握手；线上端到端延迟基准不在离线测试套件内，且 Gemini Live 在真实 Google API 密钥验证前不设为默认。</td></tr>
 </tbody>

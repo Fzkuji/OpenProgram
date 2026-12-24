@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 
+from openprogram.host.language import tr
 from openprogram.state.store.session.conversation_work import run_for_conversation
 
 from .turn_request import _ChatRequest
@@ -75,8 +76,8 @@ async def _validate_local_surface(ws, surface_ref: dict | None, session_id: str)
         ):
             await _send_chat_error(
                 ws, session_id, "page_context_stale",
-                ("The submitted Page context is stale or "
-                 "belongs to another desktop window."),
+                tr("The submitted Page context is stale or belongs to another desktop window.",
+                   "提交的页面上下文已失效，或属于另一个桌面窗口。"),
             )
             return _STALE
         _validated_surface = {
@@ -100,7 +101,7 @@ async def _run_local_invocation(ws, _invoke: dict, session_id: str,
     if not _name or not isinstance(_kwargs, dict):
         await _send_local_error(
             ws, session_id, "invalid_local_invocation",
-            "Local command returned an invalid invocation.",
+            tr("Local command returned an invalid invocation.", "本地命令返回了无效的调用。"),
         )
         return
     from openprogram.interfaces.server.routes.chat import (
@@ -125,14 +126,14 @@ async def _run_local_invocation(ws, _invoke: dict, session_id: str,
     if "error" in _run:
         await _send_chat_error(
             ws, session_id, _run.get("code") or "function_call_failed",
-            str(_run.get("error") or "Function call failed."),
+            str(_run.get("error") or tr("Function call failed.", "函数调用失败。")),
             **request_receipt_fields(_run),
         )
         return
     if not _run.get("execution_id"):
         await _send_local_error(
             ws, session_id, "execution_admission_failed",
-            "Function execution was not admitted.",
+            tr("Function execution was not admitted.", "函数的执行没有被接受。"),
         )
         return
     from .turn import _join_and_read
@@ -167,7 +168,8 @@ async def _run_local_command(ws, req: _ChatRequest) -> bool:
         # A missing registry entry must never send a Goal control to the model.
         if text.split(maxsplit=1)[0].lower() == "/goal":
             await _send_local_error(ws, session_id, "goal_command_unavailable",
-                                    "The Goal command is unavailable. No turn was started.")
+                                    tr("The Goal command is unavailable. No turn was started.",
+                                       "Goal 命令不可用，没有开始新的回合。"))
             return False
         return True
     _validated_surface = await _validate_local_surface(
@@ -190,7 +192,7 @@ async def _run_local_command(ws, req: _ChatRequest) -> bool:
         _reply_text = ""
     elif not (_reply_text or _outcome.invoke or _outcome.send_text):
         # Nothing follows this frame: without it the sender waits for good.
-        _reply_text = f"/{_local_res.command_name} finished without output."
+        _reply_text = tr(f"/{_local_res.command_name} finished without output.", f"/{_local_res.command_name} 已完成，没有输出。")
     elif _outcome.command == "goal" and _outcome.send_text:
         # Resume is an ordinary turn. A local_command reply would tell
         # the client to release this send before its chat_ack arrives.

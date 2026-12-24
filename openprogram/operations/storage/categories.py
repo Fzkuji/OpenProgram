@@ -118,8 +118,14 @@ CATEGORIES: tuple[Category, ...] = (
         "programs", "Programs, skills and plugins", "程序、Skill 与插件",
         "What you installed or wrote, with its data. Remove single ones on their pages.",
         "你安装或编写的内容及其数据。可以在各自的页面里逐个移除。",
-        paths=("programs", "programs-cache", "workflows", "applications", "workflow_archives", "recordings", "plugins",
+        paths=("programs", "programs-cache", "workflows", "applications", "workflow_archives", "plugins",
                "plugin-data", "node_modules", "skills", "models", "references", "cache", "mcp")),
+    Category(
+        "recordings", "Recordings of tasks", "任务录制",
+        "Tasks you showed once or recorded for a workflow, with their pictures, and recorded model requests. A task "
+        "goes with the last conversation that shows it; the list of recordings deletes single ones.",
+        "你演示一遍或为 workflow 录制的任务及其截图，以及录制的模型请求。任务录制会随最后一个显示它的会话一起删除，也可以在录制列表里逐个删除。",
+        paths=("recordings",)),
     Category(
         "knowledge", "Knowledge collections", "知识库",
         "The search index, the notes and the text of the web pages of your collections. Remove single ones on their page.",

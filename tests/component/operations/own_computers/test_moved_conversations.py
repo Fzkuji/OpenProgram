@@ -16,7 +16,9 @@ def _db():
 
 
 def git(folder: str, *arguments: str) -> str:
-    return subprocess.run(["git", "-c", "user.name=A", "-c", "user.email=a@example.com", "-C", folder, *arguments], capture_output=True, text=True, check=True).stdout.rstrip()
+    done = subprocess.run(["git", "-c", "user.name=A", "-c", "user.email=a@example.com", "-C", folder, *arguments], capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr
+    return done.stdout.rstrip()
 
 
 def make_repository(folder: str, start: str | None = None) -> str:
@@ -282,10 +284,16 @@ def allowed(path: str) -> bool:
     return folder_trust.allows(path)
 
 
+def try_once() -> None:
+    from openprogram.operations.own_computers import moves
+    moves._TRIES = 1
+
+
 def lose_the_answer() -> None:
     """The conversation is made, and the answer that says so is lost."""
     from openprogram.operations.own_computers import computer
 
+    try_once()
     ask, lost = computer.Computer.ask, []
 
     def lossy(self, method, path, *more, **options):
@@ -299,10 +307,38 @@ def lose_the_answer() -> None:
 
 def end_while_placing() -> None:
     """The next project is put in place, and OpenProgram ends right then."""
+    end_in("keep_long_paths")
+
+
+def end_in(name: str) -> None:
+    """OpenProgram ends as soon as ``project_files`` calls this function of its own."""
     import os
 
     from openprogram.operations.own_computers import project_files
-    project_files.keep_long_paths = lambda *_more: os._exit(1)
+    setattr(project_files, name, lambda *_more, **_options: os._exit(1))
+
+
+def end_after(name: str) -> None:
+    """OpenProgram ends right after this function of ``project_files``."""
+    import os
+
+    from openprogram.operations.own_computers import project_files
+    work = getattr(project_files, name)
+
+    def ending(*more, **options):
+        work(*more, **options)
+        os._exit(1)
+    setattr(project_files, name, ending)
+
+
+def go_on() -> None:
+    """What the Worker does after it started."""
+    from openprogram.operations.own_computers import arrivals
+    arrivals.go_on()
+
+
+def worktrees(folder: str) -> list[str]:
+    return [line for line in git(folder, "worktree", "list", "--porcelain").splitlines() if line.startswith("worktree ")][1:]
 
 
 def test_a_lost_answer_and_an_end_in_the_middle_make_no_second_copy(two, tmp_path):
@@ -313,9 +349,10 @@ def test_a_lost_answer_and_an_end_in_the_middle_make_no_second_copy(two, tmp_pat
     studio.call(write, here, {"code.txt": "first try\n"})
     asked = {"session_id": "local_e", "machine_id": other, "choice": {"how": "new", "path": str(tmp_path / "laptop work" / "parser")}}
     laptop.call(end_while_placing)
+    studio.call(try_once)
     failed = moved(studio, asked, state="failed")
     laptop.start()
-    assert Path(asked["choice"]["path"]).is_dir() and len(laptop.call(listed)) == 1, "half of it is there"
+    assert Path(asked["choice"]["path"]).is_dir() and laptop.call(listed) == [], "what is half made is in no list"
     # The files that changed since the first try are the ones that go along.
     studio.call(write, here, {"code.txt": "second try\n"})
     studio.call(lose_the_answer)
@@ -330,6 +367,70 @@ def test_a_lost_answer_and_an_end_in_the_middle_make_no_second_copy(two, tmp_pat
     assert Path(arrived["folder"], "code.txt").read_text() == "second try\n" and arrived["count"] == 1
     assert studio.call(seen, "local_e")["archived"]
     assert not any(path.name == "openprogram-move" for path in (Path(arrived["folder"]) / ".git").iterdir())
+
+
+def test_the_other_computer_starts_again_and_the_move_goes_on_by_itself(two, tmp_path):
+    studio, laptop, other = two
+    here, there = str(tmp_path / "work" / "parser"), str(tmp_path / "laptop work" / "parser")
+    project = studio.call(make_repository, here)
+    studio.call(make_conversation, "local_o", project, ["hello"])
+    laptop.call(end_in, "complete")
+    status, move = studio.ask("POST", "/moves", {"session_id": "local_o", "machine_id": other, "choice": {"how": "new", "path": there}})
+    assert status == 200
+    laptop.process.wait(60)
+    laptop.start()
+    move = ended(studio, move["id"])
+    assert laptop.call(listed) == [move["new_session_id"]] and move["archived"]
+    # The folder that was complete already is the one it works in, not one that is taken.
+    assert Path(laptop.call(seen, move["new_session_id"])["folder"]) == Path(there)
+    assert not (Path(there) / ".git" / "openprogram-move").exists()
+
+
+def test_what_was_being_put_together_is_completed_after_the_start(two, tmp_path):
+    studio, laptop, other = two
+    here, there = str(tmp_path / "work" / "parser"), str(tmp_path / "laptop work" / "parser")
+    project = studio.call(make_repository, here)
+    studio.call(make_conversation, "local_p", project, ["hello"])
+    studio.call(try_once)
+    laptop.call(end_in, "complete")
+    asked = {"session_id": "local_p", "machine_id": other, "choice": {"how": "new", "path": there}}
+    failed = moved(studio, asked, state="failed")
+    laptop.start()
+    assert laptop.call(listed) == []
+    laptop.call(go_on)
+    (arrived,) = laptop.call(listed)
+    laptop.call(go_on)
+    # The files changed here since: the older ones arrived, so neither conversation is put away.
+    studio.call(write, here, {"code.txt": "later\n"})
+    studio.ask("POST", f"/moves/{failed['id']}/again")
+    move = ended(studio, failed["id"])
+    assert (move["new_session_id"], move["archived"], move["files_changed"]) == (arrived, False, True)
+    assert laptop.call(listed) == [arrived] and not studio.call(seen, "local_p")["archived"]
+
+
+@pytest.mark.parametrize("how", ["worktree", "forward"])
+def test_an_end_while_a_known_project_gets_the_files_leaves_nothing_twice(two, tmp_path, how):
+    studio, laptop, other = two
+    here, there = str(tmp_path / "work" / "parser"), str(tmp_path / "laptop work" / "parser")
+    project = studio.call(make_repository, here)
+    known = laptop.call(make_repository, there, here)
+    studio.call(make_conversation, "local_w", project, ["hello"])
+    studio.call(write, here, {"code.txt": "uncommitted\n", "new.txt": "new\n"})
+    asked = {"session_id": "local_w", "machine_id": other, "choice": {"how": how, "project_id": known}}
+    studio.call(try_once)
+    laptop.call(end_after, "_lay_out")
+    failed = moved(studio, asked, state="failed")
+    assert failed["error"] == "no_answer", failed["message"]
+    laptop.process.wait(60)
+    laptop.start()
+    studio.ask("POST", f"/moves/{failed['id']}/again")
+    move = ended(studio, failed["id"])
+    arrived = laptop.call(seen, move["new_session_id"])
+    state = laptop.call(folder_state, arrived["folder"])
+    # Both had the same commit, so only the uncommitted files went along.
+    assert Path(arrived["folder"], "code.txt").read_text() == "uncommitted\n" and state["status"] == [" M code.txt", "?? new.txt"]
+    assert len(laptop.call(worktrees, there)) == (1 if how == "worktree" else 0)
+    assert (Path(arrived["folder"]) == Path(there)) is (how == "forward") and laptop.call(listed) == [move["new_session_id"]]
 
 
 def test_what_was_added_after_a_lost_answer_leaves_both_copies(two):

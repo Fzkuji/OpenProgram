@@ -72,6 +72,9 @@ class WindowsExecutor(LiveExecutor):
         # The window clicked last, and the window that was active then.
         self._clicked: tuple[int, int] = (0, 0)
 
+    def _pointer(self) -> tuple[float, float]:
+        return self._screen.pointer()
+
     @staticmethod
     def _app_lock_key(comp: Any, pid: int) -> str:
         key = str(comp.app_key(str(pid)) or "").strip().lower()
@@ -245,7 +248,7 @@ class WindowsExecutor(LiveExecutor):
             elif verb == "hold":
                 key = str(cmd.args["key"])
                 if key == "mouse":
-                    driver.mouse_down(cursor or driver.pointer(), str(cmd.args.get("button") or "left"))
+                    driver.mouse_down(cursor, str(cmd.args.get("button") or "left"))
                 else:
                     driver.hold(key)
                 with self._held_lock_guard:

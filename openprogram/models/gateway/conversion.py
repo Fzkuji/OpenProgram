@@ -33,6 +33,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from openprogram.models.providers.shared.transform_messages import sanitize_tool_call_id
+from openprogram.models.providers.streams.tool_arguments import object_arguments, repaired_arguments
 from openprogram.models.providers.types import (
     AssistantMessage,
     ImageContent,
@@ -453,16 +454,28 @@ def json_arguments(value: Any) -> dict[str, Any]:
     if isinstance(value, dict):
         return value
     if isinstance(value, str) and value.strip():
+        read = repaired_arguments(value)
+        if read is not None:
+            return read
         try:
-            parsed = json.loads(value)
+            return {"_value": json.loads(value)}
         except ValueError:
             return {"_raw": value}
-        return parsed if isinstance(parsed, dict) else {"_value": parsed}
     return {}
 
 
 def arguments_json(call: ToolCall) -> str:
+    """The arguments for a protocol that sends them as text. Unreadable ones go
+    out as the model wrote them: the agent reads them itself and answers the model."""
+    if call.unreadable is not None:
+        return call.unreadable.text
     return json.dumps(call.arguments or {}, ensure_ascii=False, separators=(",", ":"))
+
+
+def object_arguments_json(call: ToolCall) -> str:
+    """The text of :func:`object_arguments`, for Anthropic's Messages: its SDKs
+    end the whole reply with an error when a call's arguments are no JSON."""
+    return json.dumps(object_arguments(call), ensure_ascii=False, separators=(",", ":"))
 
 
 # Options

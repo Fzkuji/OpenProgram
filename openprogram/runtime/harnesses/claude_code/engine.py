@@ -206,7 +206,7 @@ class ClaudeTurn:
         self.machine = machines.of_turn(req, PROVIDER, self.model_id)
         self.session_id: Optional[str] = None
         self.cwd: Optional[str] = None
-        self.files_off: Optional[bool] = None  # the folder's own files wait for the person's agreement
+        self.folder: Any = None  # the review of the folder's own files (``harnesses.folder_files``)
         self.own: list[str] = []
         self.last_message: Optional[str] = None
         self.streamed: set[str] = set()
@@ -429,12 +429,18 @@ class ClaudeTurn:
 
     def _folder_files_off(self) -> bool:
         """Whether the folder brings files for Claude Code that the person has not agreed to."""
-        if self.machine is not None or not self.cwd:
-            return False
-        if self.files_off is None:
-            from openprogram.state.store.project.folder_trust import pending_for_engine
-            self.files_off = bool(pending_for_engine(self.cwd, PROVIDER))
-        return self.files_off
+        return bool(self.cwd) and bool(self._folder_review().for_engine())
+
+    def _folder_review(self) -> Any:
+        if self.folder is None:
+            from openprogram.runtime.harnesses import folder_files
+            self.folder = folder_files.review(PROVIDER, str(self.cwd), self.machine)
+        return self.folder
+
+    def _folder_settings(self) -> dict[str, Any]:
+        """Settings that leave out instruction files Claude Code would come upon while it works."""
+        from openprogram.state.store.project.folder_trust import claude_code_settings
+        return claude_code_settings(self._folder_review()) if self.cwd else {}
 
     def _launch(self, binary: str, session_args: list[str], agent: Optional[str]) -> list[str]:
         model, effort, mode = self._wanted()
@@ -450,15 +456,17 @@ class ClaudeTurn:
             # A server of the kind ``sdk`` is spoken to over this process's own stdio.
             argv += ["--mcp-config", json.dumps({"mcpServers": {
                 host_tools.SERVER: {"type": "sdk", "name": host_tools.SERVER}}})]
-        reference = self._gateway_ref()
+        reference, more = self._gateway_ref(), self._folder_settings()
         if reference:
             # OpenProgram's model, through the gateway: a settings file of the
             # chat's own over the user's settings.json (magpie
             # claude_launch.go), so their file and a plain `claude` stay on
             # their own account, and other chats keep their own models
             from openprogram.models.gateway.agents.claude_code import launch_settings
-            settings = str(launch_settings(reference, self._tiers(), self._chat_key()))
+            settings = str(launch_settings(reference, self._tiers(), self._chat_key(), more))
             argv += ["--settings", self._settings_there(reference) if self.machine is not None else settings]
+        elif more:
+            argv += ["--settings", json.dumps(more)]
         if model:
             argv += ["--model", model]
         if effort:
@@ -475,7 +483,8 @@ class ClaudeTurn:
         base = machines.gateway_address(self.machine, anthropic_base_url())
         chat = self._chat_key()
         path = f"{machines.tools(self.machine).home}/.cache/openprogram/claude-launch/{launch_id(chat)}.json"
-        self.files = {path: launch_document(reference, self._tiers(), chat, base_url=base)}
+        self.files = {path: launch_document(reference, self._tiers(), chat, base_url=base,
+                                             more=self._folder_settings())}
         self.direct = (machines.host_of(base),)
         return path
 
@@ -483,6 +492,9 @@ class ClaudeTurn:
         """What the process gets beside its usual environment."""
         # A process started without the folder's files is started again once they may be read.
         held = {"OPENPROGRAM_FOLDER_FILES": "off"} if self._folder_files_off() else {}
+        if not held and (more := self._folder_settings()):
+            import hashlib
+            held = {"OPENPROGRAM_FOLDER_FILES": hashlib.sha256(json.dumps(more).encode("utf-8")).hexdigest()[:16]}
         if self._gateway_ref():
             # on OpenProgram's model the launch file blanks any key of its own;
             # the marker restarts a process moving onto, off or along the gateway
@@ -490,7 +502,8 @@ class ClaudeTurn:
         if self.machine is None:
             env = account.key_env(self.config_dir, self.cwd)
             return {**(env or {}), **held} if held else env
-        return account.key_env_there(self.machine, str(self.cwd))
+        env = account.key_env_there(self.machine, str(self.cwd))
+        return {**(env or {}), **held} if held else env
 
     def _process(self, binary: str, session_args: list[str], agent: Optional[str],
                  env: Optional[dict[str, str]]) -> ClaudeProcess:

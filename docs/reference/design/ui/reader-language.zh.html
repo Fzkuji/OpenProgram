@@ -1,0 +1,47 @@
+<title>OpenProgram 自身文字的语言：设计</title>
+<meta name="description" content="Worker、命令行和聊天渠道如何得知读者的语言，以及哪些文字从不随语言改变。">
+<meta name="covers" content="openprogram/host/language.py openprogram/state/user/language.py openprogram/interfaces/server/client_language.py openprogram/interfaces/channels/inbound/_language.py openprogram/interfaces/server/websocket_actions/files/reasons.py openprogram/interfaces/cli/language.py openprogram/interfaces/cli/help_language.py scripts/generators/cli_help_zh.py apps/cli/src/i18n.ts apps/cli/src/utils/languageSetting.ts">
+<h1>OpenProgram 自身文字的语言：设计</h1>
+<p>Worker 的每句话都在使用它的地方写成英文和中文：<code translate="no">tr("Stopped.", "已停止。")</code>。输出哪一种取决于提出请求的人，而不是进程。</p>
+
+<h2>由谁说明</h2>
+<table class="stack fixed">
+<thead><tr><th scope="col">读者</th><th scope="col">说明方式</th></tr></thead>
+<tbody>
+<tr><th scope="row">网页、桌面 App</th><td>Cookie <code translate="no">agentic_locale</code>，由页头脚本在每次加载时写入，切换语言时更新；WebSocket 第一帧的 <code translate="no">language</code>，切换后的 <code translate="no">client_language</code></td></tr>
+<tr><th scope="row">终端界面</th><td>每个请求和 WebSocket 握手的 <code translate="no">Accept-Language</code>；切换后第一条命令的 <code translate="no">language</code></td></tr>
+<tr><th scope="row">手机 App、任意 HTTP 客户端</th><td><code translate="no">Accept-Language</code></td></tr>
+<tr><th scope="row">命令行</th><td>启动时确定一次：标准输出不是能显示中文的终端，或要求输出 JSON 时使用英文；否则依次看 <code translate="no">OPENPROGRAM_LANG</code>、设置 <code translate="no">interface.language</code>、系统语言</td></tr>
+<tr><th scope="row">聊天渠道</th><td>消息的文字。命令或一两个词沿用该聊天最近的语言；重启后由会话标题判断；再其次使用设置</td></tr>
+<tr><th scope="row">另一台电脑</th><td>随请求转发的同一请求头或字段</td></tr>
+</tbody>
+</table>
+
+<h2>如何传递</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">部分</th><th scope="col">规则</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">speaking(language)</code></th><td>围绕一个请求、命令或消息的处理设置的上下文变量。<code translate="no">asyncio.to_thread</code> 会把它复制到线程；<code translate="no">run_in_executor</code> 不会，这类工作在返回后再翻译</td></tr>
+<tr><th scope="row"><code translate="no">use_for_process</code></th><td>用于只服务一个人的命令行。Worker 会清除它，从终端启动时也一样</td></tr>
+<tr><th scope="row">Agent 运行</th><td>内部始终使用英文，与谁提出请求无关：工具返回的内容由模型读取</td></tr>
+<tr><th scope="row">保存的文字</th><td>以英文保存，并附上中文（<code translate="no">message_zh</code>、<code translate="no">content_zh</code>、<code translate="no">error_zh</code>），由客户端选择。异常用 <code translate="no">zh</code> 携带中文</td></tr>
+<tr><th scope="row">被拒绝的文件操作</th><td>按其中的英文词分类，并为重复的请求保存，因此 <code translate="no">files/reasons.py</code> 只在发送回答时翻译</td></tr>
+<tr><th scope="row">不对应请求的消息</th><td>发到聊天中的提问或通知使用该聊天的语言</td></tr>
+</tbody>
+</table>
+
+<h2>命令行的帮助</h2>
+<p>解析器中的文字是英文。中文来自参考页的目录 <code translate="no">scripts/docs_site/reference_zh.json</code>；<code translate="no">python -m scripts.generators.cli_help_zh</code> 把帮助需要的部分写入安装包。缺少中文的文字会使测试失败。行按终端单元格折行，因为 <code translate="no">argparse</code> 按字符计数。</p>
+
+<h2>选择</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">选择</th><th scope="col">理由</th></tr></thead>
+<tbody>
+<tr><th scope="row">两种文字写在使用处</th><td>与网页和终端界面相同；按键名查找的目录会把句子与其中的值分开</td></tr>
+<tr><th scope="row">命令行和终端界面共用一个设置</th><td>两者在同一个窗口中使用。浏览器属于打开它的人，保存自己的语言</td></tr>
+<tr><th scope="row">脚本固定使用英文，不设开关</th><td>脚本在中文电脑上的行为相同</td></tr>
+</tbody>
+</table>
+
+<h2>实现状态</h2>
+<p>已按上述设计实现。只有英文的部分：日志、给模型的文字、JSON、纯文本聊天、<code translate="no">openprogram setup</code>，以及<a href="../../../interfaces/cli.zh.html#language">命令行页面</a>没有列出的命令的回答。</p>
