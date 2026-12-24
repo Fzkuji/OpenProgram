@@ -105,7 +105,7 @@ def test_lists_merge_marked_with_the_machine_and_a_local_id_wins(quiet):
         {"id": "p1", "name": "Paper", "is_default": False, "machine_id": "local", "session_ids": []},
     ])
     rows = links.remote_session_rows({"s-local"})
-    assert [(row["id"], row["machine_id"]) for row in rows] == [("s-remote", "studio")]
+    assert [(row["id"], row["machine_id"], row["project_id"]) for row in rows] == [("s-remote", "studio", "@studio/home")]
     projects = links.remote_projects({"s-local"})
     assert [(p["id"], p["machine_id"], p["is_default"]) for p in projects] == [
         ("@studio/home", "studio", False), ("@studio/p1", "studio", False)]
@@ -113,6 +113,31 @@ def test_lists_merge_marked_with_the_machine_and_a_local_id_wins(quiet):
     assert links.remote_project_for("s-remote") == "@studio/home"
     links._forget("studio")
     assert links.owner_of("s-remote") is None and links.remote_session_rows(set()) == []
+
+
+def test_a_row_of_another_machine_names_its_project_by_the_key_it_has_here(quiet, monkeypatch):
+    sent = []
+    monkeypatch.setattr("openprogram.interfaces.server.server._broadcast", lambda text: sent.append(json.loads(text)))
+    links._store("studio", "projects", [
+        {"id": "home", "is_default": True, "session_ids": ["s-old-home"]},
+        {"id": "p1", "session_ids": ["s-old"]}, {"id": "p2", "session_ids": []},
+    ])
+    links._store("studio", "sessions", [
+        {"id": "s-new", "project_id": "p2"}, {"id": "s-gone", "project_id": "deleted"},
+        # A Worker up to 1.16.0 names no project in a row; its projects list the conversations.
+        {"id": "s-old"}, {"id": "s-old-home"},
+    ])
+
+    def projects() -> dict:
+        return {row["id"]: row["project_id"] for row in links.remote_session_rows(set())}
+
+    assert projects() == {"s-new": "@studio/p2", "s-gone": "@studio/home", "s-old": "@studio/p1",
+                          "s-old-home": "@studio/home"}
+    links._apply_remote_session_updated("studio", {"id": "s-made", "title": "x", "project_id": "p1"})
+    links._apply_remote_session_updated("studio", {"id": "s-new", "unread": True})
+    assert [(frame["data"]["id"], frame["data"]["project_id"]) for frame in sent] == [
+        ("s-made", "@studio/p1"), ("s-new", "@studio/p2")]
+    assert projects()["s-made"] == "@studio/p1"
 
 
 def test_actions_go_to_the_machine_the_conversation_lives_on(quiet):

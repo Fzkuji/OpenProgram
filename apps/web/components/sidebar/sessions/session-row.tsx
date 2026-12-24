@@ -54,7 +54,7 @@ export const SessionRow = memo(function SessionRow({ conv: row }: { conv: ConvSu
     onDelete: () => actions.remove(id),
   }), [actions, id]);
   const running = list.running.has(id);
-  const home = list.projectOf(id);
+  const home = list.projectOf(row);
   const selected = selection.ids.includes(id);
   let activity: ConvRowActivity | undefined;
   if (list.activityAt !== null) {

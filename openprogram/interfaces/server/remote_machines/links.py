@@ -8,9 +8,9 @@ whenever that computer says something changed. Nothing is written to disk.
 
 Lists here are this computer's items followed by each connected machine's:
 a conversation row carries the ``machine_id`` it lives on; a project's id
-becomes ``@<machine>/<id>`` so it never meets one of this computer's, and
-its ``machine_id`` is that machine, so the sidebar groups and marks it as
-it does a project on an SSH host. ``owner_of`` answers which machine a
+becomes ``@<machine>/<id>``, also where a row names it, so it never meets one
+of this computer's, and its ``machine_id`` is that machine, so the sidebar
+groups and marks it as it does a project on an SSH host. ``owner_of`` answers which machine a
 conversation id lives on, for ``forward``.
 
 A Worker that does not name the ``remote_machine`` capability is not
@@ -25,7 +25,7 @@ import logging
 import ssl
 import threading
 import time
-from typing import Any
+from typing import Any, Callable
 
 from openprogram.host._platform.asyncio import run_in_background
 
@@ -46,8 +46,8 @@ CHANGE_FRAMES = frozenset({
 NEEDS_UPDATE = "The other computer's OpenProgram needs an update before it can be used from here."
 
 _lock = threading.Lock()
-# machine id -> rows / projects as that computer sent them
-_sessions: dict[str, list[dict]] = {}
+# machine id -> rows by conversation id / projects, as that computer sent them
+_sessions: dict[str, dict[str, dict]] = {}
 _projects: dict[str, list[dict]] = {}
 # conversation id -> machine id, for conversations listed or created there
 _owner: dict[str, str] = {}
@@ -137,17 +137,33 @@ def route_of(machine_id: str) -> str:
         return _route.get(machine_id, "")
 
 
+def _project_of(machine_id: str) -> Callable[[dict], str | None]:
+    """``row -> project key`` for that machine's rows; the caller holds the lock.
+
+    The project a row names; that computer's home project for a row that names
+    none, or one its list does not have. A Worker up to 1.16.0 names none in its
+    rows: there the project that lists the conversation has it."""
+    projects = [project for project in _projects.get(machine_id) or [] if project.get("id")]
+    known = {str(project["id"]) for project in projects}
+    listed = {sid: str(project["id"]) for project in projects for sid in project.get("session_ids") or []}
+    home = next((str(project["id"]) for project in projects if project.get("is_default")), None)
+
+    def key(row: dict) -> str | None:
+        found = row.get("project_id")
+        if not found or (known and found not in known):
+            found = listed.get(row["id"]) or home
+        return project_key(machine_id, found) if found else None
+    return key
+
+
 def remote_session_rows(local_ids: set[str]) -> list[dict]:
-    """Every connected machine's conversation rows, marked with the machine; a local id wins."""
+    """Every connected machine's conversation rows, marked with the machine and its project's key; a local id wins."""
     with _lock:
-        snapshot = {machine_id: list(rows) for machine_id, rows in _sessions.items()}
+        snapshot = [(machine_id, list(rows.values()), _project_of(machine_id)) for machine_id, rows in _sessions.items()]
         blocked = _ambiguous_ids.copy()
-    rows: list[dict] = []
-    for machine_id, items in snapshot.items():
-        for row in items:
-            if isinstance(row, dict) and row.get("id") and row["id"] not in local_ids and row["id"] not in blocked:
-                rows.append({**row, "machine_id": machine_id})
-    return rows
+    return [{**row, "machine_id": machine_id, "project_id": project_of(row)}
+            for machine_id, rows, project_of in snapshot for row in rows
+            if row["id"] not in local_ids and row["id"] not in blocked]
 
 
 def remote_projects(local_session_ids: set[str]) -> list[dict]:
@@ -180,12 +196,7 @@ def remote_project_for(session_id: str) -> str | None:
     if machine_id is None:
         return None
     with _lock:
-        items = list(_projects.get(machine_id) or [])
-    for project in items:
-        if session_id in (project.get("session_ids") or []):
-            return project_key(machine_id, str(project["id"]))
-    default = next((p for p in items if p.get("is_default")), None)
-    return project_key(machine_id, str(default["id"])) if default else None
+        return _project_of(machine_id)(_sessions.get(machine_id, {}).get(session_id) or {"id": session_id})
 
 
 # ---- what pages are told -------------------------------------------------------
@@ -221,20 +232,15 @@ def _forget(machine_id: str) -> None:
 def _store(machine_id: str, kind: str, items: list[dict]) -> None:
     with _lock:
         if kind == "sessions":
-            clean = [row for row in items if isinstance(row, dict) and row.get("id") and not row.get("machine_id")]
-            if _sessions.get(machine_id) == clean:
+            before = _sessions.get(machine_id)
+            rows = {str(row["id"]): row for row in items if row.get("id") and not row.get("machine_id")}
+            if before == rows:
                 return
-            prev_ids = {
-                str(r["id"]) for r in (_sessions.get(machine_id) or ())
-                if isinstance(r, dict) and r.get("id")
-            }
-            current_ids = {str(row["id"]) for row in clean}
-            _sessions[machine_id] = clean
-            for sid in prev_ids - current_ids:
+            _sessions[machine_id] = rows
+            for sid in (before or {}).keys() - rows.keys():
                 if _owner.get(sid) == machine_id:
                     _owner.pop(sid, None)
-            for row in clean:
-                sid = str(row["id"])
+            for sid in rows:
                 _note_owner(sid, machine_id)
                 _owner.setdefault(sid, machine_id)
         else:
@@ -248,17 +254,12 @@ def _apply_remote_session_updated(machine_id: str, data: dict) -> None:
     sid = str(data.get("id") or "")
     if not sid:
         return
-    patched = {**data, "machine_id": machine_id}
     with _lock:
         _note_owner(sid, machine_id)
         _owner.setdefault(sid, machine_id)
-        rows = _sessions.setdefault(machine_id, [])
-        for idx, row in enumerate(rows):
-            if isinstance(row, dict) and row.get("id") == sid:
-                rows[idx] = {**row, **patched}
-                break
-        else:
-            rows.append(patched)
+        rows = _sessions.setdefault(machine_id, {})
+        row = rows[sid] = {**rows.get(sid, {}), **data}
+        patched = {**data, "machine_id": machine_id, "project_id": _project_of(machine_id)(row)}
         blocked = sid in _ambiguous_ids
     if blocked:
         _lists_changed()
@@ -274,9 +275,7 @@ def _apply_remote_session_deleted(machine_id: str, session_id: str) -> None:
     if not session_id:
         return
     with _lock:
-        rows = _sessions.get(machine_id)
-        if rows is not None:
-            _sessions[machine_id] = [r for r in rows if not (isinstance(r, dict) and r.get("id") == session_id)]
+        _sessions.get(machine_id, {}).pop(session_id, None)
         if _owner.get(session_id) == machine_id:
             _owner.pop(session_id, None)
     try:
@@ -298,13 +297,11 @@ def _apply_remote_batch_updated(machine_id: str, data: dict) -> None:
                 patch = first
     if not ids or not isinstance(patch, dict) or not patch:
         return
-    id_set = set(ids)
     with _lock:
-        rows = _sessions.get(machine_id)
-        if rows is not None:
-            for idx, row in enumerate(rows):
-                if isinstance(row, dict) and row.get("id") in id_set:
-                    rows[idx] = {**row, **patch}
+        rows = _sessions.get(machine_id, {})
+        for sid in ids:
+            if sid in rows:
+                rows[sid] = {**rows[sid], **patch}
     try:
         from openprogram.interfaces.server import server as _s
         _s._broadcast(json.dumps({"type": "sessions_batch_updated", "data": {"ids": ids, "patch": patch},
@@ -317,12 +314,10 @@ def _apply_remote_batch_deleted(machine_id: str, data: dict) -> None:
     ids = [str(i) for i in (data.get("session_ids") or []) if i]
     if not ids:
         return
-    id_set = set(ids)
     with _lock:
-        rows = _sessions.get(machine_id)
-        if rows is not None:
-            _sessions[machine_id] = [r for r in rows if not (isinstance(r, dict) and r.get("id") in id_set)]
+        rows = _sessions.get(machine_id, {})
         for sid in ids:
+            rows.pop(sid, None)
             if _owner.get(sid) == machine_id:
                 _owner.pop(sid, None)
     try:
@@ -679,7 +674,7 @@ async def _session(machine_id: str, socket) -> None:
                 if not isinstance(advertised, list):
                     advertised = [data.get("session_id")]
                 with _lock:
-                    owned = {row["id"] for row in _sessions.get(machine_id, [])}
+                    owned = set(_sessions.get(machine_id, ()))
                 ids = [sid for sid in advertised if isinstance(sid, str) and sid in owned
                        and not ambiguous(sid) and owner_of(sid) == machine_id]
                 if ids:

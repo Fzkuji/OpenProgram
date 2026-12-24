@@ -251,7 +251,7 @@ const recent = new ConversationView({
   groupOf: (row) => (row.archived ? null : "active"),
   compare: (a, b) => activityTs(b) - activityTs(a),
   fields: ["title", "created_at", "updated_at", "agent_id", "source", "peer_display", "channel", "harness", "model",
-    "account_id", "peer", "preview", "pinned", "archived", "group", "unread", "project", "sort_at", "sort_since"],
+    "account_id", "peer", "preview", "pinned", "archived", "group", "unread", "project", "project_id", "sort_at", "sort_since"],
 });
 
 /** The conversations that are not archived, newest activity first. */

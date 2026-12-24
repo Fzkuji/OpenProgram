@@ -2,7 +2,8 @@
 <meta name="description" content="侧栏中项目的排序、可见性、菜单和元数据。">
 <h1>侧栏项目与会话</h1>
 
-<p>对话在自己的记录里写明所属项目。<code translate="no">projectGroups</code> 联接应用所选排序和置顶；会话归属绝不改变。</p>
+<p>对话在自己的记录里写明所属项目，它在列表里的行带有这个 <code translate="no">project_id</code>。对话显示在该项目里；没有写明项目，或写明的项目不在项目列表里时，显示在主目录项目里（<code translate="no">projectFinder</code>）。</p>
+<p>移动对话时，行里立即写入新项目，服务端拒绝时改回原来的项目。<code translate="no">projectGroups</code> 联接应用所选排序和置顶；会话归属绝不改变。</p>
 
 <h2>列表与排序</h2>
 <table class="stack fixed">

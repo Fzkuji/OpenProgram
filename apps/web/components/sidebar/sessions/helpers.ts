@@ -42,6 +42,8 @@ export interface LegacyConv {
    *  ad-hoc chats — so "group by project" always has a bucket (never
    *  "Ungrouped"). */
   project?: string;
+  /** That project's id. */
+  project_id?: string | null;
   /** Lifecycle status driving the leading dot, Claude-Code-style:
    *   - "needs_input" → amber dot (the agent is waiting on the user)
    *   - "done"        → completed; pairs with `unread` for the blue dot

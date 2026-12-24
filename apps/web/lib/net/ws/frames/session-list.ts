@@ -57,6 +57,8 @@ interface SessionRow {
   /** Project NAME this conversation belongs to (home-folder name for
    *  ad-hoc chats) — drives the sidebar's "group by project" view. */
   project?: string | null;
+  /** That project's id; none or an unknown one is the home project. */
+  project_id?: string | null;
   machine_id?: string | null;
   /** Sent only for a conversation that could not be brought into the present form: why. */
   not_converted?: string | null;
@@ -124,6 +126,7 @@ function mergedRow(held: ConvSummary | undefined, c: SessionRow): ConvSummary {
   if (c.sort_since !== undefined) existing.sort_since = c.sort_since || 0;
   existing.not_converted = c.not_converted || undefined;
   if (c.project !== undefined) existing.project = c.project || "";
+  if (c.project_id !== undefined) existing.project_id = c.project_id;
   if (c.machine_id !== undefined) existing.machine_id = c.machine_id || null;
   if (c.agent_id) existing.agent_id = c.agent_id;
   if (c.created_at != null && existing.created_at == null) {
@@ -326,6 +329,7 @@ export function handleSessionUpdated(
   }
   if (data.updated_at != null) existing.updated_at = data.updated_at;
   if (data.project !== undefined) existing.project = data.project || "";
+  if (data.project_id !== undefined) existing.project_id = data.project_id;
   if (data.machine_id !== undefined) existing.machine_id = data.machine_id || null;
   if (data.harness !== undefined) existing.harness = data.harness || null;
   if (data.model !== undefined) existing.model = data.model || null;

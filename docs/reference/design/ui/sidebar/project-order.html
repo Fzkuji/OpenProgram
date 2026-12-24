@@ -2,7 +2,8 @@
 <meta name="description" content="Project ordering, visibility, menus and metadata in the sidebar.">
 <h1>Sidebar projects and conversations</h1>
 
-<p>A conversation names its project in its own record. The <code translate="no">projectGroups</code> join applies the selected sort and pins; session ownership never changes.</p>
+<p>A conversation names its project in its own record, and its row of the list carries that <code translate="no">project_id</code>. The conversation stands in that project; one that names none, or one that is not in the list of projects, stands in the home project (<code translate="no">projectFinder</code>).</p>
+<p>A move writes the new project into the row at once and the former one again when the server refuses. The <code translate="no">projectGroups</code> join applies the selected sort and pins; session ownership never changes.</p>
 
 <h2>Lists and order</h2>
 <table class="stack fixed">

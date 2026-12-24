@@ -18,10 +18,9 @@
  *
  * Group-by modes: Date (default), State and Flat render classic labelled
  * sections (sections.ts). Group-by → Project instead renders the
- * registry-backed folder tree (project-group.tsx): sessions are joined
- * against `list_projects` → `projects_list` `session_ids` (alive-filtered
- * server-side); unclaimed sessions belong to the DEFAULT project group —
- * the same fallback the backend's project_for_session applies.
+ * registry-backed folder tree (project-group.tsx): a session stands in the
+ * project its row names (`projectFinder`), in the DEFAULT project's group
+ * when it names none or one that is not there, as on the server.
  *
  * Flags (pinned / archived / group) and renames are persisted server-
  * side (meta.json) through WS actions; the store is patched at once, before
@@ -45,10 +44,11 @@ import { deleteSessionAndRefocus, forgetSessionAndRefocus } from "@/lib/tabs/nav
 import { useTranslation } from "@/lib/i18n";
 import { pinnedProjectIds, useRecentsView, setRecentsView } from "@/lib/prefs/recents-view";
 import { autoRenameSession } from "@/lib/chat/session-auto-rename";
-import { wsFire, wsRequest } from "@/lib/net/ws/ws-request";
+import { wsFire } from "@/lib/net/ws/ws-request";
 import { isProjectRegistryId, moveProject, orderProjects, type ProjectOrder } from "@/lib/projects/project-groups";
 import { machineNamePrefixes } from "@/lib/projects/duplicate-names";
 import { chatKeeper, machineSections, projectKeeper } from "@/lib/projects/machine-sections";
+import { moveChatToProject } from "@/lib/projects/move-chat";
 import { steadyRecency } from "@/lib/projects/steady-recency";
 import { LOCAL_ID, machineOnline, useMachines } from "@/lib/machines/store";
 import { EMPTY_SELECTION, pickChat, type ChatSelection } from "@/lib/sidebar/chat-selection";
@@ -168,10 +168,10 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
   const { t, text, locale } = useTranslation();
   const view = useRecentsView();
   const {
-    projects, setProjects, projectsLoaded, refreshProjects, collapsed: collapsedProjects, collapse: collapseProjects,
+    projects, setProjects, projectsLoaded, collapsed: collapsedProjects, collapse: collapseProjects,
   } = useSidebarProjects(view.groupBy === "project");
   const {
-    list, view: rowsView, latest, projectMode, projectOf, owners, defaultId, today,
+    list, view: rowsView, latest, projectMode, projectOf, defaultId, today,
   } = useConversationList(view, projects);
   const running = useRunningConversations();
   const columns = useListColumns();
@@ -200,14 +200,18 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
   // session switch (the ref guard), so the user can still collapse it
   // manually afterwards without a projects refetch re-expanding it.
   const autoExpandedFor = useRef<string | null>(null);
+  const currentProject = useSessionStore((s) => {
+    const current = currentId ? s.conversations[currentId] : undefined;
+    return current ? projectOf(current) : null;
+  });
   useEffect(() => {
     if (!projectMode || !currentId || autoExpandedFor.current === currentId) return;
-    const owner = rowsView.groupOf(currentId) ?? owners.get(currentId);
-    if (!owner) return; // registry not loaded yet — retry on next answer
+    const owner = rowsView.groupOf(currentId) ?? currentProject;
+    if (!owner) return; // registry or chat not loaded yet
     autoExpandedFor.current = currentId;
     if (!collapsedProjects.has(owner)) return;
     collapseProjects(new Set([...collapsedProjects].filter((id) => id !== owner)));
-  }, [projectMode, currentId, rowsView, owners, collapsedProjects, collapseProjects]);
+  }, [projectMode, currentId, rowsView, currentProject, collapsedProjects, collapseProjects]);
 
   const [archiveStaleOpen, setArchiveStaleOpen] = useState(false);
   useEffect(() => {
@@ -494,32 +498,26 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
     }
   }
 
-  const keeperOf = useCallback((id: string) => chatKeeper(owners.get(id), conversationOf(id)?.machine_id, projects), [owners, projects]);
+  const keeperOf = useCallback((id: string) => {
+    const chat = conversationOf(id);
+    return chatKeeper(chat?.project_id, chat?.machine_id, projects);
+  }, [projects]);
 
   // A chat moved into another project: the server moves its repository and
-  // records the move; the groups update here at once so the row does not
-  // wait for the round trip, and the registry answer settles them.
+  // records the move.
   async function moveChat(sessionId: string, projectId: string) {
     const target = projects.find((p) => p.id === projectId);
-    if (!target || (target.session_ids || []).includes(sessionId)) return false;
+    const chat = conversationOf(sessionId);
+    if (!target || !chat || projectOf(chat) === projectId) return false;
     if (projectKeeper(projectId) !== keeperOf(sessionId)) {
       showToast(text("A chat stays on the computer that keeps it.", "聊天只能留在保存它的那台电脑上。"));
       return false;
     }
-    setProjects((items) => items.map((p) => ({
-      ...p,
-      session_ids: p.id === projectId
-        ? [...(p.session_ids || []), sessionId]
-        : (p.session_ids || []).filter((id) => id !== sessionId),
-    })));
-    const reply = await wsRequest<{ ok: boolean; error?: string | null }>(
-      "move_session_to_project", { session_id: sessionId, project_id: projectId }, "session_moved");
+    const reply = await moveChatToProject(sessionId, projectId);
     if (reply?.ok) {
       setOrderNotice(text(`Moved to ${target.name}`, `已移到“${target.name}”`));
-      window.dispatchEvent(new Event("project-changed"));
       return true;
     }
-    void refreshProjects();
     showToast(/running/.test(reply?.error || "")
       ? text("This chat is running; wait for it to finish before moving it.", "这个聊天正在运行，等它结束再移动。")
       : text("Could not move the chat.", "没能移动这个聊天。"));
@@ -536,7 +534,8 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
   async function dropChat(sessionId: string, targetGroupKey: string, prevId: string | null, nextId: string | null) {
     const projectId = projectIdFromGroupKey(targetGroupKey);
     const intoPartialPinned = isPinnedProjectKey(targetGroupKey);
-    if (projectId !== projectOf(sessionId) && !(await moveChat(sessionId, projectId))) return;
+    const chat = conversationOf(sessionId);
+    if (chat && projectId !== projectOf(chat) && !(await moveChat(sessionId, projectId))) return;
     const isPinned = !!conversationOf(sessionId)?.pinned;
     if (intoPartialPinned && !isPinned) setFlags(sessionId, { pinned: true });
     else if (!intoPartialPinned && isPinned && !wholePinnedIds.has(projectId)) setFlags(sessionId, { pinned: false });
@@ -674,7 +673,7 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
   const dragProps = useMemo(() => projectMode ? rowProps : undefined, [projectMode, draggingChat, offsets]);
   const listState = useMemo<ListState>(() => ({
     view: rowsView, window: rowWindow, windowed, keep, currentId, selection, running, groups: groupNames, projects: moveTargets,
-    projectOf: (id) => projectNames.get(projectOf(id) ?? ""), keeperOf, dragProps,
+    projectOf: (row) => projectNames.get(projectOf(row) ?? ""), keeperOf, dragProps,
     activityAt: twoLines ? now / 1000 : null, rowMachines: !projectMode, actions: rowActions,
   }), [rowsView, rowWindow, windowed, keep, currentId, selection, running, groupNames, moveTargets, projectNames, projectOf, keeperOf,
     dragProps, twoLines, projectMode, now, rowActions]);
@@ -683,7 +682,7 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
   /** The chats the server counts in a project, without the ones shown in its partial pinned card (or fallback loose list). */
   const countedIn = (project: SidebarProject) => {
     const partial = list.groups.get(pinnedProjectKey(project.id))?.rows.length ?? 0;
-    const looseCount = pinnedChats.filter(({ id }) => projectOf(id) === project.id).length;
+    const looseCount = pinnedChats.filter((row) => projectOf(row) === project.id).length;
     return Math.max(0, (project.unarchived_session_count ?? 0) - partial - looseCount);
   };
   const chatsOf = ({ project, groupKey }: SectionMember) => {

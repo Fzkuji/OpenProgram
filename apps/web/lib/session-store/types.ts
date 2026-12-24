@@ -182,6 +182,9 @@ export interface ConvSummary {
   status?: "needs_input" | "done" | "failed" | "running" | "idle" | (string & {});
   unread?: boolean;
   project?: string;
+  /** The project it is in, by the id `list_projects` gives it; none, or one
+   *  that is not there, is the home project (`projectFinder`). */
+  project_id?: string;
   /** Shown by its tab alone, never by a list (lib/chat/private-chats.ts). */
   private?: boolean;
   /** A conversation of an earlier version that could not be brought into the present form: why. */

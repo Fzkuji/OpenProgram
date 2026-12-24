@@ -489,10 +489,14 @@ export function loadSessionData(data: LegacyConv): void {
   // A draft's provisional key has no conversation yet: a load of it never
   // adds a row to the list.
   if (!isDraftSession(id)) {
-    const row: Record<string, unknown> = { ...useSessionStore.getState().conversations[id], id };
+    const held = useSessionStore.getState().conversations[id];
+    const row: Record<string, unknown> = { ...held, id };
     for (const given of [data.summary as Record<string, unknown> | null | undefined, data]) {
       for (const [field, value] of Object.entries(given ?? {})) if (value !== undefined) row[field] = value;
     }
+    // The computer that keeps the chat answers, with its own id of the project;
+    // the row of the list has the id the project has here.
+    if (held?.project_id) row.project_id = held.project_id;
     useSessionStore.getState().upsertConversation(conversationSummary(row));
   }
   // A slow session load must not overwrite a newer HTTP or live Goal update.

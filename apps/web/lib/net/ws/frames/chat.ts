@@ -226,6 +226,7 @@ export function wsHandleChatAck(data: ChatAckData): void {
         preview: pending.trim().replace(/\s+/g, " ").slice(0, 80) || null,
         created_at: Date.now() / 1000,
         private: isPrivateChat(sid),
+        project_id: pendingProjectId,
       }));
     }
     // Keep the ACK boundary here as well as in the message reducer so a

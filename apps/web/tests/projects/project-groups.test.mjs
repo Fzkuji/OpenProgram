@@ -4,23 +4,24 @@ import { test } from "node:test";
 import { projectChatCount, projectGroups } from "../../lib/projects/project-groups.ts";
 
 const projects = [
-  { id: "default", name: "Home", path: "/home/tester", is_default: true, session_ids: [] },
-  { id: "zeta", name: "Zeta", path: "/tmp/zeta", is_default: false, session_ids: ["shared"] },
-  { id: "alpha", name: "Alpha", path: "/tmp/alpha", is_default: false, session_ids: ["alpha-chat", "shared"] },
-  { id: "empty", name: "Empty", path: "/tmp/empty", is_default: false, session_ids: [] },
+  { id: "default", name: "Home", path: "/home/tester", is_default: true },
+  { id: "zeta", name: "Zeta", path: "/tmp/zeta", is_default: false },
+  { id: "alpha", name: "Alpha", path: "/tmp/alpha", is_default: false },
+  { id: "empty", name: "Empty", path: "/tmp/empty", is_default: false },
 ];
 const sessions = [
-  { id: "unclaimed", title: "Fallback" },
-  { id: "alpha-chat", title: "Alpha chat" },
-  { id: "shared", title: "First registry claim wins" },
+  { id: "unnamed", title: "Names no project" },
+  { id: "alpha-chat", title: "Alpha chat", project_id: "alpha" },
+  { id: "zeta-chat", title: "Zeta chat", project_id: "zeta" },
+  { id: "left", title: "Its project is gone", project_id: "deleted" },
 ];
 const shape = (groups) => groups.map((group) => [group.key, group.items.map((item) => item.id)]);
 
-test("unclaimed chats go to the default project, the first claim wins, and empty groups stay hidden", () => {
+test("a chat stands in the project its row names, in the default one when that is none or gone, and empty groups stay hidden", () => {
   assert.deepEqual(shape(projectGroups(projects, sessions)), [
-    ["default", ["unclaimed"]],
+    ["default", ["unnamed", "left"]],
     ["alpha", ["alpha-chat"]],
-    ["zeta", ["shared"]],
+    ["zeta", ["zeta-chat"]],
   ]);
 });
 

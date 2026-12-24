@@ -46,6 +46,7 @@ export async function copyConversation(sessionId: string, text: Text, msgId?: st
         title: data.title || "",
         updated_at: Date.now() / 1000,
         private: copyIsPrivate || undefined,
+        project_id: store.conversations[sessionId]?.project_id,
       });
     }
     openSession(data.new_session_id, { newTab: !!store.runningTasks[sessionId] });

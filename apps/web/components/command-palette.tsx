@@ -80,6 +80,7 @@ import { useFunctions } from "@/lib/abilities/functions-store";
 import { openFunctionForm } from "@/lib/abilities/functions-actions";
 import { setPendingRunFunction } from "@/lib/execution/use-pending-run-function";
 import { listSessionProjects } from "@/lib/projects/list-projects";
+import { projectFinder } from "@/lib/projects/project-groups";
 import { formatRelativeTime } from "@/lib/format-utils/format";
 import { decodeHtmlEntities, stripPreviewMarkdown } from "@/lib/format-utils/inline-text";
 import { useSmallWindowAction } from "@/lib/desktop/small-window";
@@ -131,7 +132,6 @@ interface PaletteProject {
   logo_url?: string | null;
   session_count?: number;
   unarchived_session_count?: number;
-  session_ids?: string[];
 }
 
 type Icon = ComponentType<LucideProps>;
@@ -307,27 +307,11 @@ export function CommandPaletteDialog({ onClose }: { onClose: () => void }) {
     [projects],
   );
 
-  const projectOwners = useMemo(() => {
-    const map = new Map<string, PaletteProject>();
-    for (const project of projects) {
-      for (const sessionId of project.session_ids || []) {
-        if (!map.has(sessionId)) map.set(sessionId, project);
-      }
-    }
-    return map;
-  }, [projects]);
-
-  const enrichedConversations = useMemo(
-    () =>
-      conversations.map((conv) => {
-        const owner = projectOwners.get(conv.id);
-        return {
-          ...conv,
-          project: owner?.name || conv.project,
-        };
-      }),
-    [conversations, projectOwners],
-  );
+  const enrichedConversations = useMemo(() => {
+    const projectOf = projectFinder(projects);
+    const names = new Map(projects.map((project) => [project.id, project.name]));
+    return conversations.map((conv) => ({ ...conv, project: names.get(projectOf(conv) ?? "") || conv.project }));
+  }, [conversations, projects]);
 
   const allMatchedSessions = useMemo(
     () => paletteSessions(enrichedConversations, search),
@@ -570,12 +554,8 @@ export function CommandPaletteDialog({ onClose }: { onClose: () => void }) {
     return null;
   };
 
-  const visibleProjectLabel = (sessionId: string, fallbackProject?: string): string | undefined => {
-    const owner = projectOwners.get(sessionId);
-    if (owner) return owner.is_default ? undefined : owner.name;
-    if (!fallbackProject || fallbackProject === defaultProject?.name) return undefined;
-    return fallbackProject;
-  };
+  const visibleProjectLabel = (project?: string): string | undefined =>
+    project && project !== defaultProject?.name ? project : undefined;
 
   return (
     <CommandDialog
@@ -664,7 +644,7 @@ export function CommandPaletteDialog({ onClose }: { onClose: () => void }) {
                 const running = Boolean(runningTasks[conv.id] || appActive[conv.id]);
                 const tone = sessionStatusTone(conv, running);
                 const statusWord = statusLabel(tone);
-                const projectLabel = visibleProjectLabel(conv.id, conv.project);
+                const projectLabel = visibleProjectLabel(conv.project);
                 const harnessLabel = agentName(conv.harness);
                 const revealMsgId =
                   parsedLink?.explicitLink && parsedLink.messageId && conv.id === parsedLink.sessionId
@@ -738,7 +718,7 @@ export function CommandPaletteDialog({ onClose }: { onClose: () => void }) {
               {extraServerHits.map((hit) => {
                 const title = hit.session_title || hit.session_id;
                 const ts = hit.updated_at || hit.timestamp || 0;
-                const projectLabel = visibleProjectLabel(hit.session_id, hit.project);
+                const projectLabel = visibleProjectLabel(hit.project);
                 return (
                   <CommandItem
                     key={`hit:${hit.session_id}:${hit.message_id ?? "title"}`}

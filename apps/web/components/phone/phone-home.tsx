@@ -98,11 +98,8 @@ function sameProjectList(a: ProjectGroupSource[] | null, b: ProjectGroupSource[]
       || x.logo_url !== y.logo_url
       || x.logo_version !== y.logo_version
       || x.machine_id !== y.machine_id
+      || x.unarchived_session_count !== y.unarchived_session_count
     ) return false;
-    const xs = x.session_ids ?? [];
-    const ys = y.session_ids ?? [];
-    if (xs.length !== ys.length) return false;
-    for (let j = 0; j < xs.length; j++) if (xs[j] !== ys[j]) return false;
   }
   return true;
 }

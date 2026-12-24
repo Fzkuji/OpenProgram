@@ -27,7 +27,7 @@ import { HISTORY_PROJECTS_KEY, readHistoryProjects } from "@/lib/projects/histor
 import { forgetProjectLists } from "@/lib/projects/list-projects";
 import { machineNamePrefixes, projectMachineName, projectTitles } from "@/lib/projects/duplicate-names";
 import { projectKeeper } from "@/lib/projects/machine-sections";
-import { orderProjects } from "@/lib/projects/project-groups";
+import { orderProjects, projectFinder } from "@/lib/projects/project-groups";
 import { pinnedProjectIds, useRecentsView } from "@/lib/prefs/recents-view";
 import {
   RailBadge,
@@ -89,7 +89,6 @@ interface Project extends EditableProject {
   location_revision?: number;
   session_count: number;
   unarchived_session_count?: number;
-  session_ids?: string[];
   custom_name?: boolean;
   status: string;
 }
@@ -372,22 +371,8 @@ export function ProjectsPage({
     }
   }, [refresh, text]);
 
-  // A chat belongs to the first bound project that lists it; a chat no
-  // project claims is the home project's, as on the server.
-  const owner = useMemo(() => {
-    const map = new Map<string, string>();
-    for (const project of projects) {
-      if (project.is_default) continue;
-      for (const sessionId of project.session_ids || []) {
-        if (!map.has(sessionId)) map.set(sessionId, project.id);
-      }
-    }
-    return map;
-  }, [projects]);
   const systemId = useMemo(() => projects.find((p) => p.is_default)?.id ?? null, [projects]);
-  const projectOf = useCallback(
-    (conv: ConvSummary) => owner.get(conv.id) ?? systemId, [owner, systemId],
-  );
+  const projectOf = useMemo(() => projectFinder(projects), [projects]);
   const includeSelected = useCallback(
     (conv: ConvSummary) => projectOf(conv) === selectedId, [projectOf, selectedId],
   );

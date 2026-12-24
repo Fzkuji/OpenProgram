@@ -72,6 +72,7 @@ import { conversationRows } from "@/lib/session-store/conversation-table";
 import { useCenterTabs } from "@/lib/tabs/center-tabs-store";
 import { requestMoreSessions } from "@/lib/net/ws/session-list-requests";
 import { wsFire, wsRequest } from "@/lib/net/ws/ws-request";
+import { moveChatToProject } from "@/lib/projects/move-chat";
 import { openSessionAtMessage } from "@/lib/chat/history/reveal-message";
 import { parseSessionLink } from "@/lib/session-link";
 import {
@@ -519,9 +520,8 @@ export function ChatsPage({
     }
     try {
       for (const id of ids) {
-        await wsRequest("move_session_to_project", { session_id: id, project_id: targetProjectId }, "session_moved");
+        await moveChatToProject(id, targetProjectId);
       }
-      window.dispatchEvent(new Event("project-changed"));
       setSelectedIds(new Set());
       setOrganize(false);
     } finally {
@@ -543,12 +543,6 @@ export function ChatsPage({
     const prev = storeState.conversations?.[conv.id] ?? conv;
     storeState.upsertConversation?.({ ...prev, ...fields, id: conv.id });
     wsFire("update_session_flags", { session_id: conv.id, ...fields });
-  }
-
-  async function moveSingleChat(conv: ConvSummary, targetProjectId: string) {
-    if (!targetProjectId) return;
-    await wsRequest("move_session_to_project", { session_id: conv.id, project_id: targetProjectId }, "session_moved");
-    window.dispatchEvent(new Event("project-changed"));
   }
 
   function copyChatLink(conv: ConvSummary) {
@@ -907,7 +901,7 @@ export function ChatsPage({
                               onClick={() => openChat(c)}
                               onTogglePin={() => patchRowFlags(c, { pinned: !c.pinned })}
                               onToggleArchive={() => patchRowFlags(c, { archived: !c.archived })}
-                              onMoveToProject={(pid) => { void moveSingleChat(c, pid); }}
+                              onMoveToProject={(pid) => { void moveChatToProject(c.id, pid); }}
                               onCopyLink={() => copyChatLink(c)}
                               onDelete={() => setPendingDeleteChat(c)}
                             />
@@ -955,7 +949,7 @@ export function ChatsPage({
                     onClick={() => openChat(c)}
                     onTogglePin={() => patchRowFlags(c, { pinned: !c.pinned })}
                     onToggleArchive={() => patchRowFlags(c, { archived: !c.archived })}
-                    onMoveToProject={(pid) => { void moveSingleChat(c, pid); }}
+                    onMoveToProject={(pid) => { void moveChatToProject(c.id, pid); }}
                     onCopyLink={() => copyChatLink(c)}
                     onDelete={() => setPendingDeleteChat(c)}
                   />
