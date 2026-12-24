@@ -572,7 +572,7 @@
   .desktop-tab-row [data-center-tab-strip] { gap: 2px; padding: 0 4px; }
   .desktop-tab-row [data-center-tab-strip] > :is([role="tablist"], [role="group"], [data-overview-toggle], [data-main-menu]),
   .desktop-tab-row [data-center-tab-strip] [data-main-menu] { display: none !important; }
-  .desktop-tab-row .phone-header-button.phone-header-button { width: 32px; height: 32px; -webkit-app-region: no-drag; }
+  .desktop-tab-row .phone-header-button.phone-header-button { width: 32px; height: var(--ui-button-h-lg); -webkit-app-region: no-drag; }
   .desktop-tab-row .phone-nav-title.phone-nav-title {
     position: static;
     flex: 1 1 0;

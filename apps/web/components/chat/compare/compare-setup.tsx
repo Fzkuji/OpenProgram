@@ -105,7 +105,7 @@ function Card({ chat, setup, message, pictures, files }: Draft & { chat: string;
         close();
       }}
     >
-      <header className="flex min-h-9 items-center gap-1.5 pl-3.5 pr-2">
+      <header className="flex min-h-(--ui-button-h-lg) items-center gap-1.5 pl-3.5 pr-2">
         <span className={styles.title}>{text("Compare models", "比较模型")}</span>
         <span className={styles.sub}>
           {text("Your next message goes to each of them. You choose the reply to go on with.", "下一条消息会发给每个模型，由你选择从哪条回复继续。")}
