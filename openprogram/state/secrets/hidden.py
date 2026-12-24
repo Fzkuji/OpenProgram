@@ -32,6 +32,8 @@ from contextlib import closing
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping
 
+from openprogram.host._platform.filesystem import replace_file
+
 from . import choices
 
 _log = logging.getLogger(__name__)
@@ -128,7 +130,7 @@ def _drain() -> None:
                 if type(error) is not sqlite3.DatabaseError:  # locked, or a full disk
                     raise
                 # The file is damaged. It only says what was hidden, so a new one goes on.
-                path.replace(path.with_suffix(".damaged"))
+                replace_file(path, path.with_suffix(".damaged"))
                 _run(path, work)
             if session:
                 tell(session)

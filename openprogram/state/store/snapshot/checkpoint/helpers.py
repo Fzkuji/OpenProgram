@@ -290,14 +290,14 @@ def _snapshot_turn(path: str) -> None:
     turn has only the records of its tools.
     """
     from openprogram.state.store.snapshot import project_snapshots
-    from openprogram.state.worktree.context import current_worktree_path
+    from openprogram.state.facts.execution import current_worktree
 
     active = _active_turn()
     if active is None or (active[0].session_id, active[1]) in _turns or project_snapshots.mode() == project_snapshots.SCAN:
         return
     shim, turn_id = active
     try:
-        folder = _snapshot_folder(shim, path, current_worktree_path())
+        folder = _snapshot_folder(shim, path, current_worktree())
         if folder is None or not _lies_in(path, folder):
             return
         _turns[shim.session_id, turn_id] = project_snapshots.take(folder, shim.session_id, turn_id, wait=0, tool="turn")
@@ -369,11 +369,9 @@ def record_left_running(session_id: str | None = None, *, last: bool = False) ->
 
 
 def _command_runs(command: str) -> bool:
-    from openprogram.host.processes import ProcessStore
-    from openprogram.host.processes.store import LIVE
+    from openprogram.state.facts import host
 
-    with ProcessStore().held() as store:
-        return (store.get(command) or {}).get("status") in LIVE
+    return host.command_runs(command)
 
 
 class _FirstCopy:

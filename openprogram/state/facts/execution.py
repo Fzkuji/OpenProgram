@@ -31,6 +31,7 @@ FACTS = frozenset({
     "forget_session_runs",
     "turn_branch",
     "unfinished_jobs",
+    "current_worktree",
 })
 
 
@@ -120,6 +121,12 @@ def unfinished_jobs(session_id: str) -> list[tuple[str, str, str]]:
     return list(provider(session_id)) if provider else []
 
 
+def current_worktree() -> str | None:
+    """The worktree the current turn works in, or None."""
+    provider = _provider("current_worktree")
+    return provider() if provider else None
+
+
 __all__ = [
     "FACTS",
     "agent_registry",
@@ -127,6 +134,7 @@ __all__ = [
     "current_job_operation_timeout",
     "current_job_resource_context",
     "current_session_id",
+    "current_worktree",
     "record_current_job_activity",
     "register",
     "session_chat_model",

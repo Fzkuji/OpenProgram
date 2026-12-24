@@ -104,7 +104,8 @@ await build({
       : a.path === "browser-controls"
       ? "export function BookmarkBar(){return null} export function BookmarksLibraryButton(){return null} export function BrowserMenu(){return null}"
       : a.path === "fetch-client"
-      ? `export async function jsonFetch(url, init) {
+      ? `export class HttpError extends Error {}
+          export async function jsonFetch(url, init) {
             const body = JSON.parse(init.body || "{}");
             globalThis.controlPosts = globalThis.controlPosts || [];
             globalThis.controlPosts.push({ url: String(url), body });

@@ -54,7 +54,7 @@ window.matchMedia = () => ({
   removeEventListener() {},
 });
 Object.defineProperty(window, "location", {
-  value: { pathname: "/chat" },
+  value: new URL("http://127.0.0.1/chat"),
   configurable: true,
 });
 

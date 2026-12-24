@@ -11,6 +11,8 @@ import threading
 import time
 import uuid
 
+from openprogram.host._platform.processes import process_identity
+
 from .output import (
     HEAD_BYTES, TAIL_BYTES, TRIM_STEP_BYTES, Increment, assemble, increment, is_open, pieces, redrawn_from,
 )
@@ -29,25 +31,6 @@ PUBLIC_FIELDS = (
     "status", "started_at", "ended_at", "pid", "exit_code", "backend_id", "truncated",
     "tty", "background", "title",
 )
-
-
-def process_identity(pid: int | None) -> str | None:
-    """Read birth identity only; recorded PIDs are never used to send signals.
-
-    Compare it with ``host._platform.processes.same_start``: records written
-    by earlier versions hold the text ``ps`` printed instead.
-    """
-    if not pid:
-        return None
-    from openprogram.host._platform.processes import process_start_token
-    token = process_start_token(pid)
-    if token and sys.platform.startswith("linux"):
-        # Linux counts from the computer's start, and a record outlives that.
-        try:
-            return f"{token}:{Path('/proc/sys/kernel/random/boot_id').read_text(encoding='ascii').strip()}"
-        except OSError:
-            pass
-    return token
 
 
 def _use_wal(db: sqlite3.Connection) -> None:

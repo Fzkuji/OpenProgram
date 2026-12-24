@@ -85,6 +85,13 @@ def _file_there(operation: str) -> Callable[..., Any]:
     return {"inspect": remote.checkpoint_inspect, "apply": remote.checkpoint_apply}[operation]
 
 
+def _command_runs(process_id: str) -> bool:
+    from openprogram.host.processes.store import LIVE, ProcessStore
+
+    with ProcessStore().held() as store:
+        return (store.get(process_id) or {}).get("status") in LIVE
+
+
 def _read_violation(path: str) -> str | None:
     from openprogram.host import sandbox
 
@@ -146,6 +153,7 @@ def register() -> None:
         remote_folder=_remote_folder,
         file_there=_file_there,
         read_violation=_read_violation,
+        command_runs=_command_runs,
     )
     setting_rules.register("web.host", validate=_validate_web_bind_host)
     setting_rules.register("web.allowed_origins", validate=_validate_web_origins)

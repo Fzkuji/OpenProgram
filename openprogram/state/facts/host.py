@@ -4,7 +4,8 @@ State sits below ``openprogram.host`` (machines, sandbox, backends) and never
 imports it. A few state readers still need something only the host has:
 the machine a project's folder lives on and whether that machine keeps its
 own files (the project registry), whether the sandbox lets a path be read
-(reading a conversation's files back). The host layer registers one
+(reading a conversation's files back), whether a command left in the
+background still runs. The host layer registers one
 provider per fact here when it loads (``openprogram.host.lower_layers``,
 installed by the root package); the functions below ask for it.
 
@@ -26,6 +27,7 @@ FACTS = frozenset({
     "remote_folder",
     "file_there",
     "read_violation",
+    "command_runs",
 })
 
 
@@ -78,8 +80,15 @@ def read_violation(path: str) -> str | None:
     return provider(path) if provider else None
 
 
+def command_runs(process_id: str) -> bool:
+    """Whether a command that a conversation left in the background still runs."""
+    provider = _providers.get("command_runs")
+    return bool(provider(process_id)) if provider else False
+
+
 __all__ = [
     "FACTS",
+    "command_runs",
     "environment_refusal",
     "file_there",
     "machine",

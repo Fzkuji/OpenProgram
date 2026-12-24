@@ -103,7 +103,7 @@ def test_staged_ruff_blocks_staged_s110_and_ignores_unstaged_dirty_file(syntheti
     bad_res = _run_staged_checks(synthetic_repo, "--ruff")
     assert bad_res.returncode == 1
     assert "S110" in bad_res.stderr
-    assert "openprogram/bad.py" in bad_res.stderr
+    assert str(Path("openprogram/bad.py")) in bad_res.stderr
 
 
 def test_staged_secrets_blocks_tokens_redacts_output_and_allows_aws_example(synthetic_repo: Path) -> None:

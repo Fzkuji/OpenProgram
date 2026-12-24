@@ -9,6 +9,7 @@ import { installLoader } from "../../../_support/load.mjs";
 import { installDom, render } from "../../../_support/dom.mjs";
 
 installLoader({ stubs: {
+  "@/lib/tabs/navigation/open-session": "export const openNewPrivateChat = () => {};",
   "@/lib/chat/transcript/apply-read": "export const appendLocalNotice = () => {};",
   // A draft tab: no conversation id yet.
   "@/lib/session-store": [

@@ -111,6 +111,12 @@ def _unfinished_jobs(session_id: str):
     ]
 
 
+def _current_worktree():
+    from openprogram.state.worktree.context import current_worktree_path
+
+    return current_worktree_path()
+
+
 def _agent_registry():
     from openprogram.runtime.agent_registry import manager
 
@@ -251,6 +257,12 @@ def _agent_adapter(**options):
     from openprogram.runtime.conversation.production_driver import CanonicalAgentAdapter
 
     return CanonicalAgentAdapter(**options)
+
+
+def _record_files_left(session_id: str) -> None:
+    from openprogram.runtime.conversation.turn_runtime.finalize import record_left_running
+
+    record_left_running(session_id, last=True)
 
 
 def _kill_process(session_id: str, *, execution_id: str):
@@ -685,6 +697,7 @@ def _register_runtime_parts() -> None:
         agent_adapter=_agent_adapter,
         kill_process=_kill_process,
         unregister_cancel_event=_unregister_cancel_event,
+        record_files_left=_record_files_left,
         conversation_permission=_conversation_permission,
         freeze_branch_request=_freeze_branch_request,
         branch_holding=_branch_holding,
@@ -739,6 +752,7 @@ def register() -> None:
         forget_session_runs=_forget_session_runs,
         turn_branch=_turn_branch,
         unfinished_jobs=_unfinished_jobs,
+        current_worktree=_current_worktree,
     )
     event_sink.register_event_sink(emit=_emit, emit_ws_frame=_emit_ws_frame)
     host_runtime_facts.register(

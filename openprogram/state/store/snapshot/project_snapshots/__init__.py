@@ -126,7 +126,7 @@ def _write_mark(point: Point) -> None:
 
 @lru_cache(maxsize=1)
 def _own_start() -> str | None:
-    from openprogram.host.processes.store import process_identity
+    from openprogram.host._platform.processes import process_identity
 
     return process_identity(os.getpid())
 
@@ -166,8 +166,7 @@ def left_running(session_id: str) -> list[Point]:
 
 
 def _ended(process: object) -> bool:
-    from openprogram.host._platform.processes import process_started_as
-    from openprogram.host.processes.store import process_identity
+    from openprogram.host._platform.processes import process_identity, process_started_as
 
     try:
         pid, start = process

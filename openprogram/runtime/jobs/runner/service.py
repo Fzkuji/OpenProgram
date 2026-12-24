@@ -30,10 +30,10 @@ class _Shutdown(shared.threading.Event):
 
 def _record_files_of(session_ids: tuple[str, ...]) -> None:
     """Record what the turns that ran when the Worker ended had changed in their projects."""
-    from openprogram.runtime.conversation.turn_runtime.finalize import record_left_running
+    from openprogram.runtime import conversation_link
 
     for session_id in session_ids:
-        record_left_running(session_id, last=True)
+        conversation_link.record_files_left(session_id)
 
 
 class JobRunner(AdmissionOperations, ProjectionOperations, BorrowedOperations, CancellationOperations, DispatchOperations, RecoveryOperations, ProgressOperations):

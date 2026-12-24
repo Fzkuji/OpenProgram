@@ -87,8 +87,9 @@ def test_runtime_builder_restores_tool_overrides_after_staging_failure(tmp_path,
     (scripts / "product-runtime.json").write_text(json.dumps({"python": "3.12.10", "uv": uv_version}))
     shutil.copy2(uv, fake_bin / "uv.exe")
     shutil.copy2(Path(os.sys.executable), fake_bin / "python.exe")
+    (fake_bin / "npm.cmd").write_text("@exit /b 0\n")  # looked for, and not run before the failure
     keys = ("OPENPROGRAM_UV_BIN", "OPENPROGRAM_BUILD_PYTHON")
-    env = dict(os.environ)
+    env = dict(os.environ, PATH=os.environ["PATH"] + os.pathsep + str(fake_bin))
     env.pop("OPENPROGRAM_RUNTIME_ROOT", None)
     for key, executable in zip(keys, ("uv.exe", "python.exe")):
         env.pop(key, None)

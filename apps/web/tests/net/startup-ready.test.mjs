@@ -18,6 +18,7 @@ installLoader({ stubs: {
     "useSessionStore.getState = () => state;",
     "globalThis.__sessionChanged = () => { for (const l of [...listeners]) l(); };",
   ].join("\n"),
+  "@/lib/tabs/navigation/open-session": "export const openNewPrivateChat = () => {};",
   "@/lib/chat/transcript/apply-read": "export const appendLocalNotice = () => {};",
   "@/lib/abilities/skills-store": [
     "const state = { skills: [], fetchSkills() { globalThis.__asked.push('/api/skills'); } };",

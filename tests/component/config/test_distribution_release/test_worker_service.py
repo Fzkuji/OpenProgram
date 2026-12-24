@@ -1,6 +1,9 @@
 """release worker service tests."""
 from __future__ import annotations
 from types import SimpleNamespace
+
+import pytest
+
 from ._support import Path, plistlib, sys
 
 
@@ -190,7 +193,7 @@ def test_launchd_worker_preserves_packaged_python_flags(monkeypatch, tmp_path) -
         name: getattr(sys.flags, name) for name in dir(sys.flags)
         if not name.startswith("_") and isinstance(getattr(sys.flags, name), (int, bool))
     })
-    flags.isolated, flags.dont_write_bytecode = 1, 1
+    flags.isolated, flags.dont_write_bytecode, flags.utf8_mode = 1, 1, 0
     monkeypatch.setattr(lifecycle.sys, "flags", flags)
 
     # Headless fallback (no desktop .app bundle): preserves inner python flags verbatim.
@@ -217,6 +220,7 @@ def test_launchd_worker_preserves_packaged_python_flags(monkeypatch, tmp_path) -
         _plistlib.dumps({"CFBundleIdentifier": "ai.openprogram.desktop", "CFBundleName": "OpenProgram"})
     )
     monkeypatch.setattr(macos_identity, "desktop_app_bundle", lambda *a, **kw: fake_app)
+    monkeypatch.setattr(macos_identity, "sys", SimpleNamespace(platform="darwin"))
     wrapped = launchd._build_plist()
     assert wrapped["ProgramArguments"][:2] == [str(exe), "-e"]
     assert wrapped["ProgramArguments"][3:] == ["--", sys.executable, "-I", "-B", "-u", "-m", "openprogram", "worker", "run"]
@@ -296,6 +300,7 @@ def _managed_runtime(monkeypatch, root: Path):
     return layout
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="launchd's PATH has colons between its folders, and a folder of Windows has one in its name")
 def test_a_managed_login_job_names_no_version_and_restarts_only_a_crash(tmp_path: Path, monkeypatch) -> None:
     from openprogram.host.system_access import macos_identity
     from openprogram.operations.worker.services import launchd

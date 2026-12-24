@@ -41,10 +41,14 @@ const sandbox = {
     if (name === "./main/web-views/clipboard") {
       return { registerClipboardIpc: (...args) => clipboardRegistrations.push(args) };
     }
+    if (name === "./main/terminal/terminal-shells") return { createTerminalShells: () => ({}) };
+    if (name === "./main/terminal/terminal-history") return { createTerminalHistory: () => ({}), DIRECTORY_NAME: "terminal-history" };
+    if (name === "./main/terminal/terminal-text-cipher") return { createTextCipher: () => ({}) };
     assert.equal(name, "./main/terminal/terminal-resource-ipc");
     return { registerTerminalResourceIpc: options => terminalRegistrations.push(options) };
   },
-  app: {},
+  app: { getPath: () => "user-data" },
+  path: require("node:path"),
   clipboard: { writeText: () => assert.fail("zoom checks must not write the clipboard") },
   restartSilentWorker: () => assert.fail("zoom checks must not restart the Worker"),
   nativeMenuOwner: () => assert.fail("zoom checks must not invoke clipboard authorization"),
