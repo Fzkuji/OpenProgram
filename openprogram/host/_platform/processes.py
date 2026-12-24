@@ -707,6 +707,33 @@ def _windows_resident_bytes(pid: int) -> int | None:
         kernel.CloseHandle(handle)
 
 
+def physical_memory() -> tuple[int, int] | None:
+    """This computer's memory and what of it is free, in bytes; None when it does not say.
+
+    Free is what a program can have without another one being swapped out.
+    """
+    try:
+        if _sys.platform == "win32":
+            import ctypes
+
+            # A MEMORYSTATUSEX: its own size, then from the second field on all memory and what is free.
+            status = (ctypes.c_uint64 * 8)(64)
+            if not ctypes.WinDLL("kernel32").GlobalMemoryStatusEx(status):
+                return None
+            return int(status[1]), int(status[2])
+        if _sys.platform.startswith("linux"):
+            with open("/proc/meminfo", encoding="ascii") as lines:
+                sizes = {name: size for name, size in (line.split(":") for line in lines)}
+            return int(sizes["MemTotal"].split()[0]) * 1024, int(sizes["MemAvailable"].split()[0]) * 1024
+        shown = _subprocess.check_output(["vm_stat"], text=True, timeout=5)
+        page = int(shown.split("page size of", 1)[1].split()[0])
+        pages = dict(line.split(":", 1) for line in shown.splitlines() if ":" in line)
+        free = sum(int(pages[name].strip().rstrip(".")) for name in ("Pages free", "Pages inactive"))
+        return _os.sysconf("SC_PHYS_PAGES") * _os.sysconf("SC_PAGE_SIZE"), free * page
+    except (OSError, AttributeError, LookupError, ValueError, _subprocess.SubprocessError):
+        return None
+
+
 def computer_started_at() -> float | None:
     """When this computer last started, in seconds since the epoch; None when it does not say."""
     import time

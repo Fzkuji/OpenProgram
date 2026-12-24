@@ -232,6 +232,7 @@ def test_wave21b_heterogeneous_4node_placement_and_exclusive_gpu_leases(tmp_path
     local_snap = probe_local_hardware(node_id=nodes["local"], probe_local_llms=False)
     assert local_snap.cpu_cores >= 1
     assert local_snap.os in {"darwin", "linux", "windows"}
+    assert local_snap.ram_total_mb > local_snap.ram_free_mb > 0
 
     # 2. GPU training job lands exclusively on Linux RTX 4090 rig (GPU #0)
     gpu_dec = sched.schedule(

@@ -12,12 +12,11 @@ from __future__ import annotations
 
 import collections
 import gc
-import logging
 import sys
 import types
 from typing import Any
 
-_log = logging.getLogger(__name__)
+from openprogram.host._platform.processes import resident_bytes
 
 REQUEST_NAME = "sample-memory"
 RESULT_NAME = "memory-sample.txt"
@@ -32,23 +31,6 @@ _OWN_PACKAGES = ("openprogram",)
 
 def _megabytes(size: int) -> str:
     return f"{size / 1_000_000:8.1f} MB"
-
-
-def process_size() -> int:
-    """The process's resident size in bytes, 0 when it cannot be told."""
-    try:
-        import psutil
-        return int(psutil.Process().memory_info().rss)
-    except Exception:  # noqa: BLE001 - psutil is optional
-        _log.debug("psutil cannot tell the resident size; asking ps", exc_info=True)
-    try:
-        import subprocess
-        import os
-        out = subprocess.run(["ps", "-o", "rss=", "-p", str(os.getpid())],
-                             capture_output=True, text=True, timeout=5).stdout
-        return int(out.strip()) * 1024
-    except Exception:  # noqa: BLE001 - no ps on this system
-        return 0
 
 
 def _children(obj: Any):
@@ -217,7 +199,7 @@ def take_sample() -> str:
     """One look at what the process holds."""
     gc.collect()
     objects = gc.get_objects()
-    lines = [f"process {_megabytes(process_size()).strip()}; {len(objects)} tracked objects",
+    lines = [f"process {_megabytes(resident_bytes() or 0).strip()}; {len(objects)} tracked objects",
              "", "By type (size of the objects themselves, count, type):", *_by_type(objects),
              "", "By module-level name (what it reaches, then what nothing listed alphabetically before it reaches):", *_by_holder("openprogram"),
              "", "Run tables in memory:", *_run_tables_in_memory(),

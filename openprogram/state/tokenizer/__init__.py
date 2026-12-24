@@ -36,10 +36,14 @@ def _build_o200k() -> tiktoken.Encoding:
     import tiktoken
 
     ranks = {}
-    for line in VOCABULARY.read_bytes().splitlines():
-        token, rank = line.split()
-        ranks[base64.b64decode(token)] = int(rank)
-    return tiktoken.Encoding(NAME, pat_str=_PATTERN, mergeable_ranks=ranks, special_tokens=_SPECIAL)
+    with VOCABULARY.open("rb") as lines:
+        for line in lines:
+            token, rank = line.split()
+            ranks[base64.b64decode(token)] = int(rank)
+    encoding = tiktoken.Encoding(NAME, pat_str=_PATTERN, mergeable_ranks=ranks, special_tokens=_SPECIAL)
+    # Encoding and decoding use the copy inside tiktoken's own library; the object only keeps this one for pickling.
+    ranks.clear()
+    return encoding
 
 
 def _clear_o200k_cache() -> None:

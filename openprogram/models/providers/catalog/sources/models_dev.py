@@ -16,8 +16,10 @@ import logging
 import os
 import threading
 import time
+from collections.abc import Iterable
 from typing import Any
 
+from openprogram.host._platform import json_codec
 from openprogram.host._platform.filesystem import replace_file
 from openprogram.models.catalogue_read import local_view
 
@@ -66,8 +68,11 @@ _MODEL_FIELDS = (
 )
 
 
-def _slim(data: dict[str, Any]) -> dict[str, Any]:
+def _slim(providers: Iterable[tuple[str, Any]]) -> dict[str, Any]:
     """The catalogue with only the fields read here, its repeated values shared.
+
+    ``providers`` come one after another (``json_codec.members``): parsed whole,
+    the catalogue takes three times the memory.
 
     The same model is listed under many providers with the same limits,
     prices and modalities, so equal values become one object. Nothing here
@@ -116,7 +121,7 @@ def _slim(data: dict[str, Any]) -> dict[str, Any]:
         return value, (t, value)
 
     out: dict[str, Any] = {}
-    for pid, provider in data.items():
+    for pid, provider in providers:
         if not isinstance(provider, dict):
             continue
         row = {key: shared(provider[key])[0] for key in _PROVIDER_FIELDS if key in provider}
@@ -139,12 +144,11 @@ def _fetch_catalogue(timeout: float) -> dict[str, Any]:
             response = client.get(_CATALOGUE_URL, timeout=timeout)
             response.raise_for_status()
             safe_http.require_json_mime(response)
-            data = response.json()
-        if not isinstance(data, dict):
-            return {}
+            fetched = response.content
+        data = _slim(json_codec.members(fetched))
         if data:
-            _write_disk_cache(data)
-        return _slim(data)
+            _write_disk_cache(fetched)
+        return data
     except Exception:
         return {}
 
@@ -356,14 +360,12 @@ def _disk_cache_written_at() -> float:
         return 0.0
 
 
-def _write_disk_cache(data: dict[str, Any]) -> None:
-    import json
-
+def _write_disk_cache(fetched: bytes) -> None:
     try:
         path = _disk_cache_path()
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_suffix(".json.tmp")
-        tmp.write_text(json.dumps(data), encoding="utf-8")
+        tmp.write_bytes(fetched)
         replace_file(tmp, path)
     except Exception:
         # Disk cache is best-effort; the next fetch rewrites it.
@@ -371,18 +373,13 @@ def _write_disk_cache(data: dict[str, Any]) -> None:
 
 
 def _read_disk_cache() -> dict[str, Any]:
-    from openprogram.host._platform import json_codec
-
     path = None
     try:
         path = _disk_cache_path()
-        data = json_codec.loads(path.read_bytes())
-        if not isinstance(data, dict):
-            raise TypeError("models.dev cache must be an object")
-        return _slim(data)
+        return _slim(json_codec.members(path.read_bytes()))
     except FileNotFoundError:
         return {}
-    except (OSError, TypeError, ValueError) as exc:
+    except (OSError, ValueError) as exc:
         _logger.warning(
             "provider metadata load failed",
             extra={

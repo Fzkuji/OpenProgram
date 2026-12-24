@@ -28,6 +28,7 @@ def test_a_sample_names_the_module_level_cache_that_grew_and_no_content(monkeypa
     sample = memory_sample.take_sample()
     assert "openprogram._memory_sample_probe._cache" in sample
     assert "s3cret" not in sample
+    assert not sample.startswith("process 0.0 MB")
     # The largest strings of a long test run may be others': the cache's own
     # string is named by the containers that hold it, and its text is not.
     strings = "\n".join(memory_sample._strings([module._cache, module._cache["kept"]]))
