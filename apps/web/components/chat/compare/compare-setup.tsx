@@ -199,7 +199,7 @@ function Card({ chat, setup, message, pictures, files }: Draft & { chat: string;
             {unreadFiles ? <span className={styles.warn} role="status">{unreadFiles}</span> : null}
             {needsModels ? (
               <Button variant="ghost" size="xs" onClick={() => navigate("/settings/providers?add=1")}>
-                {text("Open Providers", "打开提供商设置")}
+                {text("Open Model Services", "打开模型服务设置")}
               </Button>
             ) : null}
             {problem ? <span className={`${styles.warn} ml-auto text-right`} role="status">{problem}</span> : (

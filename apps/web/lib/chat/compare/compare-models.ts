@@ -128,10 +128,10 @@ export function removeCompareColumn(chat: string, index: number): void {
 export function compareProblem(setup: CompareSetup, pictures: boolean, text: Text = translateText): string | null {
   const { columns } = setup.request;
   if (setup.options && !setup.options.models.length) {
-    return text("No model is enabled. Enable models in Settings → Providers.", "没有已启用的模型。请在“设置 → 提供商”中启用。");
+    return text("No model is enabled. Enable models in Settings → Model Services.", "没有已启用的模型。请在“设置 → 模型服务”中启用。");
   }
   if (setup.options && onlyOneModel(setup.options.models, columns)) {
-    return text("Only one model is enabled. Enable another one in Settings → Providers.", "只启用了一个模型。请在“设置 → 提供商”中再启用一个。");
+    return text("Only one model is enabled. Enable another one in Settings → Model Services.", "只启用了一个模型。请在“设置 → 模型服务”中再启用一个。");
   }
   if (columns.length < MIN_COLUMNS) return setup.options ? text("Choose at least two models.", "请至少选择两个模型。") : text("The models are being read…", "正在读取模型列表…");
   const seen = new Set(columns.map(({ model, effort }) => `${model}\n${effort ?? ""}`));
