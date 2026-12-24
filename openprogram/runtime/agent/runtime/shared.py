@@ -174,39 +174,21 @@ def _retry_sleep_seconds(attempt: int, retry_after_s: Optional[float] = None) ->
     return base * random.uniform(0.75, 1.25)
 
 
-# Substrings marking a *permanent* provider error. Retrying these only
-# burns attempts and wall-clock time — the request is malformed or the
-# credentials are bad, so the next identical attempt fails identically.
-_PERMANENT_ERROR_MARKERS = (
-    "not a valid image",
-    "invalid image",
-    "image data is not",
-    "login expired",
-    "login failed",
-    "re-auth",
-    "unauthorized",
-    "invalid api key",
-    "invalid_api_key",
-)
-
-
 def _is_permanent_error(exc: Exception) -> bool:
     """True if retrying ``exc`` is pointless (malformed request / bad auth).
 
     Honors a provider's explicit verdict first: a ``ProviderStreamError``
     (or any exception) that already set ``retryable=False`` has been judged
     non-retryable by the provider's own stream-retry layer — exec must NOT
-    re-retry it with a fresh budget. Without this, exec only string-matched
-    the message and so re-tried provider-declared-permanent failures (e.g.
-    codex's empty ``{"type":"error"}`` event surfaced as
-    "Error Code None: None", retryable=False) the full max_retries times,
-    multiplying one transient backend hiccup into a long, doomed retry storm
-    that still crashed the run.
+    re-retry it with a fresh budget. Anything else is what
+    ``failures/errors.py`` ``read_failure`` says; an unknown failure is retried.
     """
     if getattr(exc, "retryable", None) is False:
         return True
-    msg = f"{type(exc).__name__}: {exc}".lower()
-    return any(marker in msg for marker in _PERMANENT_ERROR_MARKERS)
+    from openprogram.models.providers.failures.errors import read_failure
+
+    entry = read_failure(exc)
+    return entry.name != "unknown" and not entry.retryable
 
 
 def _build_llm_error(

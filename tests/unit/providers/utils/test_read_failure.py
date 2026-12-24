@@ -1,6 +1,7 @@
 """What a provider's refusal means, one line per message: its reason, its cause,
 whether the same request may be sent again, whether another model may answer,
-and what it says about the credential that sent it."""
+and what it says about the credential that sent it. The stream retry, the agent
+retry and exec say the same as the table."""
 from __future__ import annotations
 
 import errno
@@ -14,8 +15,12 @@ from openprogram.models.providers.failures.errors import (
 from openprogram.models.providers.failures.failover import failover_category
 from openprogram.models.providers.failures.overflow import is_context_overflow, is_overflow_error
 from openprogram.models.providers.streaming.credential_failover import classify
-from openprogram.models.providers.streams.stream_retry import ProviderStreamError
+from openprogram.models.providers.streams.stream_retry import (
+    ProviderStreamError, is_network_unreachable, is_retryable_status,
+)
 from openprogram.models.providers.types import AssistantMessage
+from openprogram.runtime.agent.loop.retry import is_retryable_error
+from openprogram.runtime.agent.runtime import _is_permanent_error
 
 
 def _failure(status, said) -> BaseException:
@@ -33,9 +38,9 @@ GOOGLE_LEAKED = '{"error": {"code": 403, "status": "PERMISSION_DENIED", "message
     (400, "Your credit balance is too low to access the Anthropic API.", "authz", QUOTA, False, "none", "quota"),
     (401, "CreditsError: Insufficient balance.", "authz", QUOTA, False, "none", "quota"),
     (429, "insufficient_quota", "authz", QUOTA, False, "none", "quota"),
-    (None, "You've hit your weekly limit. Try again in 3 days.", "authz", QUOTA, False, "none", "other"),
+    (None, "You've hit your weekly limit. Try again in 3 days.", "authz", QUOTA, False, "none", "quota"),
     (401, "Unauthorized", "auth", KEY, False, "none", "auth"),
-    (400, GOOGLE_KEY, "auth", KEY, False, "none", "other"),
+    (400, GOOGLE_KEY, "auth", KEY, False, "none", "auth"),
     (403, GOOGLE_LEAKED, "auth", KEY, False, "none", "auth"),
     (403, "Your account has been disabled", "auth", KEY, False, "none", "auth"),
     (403, "The token has expired", "auth", KEY, False, "none", "auth"),
@@ -45,8 +50,11 @@ GOOGLE_LEAKED = '{"error": {"code": 403, "status": "PERMISSION_DENIED", "message
     (403, "Forbidden", "authz", NOT_SERVED, False, "none", "other"),
     (403, "unsupported_country_region_territory", "authz", NOT_SERVED, False, "none", "other"),
     (403, "Project does not have access to model gpt-x", "authz", NOT_SERVED, False, "none", "model"),
+    (403, "PERMISSION_DENIED: no access to model gemini-x", "authz", NOT_SERVED, False, "none", "model"),
+    (403, "permission_denied: not supported in your country", "authz", NOT_SERVED, False, "none", "other"),
     (404, "model not available on your plan", "authz", NOT_SERVED, False, "none", "model"),
     (404, "The model `x` does not exist or you do not have access to it.", "invalid", None, False, "none", "model"),
+    (404, "model 'llama3' not found, try pulling it first", "invalid", None, False, "none", "other"),
     (403, "<html><body>Access denied</body></html>", "blocked", None, False, "none", "other"),
     (400, "prompt is too long: 250000 tokens > 200000 maximum", "context", None, False, "none", "other"),
     (400, "The input token count (1200000) exceeds the maximum number of tokens", "context", None, False, "none", "other"),
@@ -57,13 +65,15 @@ GOOGLE_LEAKED = '{"error": {"code": 403, "status": "PERMISSION_DENIED", "message
     (400, "messages.0: bad", "invalid", None, False, "none", "other"),
     (400, "Parameter 'top_k' is not supported for this model", "invalid", None, False, "none", "other"),
     (429, "Too many requests", "rate_limit", None, True, "rate_limit", "rate_limit"),
-    (400, "Rate limit reached", "rate_limit", None, True, "rate_limit", "other"),
-    (400, "Overloaded", "provider", None, True, "overloaded", "other"),
+    (400, "Rate limit reached", "rate_limit", None, True, "rate_limit", "rate_limit"),
+    (400, "Overloaded", "provider", None, True, "overloaded", "server"),
     (529, "Overloaded", "provider", None, True, "overloaded", "server"),
     (503, "The model is overloaded", "provider", None, True, "overloaded", "server"),
     (502, "Bad gateway", "provider", None, True, "server", "server"),
     (None, "API Error: 529 overloaded_error", "provider", None, True, "overloaded", "server"),
     (None, "ProviderStreamError: HTTP 429: Too many requests", "rate_limit", None, True, "rate_limit", "rate_limit"),
+    (None, "502 Bad Gateway", "provider", None, True, "server", "server"),
+    (None, "ECONNRESET by peer", "transport", None, True, "network", "network"),
     (None, "Internal error during token generation", "provider", None, True, "server", "server"),
     (None, ConnectionRefusedError("Connection refused"), "transport", UNREACHABLE, True, "network", "network"),
     (None, "ConnectError: getaddrinfo failed", "transport", UNREACHABLE, True, "network", "network"),
@@ -80,6 +90,21 @@ def test_a_message_has_one_meaning(status, said, reason, cause, retryable, fallb
     assert (read.value, (failure_cause(exc) or {}).get("cause"), again, failover_category(exc).value) == (
         reason, cause, retryable, fallback)
     assert is_overflow_error(exc) is (reason == "context")
+    if status is not None:
+        assert is_retryable_status(status, said) is retryable
+    if isinstance(said, str):
+        assert _is_permanent_error(RuntimeError(str(exc))) is (not retryable and reason != "unknown")
+        assert is_retryable_error(AssistantMessage(
+            content=[], api="a", provider="p", model="m", stop_reason="error", timestamp=1,
+            error_message=str(exc))) is retryable
+
+
+@pytest.mark.parametrize("behind, unreachable", [("ConnectError", True), ("RemoteProtocolError", False)])
+def test_an_sdk_connection_error_waits_for_the_network_only_when_the_host_was_not_reached(behind, unreachable):
+    failure = type("APIConnectionError", (Exception,), {})("Connection error.")
+    failure.__cause__ = type(behind, (Exception,), {})("x")
+    assert is_network_unreachable(failure) is unreachable
+    assert classify_error(failure)[0].value == "transport"
 
 
 def test_an_error_of_the_program_stays_unknown_through_exec():

@@ -331,10 +331,10 @@ _TRANSPORT_EXC_NAMES = frozenset({
     # asyncio low-level
     "IncompleteReadError",
 })
-# Those of a host that could not be reached, against a connection that broke.
+# Those of a host that could not be reached, against a connection that broke. An
+# SDK's APIConnectionError is either; the error it was raised from says which.
 _UNREACHABLE_EXC_NAMES = frozenset({
-    "ConnectError", "ConnectTimeout", "APIConnectionError", "ConnectionRefusedError",
-    "gaierror", "SocketUnavailable",
+    "ConnectError", "ConnectTimeout", "ConnectionRefusedError", "gaierror", "SocketUnavailable",
 })
 
 
@@ -428,19 +428,20 @@ _RULES = (
     ("key", (None, 400, 401, 403), _words(
         r"\b(?:invalid|incorrect)[ _](?:x-)?api[ _-]key|api[ _]key(?: is)?[ _](?:not valid|invalid|revoked)"
         r"|invalid authentication|authentication_error|\bno api key\b|no such key|key is disabled")),
-    # A 403 that names the credential itself; any other is about the model, the region or the plan.
-    ("key", (403,), _words(r"revoked|expired|invalid[ _]token|unauthenticated|permission[ _]denied"
-                           r"|(?:account|key) (?:has been|is) disabled|deactivated")),
     ("sign_in", (None,), _words(
         r"\b(?:login|sign-in|token|authentication) (?:has |have )?(?:expired|failed)\b|\bre-auth"
         r"|\bnot (?:signed|logged) in\b|\bauthentication required\b")),
     ("key", (None,), _words(r"\bunauthorized\b")),
-    ("unknown_model", (400, 404), _words(r"model[ _]not[ _]found|\bmodel\b[^\n]{0,80}(?:not found|does not exist)")),
+    # No such model, or not for this key: the answer does not say which.
+    ("unknown_model", (400, 404), _words(r"model[ _]not[ _]found|does not exist or you do not have access")),
     ("model", (None, 400, 403, 404), _words(
         r"(?:not|no) (?:have )?access to (?:the )?model|does not exist or you do not have access"
         r"|model[ _](?:is )?not[ _]available|not allowed to use model|unsupported model|organization must be verified")),
     ("model", (403, 404), _words(r"model[ _]not[ _]found|not supported for this model")),
     ("access", (None, 400, 403, 404), not_served),
+    # A 403 about the credential itself: it names no model, region or plan.
+    ("key", (403,), _words(r"revoked|expired|invalid[ _]token|unauthenticated|permission[ _]denied"
+                           r"|(?:account|key) (?:has been|is) disabled|deactivated")),
     ("access", (None, 400, 404), _words(r"permission_(?:denied|error)")),
     ("overloaded", (None, 400, *_SERVER), _words(
         r"overloaded|at capacity|over capacity|high demand|service[ _]unavailable")),
@@ -450,15 +451,19 @@ _RULES = (
 _STATUSES = {401: "key", 402: "quota", 403: "access", 413: "too_long", 429: "rate", 529: "overloaded"}
 
 _says_unreachable = _words(
-    rf"\b(?:{'|'.join(_UNREACHABLE_EXC_NAMES)})\b|connection (?:refused|error)\b|name or service not known"
+    rf"\b(?:{'|'.join(_UNREACHABLE_EXC_NAMES)})\b|connection refused\b|name or service not known"
     r"|nodename nor servname|getaddrinfo failed|temporary failure in name resolution|network is unreachable"
     r"|no route to host|could not resolve host")
-_says_server = _words(r"internal(?: server)?[ _]error")
+_says_no_connection = _words(r"connection error\b")
+_says_server = _words(r"internal(?: server)?[ _]error|\bserver error\b")
 _says_broken = _words(
-    rf"\b(?:{'|'.join(_TRANSPORT_EXC_NAMES)})\b|upstream connect|connection (?:reset|aborted)|broken pipe|temporarily"
-    r"|\btime(?:d )?out(?![a-z0-9])")
+    rf"\b(?:{'|'.join(_TRANSPORT_EXC_NAMES)})\b|upstream connect|connection (?:reset|aborted)|econnreset|broken pipe"
+    r"|temporarily|\btime(?:d )?out(?![a-z0-9])|other side closed|fetch failed|reset before headers"
+    r"|unexpected[ _]eof|eof occurred")
 
-_SAID_STATUS = re.compile(r"\b(?:error code|api error|http(?: error)?|status(?: code)?)[: ]+([45]\d\d)\b", re.IGNORECASE)
+_SAID_STATUS = re.compile(
+    r"^\s*([45]\d\d)(?=:|\s+(?-i:[A-Z{]))"
+    r"|\b(?:error code|api error|http(?: error)?|status(?: code)?)[: ]+([45]\d\d)\b", re.IGNORECASE)
 
 
 def _is_own(exc: BaseException) -> bool:
@@ -479,7 +484,7 @@ def _status_of(chain: list[BaseException], text: str) -> Optional[int]:
     found = next((s for e in chain for s in (getattr(e, name, None) for name in ("http_status", "status_code", "code"))
                   if isinstance(s, int) and 400 <= s < 600), None)
     said = _SAID_STATUS.search(text) if found is None else None
-    return int(said[1]) if said else found
+    return int(said[1] or said[2]) if said else found
 
 
 def read_failure(exc: BaseException, *, http_status: Optional[int] = None, error_text: str = "") -> Entry:
@@ -527,6 +532,8 @@ def _entry_name(exc: BaseException, http_status: Optional[int], error_text: str)
         return "unreachable"
     if classes & _TRANSPORT_EXC_NAMES:
         return "connection"
+    if _says_no_connection(text):
+        return "unreachable"
     return "server" if _says_server(text) else "connection" if _says_broken(text) else "unknown"
 
 
@@ -604,26 +611,34 @@ def _chain(exc: BaseException, *, raised_from: bool = False) -> list[BaseExcepti
     return seen
 
 
-def _body_reset(text: str, now: float) -> tuple[Optional[float], Optional[str]]:
-    """``(resets_at, plan)`` from a spent-quota body (Codex: ``resets_at``,
-    ``resets_in_seconds``, ``plan_type``), when it is JSON that says so."""
+def _body_reset(text: str, now: float) -> Optional[float]:
+    """The reset in a spent-quota body (Codex: ``resets_at``,
+    ``resets_in_seconds``), when it is JSON that says so."""
     import json
     start = text.find("{")
     if start < 0:
-        return None, None
+        return None
     try:
         body, _end = json.JSONDecoder().raw_decode(text[start:])
     except (TypeError, ValueError):
-        return None, None
+        return None
     error = body.get("error") if isinstance(body, dict) and isinstance(body.get("error"), dict) else body
     if not isinstance(error, dict):
-        return None, None
+        return None
     reset = error.get("resets_at")
     if not isinstance(reset, (int, float)) or isinstance(reset, bool):
         seconds = error.get("resets_in_seconds")
         reset = now + seconds if isinstance(seconds, (int, float)) and not isinstance(seconds, bool) else None
-    plan = error.get("plan_type")
-    return (float(reset) if reset else None), (plan if isinstance(plan, str) else None)
+    return float(reset) if reset else None
+
+
+def quota_resets_at(text: str, now: float, retry_after_s: Optional[float]) -> Optional[float]:
+    """When a spent quota resets, in Unix seconds: the body's own time, the wait
+    the provider asked for, or the time an outside agent names in its sentence."""
+    resets_at = _body_reset(text, now)
+    if resets_at is None and retry_after_s and not _daily_quota(text):
+        resets_at = now + float(retry_after_s)
+    return resets_at or (reset_from_text(text, now) if is_plan_limit(text) else None)
 
 
 def failure_cause(exc: BaseException, *, now: Optional[float] = None) -> Optional[dict]:
@@ -660,15 +675,11 @@ def failure_cause(exc: BaseException, *, now: Optional[float] = None) -> Optiona
              "limit": None, "resets_at": None, "account": None, "other_limits": []}
     if cause != CAUSE_QUOTA:
         return found
-    resets_at, _plan = _body_reset(text, now)
-    retry_after = next((getattr(e, "retry_after_s", None) for e in chain
-                        if isinstance(getattr(e, "retry_after_s", None), (int, float))), None)
-    if resets_at is None and retry_after and not _daily_quota(text):
-        resets_at = now + float(retry_after)
+    resets_at = quota_resets_at(text, now, next(
+        (e.retry_after_s for e in chain if isinstance(getattr(e, "retry_after_s", None), (int, float))), None))
     # An outside agent (Claude Code, Codex, Gemini CLI) says it in a sentence with no status.
     if is_plan_limit(text):
         found["limit"] = limit_name(text)
-        resets_at = resets_at or reset_from_text(text, now)
     spent = None
     if provider:
         try:
@@ -709,14 +720,18 @@ def _retry_after_date_seconds(value: str) -> Optional[float]:
         return None
 
 
-_TEXT_DELAY = re.compile(r"(?:\bretry in|\btry again in|\breset after)\s+(\d[\d.hms]*)", re.IGNORECASE)
-_DURATION_PART = re.compile(r"(\d+(?:\.\d+)?)(ms|h|m|s)", re.IGNORECASE)
-_UNIT_SECONDS = {"ms": 0.001, "s": 1.0, "m": 60.0, "h": 3600.0}
+# A number with no unit is seconds, unless another word follows it ("3 days").
+_TEXT_DELAY = re.compile(
+    r"\b(?:retry in|retry[- ]?after|try again in|reset after)[\s:=]*("
+    r"(?:\d+(?:\.\d+)?\s*(?:ms|h(?:(?:ou)?rs?)?|m(?:in(?:ute)?s?)?|s(?:ec(?:ond)?s?)?)(?![a-z])\s*)+"
+    r"|\d+(?:\.\d+)?(?![\d.]*\s*[a-z]))", re.IGNORECASE)
+_DURATION_PART = re.compile(r"(\d+(?:\.\d+)?)\s*(ms|h|m|s|)", re.IGNORECASE)
+_UNIT_SECONDS = {"ms": 0.001, "s": 1.0, "": 1.0, "m": 60.0, "h": 3600.0}
 
 
 def _body_retry_after(text: str) -> Optional[float]:
     """The wait an error body asks for: Google's ``retryDelay`` ("12s"),
-    "Please retry in 850.3ms", OpenAI's "Please try again in 6m0s"."""
+    "Please retry in 850.3ms", OpenAI's "Please try again in 6m0s", "Retry-After: 7"."""
     waits = [sum(float(value) * _UNIT_SECONDS[unit.lower()] for value, unit in _DURATION_PART.findall(delay))
              for delay in [*_RETRY_DELAY.findall(text), *_TEXT_DELAY.findall(text)]]
     # The structured delay drops the fraction the sentence gives.
@@ -844,6 +859,7 @@ __all__ = [
     "is_billing_exhausted",
     "is_quota_spent",
     "parse_retry_after",
+    "quota_resets_at",
     "read_failure",
     "had_image",
 ]
