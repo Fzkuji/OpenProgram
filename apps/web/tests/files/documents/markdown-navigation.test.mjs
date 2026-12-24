@@ -13,7 +13,7 @@ import "../../_support/linkedom-react19.mjs";
 const base = new URL("../../../", import.meta.url);
 const mocks = {
   "@/lib/runtime-bridge/dom/markdown-render": "export const typesetMath=()=>{};",
-  "@/lib/i18n": "export const useTranslation=()=>({text:(en)=>en,t:(key)=>key});",
+  "@/lib/i18n": "export const useTranslation=()=>({text:(en)=>en,t:(key)=>key}); export const translateText=(en)=>en;",
   "@/components/animated-icons": "export const FileTextIcon=()=>null; export const RefreshCwIcon=()=>null; export const SearchIcon=()=>null; export const XIcon=()=>null;",
   "@/components/chat/messages/bubbles/use-action-icon-animation": "export const useActionIconAnimation=()=>({});",
   "@/lib/documents/office-editor": "export const convertOfficeDocument=()=>{throw Error('unexpected office conversion')};",

@@ -46,18 +46,16 @@ import { isPermanent, retryDelay } from "@/lib/abilities/kept-read";
 import { useChanged } from "@/lib/net/ws/changes";
 
 /**
- * What a failed first read of a document means. The controller names the
- * HTTP status in its message ("Unable to read document (404)."): 404/410 is
- * a file that is gone; another 4xx is the server's final answer; a 5xx,
- * 408/425/429 or a network failure (fetch's TypeError) is asked again.
+ * What a failed first read of a document means. The controller puts the
+ * HTTP status on its error as `status`: 404/410 is a file that is gone;
+ * another 4xx is the server's final answer; a 5xx, 408/425/429 or a
+ * network failure (fetch's TypeError) is asked again.
  * Anything else (an unreadable local draft, a missing revision) is a fact.
  */
 export function documentReadOutcome(failure: unknown): "retry" | "gone" | "final" {
   if (failure instanceof TypeError) return "retry";
-  const message = failure instanceof Error ? failure.message : String(failure ?? "");
-  const match = /^Unable to read document \((\d{3})\)/.exec(message);
-  if (!match) return "final";
-  const status = Number(match[1]);
+  const status = failure instanceof Error ? (failure as { status?: unknown }).status : undefined;
+  if (typeof status !== "number") return "final";
   if (status === 404 || status === 410) return "gone";
   return isPermanent({ status }) ? "final" : "retry";
 }

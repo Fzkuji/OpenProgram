@@ -5,6 +5,7 @@ import { readLocal, removeLocal, writeLocal } from "@/lib/storage/local-storage"
 import type { DocumentControllerOptions, DocumentHistoryPage, DocumentIdentity, DocumentSnapshot, RichDocumentEditor } from "./document-types";
 import { documentControllers as controllers } from "./document-controller-registry";
 import { classifyDocument } from "./text-encoding";
+import { translateText as text } from "@/lib/i18n";
 
 export type DocumentStatus = "idle" | "dirty" | "saving" | "error" | "conflict" | "closed";
 export interface DocumentControllerState {
@@ -190,7 +191,7 @@ export class DocumentController {
     const record = await this.store.get(documentIdentityKey(this.identity));
     if (record) {
       if (!revisionValid(record.baselineRevision) || !(record.latestDraft instanceof Blob))
-        throw new Error("The local document draft is unreadable. It has been retained.");
+        throw new Error(text("The local draft of this file cannot be read. It has been kept.", "无法读取此文件的本地草稿，草稿已保留。"));
       this.baselineRevision = record.baselineRevision;
       this.editorId = record.editorId;
       this.storageVersion = record.storageVersion ?? 0;
@@ -227,7 +228,7 @@ export class DocumentController {
     this.initialized = true;
     this.setState({ snapshot, status: this.state.draft ? "dirty" : "idle", error: null });
     if (this.identity.kind === "project" && !revisionValid(this.baselineRevision))
-      this.fail(new Error("The original draft revision is unavailable. Export the draft or discard it explicitly."), true);
+      this.fail(new Error(text("It is not known which version of the file this draft was made from. Export the draft or discard it.", "无法确定此草稿基于文件的哪个版本。请导出或丢弃草稿。")), true);
   }
 
   async readDisk(signal?: AbortSignal): Promise<DocumentSnapshot> {
@@ -237,7 +238,7 @@ export class DocumentController {
       : new URLSearchParams({ session_id: identity.sessionId, path: identity.path });
     const response = await this.fetcher(`${identity.kind === "project" ? "/api/documents/content" : "/api/file-raw"}?${params}`, { cache: "no-store", signal });
     const diskVersion = response.headers.get("x-document-version") || undefined;
-    if (!response.ok) throw new Error(`Unable to read document (${response.status}).`);
+    if (!response.ok) throw Object.assign(new Error(text(`Unable to read document (${response.status}).`, `无法读取文件（${response.status}）。`)), { status: response.status });
     if (identity.kind === "attachment") {
       const bytes = await response.blob();
       return { bytes, revision: "", ...await classifyDocument(bytes), diskVersion };
@@ -474,12 +475,12 @@ export class DocumentController {
     const task = (async () => {
       await this.load();
       if (this.state.restoring || this.state.renaming || this.state.status === "closed") return;
-      if (this.hasLocalChanges()) throw new Error("Save or discard your local changes before refreshing. Your draft was retained.");
+      if (this.hasLocalChanges()) throw new Error(text("Save or discard your local changes before refreshing. Your draft was retained.", "请先保存或丢弃本地修改，再刷新。草稿已保留。"));
       this.setState({ restoring: true });
       this.richEditor?.setInputEnabled?.(false);
       try {
         const disk = await this.readDisk();
-        if (this.hasLocalChanges()) throw new Error("Your local changes were retained. Refresh again after saving.");
+        if (this.hasLocalChanges()) throw new Error(text("Your local changes have been kept. Refresh again after saving.", "本地修改已保留。请在保存后重新刷新。"));
         await this.resetRichEditor();
         this.baselineRevision = disk.revision;
         this.setState({ snapshot: disk, draft: null, status: "idle", error: null, externalChanged: false });
@@ -511,7 +512,9 @@ export class DocumentController {
       method: "PUT", body: operation.bytes,
       headers: { "content-type": operation.bytes.type || "application/octet-stream",
         "x-baseline-revision": operation.baseline, "idempotency-key": operation.key,
-        "x-editor-id": operation.editor, "x-history-close": String(operation.close) },
+        "x-editor-id": operation.editor, "x-history-close": String(operation.close),
+        // The file keeps its own encoding and line ends.
+        ...(operation.bytes.type.startsWith("text/plain") ? { "x-document-text": "true" } : {}) },
     };
     let response: Response | undefined;
     for (let attempt = 0; attempt < 2; attempt++) {
@@ -520,20 +523,24 @@ export class DocumentController {
       if (response.status < 500 || attempt === 1) break;
     }
     if (!response?.ok) {
-      const error = new Error(response?.status === 409
-        ? identity === this.identity ? "The file changed on disk. Your draft was retained." : "The destination already exists. Choose a different file path."
-        : `Document save could not be confirmed (${response?.status ?? "offline"}).`);
+      const refused = response?.status === 422 ? (await response.json().catch(() => null) as { message?: string } | null)?.message : undefined;
+      const error = new Error(refused || (response?.status === 409
+        ? identity === this.identity ? text("The file changed on disk. Your draft has been kept.", "磁盘上的文件已被修改。草稿已保留。")
+          : text("The destination already exists. Choose a different file path.", "目标文件已存在。请选择其他路径。")
+        : text(`The file may not have been saved (${response?.status ?? "offline"}).`, `无法确认文件是否已保存（${response?.status ?? "离线"}）。`)));
+      // The answer is about this text: what is written next is saved in its place.
+      if (response?.status === 422 && this.pending === operation) { this.pending = undefined; this.writeDraft(); }
       if (response?.status === 409 && identity === this.identity) this.fail(error, true);
       throw error;
     }
     const result = await response.json() as { ok?: boolean; status?: string; revision?: string; mtime?: number };
     if (result.ok !== true || result.status !== "committed" || !revisionValid(result.revision))
-      throw new Error("Document save returned an unconfirmed result. The pending operation was retained.");
+      throw new Error(text("The file may not have been saved. Your changes have been kept.", "无法确认文件是否已保存。修改已保留。"));
     return { revision: result.revision, mtime: result.mtime };
   }
 
   async flush(): Promise<void> {
-    if (this.state.renaming) throw new Error("Wait for the document rename to finish.");
+    if (this.state.renaming) throw new Error(text("Wait until the file has been renamed.", "请等待文件重命名完成。"));
     this.clearTimers();
     if (this.loading) {
       try { await this.loading; }
@@ -596,19 +603,19 @@ export class DocumentController {
     const params = new URLSearchParams({ project_id: this.identity.projectId, path: this.identity.path, limit: String(limit) });
     if (cursor) params.set("cursor", cursor);
     const response = await this.fetcher(`/api/documents/history?${params}`);
-    if (!response.ok) throw new Error("Unable to load document history.");
+    if (!response.ok) throw new Error(text("The history of this file could not be loaded.", "无法加载此文件的历史。"));
     return await response.json() as DocumentHistoryPage;
   }
   async historyContent(version: string, side: "before" | "after" = "after"): Promise<Blob> {
     if (this.identity.kind !== "project") throw new Error("History is unavailable for this attachment.");
     const params = new URLSearchParams({ project_id: this.identity.projectId, path: this.identity.path, version, side });
     const response = await this.fetcher(`/api/documents/history/content?${params}`);
-    if (!response.ok) throw new Error("Unable to read this history version.");
+    if (!response.ok) throw new Error(text("This version could not be read.", "无法读取此版本。"));
     return response.blob();
   }
   restore(version: string, side: "before" | "after" = "after"): Promise<void> {
-    if (this.refreshTask) return Promise.reject(new Error("Wait for the document refresh to finish."));
-    if (this.state.renaming) return Promise.reject(new Error("Wait for the document rename to finish."));
+    if (this.refreshTask) return Promise.reject(new Error(text("Wait until the file has been refreshed.", "请等待文件刷新完成。")));
+    if (this.state.renaming) return Promise.reject(new Error(text("Wait until the file has been renamed.", "请等待文件重命名完成。")));
     if (this.restoreTask) return this.restoreTask;
     this.setState({ restoring: true });
     this.richEditor?.setInputEnabled?.(false);

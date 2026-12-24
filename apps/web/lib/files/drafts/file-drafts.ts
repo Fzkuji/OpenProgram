@@ -15,6 +15,7 @@ import {
   type DraftStoreSnapshot,
   rebuildDraftIndexes,
 } from "./file-draft-store.ts";
+import { translateText } from "@/lib/i18n";
 
 const utf8 = new TextEncoder();
 export interface FileDraft {
@@ -460,15 +461,15 @@ async function moveFileDraftsInternal(projectId: string, oldPath: string, newPat
     return { ok: true };
   } catch (error) {
     if (error instanceof DraftStoreConflictError) {
-      const message = "A dirty draft already exists at the rename target; the rename was not applied.";
+      const message = translateText("A dirty draft already exists at the rename target; the rename was not applied.", "重命名的目标位置已有未保存的草稿，因此没有重命名。");
       reportDraftPersistenceError(projectId, message);
       return { ok: false, code: "DRAFT_CONFLICT", status: "conflict", error_code: "DRAFT_CONFLICT", message };
     }
     const quota = error instanceof DraftStoreQuotaError
       || (typeof error === "object" && error !== null && "name" in error && error.name === "QuotaExceededError");
     const message = quota
-      ? "Local dirty-draft storage is full; the rename was not applied."
-      : "Unable to move the local dirty draft.";
+      ? translateText("Local dirty-draft storage is full; the rename was not applied.", "本地草稿存储空间已满，因此没有重命名。")
+      : translateText("Unable to move the local dirty draft.", "无法移动本地草稿。");
     reportDraftPersistenceError(projectId, message);
     return { ok: false, code: quota ? "DRAFT_QUOTA_EXCEEDED" : "DRAFT_PERSISTENCE_FAILED", message };
   }
@@ -564,15 +565,15 @@ async function preflightMoveFileDraftsInternal(
     return { ok: true };
   } catch (error) {
     if (error instanceof DraftStoreConflictError) {
-      const message = "A dirty draft already exists at the rename target; the rename was not applied.";
+      const message = translateText("A dirty draft already exists at the rename target; the rename was not applied.", "重命名的目标位置已有未保存的草稿，因此没有重命名。");
       reportDraftPersistenceError(projectId, message);
       return { ok: false, code: "DRAFT_CONFLICT", status: "conflict", error_code: "DRAFT_CONFLICT", message };
     }
     const quota = error instanceof DraftStoreQuotaError
       || (typeof error === "object" && error !== null && "name" in error && error.name === "QuotaExceededError");
     const message = quota
-      ? "Local dirty-draft storage is full; the rename was not applied."
-      : "Unable to validate the local dirty draft rename.";
+      ? translateText("Local dirty-draft storage is full; the rename was not applied.", "本地草稿存储空间已满，因此没有重命名。")
+      : translateText("Unable to validate the local dirty draft rename.", "无法检查本地草稿，因此没有重命名。");
     reportDraftPersistenceError(projectId, message);
     return { ok: false, code: quota ? "DRAFT_QUOTA_EXCEEDED" : "DRAFT_PERSISTENCE_FAILED", message };
   }
@@ -620,14 +621,14 @@ export function runServerRenameWithDrafts(
       try {
         serverResult = await serverRename();
       } catch {
-        const message = "The server rename could not be confirmed; the local draft was retained.";
+        const message = translateText("The server rename could not be confirmed; the local draft was retained.", "无法确认是否已重命名；本地草稿已保留。");
         reportDraftPersistenceError(projectId, message);
         return { ok: false, code: "DRAFT_PERSISTENCE_FAILED", message };
       }
       if (!serverResult || serverResult.status !== "ready") {
         const message = serverResult?.status === "recovery_required"
-          ? "The server rename requires recovery; the local draft was retained."
-          : serverResult?.error ?? "The server rejected the rename; the local draft was retained.";
+          ? translateText("The server rename requires recovery; the local draft was retained.", "重命名没有完成，需要恢复；本地草稿已保留。")
+          : serverResult?.error ?? translateText("The server rejected the rename; the local draft was retained.", "重命名被拒绝；本地草稿已保留。");
         reportDraftPersistenceError(projectId, message);
         return withServerMetadata({ ok: false, code: "DRAFT_PERSISTENCE_FAILED", message }, serverResult ?? {
           status: "error", error_code: "TRANSPORT_ERROR", error: message,
@@ -641,7 +642,7 @@ export function runServerRenameWithDrafts(
           const result = withServerMetadata(moved, compensation);
           return { ...result, status: "error" };
         }
-        const message = "The server rename succeeded but local draft movement failed; recovery is required and the old draft remains available.";
+        const message = translateText("The server rename succeeded but local draft movement failed; recovery is required and the old draft remains available.", "文件已重命名，但本地草稿没有随之移动；原草稿仍然保留。");
         reportDraftPersistenceError(projectId, message);
         return withServerMetadata({ ok: false, code: "DRAFT_PERSISTENCE_FAILED", message }, compensation ?? {
           status: "recovery_required", error_code: "TRANSPORT_ERROR", error: message,
@@ -649,13 +650,13 @@ export function runServerRenameWithDrafts(
       } catch {
         // Fall through to the durable recovery error below.
       }
-      const message = "The server rename succeeded but local draft movement failed; recovery is required and the old draft remains available.";
+      const message = translateText("The server rename succeeded but local draft movement failed; recovery is required and the old draft remains available.", "文件已重命名，但本地草稿没有随之移动；原草稿仍然保留。");
       reportDraftPersistenceError(projectId, message);
       return withServerMetadata({ ok: false, code: "DRAFT_PERSISTENCE_FAILED", message }, {
         ...serverResult, status: "recovery_required", error_code: "RENAME_COMPENSATION_FAILED", error: message,
       });
     } catch {
-      const message = "The file rename could not be completed; the local draft was retained.";
+      const message = translateText("The file rename could not be completed; the local draft was retained.", "文件没有重命名成功；本地草稿已保留。");
       reportDraftPersistenceError(projectId, message);
       return { ok: false, code: "DRAFT_PERSISTENCE_FAILED", message };
     } finally { await finishRename(renamed); }

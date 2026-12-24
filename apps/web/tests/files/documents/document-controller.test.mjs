@@ -57,6 +57,19 @@ test("an edit while a request is pending publishes against the confirmed revisio
   assert.deepEqual(calls.map(call=>call.headers["x-baseline-revision"]),[a,b]);await value.close();
 });
 
+test("a text the encoding of its file lacks is refused with the reason, and the next one is saved",async()=>{
+  const calls=[];
+  const value=controller(async(_url,init)=>{calls.push(init);return calls.length===1
+    ? Response.json({error:"NOT_STORABLE",message:"no code for: \u{1f600}"},{status:422}) : committed(b)});
+  await value.hydrate({bytes:"old",revision:a});value.update("a\u{1f600}");
+  await assert.rejects(value.flush(),/no code for/);
+  assert.equal(await value.currentDraft().text(),"a\u{1f600}");
+  value.update("a");await value.flush();
+  assert.deepEqual(await Promise.all(calls.map(call=>call.body.text())),["a\u{1f600}","a"]);
+  assert.equal(calls[1].headers["x-document-text"],"true");
+  assert.equal(value.getState().status,"idle");await value.close();
+});
+
 test("a failed storage transaction blocks PUT and retry persists before sending",async()=>{
   const store=new Records();let calls=0;const value=controller(async()=>{calls++;return committed(b)},store);
   await value.hydrate({bytes:"old",revision:a});store.fail=true;value.update("draft");
