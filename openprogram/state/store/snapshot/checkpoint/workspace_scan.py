@@ -53,10 +53,6 @@ MAX_FILES = 4096
 MAX_TRACKED_FILES = 100_000
 MAX_CONTENT_BYTES = 4 * 1024 * 1024
 
-#: Files read at once. Windows opens a file it has not seen since it was written only
-#: after a virus scanner looked at it, which takes about 9 ms, and it looks at several at once.
-_READERS = 8 if os.name == "nt" else 1
-
 #: What the Worker keeps of all workspaces together, least recently used
 #: dropped first, and for how long after the last command in one.
 MAX_KEPT_BYTES = 64 * 1024 * 1024
