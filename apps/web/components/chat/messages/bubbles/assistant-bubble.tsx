@@ -42,7 +42,6 @@ import {
   SubAgentStrip,
   StepRow,
   ThinkingStep,
-  toolOutcome,
 } from "../execution/execution-strip";
 import { StepExpansionScope, useOpenText } from "../execution/step-expansion";
 import type { TNode } from "../execution/tree-types";
@@ -122,8 +121,8 @@ function LegacyRuntimeTrace({ children: calls, sessionId }: { children: ChatMsg[
   const plain = useSimpleView();
   const blocks: AssistantBlock[] = calls.map((call) => ({
     type: "tool", tool: call.function || "call", tool_call_id: call.id,
-    result: call.content || undefined, is_error: call.status === "error",
-    outcome: call.status === "cancelled" ? "cancelled" : undefined,
+    result: call.content || undefined,
+    state: isLive(call.status) ? "running" : call.status === "error" ? "failed" : isStopped(call.status) ? "stopped" : "done",
   }));
   const running = calls.some((call) => isLive(call.status));
   return (
@@ -133,7 +132,6 @@ function LegacyRuntimeTrace({ children: calls, sessionId }: { children: ChatMsg[
         text,
         plain,
         active: running,
-        runningIds: new Set(calls.filter((call) => isLive(call.status)).map((call) => call.id)),
       })}
     >
       {calls.map((call, index) => (
@@ -288,14 +286,13 @@ interface DrawnStep {
   card?: ChatMsg;
   tree: TNode | null;
   sessionId?: string;
-  turnStatus: ChatMsg["status"];
 }
 
 /** 时间线步骤（chat-turn-visual-spec.html）——流式与落定同一条路径。
  *  thinking → 思考行；spawn 调用 → 子代理行；agentic 工具 → 函数行 +
  *  context_tree 递归子层级；普通工具 → 函数行。执行痕迹和任务块里某一步
  *  的工作共用这一个函数。 */
-function stepNode({ id, block, running, openAt, card, tree, sessionId, turnStatus }: DrawnStep): React.ReactNode {
+function stepNode({ id, block, running, openAt, card, tree, sessionId }: DrawnStep): React.ReactNode {
   if (block.type === "thinking") {
     return <ThinkingStep key={id} expansionId={id} text={block.text || ""} openAt={openAt} running={running} />;
   }
@@ -304,16 +301,16 @@ function stepNode({ id, block, running, openAt, card, tree, sessionId, turnStatu
   if (isProviderSearch(block)) {
     // The provider ran it: no call tree, no runtime row,
     // no function card — one "Searched the web" row.
-    return <ProviderSearchStep key={id} expansionId={id} block={block} running={running} sessionId={sessionId} turnStatus={turnStatus} />;
+    return <ProviderSearchStep key={id} expansionId={id} block={block} running={running} sessionId={sessionId} />;
   }
   if (card) return <SubAgentStep key={id} expansionId={id} card={card} />;
-  return <FunctionStep key={id} expansionId={id} block={block} tree={tree} running={running} sessionId={sessionId} turnStatus={turnStatus} />;
+  return <FunctionStep key={id} expansionId={id} block={block} tree={tree} running={running} sessionId={sessionId} />;
 }
 
 /** Whether a step's row would be drawn as it was. Written out field by field:
  *  a reply's every finished step is asked at each new one. */
 const sameStep = (a: DrawnStep, b: DrawnStep) => a.block === b.block && a.running === b.running && a.card === b.card
-  && a.tree === b.tree && a.turnStatus === b.turnStatus && a.openAt === b.openAt && a.id === b.id && a.sessionId === b.sessionId;
+  && a.tree === b.tree && a.openAt === b.openAt && a.id === b.id && a.sessionId === b.sessionId;
 
 /** One strip of a reply's work. A reply of thousands of steps is hundreds of
  *  strips, and a new step changes one of them: the others, whose steps and
@@ -424,8 +421,6 @@ export function AssistantBubble({ msg: ownMsg, verdict, sessionIdOverride, embed
   // reply ends in one, else it is a row of its own (retry-status.tsx).
   const retry = streaming && !waitingApproval ? msg.retryStatus : undefined;
   let retryPlaced = false;
-  const tools = msg.tools ?? [];
-  const runningToolIds = new Set(tools.filter((tool) => tool.status === "running").map((tool) => tool.id));
   // Files the turn handed back via ``send_file`` ride the reply text as
   // the same ``[attachment: … @ /abs]`` marker an inbound attachment
   // uses — one lexicon, one parser, one chip, both directions. Pull
@@ -441,9 +436,7 @@ export function AssistantBubble({ msg: ownMsg, verdict, sessionIdOverride, embed
   // 工具调用打断后再来的 delta 开新段），所以进行中和落定/刷新走的是
   // 同一份交替时间线数据——边跑边往下长，落定时由 finalize 用后端权威
   // blocks 覆盖一次（顺序一致，视觉不动）。
-  // Legacy/final frames may retain the flat fields without ordered blocks.
-  // Adapt those existing records to the shared timeline, without inventing
-  // interleaving that the stored data does not contain.
+  // A record may have only the flat thinking, without ordered blocks.
   const fallbackBlocks: AssistantBlock[] = flatBlocks(msg);
   const effBlocks = msg.blocks?.length ? msg.blocks
     : fallbackBlocks.length ? fallbackBlocks : undefined;
@@ -480,7 +473,7 @@ export function AssistantBubble({ msg: ownMsg, verdict, sessionIdOverride, embed
   // out, so the two messages follow one another. The reader's own stop is
   // never noted, so a reply they stopped before any output leaves no row.
   if (yieldToOperation) return null;
-  if ((answered || stoppedAs === "cancelled" || (stoppedAs && followed)) && !hasContent && !tools.length && !msg.blocks?.length
+  if ((answered || stoppedAs === "cancelled" || (stoppedAs && followed)) && !hasContent && !msg.blocks?.length
       && !msg.attachCards?.length && !msg.callRoots?.length) return null;
   return (
     <div
@@ -532,33 +525,27 @@ export function AssistantBubble({ msg: ownMsg, verdict, sessionIdOverride, embed
               const taskStopped = lastDrawn === "stopped" || lastDrawn === "interrupted";
               stopTagged = Boolean(stoppedAs && (lastPart?.kind === "exec" || taskStopped));
               const replyEndedAt = isSettled(msg.status) && msg.finishedAt ? msg.finishedAt : undefined;
-              const isRunning = (b: AssistantBlock) => activeExecution && !!b.tool_call_id && runningToolIds.has(b.tool_call_id);
               const cardsOf = (items: WorkItem[]) => items.flatMap(({ i }) => owned.cards.get(blockKeys[i]) ?? []);
               const summaryOptions = (items: WorkItem[]) => ({
                 text,
                 plain,
                 active: activeExecution && items.some(({ i }) => i === lastBlockIdx),
-                runningIds: runningToolIds,
                 ...spawnFacts(cardsOf(items), text),
                 sessionId: bubbleSessionId,
                 turnFiles: msg.turnFiles,
                 turnBlocks: effBlocks,
               });
-              const withOutcomes = (items: WorkItem[]) => items.map(({ b }) => {
-                const outcome = b.type === "tool" ? toolOutcome(b, msg.status, isRunning(b)) : b.outcome;
-                return outcome === b.outcome ? b : { ...b, outcome };
-              });
-              const summaryOf = (items: WorkItem[]) => summarizeToolGroup(withOutcomes(items), summaryOptions(items));
+              const blocksOf = (items: WorkItem[]) => items.map(({ b }) => b);
+              const summaryOf = (items: WorkItem[]) => summarizeToolGroup(blocksOf(items), summaryOptions(items));
               const stepOf = ({ b, i }: WorkItem): DrawnStep => ({
                 id: blockKeys[i],
                 block: b,
-                running: b.type === "thinking" ? activeExecution && i === lastBlockIdx : isRunning(b),
+                running: activeExecution && (b.type === "thinking" ? i === lastBlockIdx : b.state === "running"),
                 openAt: i === lastBlockIdx ? openAt : -1,
                 card: owned.cards.get(blockKeys[i]),
                 tree: (owned.runtimeChildren.get(blockKeys[i])?.contextTree as TNode | undefined)
                   || owned.callRoots.get(blockKeys[i]) || null,
                 sessionId: bubbleSessionId,
-                turnStatus: msg.status,
               });
               // Inside a task block the text said during a step folds with it.
               const workNode = (item: WorkItem): React.ReactNode => {
@@ -576,7 +563,7 @@ export function AssistantBubble({ msg: ownMsg, verdict, sessionIdOverride, embed
                 );
               };
               const pushFiles = (key: string, items: WorkItem[]) => {
-                const files = sentFiles(items.map(({ b }) => b)).filter((path) => {
+                const files = sentFiles(blocksOf(items)).filter((path) => {
                   if (drawnFiles.has(path)) return false;
                   drawnFiles.add(path);
                   return true;
@@ -617,7 +604,7 @@ export function AssistantBubble({ msg: ownMsg, verdict, sessionIdOverride, embed
                       earlierAnchor={tasks.earlierAnchor[part.segment.taskId]}
                       renderItem={workNode}
                       summarize={summaryOf}
-                      livePhrase={(items) => livePhrase(withOutcomes(items), summaryOptions(items))}
+                      livePhrase={(items) => livePhrase(blocksOf(items), summaryOptions(items))}
                       status={carriesRetry ? <RetryTag retry={retry} /> : undefined}
                       tail={carriesRetry ? <RetryStep key="retry" retry={retry} /> : undefined}
                     />,
@@ -634,7 +621,7 @@ export function AssistantBubble({ msg: ownMsg, verdict, sessionIdOverride, embed
                     stopped={stopTagged && !taskStopped && si === parts.length - 1 ? stoppedAs : undefined}
                     streaming={options.active}
                     subagentHeads={options.spawnHeads}
-                    label={summarizeToolGroup(withOutcomes(part.items), options)}
+                    label={summarizeToolGroup(blocksOf(part.items), options)}
                     steps={part.items.map(stepOf)}
                   />,
                 );

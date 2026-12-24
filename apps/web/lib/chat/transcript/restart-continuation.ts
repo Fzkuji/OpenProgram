@@ -15,21 +15,9 @@ export function continuedRows(rows: Readonly<Record<string, ChatMsg | undefined>
   });
 }
 
-/** A reply's ordered blocks, adapting records that kept only the flat
- *  thinking/tools fields. */
+/** The blocks of a reply whose record kept only the flat thinking. */
 export function fallbackBlocks(msg: ChatMsg): AssistantBlock[] {
-  return [
-    ...(msg.thinking ? [{ type: "thinking" as const, text: msg.thinking }] : []),
-    ...(msg.tools ?? []).map((tool): AssistantBlock => ({
-      type: "tool", tool: tool.tool, tool_call_id: tool.id,
-      input: tool.input, result: tool.result,
-      is_error: tool.isError || tool.status === "error" || tool.status === "cancelled",
-      outcome: tool.status === "cancelled" ? "cancelled" : undefined,
-      truncated: tool.truncated, total_bytes: tool.totalBytes,
-      message_id: tool.messageId, node_id: tool.nodeId,
-      ...(tool.providerExecuted ? { provider_executed: true } : {}),
-    })),
-  ];
+  return msg.thinking ? [{ type: "thinking", text: msg.thinking }] : [];
 }
 
 /** Everything one reply draws, its final text included. ``prose`` strips
@@ -93,7 +81,6 @@ export function joinedReply(
     // The list reads as reverted only when every part behind it was.
     reverted: withFiles.length ? withFiles.every((part) => part.reverted) : reply.reverted,
     blocks,
-    tools: all((m) => m.tools),
     attachCards: all((m) => m.attachCards),
     callRoots: all((m) => m.callRoots),
     runtimeChildren: all((m) => m.runtimeChildren),

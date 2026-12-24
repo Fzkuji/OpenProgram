@@ -86,6 +86,7 @@
 </tbody>
 </table>
 <p>The state of a call is read in one function, <code translate="no">state_of_call</code> in <code translate="no">openprogram/state/messages/call_state.py</code>. The outcome counts before the status of the node, and what the reply says of its call counts before what the node says.</p>
+<p>The web page and the terminal interface choose words for the state in one table, <code translate="no">call-state.ts</code>, and read nothing else of the call to decide it. A block from a linked computer with an older version has no state; <code translate="no">withCallStates</code> in <code translate="no">turn-rows.ts</code> gives it one where rows enter the page.</p>
 <table class="stack fixed">
 <thead><tr><th scope="col">State</th><th scope="col">Recorded</th><th scope="col"><code translate="no">reason</code></th></tr></thead>
 <tbody>

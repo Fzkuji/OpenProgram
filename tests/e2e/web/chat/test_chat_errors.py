@@ -30,14 +30,14 @@ import {createRoot} from 'react-dom/client';
 import {QueryClient,QueryClientProvider} from '@tanstack/react-query';
 import {AssistantBubble} from './components/chat/messages/bubbles/assistant-bubble';
 import {useSessionStore,selectRow} from './lib/session-store';
-import {withToolBodies} from './lib/chat/transcript/model/turn-rows';
+import {withCallStates} from './lib/chat/transcript/model/turn-rows';
 import {publishedTurn} from './tests/_support/published-turn.mjs';
 window.fetch=async()=>new Response('{}',{headers:{'content-type':'application/json'}});
 const sid='error-test',uid='turn',rid='turn_reply';
 useSessionStore.setState({currentSessionId:sid,activeChatKey:sid});
 // What a read of the reply sends, by name: the server's rows for each stored reply.
 const READS=READS_JSON;
-window.load=name=>useSessionStore.getState().applyRead(sid,READS[name].map(withToolBodies));
+window.load=name=>useSessionStore.getState().applyRead(sid,READS[name].map(withCallStates));
 window.historyPayload={error_detail:READS.history[0].errorDetail};
 if(sessionStorage.getItem('reload')) load('history');
 else {window.turn=publishedTurn(sid,{id:uid,role:'user',rowKind:'user',content:'go',status:'done'});turn.startReply();}

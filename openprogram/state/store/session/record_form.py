@@ -44,7 +44,7 @@ from collections.abc import Iterable, Mapping
 from typing import TYPE_CHECKING, Any
 
 from openprogram.host._platform.lean_imports import on_use
-from openprogram.state.messages.call_state import state_of_block, state_of_call
+from openprogram.state.messages.call_state import state_of_call
 from openprogram.state.store.record import reading
 from openprogram.state.store.record.nodes import Part as StoredPart
 from openprogram.state.store.record.schema import INPUT, NODE_COLUMNS, OPEN, OUTPUT, SEEN_INPUT, SEEN_OUTPUT
@@ -257,7 +257,8 @@ def state_of_part(part: StoredPart) -> dict[str, str] | None:
     What the reply says of its call counts before what the call's node says.
     """
     if part.type == "x.tool":
-        return state_of_block(part.attrs)
+        # Only a call its provider ran has no id, and so no node: it is over when it is said.
+        return state_of_call("done", part.attrs.get("outcome"), bool(part.attrs.get("is_error")))
     if part.type != "call":
         return None
     node = part.node

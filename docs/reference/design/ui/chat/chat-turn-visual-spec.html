@@ -85,6 +85,7 @@
 </table>
 <ul>
 <li>Text: verb title (Ran, Edited, Searched the web…) at weight 500, inline monospace target without a pill box, first result line in muted text. No raw JSON; the side panel keeps full parameters and output.</li>
+<li>A call that is queued, waits, did not run, was stopped or has an unknown result has the words for that state in place of the result line.</li>
 <li>Settled glyphs are softly desaturated on the page colour so the rail stops behind them; running and failed steps stay full saturation.</li>
 <li>Nesting recurses with no depth limit.</li>
 </ul>
@@ -105,7 +106,9 @@
 <thead class="sr"><tr><th scope="col">State or target</th><th scope="col">Result</th></tr></thead>
 <tbody>
 <tr><th scope="row">Running</th><td>Normal glyph, conic sweep orbiting it (1.1s); thinking notes show the latest line</td></tr>
-<tr><th scope="row">Failed</th><td>Red warning triangle, red title</td></tr>
+<tr><th scope="row">Failed, stopped, result unknown</th><td>Red warning triangle, red title</td></tr>
+<tr><th scope="row">Queued, waiting, not run</th><td>Normal glyph without motion; “Queued”, “Waits for approval”, “Declined: ” with what the person wrote, “Not allowed”, “Not run”</td></tr>
+<tr><th scope="row">Words and motion</th><td>Words come from the state of the call alone (<a href="tool-group-summary.html"><code translate="no">call-state.ts</code></a>). The orbit also needs a reply that is working and waits for no approval.</td></tr>
 <tr><th scope="row">Underlined title</th><td>Opens details in the right panel</td></tr>
 <tr><th scope="row">Icon, summary, row whitespace</th><td>Only expands or collapses; a chevron marks expandable rows. Leaf rows do nothing.</td></tr>
 <tr><th scope="row">Inline body</th><td>Thinking text (compact muted Markdown, quiet toggle, max-height 320px) and sub-agent transcripts open in the row under a faint 1.5px left guide; MCP app views keep their card border.</td></tr>

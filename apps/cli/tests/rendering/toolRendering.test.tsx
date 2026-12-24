@@ -20,7 +20,7 @@ import {
 
 const stripAnsi = (s: string): string => s.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '');
 const texts = (lines: ViewLine[]) => lines.map((l) => (l.kind === 'text' ? l.text : `${l.row.kind}`));
-const call = (over: Partial<ToolCall>): ToolCall => ({ id: 't', tool: 'bash', status: 'done', ...over });
+const call = (over: Partial<ToolCall>): ToolCall => ({ id: 't', tool: 'bash', state: 'done', ...over });
 const many = (n: number) => Array.from({ length: n }, (_, i) => `line ${i + 1}`).join('\n');
 
 describe('line diff', () => {
@@ -99,7 +99,7 @@ describe('tool views', () => {
   });
 
   it('a running translation says so', () => {
-    const view = toolView(call({ tool: 'translate_document', status: 'running', input: '{"file_path":"/p/report.docx","language":"German"}' }));
+    const view = toolView(call({ tool: 'translate_document', state: 'running', input: '{"file_path":"/p/report.docx","language":"German"}' }));
     expect(view.arg).toBe('/p/report.docx');
     expect(texts(view.lines)).toEqual(['Translating…']);
   });
@@ -161,7 +161,7 @@ describe('tool views', () => {
   });
 
   it('a sub-agent says how long it ran and the head of its reply', () => {
-    const running = toolView(call({ tool: 'agent', status: 'running', input: '{"description":"Survey","prompt":"go"}' }));
+    const running = toolView(call({ tool: 'agent', state: 'running', input: '{"description":"Survey","prompt":"go"}' }));
     expect(running.arg).toBe('Survey');
     expect(texts(running.lines)).toEqual(['Running…']);
     const done = toolView(call({ tool: 'agent', input: '{"description":"Survey"}', result: 'found it', startedAt: 0, endedAt: 130_000 }));
@@ -208,9 +208,17 @@ describe('tool views', () => {
   });
 
   it('a failed call shows its error, and plain inputs stay the argument', () => {
-    const view = toolView(call({ status: 'error', input: 'ls /nope', result: 'No such file' }));
+    const view = toolView(call({ state: 'failed', input: 'ls /nope', result: 'No such file' }));
     expect(view.arg).toBe('ls /nope');
     expect(view.lines[0]).toMatchObject({ text: 'No such file', tone: 'error' });
+  });
+
+  it('a call that did not run says why, and one that waits says for what', () => {
+    const said = (over: Partial<ToolCall>) => toolView(call({ input: 'ls', ...over })).lines;
+    expect(said({ state: 'waiting', reason: 'approval' })).toEqual([{ kind: 'text', text: 'Waits for approval', tone: 'muted' }]);
+    expect(said({ state: 'not_run', reason: 'declined', note: 'use rg', result: '[blocked by mode] …' }))
+      .toEqual([{ kind: 'text', text: 'Declined: use rg', tone: 'muted' }]);
+    expect(said({ state: 'not_run', reason: 'blocked', result: 'a rule denies it' })).toMatchObject([{ text: 'Not allowed' }, { text: 'a rule denies it' }]);
   });
 });
 

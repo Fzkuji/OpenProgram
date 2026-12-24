@@ -86,6 +86,7 @@
 </tbody>
 </table>
 <p>调用的状态只由一个函数读出：<code translate="no">openprogram/state/messages/call_state.py</code> 中的 <code translate="no">state_of_call</code>。结局优先于节点的状态，回复对调用的记录优先于节点的记录。</p>
+<p>网页和终端界面用同一张表 <code translate="no">call-state.ts</code> 为状态选择文字，不再读取调用的其他字段来判断状态。来自旧版本关联电脑的 block 没有状态，行进入页面时由 <code translate="no">turn-rows.ts</code> 中的 <code translate="no">withCallStates</code> 补上。</p>
 <table class="stack fixed">
 <thead><tr><th scope="col">状态</th><th scope="col">记录内容</th><th scope="col"><code translate="no">reason</code></th></tr></thead>
 <tbody>

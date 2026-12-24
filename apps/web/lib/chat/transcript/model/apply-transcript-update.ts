@@ -6,7 +6,7 @@
 import type { WireTurn } from "./history-window.ts";
 import { isSettled, isUnsentUserRow } from "./row-status.ts";
 import type { ChatMsg } from "./rows.ts";
-import { withToolBodies } from "./turn-rows.ts";
+import { withCallStates } from "./turn-rows.ts";
 import type { Row, RowKind, TranscriptChange, Turn } from "./wire-types.generated.ts";
 
 export interface ViewRows {
@@ -59,7 +59,7 @@ export function viewHoldsTurn(
 const FRAME_ONLY_FIELDS = ["retryStatus", "autoPreviewFiles", "credentialNotices"] as const;
 
 function asRow(row: Row): ChatMsg {
-  return withToolBodies(row as unknown as ChatMsg);
+  return withCallStates(row as unknown as ChatMsg);
 }
 
 export function withFrameOnlyFields(next: ChatMsg, held: ChatMsg | undefined): ChatMsg {
@@ -482,8 +482,6 @@ export function applyTranscriptChanges(view: ViewRows, changes: readonly Transcr
   const release = (rowId: string, turnId: string) => {
     if (rows[rowId] && releaseHeldFrames(rowId, rows, heldFrames)) missItem(turnId, context, out);
   };
-  // Rows whose calls changed: each takes its bodies from the blocks once.
-  const calls = new Set<string>();
   for (const change of changes) {
     switch (change.kind) {
       case "turn_upsert":
@@ -510,17 +508,11 @@ export function applyTranscriptChanges(view: ViewRows, changes: readonly Transcr
           if (!blocks) { missItem(change.turnId, context, out); break; }
           // A block from the model (a tool call with no text before it
           // included) is new output: it ends the wait a retry notice showed.
-          rows[change.rowId] = held.retryStatus ? { ...held, blocks, retryStatus: undefined } : { ...held, blocks };
+          rows[change.rowId] = withCallStates(held.retryStatus ? { ...held, blocks, retryStatus: undefined } : { ...held, blocks });
           release(change.rowId, change.turnId);
           break;
         }
-        if (change.list === "tools") {
-          const tools = placeItem(held.tools, change.item, change.index);
-          if (!tools) { missItem(change.turnId, context, out); break; }
-          rows[change.rowId] = { ...held, tools };
-          calls.add(change.rowId);
-          break;
-        }
+        if (change.list === "tools") break; // the same calls again, for pages of older versions
         const field = change.list as keyof ChatMsg;
         rows[change.rowId] = { ...held, [field]: upsertItem(held[field] as never, change.item, change.list) };
         break;
@@ -540,7 +532,6 @@ export function applyTranscriptChanges(view: ViewRows, changes: readonly Transcr
       }
     }
   }
-  for (const rowId of calls) if (rows[rowId]) rows[rowId] = withToolBodies(rows[rowId]);
   out.heldFrames = Object.keys(heldFrames).length ? heldFrames : undefined;
   out.overlays = standingOverlays(view.overlays, rows);
   return out;

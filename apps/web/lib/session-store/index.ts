@@ -42,7 +42,6 @@ export type {
   AskOne,
   AssistantBlock,
   ChatMsg,
-  ChatToolCall,
   Citation,
   ComposerSettings,
   ConvSummary,

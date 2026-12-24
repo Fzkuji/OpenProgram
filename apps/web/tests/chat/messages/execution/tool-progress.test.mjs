@@ -15,8 +15,8 @@ const { applyChatWsMessage } = await import("../../../../lib/net/ws/chat-stream.
 
 const frame = (event) => applyChatWsMessage({ type: "chat_response", data: { type: "stream_event", session_id: "s1", msg_id: "u1", row_id: "r1", event } });
 const says = (id, text) => frame({ type: "tool_progress", tool: "tracker__sync", tool_call_id: id, text });
-const row = (id, running, result) => h(FunctionStep, { key: id, sessionId: "s1", running, turnStatus: running ? "streaming" : "done",
-  block: { type: "tool", tool: "tracker__sync", tool_call_id: id, input: "{}", ...(result === undefined ? {} : { result }) } });
+const row = (id, running, result) => h(FunctionStep, { key: id, sessionId: "s1", running,
+  block: { type: "tool", tool: "tracker__sync", tool_call_id: id, input: "{}", state: running ? "running" : "done", ...(result === undefined ? {} : { result }) } });
 
 test("a call's row shows its latest words, and only its own", async () => {
   const rows = (first) => h("div", null, first, row("b", true), row("c", false, "done long ago"));
@@ -28,7 +28,7 @@ test("a call's row shows its latest words, and only its own", async () => {
   assert.deepEqual(notes().slice(0, 2), ["2/3 · Reading comments", ""]);
   assert.doesNotMatch(notes()[2], /late/, "a finished row keeps its result");
   // The result reaches the row with its block; an empty one ends the words too.
-  await view.rerender(rows(row("a", true, "")));
+  await view.rerender(rows(row("a", false, "")));
   assert.deepEqual(notes().slice(0, 2), ["", ""]);
   await view.unmount();
 });

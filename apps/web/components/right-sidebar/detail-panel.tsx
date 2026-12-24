@@ -135,6 +135,8 @@ export function DetailPanel() {
     running: text("Running", "运行中"),
     pending: text("Pending", "等待中"),
     cancelled: text("Cancelled", "已取消"),
+    not_run: text("Not run", "未运行"),
+    unknown: text("Result unknown", "结果未知"),
   };
   const statusLabel = statusLabels[node.status] ?? node.status;
   const duration =

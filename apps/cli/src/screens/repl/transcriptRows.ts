@@ -11,6 +11,7 @@ import {
   applyLocalChange, applyTextFrame, applyTranscriptChanges, viewHoldsTurn, withFrameOnlyFields,
   type LocalRow, type TextFrame, type UpdateEffect, type ViewRows,
 } from '../../../../web/lib/chat/transcript/model/apply-transcript-update.ts';
+import { isCallOpen } from '../../../../web/lib/chat/transcript/model/call-state.ts';
 import { isOpen, isSettled } from '../../../../web/lib/chat/transcript/model/row-status.ts';
 import { positionOf, wholeTurns } from '../../../../web/lib/chat/transcript/model/resume.ts';
 import type { AssistantBlock, ChatMsg } from '../../../../web/lib/chat/transcript/model/rows.ts';
@@ -41,8 +42,6 @@ interface Watched {
   notes: Readonly<Record<number, BlockNote>>;
   /** The run ended although the row does not say so yet. */
   over?: boolean;
-  /** A read, not the run itself, brought the end: a call without a result failed. */
-  cutOff?: boolean;
   hidden?: boolean;
 }
 
@@ -57,23 +56,20 @@ const PASSAGE = '\n\n';
 const textOf = (blocks: readonly AssistantBlock[]): string =>
   blocks.flatMap((block) => (block.type === 'text' && block.text ? [block.text] : [])).join(PASSAGE);
 
-const hasEnded = (block: AssistantBlock): boolean =>
-  typeof block.result === 'string' || !!block.is_error || !!block.outcome;
-
 const inputText = (input: unknown): string | undefined =>
   typeof input === 'string' ? input || undefined : input && typeof input === 'object' ? JSON.stringify(input) : undefined;
 
 function toolCall(row: ChatMsg, block: AssistantBlock, index: number, watched: Watched): ToolCall {
   const { startedAt, endedAt, startLine, board, boardTitle } = watched.notes[index] ?? {};
-  const failed = !!block.is_error || block.outcome === 'unknown' || block.outcome === 'not_started';
-  const running = !hasEnded(block) && !isSettled(row.status) && !watched.over;
   const total = (block.full_output as { total_lines?: number | null } | undefined)?.total_lines;
   return {
     id: `${row.id}-t${index}`,
     ...(block.tool_call_id ? { callId: block.tool_call_id } : {}),
     tool: block.tool ?? '',
     input: inputText(block.input),
-    status: running ? 'running' : failed || (!hasEnded(block) && watched.cutOff) ? 'error' : 'done',
+    // How a call ended that was open when its run ended here is not told yet.
+    ...(watched.over && isCallOpen(block) ? { state: 'unknown' as const }
+      : { state: block.state ?? 'unknown', reason: block.reason, note: block.note }),
     result: typeof block.result === 'string' ? block.result : undefined,
     startedAt, endedAt,
     ...(typeof total === 'number' ? { totalLines: total } : {}),
@@ -253,7 +249,7 @@ export class TranscriptRows {
       all.splice(next < 0 ? all.length : next, 0, { ...shown, localAnchor: 'tail' });
     }
     this.view = { order: all.map((row) => row.id), rows: Object.fromEntries(all.map((row) => [row.id, row])) };
-    if (shown && kept) this.watched.set(shown.id, { ...kept, over: !own, cutOff: !own });
+    if (shown && kept) this.watched.set(shown.id, { ...kept, over: !own });
     const reply = this.openReply();
     if (reply && !this.watched.has(reply.id)) this.watch(reply.id, reply.blocks?.length ?? 0);
     if (!running) this.close();
@@ -487,7 +483,7 @@ export class TranscriptRows {
         else if (isOpen(row.status)) this.watch(id, row.blocks?.length ?? 0);
       }
       // A run that goes on after it was over is written again.
-      if (isOpen(row.status) && this.watched.get(id)?.over && isRead) this.note(id, { over: false, cutOff: false });
+      if (isOpen(row.status) && this.watched.get(id)?.over && isRead) this.note(id, { over: false });
       calls.push(...this.timeBlocks(id));
     }
     return calls;
@@ -520,11 +516,11 @@ export class TranscriptRows {
     row.blocks.forEach((block, index) => {
       if (index < watched.from || (block.type !== 'tool' && block.type !== 'thinking')) return;
       const isTool = block.type === 'tool';
-      const ended = isTool ? hasEnded(block) : index < row.blocks!.length - 1 || isSettled(row.status);
+      const ended = isTool ? !isCallOpen(block) : index < row.blocks!.length - 1 || isSettled(row.status);
       const held = notes[index];
       if (held && (held.endedAt !== undefined || !ended)) return;
       if (!held && isTool) calls.push(block);
-      const line = isTool && ended && !block.is_error && toolKind(block.tool ?? '') === 'edit' ? editStartLine(inputText(block.input)) : undefined;
+      const line = isTool && block.state === 'done' && toolKind(block.tool ?? '') === 'edit' ? editStartLine(inputText(block.input)) : undefined;
       notes[index] = {
         ...(held ?? { startedAt: now }), ...(ended ? { endedAt: now } : {}), ...(line !== undefined ? { startLine: line } : {}),
       };

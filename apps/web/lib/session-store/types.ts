@@ -4,7 +4,7 @@
 // import paths are unchanged.
 
 export type {
-  AssistantBlock, ChatMsg, ChatToolCall, Citation, CredentialNotice, MessageStatus, NoticeItem, RetryStatus,
+  AssistantBlock, ChatMsg, Citation, CredentialNotice, MessageStatus, NoticeItem, RetryStatus,
   TreeNode, TurnFileSummary, TurnFileSummaryFile,
 } from "../chat/transcript/model/rows";
 
