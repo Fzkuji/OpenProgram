@@ -19,7 +19,10 @@ docs/reference/design/runtime/session/conversation-record.html
 """
 from __future__ import annotations
 
-from typing import Any, Mapping
+from typing import Any, Literal, Mapping
+
+CallState = Literal["queued", "waiting", "running", "done", "failed", "not_run", "stopped", "unknown"]
+CallReason = Literal["approval", "access", "answer", "declined", "blocked"]
 
 #: What a node's status and a call's ``outcome`` say, by either's word.
 _STATES = {

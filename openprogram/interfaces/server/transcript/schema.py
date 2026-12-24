@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from typing import Any, Literal, NotRequired, TypedDict, Union
 
+from openprogram.state.messages.call_state import CallReason, CallState
+
 RowKind = Literal[
     "user", "assistant", "function_run", "system_text", "system_event", "compaction_card",
     "agent_notice", "received_message", "spawned_root", "sub_agent_step", "external_reference", "silent",
@@ -22,6 +24,11 @@ class Block(TypedDict, total=False):
     result: str
     is_error: bool
     outcome: str
+    # Of a tool block: the state of the call, why it waits or did not run where that is
+    # known, and what the person who declined it wrote (``state/messages/call_state.py``).
+    state: CallState
+    reason: CallReason
+    note: str
     truncated: bool
     total_bytes: int
     # A result the agent loop bounded: how long the tool's whole output is

@@ -3,6 +3,8 @@
 export type RowKind = "user" | "assistant" | "function_run" | "system_text" | "system_event" | "compaction_card" | "agent_notice" | "received_message" | "spawned_root" | "sub_agent_step" | "external_reference" | "silent";
 export type RowStatus = "pending" | "running" | "streaming" | "paused" | "cancelling" | "done" | "error" | "cancelled" | "interrupted";
 export type RowOrigin = "person" | "agent_delivery";
+export type CallState = "queued" | "waiting" | "running" | "done" | "failed" | "not_run" | "stopped" | "unknown";
+export type CallReason = "approval" | "access" | "answer" | "declined" | "blocked";
 export type TranscriptChange = TurnUpsert | RowUpsert | ItemUpsert | RowPatch | WindowStale;
 
 export interface Block {
@@ -16,6 +18,9 @@ export interface Block {
   result?: string;
   is_error?: boolean;
   outcome?: string;
+  state?: CallState;
+  reason?: CallReason;
+  note?: string;
   truncated?: boolean;
   total_bytes?: number;
   full_output?: Record<string, number>;

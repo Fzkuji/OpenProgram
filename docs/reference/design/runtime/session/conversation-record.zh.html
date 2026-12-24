@@ -79,7 +79,7 @@
 <tbody>
 <tr><th scope="row"><code translate="no">parts_of</code></th><td>一条回复的 part，按顺序：<code translate="no">text</code>、<code translate="no">thinking</code>、<code translate="no">call</code>、<code translate="no">steer</code>，每次响应结束处的 <code translate="no">round</code>；未知类型保留文本和属性</td></tr>
 <tr><th scope="row"><code translate="no">calls_of</code>、<code translate="no">call_of</code></th><td>一条回复的调用，或调用节点自己的那一次调用。<code translate="no">input</code> 和 <code translate="no">output</code> 是工具的输入输出，<code translate="no">seen_input</code> 和 <code translate="no">seen_output</code> 是模型所见；<code translate="no">status</code> 是调用的状态</td></tr>
-<tr><th scope="row"><code translate="no">call_states_of</code></th><td>一条回复的每个 block 对应的调用状态，已知时带 <code translate="no">reason</code> 和 <code translate="no">note</code>。回复的消息行以 <code translate="no">call_states</code> 携带这个列表；它在读取时得出，从不存储</td></tr>
+<tr><th scope="row"><code translate="no">call_states_of</code></th><td>一条回复的每个 block 对应的调用状态，已知时带 <code translate="no">reason</code> 和 <code translate="no">note</code>。回复的消息行以 <code translate="no">call_states</code> 携带这个列表；它在读取时得出，从不存储。客户端在 block 上得到它：读取对话记录时由 <code translate="no">aggregate_tool_messages</code> 放上，实时更新时由 <code translate="no">growth</code> 放上</td></tr>
 <tr><th scope="row"><code translate="no">responses_of</code></th><td>每次响应的 part，请求把一次响应作为一条 assistant 消息发送。失败后重新请求过的响应不包含在内，用户在它之前说的话归入下一次响应。没有轮次标记的回复没有结果</td></tr>
 <tr><th scope="row"><code translate="no">blocks_of</code>、<code translate="no">block_of</code></th><td>客户端帧格式的 part</td></tr>
 <tr><th scope="row"><code translate="no">fact_of</code>、<code translate="no">attach_of</code></th><td>内容之外的一项事实，以及子智能体卡片的事实</td></tr>
