@@ -168,9 +168,9 @@ export function SettingsRow({
   className?: string;
 }) {
   const heading = htmlFor ? (
-    <FieldLabel htmlFor={htmlFor}>{label}</FieldLabel>
+    <FieldLabel htmlFor={htmlFor} className="max-w-full">{label}</FieldLabel>
   ) : (
-    <FieldTitle>{label}</FieldTitle>
+    <FieldTitle className="max-w-full">{label}</FieldTitle>
   );
   if (stacked) {
     return (
