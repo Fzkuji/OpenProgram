@@ -20,7 +20,7 @@ from openprogram.host._platform.ripgrep import ripgrep
 from openprogram.programs._host.runtime import function
 from openprogram.runtime.permissions import tool_profiles
 from openprogram.state.files.text_encoding import (
-    UndecodableText, code_page, decoded, file_text, of_code_page, wide_encoding,
+    UndecodableText, code_page, decoded, file_text, reads_simplified_chinese, same_page, wide_encoding,
 )
 
 
@@ -89,6 +89,12 @@ _MAX_ENCODING_CHECK_BYTES = 64 * 1024 * 1024
 _RG_CODE_PAGES = {"cp932": "shift_jis", "cp936": "gbk", "cp949": "euc-kr", "cp950": "big5"}
 #: What in a regex can match a character outside ASCII: ``.``, a class such as ``\w``, a negated set.
 _CROSSES_NON_ASCII_RE = re.compile(r"\.|\\[a-zA-Z]|\[\^")
+#: For rg: bytes that are no UTF-8, a character cut short or one that starts in its middle.
+_NOT_UTF8 = (
+    r"(?-u)[\xC0\xC1\xF5-\xFF]|(?:^|[\x00-\x7F])[\x80-\xBF]|[\xC2-\xF4](?:[^\x80-\xBF]|$)"
+    r"|[\xE0-\xF4][\x80-\xBF](?:[^\x80-\xBF]|$)|[\xF0-\xF4][\x80-\xBF]{2}(?:[^\x80-\xBF]|$)"
+    r"|[\xC2-\xDF][\x80-\xBF]{2}|[\xE0-\xEF][\x80-\xBF]{3}|[\xF0-\xF4][\x80-\xBF]{4}"
+)
 _RG_CONTEXT_LINE_RE = re.compile(rb"\d+-")
 # rg says this about a binary file on a line without the NUL that ends a path.
 _RG_BINARY_NOTE_RE = re.compile(
@@ -186,8 +192,9 @@ def _legacy_encoding(path: str) -> str | None:
     return None if file.mark or file.encoding == "utf-8" else file.encoding
 
 
-def _rg_encoding(pattern: str, fixed_strings: bool) -> str | None:
-    """rg's name for the system's code page, when files in it need a search of their own.
+def _rg_encodings(pattern: str, fixed_strings: bool) -> list[tuple[str, str]]:
+    """The legacy encodings whose files need a search of their own, each with rg's name for it:
+    the system's code page, and GB18030 where its texts are recognized without being that page.
 
     rg reads every file as UTF-8, where a character of the code page is some
     invalid bytes: nothing in a pattern matches them. A pattern that matches
@@ -195,8 +202,12 @@ def _rg_encoding(pattern: str, fixed_strings: bool) -> str | None:
     """
     page = code_page()
     if page is None or pattern.isascii() and (fixed_strings or not _CROSSES_NON_ASCII_RE.search(pattern)):
-        return None
-    return _RG_CODE_PAGES.get(page) or (f"windows-{page[2:]}" if re.fullmatch(r"cp(125\d|874)", page) else None)
+        return []
+    known = _RG_CODE_PAGES.get(page) or (f"windows-{page[2:]}" if re.fullmatch(r"cp(125\d|874)", page) else None)
+    encodings = [(page, known)] if known else []
+    if page != "cp936" and reads_simplified_chinese():
+        encodings.append(("gb18030", "gb18030"))
+    return encodings
 
 
 def _compile_fallback_glob(glob_pat: str | None):
@@ -255,15 +266,15 @@ def _run_rg(
     head_limit: int | None = None,
     offset: int = 0,
 ) -> str:
-    cmd = [ripgrep() or "rg", "--no-heading", "--color=never"]
+    program = [ripgrep() or "rg", "--no-heading", "--color=never", "--null"]
+    filters = ["-t", file_type] if file_type else []
+    cmd = list(program)
     if case_insensitive:
         cmd.append("-i")
     if fixed_strings:
         cmd.append("-F")
     if multiline:
         cmd.extend(["-U", "--multiline-dotall"])
-    if file_type:
-        cmd.extend(["-t", file_type])
     if output_mode == "files_with_matches":
         cmd.append("-l")
     elif output_mode == "count":
@@ -279,9 +290,9 @@ def _run_rg(
     if glob:
         norm_glob = _normalize_rg_glob(glob)
         if norm_glob and norm_glob != "!":
-            cmd.extend(["--glob", norm_glob])
+            filters.extend(["--glob", norm_glob])
     is_dir = os.path.isdir(filesystem_path(path))
-    cmd.append("--null")
+    cmd.extend(filters)
     if offset > 0:
         cmd.extend(["--sort", "path"])  # Pages of a search must follow one order.
     from ._read_denier import read_denier
@@ -290,22 +301,31 @@ def _run_rg(
     legacy = cache(lambda found: _legacy_encoding(found or path))
     problems: list[tuple[int | None, str]] = []
 
+    target, folder = ("." if is_dir else path), (path if is_dir else None)
+
     def search(options: list[str], wanted: Callable[[str], bool] | None = None) -> Generator[str, None, None]:
         return _rg_search(
-            [*cmd, *options, "--", pattern, "." if is_dir else path], path if is_dir else None, output_mode,
+            [*cmd, *options, "--", pattern, target], folder, output_mode,
             lambda records: _rg_lines(records, output_mode, path if is_dir else "", denied,
                                       lambda found: None if options else legacy(found), wanted),
             problems,
         )
 
-    def in_page(found: str) -> bool:
-        encoding = legacy(found)
-        return encoding is not None and of_code_page(encoding)
-
-    encoding = _rg_encoding(pattern, fixed_strings)
-    searches = [search([], (lambda found: not in_page(found)) if encoding else None)]
-    if encoding:
-        searches.append(search(["--encoding", encoding], in_page))
+    # Each file is shown by one run alone: the one for its encoding, else the first.
+    encodings = _rg_encodings(pattern, fixed_strings)
+    # rg tells the files that are not UTF-8 faster than reading each file it finds.
+    not_utf8 = frozenset(_rg_search(
+        [*program, *filters, "-l", "--", _NOT_UTF8, target], folder, "files_with_matches",
+        lambda records: _rg_lines(records, "files_with_matches", path if is_dir else ""), [],
+    )) if encodings else frozenset()
+    if not not_utf8:
+        encodings = []
+    run_of = cache(lambda found: next(
+        (label for own, label in encodings if (found or os.path.normpath(path)) in not_utf8
+         and (known := legacy(found)) and same_page(known, own)), None))
+    searches = [search([], (lambda found: run_of(found) is None) if encodings else None)]
+    searches += [search(["--encoding", label], lambda found, label=label: run_of(found) == label)
+                 for _own, label in encodings]
     try:
         out = _page(chain.from_iterable(searches), offset=offset, head_limit=head_limit)
     finally:

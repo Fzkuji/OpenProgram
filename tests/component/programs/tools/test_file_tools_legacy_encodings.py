@@ -33,7 +33,7 @@ def _patch(path, *lines):
 def code_page(monkeypatch):
     def use(name):
         monkeypatch.setattr(text_encoding, "_FALLBACK", name)
-    monkeypatch.setattr(text_encoding, "_reads_simplified_chinese", lambda: False)
+    monkeypatch.setattr(text_encoding, "reads_simplified_chinese", lambda: False)
     use("cp936")
     return use
 
@@ -260,7 +260,7 @@ def test_the_code_page_of_this_windows_is_used(tmp_path):
 
 def test_a_reader_of_chinese_gets_chinese_text_on_a_western_system(tmp_path, code_page, monkeypatch):
     code_page("cp1252")
-    monkeypatch.setattr(text_encoding, "_reads_simplified_chinese", lambda: True)
+    monkeypatch.setattr(text_encoding, "reads_simplified_chinese", lambda: True)
     path, text = tmp_path / "a.txt", "第一行：你好，世界。\r\nend\r\n"
     path.write_bytes(text.encode("gb18030"))
     assert "你好，世界" in read_file(str(path)) and "gb18030" in read_file(str(path)).splitlines()[0]
@@ -274,3 +274,93 @@ def test_a_reader_of_chinese_gets_chinese_text_on_a_western_system(tmp_path, cod
 ])
 def test_other_text_is_not_taken_for_chinese(data):
     assert not text_encoding._is_simplified_chinese(data)
+
+
+def test_a_reader_of_chinese_finds_chinese_text_on_a_western_system(tmp_path, code_page, monkeypatch, search_program):
+    code_page("cp1252")
+    monkeypatch.setattr(text_encoding, "reads_simplified_chinese", lambda: True)
+    monkeypatch.setattr(grep_module, "reads_simplified_chinese", lambda: True)
+    files = {"a.c": TEXT.encode("cp936"), "b.c": TEXT.encode(), "c.c": "un café, déjà vu : 1\r\n".encode("cp1252")}
+    for name, data in files.items():
+        (tmp_path / name).write_bytes(data)
+    first, second, third = (str(tmp_path / name) for name in files)
+    assert set(_call(grep, pattern="单位", path=str(tmp_path)).splitlines()) == {first, second}
+    assert _call(grep, pattern="déjà", path=str(tmp_path)) == third
+    assert sorted(_call(grep, pattern=" .+", path=str(tmp_path), output_mode="count").splitlines()) == [
+        f"{first}:3", f"{second}:3", f"{third}:1"]
+
+
+@pytest.mark.parametrize("page", ["cp1252", "cp936", "cp932"])
+@pytest.mark.parametrize("data", [
+    "计算总价，单位：元。\n这是一个测试文件".encode()[:-1],
+    "第一行\n计算总价".encode() + b"\xe4\n" + "这是一个测试\n".encode(),
+    "déjà vu, un café où là ï".encode()[:-1],
+], ids=["end", "middle", "french"])
+def test_utf8_with_a_character_cut_off_is_not_taken_for_the_code_page(tmp_path, code_page, page, data):
+    code_page(page)
+    path = tmp_path / "a.txt"
+    path.write_bytes(data)
+    shown = read_file(str(path))
+    assert "not valid UTF-8" in shown.splitlines()[0]
+    assert data.decode("utf-8", "replace").splitlines()[-1] in shown
+    assert text_encoding.decoded(data) == data.decode("utf-8", "replace")
+    word = "vu" if b"vu" in data else "总价"
+    assert "is not valid UTF-8" in _call(edit, file_path=str(path), old_string=word, new_string="新")
+    assert path.read_bytes() == data
+
+
+def test_shift_jis_on_chinese_windows_is_not_changed_as_gbk(tmp_path, code_page):
+    path, text = tmp_path / "a.txt", "これは日本語です。\r\nend\r\n"
+    path.write_bytes(text.encode("cp932"))
+    assert "Its bytes fit cp932" in read_file(str(path)).splitlines()[0]
+    assert "would store this change differently" in _call(edit, file_path=str(path), old_string="end", new_string="完")
+    assert path.read_bytes() == text.encode("cp932")
+    assert "Edited" in _call(edit, file_path=str(path), old_string="end", new_string="done")
+    assert path.read_bytes() == text.replace("end", "done").encode("cp932")
+
+
+@pytest.mark.parametrize("data", ["price 5 €\nend\n", "a – b, 5 €\nend\n"])
+def test_a_sign_of_a_western_text_does_not_make_it_east_asian(tmp_path, code_page, data):
+    code_page("cp1252")
+    path = tmp_path / "a.txt"
+    path.write_bytes(data.encode("cp1252"))
+    assert "Edited" in _call(edit, file_path=str(path), old_string="end", new_string="finí")
+    assert path.read_bytes() == data.replace("end", "finí").encode("cp1252")
+
+
+def test_a_character_the_codec_would_replace_is_refused(tmp_path):
+    path, data = tmp_path / "a.py", b"# coding: shift_jis\nx = 1\n"
+    path.write_bytes(data + "# 表\n".encode("shift_jis"))
+    before = path.read_bytes()
+    # Python's codec stores a backslash for the yen sign.
+    assert "¥ (U+00A5) cannot be encoded" in _call(edit, file_path=str(path), old_string="x = 1", new_string="x = '¥'")
+    assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize(("start", "charset", "encoding"), [
+    ('<meta charset="gb2312">', "utf-8", "utf-8"), ('<meta charset="gb2312">', "gb18030", "gbk"),
+    ('<meta charset="gb2312">', "big5", "big5"), ("<title>", "utf-8", "utf-8"),
+])
+def test_a_change_of_the_declaration_changes_the_encoding(tmp_path, code_page, start, charset, encoding):
+    path, text = tmp_path / "page.html", f"{start}\r\n<p>中文</p>\r\n"
+    path.write_bytes(text.encode("gbk"))
+    new = f'<meta charset="{charset}">'
+    assert "Edited" in _call(edit, file_path=str(path), old_string=start, new_string=new)
+    assert path.read_bytes() == text.replace(start, new).encode(encoding)
+    assert "中文" in read_file(str(path))
+
+
+def test_a_file_that_is_no_text_is_not_changed(tmp_path, code_page):
+    path = tmp_path / "a.bin"
+    for data in (b"PK\x03\x04end\x00\x01\xff\xfe", b"\x89PNG\r\n\x1a\nend\xff\x81\x80", b"\xff\xfeend"):
+        path.write_bytes(data)
+        for answer in (_call(edit, file_path=str(path), old_string="end", new_string="x"), _patch(path, "-end", "+x")):
+            assert answer.startswith("Error: ")
+        assert path.read_bytes() == data
+
+
+def test_a_script_written_anew_starts_with_its_interpreter_line(tmp_path):
+    path = tmp_path / "run.sh"
+    path.write_bytes(b"\xef\xbb\xbf#!/bin/sh\necho 1\n")
+    write_file(str(path), "#!/bin/sh\necho 2\n")
+    assert path.read_bytes() == b"#!/bin/sh\necho 2\n"
