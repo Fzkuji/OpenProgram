@@ -69,7 +69,7 @@ def test_the_doorbell_rings_subscribers_and_drops_a_wrong_token():
         # Nothing rings: the wait lasts its timeout.
         started = time.monotonic()
         assert watch.wait(0.2) is False
-        assert time.monotonic() - started >= 0.19
+        assert time.monotonic() - started >= 0.18  # The clock of Windows moves in steps of 16 ms.
         threading.Timer(0.1, watch.wake).start()
         assert watch.wait(5) is True
     finally:

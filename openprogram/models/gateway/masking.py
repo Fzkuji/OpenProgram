@@ -90,6 +90,14 @@ def protocol_of(path: str) -> str:
     return ""
 
 
+def _refusal() -> tuple[bool, type[Exception]]:
+    """Whether redaction is on, and the error a body that cannot be read is refused with."""
+    from openprogram.models.providers.request_hygiene.redaction import redaction_enabled
+
+    from .conversion import GatewayError
+    return redaction_enabled(), GatewayError
+
+
 async def masked_bytes(body: bytes, headers: Mapping[str, str], agent: str, *, note: str = "",
                        keep: bool = False) -> tuple[bytes, dict[str, str], Optional[Any]]:
     """:func:`masked_json` of a body not read yet, and the headers it goes out
@@ -103,10 +111,8 @@ async def masked_bytes(body: bytes, headers: Mapping[str, str], agent: str, *, n
     try:
         plain = await asyncio.to_thread(decoded, body, encoding)
     except Exception as exc:  # noqa: BLE001 - another encoding, or a damaged body
-        from openprogram.models.providers.request_hygiene.redaction import redaction_enabled
-
-        from .conversion import GatewayError
-        if not redaction_enabled():
+        enabled, GatewayError = await asyncio.to_thread(_refusal)
+        if not enabled:
             return body, sent, None
         raise GatewayError(415, "invalid_request", (
             f"OpenProgram cannot read this request's Content-Encoding {encoding!r}, so it cannot hide the secrets in it "

@@ -45,10 +45,15 @@ class Call:
         return details.get("background_session") if isinstance(details, dict) else None
 
 
-async def _prepare(tool: str) -> Any:
-    from openprogram.state.store.snapshot.checkpoint.helpers import prepare_unreported_changes, prepared_in_thread
+def _helpers() -> Any:
+    from openprogram.state.store.snapshot.checkpoint import helpers
 
-    return await prepared_in_thread(prepare_unreported_changes, tool)
+    return helpers
+
+
+async def _prepare(tool: str) -> Any:
+    helpers = await asyncio.to_thread(_helpers)
+    return await helpers.prepared_in_thread(helpers.prepare_unreported_changes, tool)
 
 
 def _record(tool: str, before: Any, left: str | None) -> None:

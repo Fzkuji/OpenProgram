@@ -18,7 +18,7 @@ from openprogram.state.store.snapshot.project_snapshots import store as snapshot
 from tests.component.store.file_history.test_project_snapshots import (  # noqa: F401
     _command, _files, _put, _rewind_all, project,
 )
-from tests.component.store.file_history.test_snapshot_facts import MCP, _call, at_work  # noqa: F401
+from tests.component.store.file_history.test_snapshot_facts import MCP, _call, _usage, at_work  # noqa: F401
 from tests.support.waiting import wait_until
 from tests.unit.dag.test_rewind_modes import store  # noqa: F401
 from tests.unit.dag.test_rewind_observed import _edit, _turn
@@ -73,7 +73,7 @@ def test_a_snapshot_finished_after_its_turn_was_stopped_leaves_no_mark(store, pr
         held.go.set()
         edit.join(60)
     assert _marks() == []
-    [row] = project_snapshots.usage()
+    [row] = _usage(project)
     assert project_snapshots.delete(row["id"]) is True
 
 
@@ -208,9 +208,9 @@ def test_a_first_copy_that_was_cut_off_is_shown_and_removed(store, project, monk
     with snapshots.locked():  # As a process leaves it that is ended while it copies.
         snapshots._write_folder(complete=False)
         snapshots.repository.create()
-    [row] = project_snapshots.usage()
+    [row] = _usage(project)
     assert (row["folder"], row["turns"], row["last"]) == (str(project), 0, None) and row["bytes"] > 0
-    assert project_snapshots.delete(row["id"]) is True and project_snapshots.usage() == []
+    assert project_snapshots.delete(row["id"]) is True and _usage(project) == []
     with snapshots.locked():
         snapshots._write_folder(complete=False)
         snapshots.repository.create()
@@ -219,7 +219,7 @@ def test_a_first_copy_that_was_cut_off_is_shown_and_removed(store, project, monk
         going_on.join(30)
         assert snapshots.repository.folder.is_dir()  # The copy goes on: the store is in use.
     retention.expire_all(snapshots.folder.parent)
-    assert not snapshots.repository.folder.exists() and project_snapshots.usage() == []
+    assert not snapshots.repository.folder.exists() and _usage(project) == []
 
 
 def test_a_first_copy_says_whose_it_is_from_the_start_and_leaves_nothing_when_it_fails(store, project, monkeypatch):  # noqa: F811
