@@ -38,7 +38,7 @@ export type Ask = <T extends object>(action: string, payload: Record<string, unk
 function Section({ title, action, children }: { title: string; action?: ReactNode; children: ReactNode }) {
   return (
     <section className="grid gap-[8px] border-t py-[12px] first:border-t-0 first:pt-0">
-      <div className="flex min-h-[28px] flex-wrap items-center gap-x-[8px] gap-y-[4px]">
+      <div className="flex min-h-(--ui-button-h-sm) flex-wrap items-center gap-x-[8px] gap-y-[4px]">
         <h3 className="min-w-0 flex-1 basis-[180px] truncate font-medium">{title}</h3>
         {action}
       </div>
@@ -78,7 +78,7 @@ function Reply({ at, label, onSend }: { at: string; label: string; onSend: (body
   return (
     <form className="flex items-end gap-[8px]" onSubmit={(event) => { event.preventDefault(); void send(); }}>
       <Textarea
-        className="min-h-[32px] flex-1"
+        className="min-h-(--ui-button-h-lg) flex-1"
         rows={1}
         value={body}
         disabled={busy}
@@ -204,7 +204,7 @@ function Review({ pull, lines, onLines, ask, reread, onDraft }: {
         </ul>
       ) : null}
       <Textarea
-        className="min-h-[32px]"
+        className="min-h-(--ui-button-h-lg)"
         rows={1}
         value={body}
         disabled={busy}

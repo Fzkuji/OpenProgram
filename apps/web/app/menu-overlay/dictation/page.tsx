@@ -284,7 +284,7 @@ function DictationBox({ run }: { run: DictationRun }) {
 
   return (
     <div ref={boxRef} className={cn(SURFACE, "flex h-[132px] w-[460px] flex-col gap-[4px] rounded-xl p-[12px]")} data-dictation="rewrite">
-      <div className="flex h-[28px] items-center gap-[6px] text-text-muted">
+      <div className="flex h-(--ui-button-h-sm) items-center gap-[6px] text-text-muted">
         <SolarIcon name="text-selection" size={14} className="shrink-0" />
         <span className="min-w-0 flex-1 truncate" data-tip={run.selection.trim().slice(0, 300)}>
           {run.copied ? text("Copied text: ", "已复制的文字：") : null}{run.selection.trim()}
@@ -311,7 +311,7 @@ function DictationBox({ run }: { run: DictationRun }) {
           finish();
         }}
       />
-      <div className="flex h-[28px] items-center gap-[6px]">
+      <div className="flex h-(--ui-button-h-sm) items-center gap-[6px]">
         <Button type="button" variant="ghost" size="icon-sm" disabled={busy || state === "finishing"}
           className={cn(NO_DRAG, "shrink-0", recording && "text-(--recording-red)")}
           aria-pressed={recording}

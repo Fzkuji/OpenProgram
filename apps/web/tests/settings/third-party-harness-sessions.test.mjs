@@ -18,7 +18,8 @@ installLoader({
     "/components/ui/checkbox.tsx": "import { createElement as h } from 'react'; export const Checkbox = ({ checked, onCheckedChange, disabled, ...rest }) => h('button', { type: 'button', role: 'checkbox', 'aria-checked': String(checked), disabled, onClick: () => onCheckedChange?.(checked !== true), ...rest });",
     "/components/ui/confirm-dialog.tsx": "import { createElement as h } from 'react'; export const ConfirmDialog = ({ title, confirmLabel, onConfirm, onCancel }) => h('div', { role: 'alertdialog' }, h('h2', null, title), h('button', { onClick: onCancel }, 'Cancel'), h('button', { onClick: onConfirm }, confirmLabel));",
     "/third-party-harnesses/harness-models.tsx": "export const HarnessModels = () => null;",
-    // A switch of its own, read through React Query; not what these tests are about.
+    // Parts of their own, read through React Query; not what these tests are about.
+    "/third-party-harnesses/acp-agents.tsx": "export const AcpAgents = () => null;",
     "/third-party-harnesses/restore-on-quit.tsx": "export const RestoreOnQuit = () => null;",
     "/sections/schema-settings.tsx": "export const SchemaSettings = () => null;",
     "/token-usage/stacked-bar-chart.tsx": "export const StackedBarChart = () => null;",

@@ -412,7 +412,7 @@ export default function QuickEntryOverlayPage() {
 
             {appContext?.selection && (
               <span
-                title={appContext.selection.slice(0, 600)}
+                data-tip={appContext.selection.slice(0, 600)}
                 className="inline-flex h-(--ui-button-h-xs) max-w-[180px] shrink-0 items-center gap-[6px] rounded-md bg-bg-input pl-[8px] pr-[2px] text-fs-xs text-text-primary shadow-raised"
               >
                 <SolarIcon name="text-selection" size={14} className="text-text-secondary shrink-0" />

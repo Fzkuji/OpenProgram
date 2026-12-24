@@ -163,8 +163,8 @@ test("an install without versions says so", async () => {
     assert.ok(view.container.textContent.includes("This copy doesn't keep versions"));
     const buttons = [...view.container.querySelectorAll("button")];
     const nonCopyButtons = buttons.filter((b) => !/Copy/i.test(b.getAttribute("aria-label") ?? ""));
-    assert.equal(nonCopyButtons.length, 0);
-    assert.equal(buttons.length, 2, "CLI upgrade commands have copy buttons");
+    assert.deepEqual(nonCopyButtons.map((b) => b.textContent), ["Report…"], "only a problem report, no version action");
+    assert.equal(buttons.length, 3, "CLI upgrade commands have copy buttons");
   } finally {
     await view.unmount?.();
   }

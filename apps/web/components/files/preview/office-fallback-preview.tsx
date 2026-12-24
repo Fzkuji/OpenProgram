@@ -84,7 +84,7 @@ function SheetTable({ sheet, formulas }: { sheet: OfficeSheet; formulas: boolean
         {text(`${row.gap} empty rows`, `${row.gap} 个空行`)}</td></tr>
       : <tr key={row.number}>
         <th scope="row" className={cn(head, "text-right")}>{row.number}</th>
-        {row.cells.map((cell) => <td key={cell.column} colSpan={cell.columns} rowSpan={cell.rows} title={cell.formula ? `=${cell.formula}` : undefined}
+        {row.cells.map((cell) => <td key={cell.column} colSpan={cell.columns} rowSpan={cell.rows} data-tip={cell.formula ? `=${cell.formula}` : undefined}
           className={cn(CELL, NUMBER.test(cell.text) && !(formulas && cell.formula) && "text-right", cell.columns && cell.columns > 1 && "text-center")}>
           {cell.formula && (formulas || !cell.text) ? <span className={formulas ? undefined : "text-(--text-muted)"}>={cell.formula}</span> : cell.text}
         </td>)}

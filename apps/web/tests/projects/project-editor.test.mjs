@@ -11,7 +11,7 @@ installLoader({
     "/lib/session-store/session-scope.tsx": 'export const useOptionalScopedSessionId=()=>globalThis.projectScopedSession ?? null;',
     "/components/ui/popover.tsx": 'export const Popover=({children})=>children;export const PopoverTrigger=Popover;export const PopoverContent=()=>null;',
     "/components/ui/tooltip.tsx": 'export const HoverTip=({children})=>children; export const TipBody=()=>null;',
-    "/lib/session-store/index.ts": 'import {useSyncExternalStore} from "react"; export const useSessionStore=selector=>useSyncExternalStore(fn=>{globalThis.projectStoreListeners.add(fn);return()=>globalThis.projectStoreListeners.delete(fn);},()=>selector(globalThis.projectStore));useSessionStore.getState=()=>globalThis.projectStore;',
+    "/lib/session-store/index.ts": 'import {useSyncExternalStore} from "react"; export const COMPOSER_NEW_KEY="__new__"; export const useSessionStore=selector=>useSyncExternalStore(fn=>{globalThis.projectStoreListeners.add(fn);return()=>globalThis.projectStoreListeners.delete(fn);},()=>selector(globalThis.projectStore));useSessionStore.getState=()=>globalThis.projectStore;',
     "/lib/net/ws/ws-request.ts": 'export const wsRequest=(...args)=>globalThis.projectRequest(...args);export const wsListen=()=>()=>{};export const wsFire=()=>true;',
     "/@radix-ui/react-dropdown-menu/": `import {createElement as h,createContext,useContext,useState,cloneElement} from "react";
       const C=createContext(null);

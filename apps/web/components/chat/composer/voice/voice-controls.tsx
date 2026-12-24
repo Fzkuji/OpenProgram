@@ -68,7 +68,7 @@ export function MicButton({ state, onToggle, sending = false }: {
 }
 
 /** Room for a VoiceStrip outside the composer, whose tokens place it otherwise. */
-export const STRIP_ROOM = "relative h-[28px] w-[98px] shrink-0 [--composer-action-gap:-28px] [--composer-action-inset:0px] [--composer-action-size:28px] [--composer-action-top:0px]";
+export const STRIP_ROOM = "relative h-(--ui-button-h-sm) w-[98px] shrink-0 [--composer-action-gap:-28px] [--composer-action-inset:0px] [--composer-action-size:28px] [--composer-action-top:0px]";
 
 export function VoiceStrip({ state, levels, sending = false, modelProgress = null }: {
   state: VoiceState;

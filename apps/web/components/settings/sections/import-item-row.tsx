@@ -68,7 +68,7 @@ export function ItemRow({
             disabled={busy || present}
             onCheckedChange={(on) => onPick(on === true)}
           />
-          <span className="flex min-w-0 flex-1 flex-col gap-0.5" title={item.source}>
+          <span className="flex min-w-0 flex-1 flex-col gap-0.5" data-tip={item.source}>
             <span className={cn("truncate text-fs-base", present ? "text-text-muted" : "text-text-primary")}>
               {itemTitle(item, text)}
             </span>
@@ -134,7 +134,7 @@ function Parts({ preview }: { preview: ImportPreview }) {
     <div className="flex min-w-0 flex-col gap-3">
       {preview.parts.map((part) => (
         <section key={part.name} className="flex min-w-0 flex-col gap-1">
-          <h5 className="truncate font-mono text-fs-xs text-text-muted" title={part.name}>{part.name}</h5>
+          <h5 className="truncate font-mono text-fs-xs text-text-muted" data-tip={part.name}>{part.name}</h5>
           {part.bytes !== undefined ? (
             <p className="text-fs-xs text-text-muted">{text(`${part.bytes} bytes, not text`, `${part.bytes} 字节，不是文本`)}</p>
           ) : (

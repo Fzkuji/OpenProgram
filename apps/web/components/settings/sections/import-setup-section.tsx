@@ -247,7 +247,7 @@ function AppGroup({
           onClick={() => setOpen(!open)}
         >
           <span className="flex min-w-0 items-baseline gap-2">
-            <span className="shrink-0 text-text-primary" title={folder || undefined}>
+            <span className="shrink-0 text-text-primary" data-tip={folder || undefined}>
               {folder ? text(`Project ${label}`, `项目 ${label}`) : label}
             </span>
             <span className="truncate text-fs-xs text-text-muted">{counts}</span>

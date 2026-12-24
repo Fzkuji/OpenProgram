@@ -125,7 +125,7 @@ export function AutoModels({ excluded, onSave }: { excluded: unknown; onSave: (r
             </div>
             <ul className="m-0 flex list-none flex-col p-0">
               {rows.map((row) => (
-                <li key={refOf(row)} className="flex min-h-8 items-center gap-2 text-fs-sm">
+                <li key={refOf(row)} className="flex min-h-(--ui-button-h-lg) items-center gap-2 text-fs-sm">
                   <span className="min-w-0 flex-1">
                     <span className="block truncate">{row.name}</span>
                     <span className="block truncate text-fs-xs text-text-muted sm:hidden">{row.provider}</span>

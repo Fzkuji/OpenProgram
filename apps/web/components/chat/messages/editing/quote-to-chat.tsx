@@ -166,7 +166,7 @@ export function SelectionQuote({ sessionId }: { sessionId: string | null }) {
       }}><QuoteIcon ref={quoteIcon.ref} size={16} />{text("Add to chat", "加入当前聊天")}</Button>
       {canHide(selection.content) ? <Button type="button" variant="ghost" size="sm" onClick={() => {
         void hideFromProviders(selection.content, text); window.getSelection()?.removeAllRanges(); setSelection(null);
-      }}><SolarIcon name="eye-closed" size={16} fit="fill" aria-hidden="true" />{text("Hide from providers", "对服务商隐去")}</Button> : null}
+      }}><SolarIcon name="eye-closed" size={16} aria-hidden="true" />{text("Hide from providers", "对服务商隐去")}</Button> : null}
     </div>, document.body,
   )}</>;
 }

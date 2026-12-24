@@ -42,7 +42,7 @@ function PrivateChatRow({ id }: { id: string }) {
       footer={running ? text("Running", "运行中") : text("In no list. Ending it deletes it.", "不在任何列表里。结束后会删除。")}
       onClick={() => openSessionWhenReady(id)}
     >
-      <span slot="media"><SolarIcon name="ghost" size={22} fit="fill" aria-hidden="true" /></span>
+      <span slot="media"><SolarIcon name="ghost" size={22} aria-hidden="true" /></span>
       <span slot="after">
         <Link
           aria-label={text("End this private chat and delete it", "结束并删除这个私密对话")}
