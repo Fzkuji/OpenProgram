@@ -2,37 +2,12 @@
 
 from __future__ import annotations
 
-import logging
 import os
 
 from openprogram.programs._host.runtime import function
-from openprogram.host._platform.filesystem import filesystem_path, past_max_path
-from openprogram.state.files.text_encoding import (
-    FileText, UndecodableText, UnwritableText, file_text, holds_text,
-)
-from openprogram.state.store.snapshot.checkpoint.helpers import (
-    checkpoint_abort_edit,
-    checkpoint_after_edit,
-    checkpoint_before_edit,
-)
+from openprogram.host._platform.filesystem import past_max_path
+from openprogram.state.files.text_encoding import UndecodableText, UnwritableText, file_text, holds_text
 from openprogram.state.worktree.path_resolve import resolve_path
-
-_log = logging.getLogger(__name__)
-
-
-def _read_file_text(file_path: str) -> FileText | str:
-    """The file's text without lossy replacement characters, or why it cannot be edited."""
-    try:
-        with open(filesystem_path(file_path), "rb") as bf:
-            raw = bf.read()
-    except Exception as e:
-        return f"Error reading {file_path}: {type(e).__name__}: {e}"
-    if not holds_text(raw):
-        return f"Error: {file_path} appears to be a binary file (contains NUL bytes) and cannot be edited as text."
-    try:
-        return file_text(raw)
-    except UndecodableText as exc:
-        return f"Error: {file_path} {exc}"
 
 
 _DESCRIPTION = (
@@ -102,27 +77,21 @@ def edit(file_path: str,
     if violation:
         from openprogram.runtime.permissions import refusal
         raise refusal.sandbox("edit", violation)
-    if not os.path.exists(filesystem_path(file_path)):
-        return f"Error: file not found: {file_path}"
     if not target_symbol and old_string == new_string:
         return "Error: old_string and new_string are identical — nothing to change"
 
-    # Read-before-edit freshness gate (Claude-Code-style): refuse to edit
-    # a file the agent never read, or one that changed on disk since it
-    # last saw it — so a concurrent user edit is never silently
-    # overwritten. No-op outside a dispatcher turn.
+    from .changing import Change, Refused, as_bytes, carry_out, read_seen
     try:
-        from openprogram.state.store.snapshot import read_tracking as _rt
-        _fresh = _rt.check_fresh(file_path)
-        if _fresh in (_rt.NEVER_READ, _rt.STALE):
-            return _rt.stale_message(file_path, _fresh)
-    except Exception:
-        # Fail open: a tracking failure must not block the edit.
-        _log.debug("freshness check unavailable for %s", file_path, exc_info=True)
-
-    before = _read_file_text(file_path)
-    if isinstance(before, str):
-        return before
+        data = read_seen(file_path)
+        if data is None:
+            return f"Error: file not found: {file_path}"
+        if not holds_text(data):
+            return f"Error: {file_path} appears to be a binary file (contains NUL bytes) and cannot be edited as text."
+        before = file_text(data)
+    except Refused as exc:
+        return str(exc)
+    except UndecodableText as exc:
+        return f"Error: {file_path} {exc}"
     text = before.text
 
     from ._edit_match import format_line_list, format_not_found_diagnostic, plan_edit, split_lines
@@ -194,42 +163,11 @@ def edit(file_path: str,
         replaced = match.count
         match_note = match.note()
     try:
-        payload = before.encoded(new_text)
+        diag_note = carry_out([Change(file_path, data, as_bytes(file_path, before.encoded(new_text)), "edit", new_text)])
     except UnwritableText as exc:
         return f"Error: {file_path} {exc}"
-
-    # Back up pre-edit state for turn-scoped revert.
-    try:
-        prepared = checkpoint_before_edit(file_path)
-    except Exception as e:
-        return f"Error: mutation journal preparation failed for {file_path}: {e}"
-    try:
-        from openprogram.runtime.permissions.approvals.file_state import write_checked
-        write_checked(file_path, payload)
-    except Exception as e:
-        if prepared:
-            checkpoint_abort_edit(file_path, str(e))
-        return f"Error writing {file_path}: {type(e).__name__}: {e}"
-    try:
-        checkpoint_after_edit(file_path, "edit")
-    except Exception as e:
-        return f"Error: mutation journal commit failed for {file_path}: {e}"
-
-    # Refresh the baseline to what we just wrote, so the agent can edit
-    # this file again without re-reading.
-    try:
-        from openprogram.state.store.snapshot import read_tracking as _rt
-        _rt.mark_seen(file_path)
-    except Exception:
-        # The read baseline is bookkeeping; without it a later edit asks for a re-read.
-        _log.debug("read baseline not recorded for %s", file_path, exc_info=True)
-
-    # 事件层 tap：写成功才发。
-    from openprogram.runtime.events import emit_safe
-    from ._post_edit_sync import sync_after_file_mutation
-
-    emit_safe("file.changed", "tool", {"path": file_path, "op": "edit"})
-    diag_note = sync_after_file_mutation(file_path, op="edit", content=new_text)
+    except Refused as exc:
+        return str(exc)
 
     msg = (f"Edited {file_path} ({replaced} replacement{'s' if replaced != 1 else ''}"
            f"{match_note}{before.written_note(new_text)})")

@@ -216,7 +216,7 @@ def test_a_turns_edit_of_a_file_with_a_long_path_is_restored(tmp_path):
     journal = CheckpointStore(session)
     journal.backup_before_edit("t1", str(folder / "a.txt"))
     (native / "a.txt").write_bytes(b"after")
-    journal.commit_after_edit("t1", str(folder / "a.txt"), operation="edit")
+    journal.commit_after_edit("t1", str(folder / "a.txt"), operation="edit", after=b"after")
     [row] = journal.list_mutations("t1")
     assert (row["operation"], row["before"]["kind"], row["after"]["kind"]) == ("modify", "regular", "regular")
     result = journal.apply_history_operation("t1", "revert", idempotency_key="key")

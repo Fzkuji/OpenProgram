@@ -105,7 +105,7 @@ def test_revert_turn_action_restores_and_reports(store, tmp_path):
         msg_id, str(target))
     target.write_text("agent wrote this\n")
     CheckpointStore(store._session_dir(session_id)).commit_after_edit(
-        msg_id, str(target), operation="edit",
+        msg_id, str(target), operation="edit", after=target.read_bytes(),
     )
 
     ws = FakeWS()
@@ -165,7 +165,7 @@ def test_reapply_turn_restores_after_image(store, tmp_path, monkeypatch):
     journal = CheckpointStore(store._session_dir(session_id))
     journal.backup_before_edit(msg_id, str(target))
     target.write_text("after\n", encoding="utf-8")
-    journal.commit_after_edit(msg_id, str(target), operation="edit")
+    journal.commit_after_edit(msg_id, str(target), operation="edit", after=target.read_bytes())
     undo_ws = FakeWS()
     _run(tf.handle_revert_turn(undo_ws, {
         "session_id": session_id,
@@ -229,7 +229,7 @@ def test_turn_scope_reads_journal_when_embedded_summary_is_bounded(store, tmp_pa
         target.write_text("before\n", encoding="utf-8")
         journal.backup_before_edit(msg_id, str(target))
         target.write_text("after\n", encoding="utf-8")
-        journal.commit_after_edit(msg_id, str(target), operation="edit")
+        journal.commit_after_edit(msg_id, str(target), operation="edit", after=target.read_bytes())
         targets.append(target)
     store.merge_node_metadata(session_id, msg_id, {
         "turn_files": {
@@ -263,7 +263,7 @@ def test_branch_scope_excludes_sibling_turn_receipt(store, tmp_path):
     journal = CheckpointStore(store._session_dir(session_id))
     journal.backup_before_edit("a1", str(active))
     active.write_text("v1\n", encoding="utf-8")
-    journal.commit_after_edit("a1", str(active), operation="edit")
+    journal.commit_after_edit("a1", str(active), operation="edit", after=active.read_bytes())
     store.append_message(session_id, {
         "id": "u2", "role": "user", "content": "again", "predecessor": "a1",
     })
@@ -272,7 +272,7 @@ def test_branch_scope_excludes_sibling_turn_receipt(store, tmp_path):
     })
     journal.backup_before_edit("a2", str(active))
     active.write_text("v2\n", encoding="utf-8")
-    journal.commit_after_edit("a2", str(active), operation="edit")
+    journal.commit_after_edit("a2", str(active), operation="edit", after=active.read_bytes())
     sibling = tmp_path / "sibling.py"
     sibling.write_text("before\n", encoding="utf-8")
     store.append_message(session_id, {
@@ -284,7 +284,7 @@ def test_branch_scope_excludes_sibling_turn_receipt(store, tmp_path):
     })
     journal.backup_before_edit("fork-a", str(sibling))
     sibling.write_text("after\n", encoding="utf-8")
-    journal.commit_after_edit("fork-a", str(sibling), operation="edit")
+    journal.commit_after_edit("fork-a", str(sibling), operation="edit", after=sibling.read_bytes())
     store.set_head(session_id, "a2")
 
     result = tf._branch_scope(session_id)
@@ -372,7 +372,7 @@ def test_branch_scope_reports_net_zero_as_no_change(store, tmp_path):
     journal = CheckpointStore(store._session_dir(session_id))
     journal.backup_before_edit("a1", str(target))
     target.write_text("b\n", encoding="utf-8")
-    journal.commit_after_edit("a1", str(target), operation="edit")
+    journal.commit_after_edit("a1", str(target), operation="edit", after=target.read_bytes())
     store.append_message(session_id, {
         "id": "u2", "role": "user", "content": "restore", "predecessor": "a1",
     })
@@ -381,7 +381,7 @@ def test_branch_scope_reports_net_zero_as_no_change(store, tmp_path):
     })
     journal.backup_before_edit("a2", str(target))
     target.write_text("a\n", encoding="utf-8")
-    journal.commit_after_edit("a2", str(target), operation="edit")
+    journal.commit_after_edit("a2", str(target), operation="edit", after=target.read_bytes())
 
     result = tf._branch_scope(session_id)
 
@@ -885,7 +885,7 @@ def test_every_scope_marks_a_last_line_without_a_newline(store, tmp_path, monkey
     journal = CheckpointStore(store._session_dir("session"))
     journal.backup_before_edit("a1", str(target))
     target.write_bytes(b"one\ntwo\nTHREE")
-    journal.commit_after_edit("a1", str(target), operation="edit")
+    journal.commit_after_edit("a1", str(target), operation="edit", after=target.read_bytes())
     if scope == "staged":
         subprocess.run(["git", "-C", str(root), "add", "."], check=True)
 
@@ -1570,7 +1570,7 @@ def test_review_scope_snapshot_stales_when_recovery_blob_changes(store, tmp_path
     journal = CheckpointStore(store._session_dir(session_id))
     journal.backup_before_edit(msg_id, str(target))
     target.write_text("after\n", encoding="utf-8")
-    journal.commit_after_edit(msg_id, str(target), operation="edit")
+    journal.commit_after_edit(msg_id, str(target), operation="edit", after=target.read_bytes())
     first = tf._turn_scope(session_id, msg_id)
     mutation = journal.list_mutations(msg_id)[0]
     blob = turn_backup_dir(store._session_dir(session_id), msg_id) / mutation["after"]["blob_ref"]
@@ -1760,7 +1760,7 @@ def test_review_diff_uses_opaque_cursor_bound_to_snapshot_and_path(store, tmp_pa
     journal = CheckpointStore(store._session_dir(session_id))
     journal.backup_before_edit(msg_id, str(target))
     target.write_text("x\n" * 500, encoding="utf-8")
-    journal.commit_after_edit(msg_id, str(target), operation="edit")
+    journal.commit_after_edit(msg_id, str(target), operation="edit", after=target.read_bytes())
     scope = tf._turn_scope(session_id, msg_id)
 
     first_ws = FakeWS()
@@ -1799,7 +1799,7 @@ def test_latest_file_turn_remains_undo_after_later_chat_only_reply(store, tmp_pa
     journal = CheckpointStore(store._session_dir(session_id))
     journal.backup_before_edit("a1", str(target))
     target.write_text("after\n", encoding="utf-8")
-    journal.commit_after_edit("a1", str(target), operation="edit")
+    journal.commit_after_edit("a1", str(target), operation="edit", after=target.read_bytes())
     store.append_message(session_id, {
         "id": "u2", "role": "user", "content": "explain", "predecessor": "a1",
     })
@@ -1825,7 +1825,7 @@ def test_history_state_frame_names_operation_apart_from_ws_action(store, tmp_pat
     journal = CheckpointStore(store._session_dir(session_id))
     journal.backup_before_edit(msg_id, str(target))
     target.write_text("after\n", encoding="utf-8")
-    journal.commit_after_edit(msg_id, str(target), operation="edit")
+    journal.commit_after_edit(msg_id, str(target), operation="edit", after=target.read_bytes())
 
     ws = FakeWS()
     _run(tf.handle_turn_history_state(ws, {
@@ -1846,7 +1846,7 @@ def test_history_action_hidden_when_current_digest_changed(store, tmp_path):
     journal = CheckpointStore(store._session_dir(session_id))
     journal.backup_before_edit(msg_id, str(target))
     target.write_text("after\n", encoding="utf-8")
-    journal.commit_after_edit(msg_id, str(target), operation="edit")
+    journal.commit_after_edit(msg_id, str(target), operation="edit", after=target.read_bytes())
     target.write_text("external\n", encoding="utf-8")
 
     result = tf._history_eligibility(session_id, msg_id)
@@ -1865,7 +1865,7 @@ def test_history_state_says_that_undo_leaves_what_a_command_changed(store, tmp_p
     journal = CheckpointStore(store._session_dir(session_id))
     journal.backup_before_edit(msg_id, str(target))
     target.write_text("after\n", encoding="utf-8")
-    journal.commit_after_edit(msg_id, str(target), operation="bash")
+    journal.commit_after_edit(msg_id, str(target), operation="bash", after=target.read_bytes())
 
     result = tf._history_eligibility(session_id, msg_id)
 
@@ -2014,7 +2014,7 @@ def test_a_block_of_a_file_with_crlf_is_reverted_in_every_scope(store, tmp_path,
     journal = CheckpointStore(store._session_dir("session"))
     journal.backup_before_edit("a1", str(target))
     target.write_bytes(after)
-    journal.commit_after_edit("a1", str(target), operation="edit")
+    journal.commit_after_edit("a1", str(target), operation="edit", after=target.read_bytes())
 
     listed = _ask(tf.handle_review_scope, scope=scope, assistant_msg_id="a1")
     (row,) = listed["files"]
@@ -2038,7 +2038,7 @@ def test_a_block_beside_the_project_is_reverted_through_the_project_that_holds_i
     journal = CheckpointStore(store._session_dir("session"))
     journal.backup_before_edit("a1", str(target))
     target.write_bytes(after)
-    journal.commit_after_edit("a1", str(target), operation="edit")
+    journal.commit_after_edit("a1", str(target), operation="edit", after=target.read_bytes())
     # Every folder of the person is in their home folder, and that is a project too.
     project_store._upsert(project_store.Project(
         id=project_store.DEFAULT_PROJECT_ID, name="home", path=str(tmp_path), is_default=True,

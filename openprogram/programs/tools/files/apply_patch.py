@@ -33,22 +33,15 @@ Rules:
 from __future__ import annotations
 
 import os
+import stat
 from collections.abc import Mapping
 from dataclasses import replace
 from typing import Any
 
-from openprogram.host._platform.filesystem import filesystem_path, past_max_path, renamed_by_windows, replace_file
+from openprogram.host._platform.filesystem import filesystem_path, past_max_path, renamed_by_windows
 from openprogram.programs._host.runtime import function
 from openprogram.runtime.permissions import tool_profiles
 from openprogram.state.files.text_encoding import FileText, UndecodableText, UnwritableText, file_text
-from openprogram.state.store.snapshot.checkpoint.helpers import (
-    checkpoint_abort_edit,
-    checkpoint_after_edit,
-    checkpoint_before_edit,
-)
-import logging
-
-_log = logging.getLogger(__name__)
 
 
 NAME = "apply_patch"
@@ -163,64 +156,28 @@ def _read_patch(patch: str) -> list[tuple[str, str, str | None, list[str]]]:
     return parsed
 
 
-def _emit_file_changed(path: str, op: str, *, content: str | None = None) -> str:
-    # 事件层 tap：改动成功才调。懒 import 防循环依赖。
-    # emit_safe swallows its own failures.
-    from openprogram.runtime.events import emit_safe
-    from ._post_edit_sync import sync_after_file_mutation
-
-    emit_safe("file.changed", "tool", {"path": path, "op": op})
-    return sync_after_file_mutation(path, op=op, content=content)
-
-
 def _apply_add(path: str, body: list[str]) -> str:
-    if os.path.exists(filesystem_path(path)):
-        return f"Error: Add File target already exists: {path}"
-    os.makedirs(filesystem_path(os.path.dirname(path) or "."), exist_ok=True)
+    from .changing import Change, as_bytes, carry_out
+
     content = _add_content(body)
-    prepared = checkpoint_before_edit(path)
-    try:
-        from openprogram.runtime.permissions.approvals.file_state import write_checked
-        write_checked(path, content)
-    except Exception as exc:
-        if prepared:
-            checkpoint_abort_edit(path, str(exc))
-        raise
-    checkpoint_after_edit(path, "add")
-    # Baseline the new file so a later Update in the same session doesn't
-    # trip the "never read" gate (the agent just created it).
-    try:
-        from openprogram.state.store.snapshot import read_tracking as _rt
-        _rt.mark_seen(path)
-    except Exception:
-        # The read baseline is bookkeeping; without it a later edit asks for a re-read.
-        _log.debug("read baseline not recorded for %s", path, exc_info=True)
-    diag_note = _emit_file_changed(path, "add", content=content)
+    diag_note = carry_out([Change(path, None, as_bytes(path, content), "add", content)])
     msg = f"Added {path} ({len(body)} lines)"
     return f"{msg}\n{diag_note}" if diag_note else msg
 
 
+def _held(path: str, op: str) -> bytes:
+    from .changing import Refused, read_seen
+
+    data = read_seen(path)
+    if data is None:
+        raise Refused(f"Error: {op} File target not found: {path}")
+    return data
+
+
 def _apply_delete(path: str) -> str:
-    if not os.path.lexists(filesystem_path(path)):
-        return f"Error: Delete File target not found: {path}"
-    try:
-        from openprogram.state.store.snapshot import read_tracking as _rt
-        _fresh = _rt.check_fresh(path)
-        if _fresh in (_rt.NEVER_READ, _rt.STALE):
-            return _rt.stale_message(path, _fresh)
-    except Exception:
-        _log.debug("freshness check unavailable for %s", path, exc_info=True)
-    prepared = checkpoint_before_edit(path)
-    try:
-        from openprogram.runtime.permissions.approvals.file_state import check_current
-        check_current(path)
-        os.remove(filesystem_path(path))
-    except Exception as exc:
-        if prepared:
-            checkpoint_abort_edit(path, str(exc))
-        raise
-    checkpoint_after_edit(path, "delete")
-    _emit_file_changed(path, "delete")
+    from .changing import Change, carry_out
+
+    carry_out([Change(path, _held(path, "Delete"), None, "delete")])
     return f"Deleted {path}"
 
 
@@ -357,11 +314,6 @@ def _apply_hunks_to_text(
     return mark + text, None, applied, used
 
 
-def _load_text(path: str) -> FileText:
-    with open(filesystem_path(path), "rb") as stream:
-        return file_text(stream.read())
-
-
 def _patched(before: FileText, body: list[str], path: str) -> tuple[str | None, str | None, int, list[str]]:
     """:func:`_apply_hunks_to_text` on the file's text. The new text has no byte order mark."""
     mark = "\ufeff" if before.mark else ""
@@ -369,159 +321,35 @@ def _patched(before: FileText, body: list[str], path: str) -> tuple[str | None, 
     return text.removeprefix(mark) if text else text, err, applied, used
 
 
+def _one_file(path: str, other: str) -> bool:
+    try:
+        return os.path.samefile(filesystem_path(path), filesystem_path(other))
+    except OSError:
+        return False
+
+
 def _apply_update(path: str, body: list[str], *, move_to: str | None = None) -> str:
-    if not os.path.lexists(filesystem_path(path)):
-        return f"Error: Update File target not found: {path}"
+    from .changing import Change, Refused, as_bytes, carry_out
 
-    # Read-before-edit gate: updating/moving an existing file the agent never
-    # read, or one changed on disk since, is refused (Claude-Code-style)
-    # so a concurrent user change isn't clobbered. No-op outside a turn.
-    try:
-        from openprogram.state.store.snapshot import read_tracking as _rt
-        _fresh = _rt.check_fresh(path)
-        if _fresh in (_rt.NEVER_READ, _rt.STALE):
-            return _rt.stale_message(path, _fresh)
-    except Exception:
-        # Fail open: a tracking failure must not block the edit.
-        _log.debug("freshness check unavailable for %s", path, exc_info=True)
-
-    dest = move_to if (move_to and move_to != path) else None
-    has_hunks = any(ln.strip() for ln in body)
-
-    if dest is not None and not has_hunks:
-        from pathlib import Path
-        import stat as _stat
-        from openprogram.runtime.permissions.approvals.file_state import (
-            check_current,
-            current_files,
-            write_checked_atomic,
-        )
-
-        os.makedirs(filesystem_path(os.path.dirname(dest) or "."), exist_ok=True)
-        src_mode: int | None = None
-        try:
-            st = os.lstat(filesystem_path(path))
-            if _stat.S_ISREG(st.st_mode):
-                src_mode = _stat.S_IMODE(st.st_mode)
-        except OSError:
-            src_mode = None
-        with open(filesystem_path(path), "rb") as bf:
-            raw_bytes = bf.read()
-        prep_src = checkpoint_before_edit(path)
-        prep_dst = checkpoint_before_edit(dest)
-        try:
-            check_current(path)
-            expected_dst = current_files().get(os.path.abspath(dest))
-            same_inode = (
-                os.path.exists(filesystem_path(path))
-                and os.path.exists(filesystem_path(dest))
-                and os.path.samefile(filesystem_path(path), filesystem_path(dest))
-            )
-            if same_inode:
-                replace_file(path, dest)
-            else:
-                if expected_dst is not None:
-                    write_checked_atomic(dest, raw_bytes, expected_state=expected_dst, source_state={})
-                else:
-                    Path(filesystem_path(dest)).write_bytes(raw_bytes)
-                if src_mode is not None:
-                    os.chmod(filesystem_path(dest), src_mode)
-                os.remove(filesystem_path(path))
-        except Exception as exc:
-            if prep_src:
-                checkpoint_abort_edit(path, str(exc))
-            if prep_dst:
-                checkpoint_abort_edit(dest, str(exc))
-            raise
-        checkpoint_after_edit(path, "delete")
-        checkpoint_after_edit(dest, "add")
-        try:
-            from openprogram.state.store.snapshot import read_tracking as _rt
-            _rt.mark_seen(dest)
-        except Exception:
-            _log.debug("read baseline not recorded for %s", dest, exc_info=True)
-        _emit_file_changed(path, "delete")
-        diag_note = _emit_file_changed(dest, "add")
-        msg = f"Moved {path} -> {dest}"
-        return f"{msg}\n{diag_note}" if diag_note else msg
-
-    try:
-        before = _load_text(path)
+    data = _held(path, "Update")
+    after, text, detail = data, None, ""
+    if move_to is None or any(ln.strip() for ln in body):
+        before = file_text(data)
         text, err, applied, used = _patched(before, body, path)
-        if err:
-            return err
-        assert text is not None
-        payload = before.encoded(text)
-    except (UndecodableText, UnwritableText) as exc:
-        return f"Error: {path} {exc}"
-    encoding_note = before.written_note(text)
-
-    if dest is not None:
-        import stat as _stat
-        from openprogram.runtime.permissions.approvals.file_state import check_current, write_checked
-
-        os.makedirs(filesystem_path(os.path.dirname(dest) or "."), exist_ok=True)
-        src_mode = None
-        try:
-            st = os.lstat(filesystem_path(path))
-            if _stat.S_ISREG(st.st_mode):
-                src_mode = _stat.S_IMODE(st.st_mode)
-        except OSError:
-            src_mode = None
-        prep_src = checkpoint_before_edit(path)
-        prep_dst = checkpoint_before_edit(dest)
-        try:
-            check_current(path)
-            same_inode = (
-                os.path.exists(filesystem_path(path))
-                and os.path.exists(filesystem_path(dest))
-                and os.path.samefile(filesystem_path(path), filesystem_path(dest))
-            )
-            if same_inode:
-                write_checked(path, payload)
-                replace_file(path, dest)
-            else:
-                write_checked(dest, payload)
-                if src_mode is not None:
-                    os.chmod(filesystem_path(dest), src_mode)
-                os.remove(filesystem_path(path))
-        except Exception as exc:
-            if prep_src:
-                checkpoint_abort_edit(path, str(exc))
-            if prep_dst:
-                checkpoint_abort_edit(dest, str(exc))
-            raise
-        checkpoint_after_edit(path, "delete")
-        checkpoint_after_edit(dest, "add")
-        try:
-            from openprogram.state.store.snapshot import read_tracking as _rt
-            _rt.mark_seen(dest)
-        except Exception:
-            _log.debug("read baseline not recorded for %s", dest, exc_info=True)
-        _emit_file_changed(path, "delete")
-        diag_note = _emit_file_changed(dest, "add", content=text)
+        if text is None:
+            raise Refused(err)
+        after = as_bytes(move_to or path, before.encoded(text))
         note = f"; matched after normalizing {' and '.join(used)}" if used else ""
-        msg = f"Moved {path} -> {dest} ({applied} hunk{'s' if applied != 1 else ''}{note}{encoding_note})"
-        return f"{msg}\n{diag_note}" if diag_note else msg
-
-    prepared = checkpoint_before_edit(path)
-    try:
-        from openprogram.runtime.permissions.approvals.file_state import write_checked
-        write_checked(path, payload)
-    except Exception as exc:
-        if prepared:
-            checkpoint_abort_edit(path, str(exc))
-        raise
-    checkpoint_after_edit(path, "update")
-    try:
-        from openprogram.state.store.snapshot import read_tracking as _rt
-        _rt.mark_seen(path)
-    except Exception:
-        # The read baseline is bookkeeping; without it a later edit asks for a re-read.
-        _log.debug("read baseline not recorded for %s", path, exc_info=True)
-    diag_note = _emit_file_changed(path, "update", content=text)
-    note = f"; matched after normalizing {' and '.join(used)}" if used else ""
-    msg = f"Updated {path} ({applied} hunk{'s' if applied != 1 else ''}{note}{encoding_note})"
+        detail = f" ({applied} hunk{'s' if applied != 1 else ''}{note}{before.written_note(text)})"
+    if move_to is None or move_to == path:
+        changes = [Change(path, data, after, "update", text)]
+    elif _one_file(path, move_to):
+        changes = [Change(move_to, data, after, "add", text, respelled=path)]
+    else:
+        mode = stat.S_IMODE(os.stat(filesystem_path(path)).st_mode)
+        changes = [Change(move_to, None, after, "add", text, mode=mode), Change(path, data, None, "delete")]
+    diag_note = carry_out(changes)
+    msg = f"Moved {path} -> {move_to}{detail}" if move_to and move_to != path else f"Updated {path}{detail}"
     return f"{msg}\n{diag_note}" if diag_note else msg
 
 
@@ -590,6 +418,8 @@ def execute(patch: str, **_: Any) -> str:
                     from openprogram.runtime.permissions import refusal
                     raise refusal.sandbox("apply_patch", violation)
 
+    from .changing import Refused, prepare, read_seen, take_back
+
     # Apply every section in memory first so a later failure does not
     # leave an earlier file already written. Track existence separately from
     # decoded text so deleting binary files or checking Add File collisions
@@ -606,22 +436,9 @@ def execute(patch: str, **_: Any) -> str:
             exists_state[p] = os.path.lexists(filesystem_path(p))
         return exists_state[p]
 
-    def _check_fresh_once(p: str) -> str | None:
-        if p in fresh_ok:
-            return None
-        try:
-            from openprogram.state.store.snapshot import read_tracking as _rt
-            _fresh = _rt.check_fresh(p)
-            if _fresh in (_rt.NEVER_READ, _rt.STALE):
-                return _rt.stale_message(p, _fresh)
-        except Exception:
-            # Fail open: a tracking failure must not block the edit.
-            _log.debug("freshness check unavailable for %s", p, exc_info=True)
-        return None
-
     def _draft(p: str) -> FileText:
         if p not in drafts:
-            files[p] = _load_text(moved_sources.get(p, p))
+            files[p] = file_text(_held(moved_sources.get(p, p), "Update"))
             drafts[p] = files[p].text
         return replace(files[p], text=drafts[p]) if p in files else FileText(b"", drafts[p])
 
@@ -653,22 +470,11 @@ def execute(patch: str, **_: Any) -> str:
                 if not _exists(path):
                     errors.append(f"Error: Update File target not found: {path}")
                     continue
-                stale_err = _check_fresh_once(path)
-                if stale_err:
-                    errors.append(stale_err)
-                    continue
+                if path not in fresh_ok:
+                    read_seen(path)
                 dest = move_to if (move_to and move_to != path) else None
                 if dest is not None and _exists(dest):
-                    same_inode = (
-                        path not in drafts
-                        and dest not in drafts
-                        and path not in moved_sources
-                        and dest not in moved_sources
-                        and os.path.exists(filesystem_path(path))
-                        and os.path.exists(filesystem_path(dest))
-                        and os.path.samefile(filesystem_path(path), filesystem_path(dest))
-                    )
-                    if not same_inode:
+                    if {path, dest} & (drafts.keys() | moved_sources.keys()) or not _one_file(path, dest):
                         errors.append(f"Error: Move to target already exists: {dest}")
                         continue
                 has_hunks = any(ln.strip() for ln in body)
@@ -721,42 +527,41 @@ def execute(patch: str, **_: Any) -> str:
                 if not _exists(path):
                     errors.append(f"Error: Delete File target not found: {path}")
                     continue
-                stale_err = _check_fresh_once(path)
-                if stale_err:
-                    errors.append(stale_err)
-                    continue
+                if path not in fresh_ok:
+                    read_seen(path)
                 exists_state[path] = False
                 drafts.pop(path, None)
                 moved_sources.pop(path, None)
                 fresh_ok.discard(path)
             else:
                 errors.append(f"Error: unknown op {op!r} for {path}")
+        except Refused as exc:
+            errors.append(str(exc))
         except Exception as e:
             errors.append(f"Error applying {op} to {path}: {type(e).__name__}: {e}")
     if errors:
         return "\n".join(errors)
 
-    prepared_paths: list[str] = []
-    try:
-        for _op, path, move_to, _body in resolved_ops:
-            for target_p in ((path, move_to) if (move_to and move_to != path) else (path,)):
-                if target_p in prepared_paths:
-                    continue
-                checkpoint_before_edit(target_p)
-                prepared_paths.append(target_p)
-    except Exception as exc:
-        for prepared_path in prepared_paths:
-            checkpoint_abort_edit(prepared_path, str(exc))
-        return f"Error: mutation journal preparation failed: {exc}"
-
     results: list[str] = []
-    for op, path, move_to, body in resolved_ops:
-        if op == "add":
-            results.append(_apply_add(path, body))
-        elif op == "update":
-            results.append(_apply_update(path, body, move_to=move_to))
-        else:
-            results.append(_apply_delete(path))
+    try:
+        # Files that cannot be recorded stop the patch before its first write.
+        prepared = prepare(list(dict.fromkeys(
+            target for _op, path, move_to, _body in resolved_ops for target in (path, move_to) if target)))
+    except Refused as exc:
+        return str(exc)
+    try:
+        for op, path, move_to, body in resolved_ops:
+            if op == "add":
+                results.append(_apply_add(path, body))
+            elif op == "update":
+                results.append(_apply_update(path, body, move_to=move_to))
+            else:
+                results.append(_apply_delete(path))
+    except Exception as exc:
+        take_back(prepared, str(exc))
+        if not isinstance(exc, Refused):
+            raise
+        results.insert(0, str(exc))
     return "\n".join(outside + results)
 
 

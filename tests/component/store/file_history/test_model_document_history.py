@@ -56,7 +56,7 @@ def model_write(fixture, before=b"before\0", after=b"model\xff", turn="turn1", r
     if register:
         history.register_model_turn("s1", turn, session_store=sessions)
     target.write_bytes(after)
-    journal.commit_after_edit(turn, str(target))
+    journal.commit_after_edit(turn, str(target), after=target.read_bytes())
     if register:
         history.register_model_turn("s1", turn, session_store=sessions)
     return target, journal

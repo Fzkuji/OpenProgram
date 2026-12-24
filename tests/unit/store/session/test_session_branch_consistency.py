@@ -106,7 +106,7 @@ def _last_turn_edited_a_file(store: SessionStore, ids: list[str], sid: str = "s1
     journal = CheckpointStore(store._session_dir(sid))
     journal.backup_before_edit(ids[-1], str(path))
     path.write_text("after\n", encoding="utf-8")
-    journal.commit_after_edit(ids[-1], str(path), operation="edit")
+    journal.commit_after_edit(ids[-1], str(path), operation="edit", after=path.read_bytes())
 
 
 # ---- 1. rewind must sync the in-memory mirror -------------------------

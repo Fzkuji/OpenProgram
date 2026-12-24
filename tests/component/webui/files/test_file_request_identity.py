@@ -271,7 +271,7 @@ def test_turn_operation_status_reads_history_intent_by_turn_and_key(tmp_path, mo
     target.write_text("before", encoding="utf-8")
     journal.backup_before_edit("turn-1", str(target))
     target.write_text("after", encoding="utf-8")
-    journal.commit_after_edit("turn-1", str(target), operation="edit")
+    journal.commit_after_edit("turn-1", str(target), operation="edit", after=target.read_bytes())
     ordinary = journal.apply_history_operation(
         "turn-1", "revert", idempotency_key="turn-key",
     )
@@ -351,7 +351,7 @@ def test_undo_of_a_turn_that_was_killed_is_taken_back_and_says_so(tmp_path, monk
     target.write_text("before", encoding="utf-8")
     journal.backup_before_edit("turn-1", str(target))
     target.write_text("after", encoding="utf-8")
-    journal.commit_after_edit("turn-1", str(target), operation="edit")
+    journal.commit_after_edit("turn-1", str(target), operation="edit", after=target.read_bytes())
     save = type(journal.operations).save
 
     class Killed(BaseException):

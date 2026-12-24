@@ -78,6 +78,13 @@ class SumUnavailable(OSError):
 
 #: ``expected`` of a file that is not there.
 ABSENT = "absent"
+
+
+def version(content: bytes | None) -> str:
+    """What names a state of a file: the SHA-256 of its content, or :data:`ABSENT` without a file."""
+    return ABSENT if content is None else hashlib.sha256(content).hexdigest()
+
+
 #: What the commands here exit with.
 _CHANGED, _NO_SUM, _EXISTS, _NO_FOLDER, _CUT_OFF = 31, 32, 33, 34, 35
 #: ``op_sum FILE`` prints the SHA-256 of a file, or nothing where no program computes one.

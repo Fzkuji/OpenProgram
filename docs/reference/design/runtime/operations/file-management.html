@@ -155,6 +155,19 @@
 </tbody>
 </table>
 
+<h3 id="agent-writes">A write by the agent's tools</h3>
+<p><code translate="no">write</code>, <code translate="no">edit</code> and <code translate="no">apply_patch</code> change files on this computer through <code translate="no">openprogram/programs/tools/files/changing.py</code>: <code translate="no">read_seen</code> reads a file, <code translate="no">carry_out</code> prepares, writes and records.</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Step</th><th scope="col">Rule</th></tr></thead>
+<tbody>
+<tr><th scope="row">Read</th><td>The agent must have read the very content the tool has read and is about to change. Otherwise the tool asks for a new read</td></tr>
+<tr><th scope="row">Prepare</th><td>Every file of the change gets its receipt first. When one cannot, nothing is written</td></tr>
+<tr><th scope="row">Write</th><td><code translate="no">file_state.write_checked</code> compares the SHA-256 of the file with that of the content read, or requires that no file is there, and writes in place through the same handle. When the file changed meanwhile it stays as it is, the files written before it are put back, and the tool says so</td></tr>
+<tr><th scope="row">Record</th><td>The journal, the read baseline and the state an approval pins take the bytes that were written, not what the disk holds afterwards. A save right after the write is therefore a later change: Undo is refused, and the next write asks for a new read</td></tr>
+<tr><th scope="row">Limit</th><td>Comparing and writing in place are two operations: a program that saves in the milliseconds between them can lose its change</td></tr>
+</tbody>
+</table>
+
 <h3 id="markdown-document-safety">Markdown rendering</h3>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Item</th><th scope="col">Rule</th></tr></thead>
@@ -320,7 +333,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Item</th><th scope="col">Invariant</th></tr></thead>
 <tbody>
-<tr><th scope="row">Prepared, committed</th><td>Prepared persists before the write; committed only after confirming the after state. If preparing fails, the mutator stops before touching disk.</td></tr>
+<tr><th scope="row">Prepared, committed</th><td>Prepared persists before the write; committed after it, with the content that was written. If preparing fails, the mutator stops before touching disk. An attempt that wrote nothing leaves the entry as it was, or no entry.</td></tr>
 <tr><th scope="row"><code translate="no">absent</code></th><td>Absence was confirmed. A baseline read failure is <code translate="no">recoverability=unavailable</code>, never absent.</td></tr>
 <tr><th scope="row"><code translate="no">unavailable</code></th><td>Only for journaled mutations whose size or type policy omits blobs, never to hide journal failures</td></tr>
 <tr><th scope="row">Folding</th><td>Same-file edits in a turn fold to net first-before to last-after; rename keeps lineage. Regular before and after both keep blob refs.</td></tr>

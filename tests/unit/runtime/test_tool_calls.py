@@ -347,15 +347,15 @@ def test_a_file_counts_as_read_when_the_model_is_given_it(tmp_path, monkeypatch)
     async def drive():
         assert _early(early)
         read = await early.execute()
-        assert read_tracking.check_fresh(str(seen)) == read_tracking.NEVER_READ
+        assert read_tracking.check_fresh(str(seen), seen.read_bytes()) == read_tracking.NEVER_READ
         await call.ask()
         await call.admit()
         await call.answer_from(early, read)
 
     asyncio.run(drive())
-    assert read_tracking.check_fresh(str(seen)) == read_tracking.FRESH
+    assert read_tracking.check_fresh(str(seen), seen.read_bytes()) == read_tracking.FRESH
     seen.write_text("changed since")
-    assert read_tracking.check_fresh(str(seen)) == read_tracking.STALE
+    assert read_tracking.check_fresh(str(seen), seen.read_bytes()) == read_tracking.STALE
     read_tracking.forget_session("early-read")
 
 

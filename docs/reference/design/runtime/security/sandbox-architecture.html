@@ -156,12 +156,12 @@
 </table>
 
 <h2 id="approved-file-writes">Approved file writes</h2>
-<p>Approved edit, write and apply_patch share <code translate="no">file_state.write_checked</code>. The dispatcher and this module import on Windows without Unix-only modules.</p>
+<p>edit, write and apply_patch write through <code translate="no">file_state.write_checked</code>, approved or not (<a href="../operations/file-management.html#agent-writes">A write by the agent's tools</a>). An approval pins more than the content: the file itself and where its path leads. The dispatcher and this module import on Windows without Unix-only modules.</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Aspect</th><th scope="col">Rule</th></tr></thead>
 <tbody>
-<tr><th scope="row">Sequence</th><td>Check approved content and identity; open without truncation; take the exclusive lock; hash the opened descriptor; recheck pathname identity and resolved destination; write</td></tr>
-<tr><th scope="row">Locks</th><td>Existing compatibility adapter (<code translate="no">fcntl</code> on Unix, <code translate="no">msvcrt</code> byte locks on Windows), binary mode; POSIX keeps <code translate="no">O_NOFOLLOW</code>. Removing link checks or skipping locks does not meet the contract.</td></tr>
+<tr><th scope="row">Sequence</th><td>Check approved content and identity; open without truncation; take the exclusive lock; compare the hash of the opened descriptor with the content the tool read and with the approved one; recheck pathname identity and resolved destination; write</td></tr>
+<tr><th scope="row">Locks</th><td>Existing compatibility adapter (<code translate="no">fcntl</code> on Unix, <code translate="no">msvcrt</code> byte locks on Windows), binary mode; POSIX keeps <code translate="no">O_NOFOLLOW</code> for approved files. The lock only advises, so a write waits 2 seconds for a program that keeps it, and not at all where the file system has none; the comparison is always made. Removing it or the link checks does not meet the contract.</td></tr>
 <tr><th scope="row">Revalidation</th><td>Uses metadata, not a second read handle: Windows byte locks can deny reads through another handle in the same process</td></tr>
 <tr><th scope="row">Links</th><td>Symlinks and reparse entries rejected</td></tr>
 <tr><th scope="row">Missing targets</th><td>Exclusive creation</td></tr>

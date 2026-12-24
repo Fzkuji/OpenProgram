@@ -426,7 +426,7 @@ def test_authenticated_model_history_content_and_opaque_cursor(documents, monkey
             "project_id":"p1", "path":"model.docx", "recorded_root":str(root),
             "directory_identity":project.directory_identity, "location_revision":0})
         target.write_bytes(b"model\xff")
-        journal.commit_after_edit("turn",str(target))
+        journal.commit_after_edit("turn",str(target), after=target.read_bytes())
         DocumentHistory().register_model_turn("model-http","turn",session_store=sessions)
         assert put(client,"model.docx",b"model\xff",b"manual",close=True).status_code==200
         page=client.get("/api/documents/history",params={"project_id":"p1","path":"model.docx","limit":1}).json()

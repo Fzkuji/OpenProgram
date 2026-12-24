@@ -37,7 +37,7 @@ def _three_turn_session(tmp_path, monkeypatch):
         })
         journal.backup_before_edit(assistant_id, str(target))
         target.write_text(f"v{number}\n", encoding="utf-8")
-        journal.commit_after_edit(assistant_id, str(target), operation="edit")
+        journal.commit_after_edit(assistant_id, str(target), operation="edit", after=target.read_bytes())
         store.append_message(session_id, {
             "id": assistant_id, "role": "assistant", "content": assistant_id,
             "predecessor": user_id,
@@ -181,7 +181,7 @@ def test_concurrent_revert_with_one_key_waits_and_replays(tmp_path, monkeypatch)
     journal = CheckpointStore(store._session_dir(session_id))
     journal.backup_before_edit(turn_id, str(target))
     target.write_text("after\n", encoding="utf-8")
-    journal.commit_after_edit(turn_id, str(target), operation="edit")
+    journal.commit_after_edit(turn_id, str(target), operation="edit", after=target.read_bytes())
     entered, release = Event(), Event()
     original = CheckpointStore.plan_history_operation
     calls = []

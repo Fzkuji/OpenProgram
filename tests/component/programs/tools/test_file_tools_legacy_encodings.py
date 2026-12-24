@@ -214,7 +214,7 @@ def test_without_a_code_page_an_unstated_encoding_stays_unknown(tmp_path, code_p
     for answer in (_call(edit, file_path=str(path), old_string="total;", new_string="x"), _patch(path, "-return total;", "+x")):
         assert "is not valid UTF-8" in answer
     assert write_file(str(path), "新\n") == (
-        f"Wrote 2 bytes to {path}; in UTF-8, as the encoding the file had is not known")
+        f"Wrote 4 bytes to {path}; in UTF-8, as the encoding the file had is not known")
     assert path.read_text(encoding="utf-8") == "新\n"
 
 

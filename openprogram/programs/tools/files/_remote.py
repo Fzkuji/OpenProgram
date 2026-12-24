@@ -15,7 +15,6 @@ from __future__ import annotations
 
 from collections import deque
 import contextlib
-import hashlib
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
 import inspect
@@ -34,7 +33,6 @@ from openprogram.host.backend.mesh import (
     parse_mesh_uri,
 )
 from openprogram.host.machines.remote import (
-    ABSENT,
     FRESH,
     RemoteFS,
     check_fresh,
@@ -43,6 +41,7 @@ from openprogram.host.machines.remote import (
     own_path,
     remote_fs,
     stale_message,
+    version,
 )
 from openprogram.state.files.search_scope import SKIPPED_FOLDERS, VERSION_CONTROL, matcher, normalized_glob
 from openprogram.state.files.text_encoding import (
@@ -251,15 +250,11 @@ def _change(fs: RemoteFS, path: str, before: bytes | None, after: bytes | None) 
     if after is None:
         # Brought back, it gets this mode; a file that stays keeps its own.
         mode = fs.mode(path) if recorded else ""
-        fs.delete(path, expected=_sum(before))
+        fs.delete(path, expected=version(before))
     else:
-        fs.write_bytes(path, after, expected=_sum(before))
+        fs.write_bytes(path, after, expected=version(before))
     if recorded:
         checkpoint_after_mesh_edit(uri, before_bytes=before, after_bytes=after, mode=mode)
-
-
-def _sum(content: bytes | None) -> str:
-    return ABSENT if content is None else hashlib.sha256(content).hexdigest()
 
 
 def _as_bytes(text: str | bytes) -> bytes:

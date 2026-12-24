@@ -55,7 +55,7 @@ def _three_turns(store, tmp_path, session_id):
         })
         journal.backup_before_edit(f"a{number}", str(target))
         target.write_text(f"v{number}\n", encoding="utf-8")
-        journal.commit_after_edit(f"a{number}", str(target), operation="edit")
+        journal.commit_after_edit(f"a{number}", str(target), operation="edit", after=target.read_bytes())
         store.append_message(session_id, {
             "id": f"a{number}", "role": "assistant", "content": f"a{number}",
             "predecessor": f"u{number}",
@@ -150,7 +150,7 @@ def test_the_same_revert_twice_returns_one_result(world, tmp_path, monkeypatch):
     journal = CheckpointStore(world._session_dir(session_id))
     journal.backup_before_edit(turn_id, str(target))
     target.write_text("after\n", encoding="utf-8")
-    journal.commit_after_edit(turn_id, str(target), operation="edit")
+    journal.commit_after_edit(turn_id, str(target), operation="edit", after=target.read_bytes())
     from openprogram.runtime.conversation.rewinds import revert
 
     # Paused holding the run slot, before the store's own locks.

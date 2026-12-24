@@ -8,12 +8,14 @@ import os
 from pathlib import Path
 import stat
 import tempfile
+import time
 
-from openprogram.host._platform.locking import flock, LOCK_EX
+from openprogram.host._platform.locking import flock, LOCK_EX, LOCK_NB
 from openprogram.host._platform.filesystem import (
     deep_directory, filesystem_path, is_link_metadata, publish_new_file, replace_file,
     resolved_path,
 )
+from openprogram.host.machines.remote import ABSENT, version
 
 _active_files: ContextVar[dict | None] = ContextVar("approval_files", default=None)
 
@@ -91,50 +93,84 @@ def check_current(path: str | None = None) -> None:
     validate(files)
 
 
-def write_checked(path: str, content: str | bytes) -> None:
-    """Do not truncate a changed file or recreate a deleted approved target.
+class PartlyWritten(OSError):
+    """Writing stopped after it had begun, so the file may hold neither its old content nor the new one."""
 
-    A ``str`` is written as UTF-8; ``bytes`` are a text its caller encoded.
+
+#: How long a write waits for another program that locks the file.
+_LOCK_SECONDS = 2.0
+
+
+def _lock(descriptor: int) -> None:
+    """Take turns with others that lock the file while they write it.
+
+    The lock only advises. Where the file system has none, or another program
+    keeps it, the comparison under it is made all the same.
     """
-    from openprogram.state.files.text_encoding import for_powershell
-    payload = for_powershell(path, content).encode('utf-8') if isinstance(content, str) else content
+    deadline = time.monotonic() + _LOCK_SECONDS
+    while True:
+        try:
+            flock(descriptor, LOCK_EX | LOCK_NB)
+            return
+        except BlockingIOError:
+            if time.monotonic() > deadline:
+                return
+            time.sleep(0.05)
+        except OSError:
+            return
+
+
+def write_checked(path: str, after: bytes | None, expected: str) -> None:
+    """Give the file ``after`` as its content, or delete it (``None``), while it has the :func:`version` ``expected``.
+
+    The file is compared and written through one handle and in place, so its
+    links, access rights and owner stay. An approval of the write pins the
+    file itself too, which then is no link. ``ValueError`` and ``OSError`` say
+    that nothing was written, except :class:`PartlyWritten`.
+    """
+    key = os.path.abspath(path)
     files = current_files()
-    expected = files.get(os.path.abspath(path))
-    if expected is None:
-        Path(filesystem_path(path)).write_bytes(payload)
-        return
-    validate({path: expected})
+    approved = files.get(key)
     native = filesystem_path(path)
-    if not expected.get('missing'):
-        info = os.lstat(native)
-        if not stat.S_ISREG(info.st_mode) or is_link_metadata(info):
-            raise ValueError('Approved target must be a regular file')
-    flags = os.O_RDWR | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_BINARY', 0)
-    flags |= os.O_CREAT | os.O_EXCL if expected.get('missing') else 0
-    fd = os.open(native, flags, 0o666)
-    with os.fdopen(fd, 'r+b') as stream:
-        # Serialize approved writers before checking the opened file again.
-        flock(stream.fileno(), LOCK_EX)
+    flags = getattr(os, 'O_BINARY', 0) | (os.O_RDONLY if after is None else os.O_RDWR)
+    if approved is not None:
+        validate({path: approved})
+        flags |= getattr(os, 'O_NOFOLLOW', 0)
+        if not approved.get('missing'):
+            info = os.lstat(native)
+            if not stat.S_ISREG(info.st_mode) or is_link_metadata(info):
+                raise ValueError('Approved target must be a regular file')
+    if expected == ABSENT:
+        flags |= os.O_CREAT | os.O_EXCL
+    with os.fdopen(os.open(native, flags, 0o666), 'rb' if after is None else 'r+b') as stream:
+        _lock(stream.fileno())
         st = os.fstat(stream.fileno())
         if not stat.S_ISREG(st.st_mode):
-            raise ValueError('Approved target must be a regular file')
-        if not expected.get('missing'):
-            digest = hashlib.file_digest(stream, 'sha256').hexdigest()
-            if (digest, st.st_dev, st.st_ino) != (expected['sha256'], expected['device'], expected['inode']):
-                raise ValueError('File changed before writing; operation was not applied')
-        elif st.st_size:
-            raise ValueError('File changed before writing; operation was not applied')
-        current = os.lstat(native)
-        if (not stat.S_ISREG(st.st_mode) or is_link_metadata(current)
-                or (current.st_dev, current.st_ino) != (st.st_dev, st.st_ino)):
-            raise ValueError('Approved target must remain a regular file')
-        if resolved_path(path) != expected['resolved']:
+            raise ValueError('Target must be a regular file')
+        found = (hashlib.file_digest(stream, 'sha256').hexdigest(), st.st_dev, st.st_ino)
+        if (found[0] != (version(b'') if expected == ABSENT else expected)
+                or approved and not approved.get('missing')
+                and found != (approved['sha256'], approved['device'], approved['inode'])):
+            raise ValueError('File changed before writing; nothing was written. Read it again before changing it')
+        current = os.stat(native) if approved is None else os.lstat(native)
+        if is_link_metadata(current) or (current.st_dev, current.st_ino) != (st.st_dev, st.st_ino):
+            raise ValueError('Target must remain the same regular file')
+        if approved is not None and resolved_path(path) != approved['resolved']:
             raise ValueError('File path changed before writing; operation was not applied')
-        stream.seek(0)
-        stream.write(payload)
-        stream.truncate()
-        stream.flush()
-    files[os.path.abspath(path)] = fingerprint(path)
+        if after is not None:
+            try:
+                stream.seek(0)
+                stream.write(after)
+                stream.truncate()
+                stream.flush()
+            except OSError as exc:
+                raise PartlyWritten(f'only a part may be written: {exc}') from exc
+    if after is None:
+        os.remove(native)
+    if approved is not None:
+        files[key] = {'resolved': approved['resolved'], **({'missing': True} if after is None else {
+            'sha256': version(after), 'device': st.st_dev, 'inode': st.st_ino})}
+
 
 def write_checked_atomic(path: str, content: bytes, *, expected_state: dict,
                          source_state: dict[str, dict]) -> None:
@@ -165,7 +201,7 @@ def write_checked_atomic(path: str, content: bytes, *, expected_state: dict,
                 flags = os.O_RDWR | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_BINARY', 0)
                 descriptor = os.open(native, flags)
                 target = locks.enter_context(os.fdopen(descriptor, 'r+b'))
-                flock(target.fileno(), LOCK_EX)
+                _lock(target.fileno())
                 info = os.fstat(target.fileno())
                 digest = hashlib.file_digest(target, 'sha256').hexdigest()
                 current = os.lstat(native)

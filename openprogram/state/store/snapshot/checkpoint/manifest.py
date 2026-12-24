@@ -298,6 +298,22 @@ def mark_pending(manifest_path: Path, backup_basename: str, found: dict | None =
         save(manifest_path, value)
 
 
+def take_back(manifest_path: Path, backup_basename: str, was: dict | None, left: dict) -> bool:
+    """Give an entry the state ``was`` from before an attempt that ``left`` it as it is; ``None`` stands for no entry.
+
+    An entry that something else has changed since then stays.
+    """
+    value = load(manifest_path)
+    if value["files"].get(backup_basename) != left or was == left:
+        return False
+    if was is None:
+        del value["files"][backup_basename]
+    else:
+        value["files"][backup_basename] = was
+    save(manifest_path, value)
+    return True
+
+
 def mark_observed(manifest_path: Path, backup_basename: str) -> None:
     """Say that part of what the entry records was not written by the turn's tools."""
     value = load(manifest_path)

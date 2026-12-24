@@ -2,21 +2,14 @@
 
 from __future__ import annotations
 
+import functools
 import os
 import stat
 
 from openprogram.programs._host.runtime import function
 from openprogram.host._platform.filesystem import filesystem_path, past_max_path, renamed_by_windows
 from openprogram.state.files.text_encoding import UnwritableText, rewritten
-from openprogram.state.store.snapshot.checkpoint.helpers import (
-    checkpoint_abort_edit,
-    checkpoint_after_edit,
-    checkpoint_before_edit,
-)
 from openprogram.state.worktree.path_resolve import resolve_path
-import logging
-
-_log = logging.getLogger(__name__)
 
 
 _DESCRIPTION = (
@@ -114,102 +107,34 @@ def execute(file_path: str, content: str | None = None,
     renamed = renamed_by_windows(file_path)
     if renamed:
         return f"Error: {renamed}"
-    native = filesystem_path(file_path)
-    payload: str | bytes
-    source_state: dict[str, dict] = {}
-    target_state = None
+
+    from openprogram.runtime.permissions.approvals.file_state import fingerprint, write_checked_atomic
+    from .changing import Change, Refused, as_bytes, carry_out, read_seen
+    publish = None
     encoding_note = ""
-    if source_path is not None:
-        source_path, _source_warning = resolve_path(source_path)
-        if not os.path.isabs(source_path):
-            return f"Error: source_path must be absolute, got {source_path!r}"
-        try:
-            from openprogram.runtime.permissions.approvals.file_state import fingerprint
-            target_state = fingerprint(file_path)
-            payload, source_fingerprint = _read_staged_source(source_path, file_path)
-            source_state[source_path] = source_fingerprint
-        except (OSError, ValueError) as exc:
-            return f"Error reading staged file: {exc}"
-    else:
-        assert content is not None
-        payload = content
-
-    # Read-before-edit gate — ONLY for overwriting an EXISTING file
-    # (Claude-Code contract: a Write to a new file needs no prior read,
-    # but overwriting one the agent never read / that changed on disk is
-    # refused so a concurrent user change isn't clobbered). No-op outside
-    # a turn.
-    if os.path.exists(native) and not os.path.isdir(native):
-        try:
-            from openprogram.state.store.snapshot import read_tracking as _rt
-            _fresh = _rt.check_fresh(file_path)
-            if _fresh in (_rt.NEVER_READ, _rt.STALE):
-                return _rt.stale_message(file_path, _fresh)
-        except Exception:
-            # Fail open: a tracking failure must not block the write.
-            _log.debug("freshness check unavailable for %s", file_path, exc_info=True)
-        if content is not None:
-            try:
-                info = os.stat(native)
-                if stat.S_ISREG(info.st_mode) and info.st_size <= _MAX_SOURCE_BYTES:
-                    with open(native, "rb") as stream:
-                        payload, encoding_note = rewritten(file_path, stream.read(), content)
-            except UnwritableText as exc:
-                return f"Error: {file_path} {exc}"
-            except OSError:
-                # Whether it can be written is for the write below to find out.
-                _log.debug("encoding of %s unknown", file_path, exc_info=True)
-
-    parent = os.path.dirname(file_path)
-    if parent and not os.path.exists(filesystem_path(parent)):
-        try:
-            os.makedirs(filesystem_path(parent), exist_ok=True)
-        except OSError as e:
-            return f"Error creating directory {parent}: {e}"
-    # Back up pre-edit state for turn-scoped revert. Safe to call
-    # even when the file doesn't exist yet (records pre_existing=False
-    # so restore_turn knows to delete-on-restore).
     try:
-        prepared = checkpoint_before_edit(file_path)
-    except Exception as e:
-        return f"Error: mutation journal preparation failed for {file_path}: {e}"
-    try:
-        from openprogram.runtime.permissions.approvals.file_state import write_checked
         if source_path is not None:
-            from openprogram.runtime.permissions.approvals.file_state import write_checked_atomic
-            assert isinstance(payload, bytes) and target_state is not None
-            write_checked_atomic(file_path, payload, expected_state=target_state,
-                                 source_state=source_state)
+            source_path, _source_warning = resolve_path(source_path)
+            if not os.path.isabs(source_path):
+                return f"Error: source_path must be absolute, got {source_path!r}"
+            try:
+                target_state = fingerprint(file_path)
+                payload, source_state = _read_staged_source(source_path, file_path)
+            except (OSError, ValueError) as exc:
+                return f"Error reading staged file: {exc}"
+            publish = functools.partial(write_checked_atomic, file_path, payload, expected_state=target_state,
+                                        source_state={source_path: source_state})
+            before = read_seen(file_path)
         else:
-            write_checked(file_path, payload)
-    except Exception as e:
-        if prepared:
-            checkpoint_abort_edit(file_path, str(e))
-        return f"Error writing {file_path}: {type(e).__name__}: {e}"
-    try:
-        checkpoint_after_edit(file_path, "write")
-    except Exception as e:
-        return f"Error: mutation journal commit failed for {file_path}: {e}"
-
-    # Baseline the freshly-written content so the agent can edit/rewrite
-    # this file again without re-reading.
-    try:
-        from openprogram.state.store.snapshot import read_tracking as _rt
-        _rt.mark_seen(file_path)
-    except Exception:
-        # The read baseline is bookkeeping; without it a later edit asks for a re-read.
-        _log.debug("read baseline not recorded for %s", file_path, exc_info=True)
-
-    # 事件层 tap：写成功才发。懒 import，照 mark_seen 的防循环模式。
-    from openprogram.runtime.events import emit_safe
-    from ._post_edit_sync import sync_after_file_mutation
-
-    emit_safe("file.changed", "tool", {"path": file_path, "op": "write"})
-    diag_note = sync_after_file_mutation(
-        file_path,
-        op="write",
-        content=content,
-    )
+            assert content is not None
+            before = read_seen(file_path)
+            text, encoding_note = (content, "") if before is None else rewritten(file_path, before, content)
+            payload = as_bytes(file_path, text)
+        diag_note = carry_out([Change(file_path, before, payload, "write", content, publish=publish)])
+    except UnwritableText as exc:
+        return f"Error: {file_path} {exc}"
+    except Refused as exc:
+        return str(exc)
 
     msg = f"Wrote {len(payload)} bytes to {file_path}{encoding_note}"
     if outside_warning:

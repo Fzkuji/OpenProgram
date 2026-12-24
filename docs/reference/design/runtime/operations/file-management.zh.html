@@ -155,6 +155,19 @@
 </tbody>
 </table>
 
+<h3 id="agent-writes">agent 工具的写入</h3>
+<p><code translate="no">write</code>、<code translate="no">edit</code> 和 <code translate="no">apply_patch</code> 通过 <code translate="no">openprogram/programs/tools/files/changing.py</code> 修改本机文件：<code translate="no">read_seen</code> 读取文件，<code translate="no">carry_out</code> 准备、写入并记录。</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">步骤</th><th scope="col">规则</th></tr></thead>
+<tbody>
+<tr><th scope="row">读取</th><td>工具读到并将要修改的内容，必须正是 agent 读过的内容；否则工具要求重新读取</td></tr>
+<tr><th scope="row">准备</th><td>先为这次修改的每个文件建立回执。有一个无法建立时，什么都不写入</td></tr>
+<tr><th scope="row">写入</th><td><code translate="no">file_state.write_checked</code> 比较文件与所读内容的 SHA-256，或要求该文件不存在，然后用同一个句柄原位写入。文件在此期间变化时保持不变，已写入的其他文件恢复原内容，工具说明这一点</td></tr>
+<tr><th scope="row">记录</th><td>修改日志、读取基线和批准所固定的文件状态都采用写入的字节，而不是磁盘随后的内容。因此写入之后紧接着的保存是一次后续修改：Undo 被拒绝，下一次写入要求重新读取</td></tr>
+<tr><th scope="row">限制</th><td>比较和原位写入是两次操作：在两者之间的几毫秒内保存的程序可能丢失它的修改</td></tr>
+</tbody>
+</table>
+
 <h3 id="markdown-document-safety">Markdown 渲染</h3>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">项目</th><th scope="col">规则</th></tr></thead>
@@ -320,7 +333,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">项</th><th scope="col">不变量</th></tr></thead>
 <tbody>
-<tr><th scope="row">prepared、committed</th><td>prepared 在写入前持久化；确认 after 状态后才 committed。准备失败时修改工具在碰磁盘前停止。</td></tr>
+<tr><th scope="row">prepared、committed</th><td>prepared 在写入前持久化；写入后以所写的内容 committed。准备失败时修改工具在碰磁盘前停止。没有写入任何内容的尝试使条目保持原样；原来没有条目时不留下条目。</td></tr>
 <tr><th scope="row"><code translate="no">absent</code></th><td>已确认不存在。读取基线失败记为 <code translate="no">recoverability=unavailable</code>，绝不记 absent。</td></tr>
 <tr><th scope="row"><code translate="no">unavailable</code></th><td>只用于已记录、因大小或类型策略省略内容的修改，不用于掩盖日志失败</td></tr>
 <tr><th scope="row">折叠</th><td>同一轮同文件的修改折叠为最初 before 到最后 after 的净变更；重命名保留谱系。普通文件的前后都保留内容引用。</td></tr>

@@ -578,13 +578,16 @@ class DocumentHistory:
         store = self._session_store()
         if not self._model_session(row["session_id"], store):
             return None
+        from openprogram.state.store.snapshot.checkpoint.paths import turn_backup_dir, turn_manifest_path
         session_dir = store._session_dir(row["session_id"])
         try:
             receipts = CheckpointStore(session_dir).list_file_history(row["turn_id"])
-            entry = next((value for value in receipts if value["path"] == row["original_path"]), {})
+            entry = next((value for value in receipts if value["path"] == row["original_path"]), None)
+            if entry is None and turn_manifest_path(session_dir, row["turn_id"]).exists():
+                return None  # The turn was about to write the file, and did not.
+            entry = entry or {}
         except (OSError, ValueError):
             entry = {}
-        from openprogram.state.store.snapshot.checkpoint.paths import turn_backup_dir
         def retained_revision(side):
             state = entry.get(side)
             if not isinstance(state, dict):

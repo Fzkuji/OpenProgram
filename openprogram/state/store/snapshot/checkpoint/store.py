@@ -411,9 +411,10 @@ class CheckpointStore:
         *,
         content_src: str | Path | None = None,
         project_locator: dict | None = None,
-    ) -> None:
+    ) -> tuple[dict | None, dict] | None:
+        """Prepare the record of a write; the entry before and after it, for :meth:`abort_edit`."""
         if not turn_id or not abs_path:
-            return
+            return None
         manifest_path = turn_manifest_path(self.session_dir, turn_id)
         backup_name = self._backup_name(manifest_path, abs_path)
         target = Path(abs_path)
@@ -442,7 +443,7 @@ class CheckpointStore:
                     # here on it also covers a change this turn did not make.
                     manifest.mark_observed(manifest_path, backup_name)
                 manifest.mark_pending(manifest_path, backup_name, {**found, "sequence": started})
-            return
+            return existing, manifest.load(manifest_path)["files"][backup_name]
         backup_dir = turn_backup_dir(self.session_dir, turn_id)
         backup_dir.mkdir(parents=True, exist_ok=True)
 
@@ -476,10 +477,15 @@ class CheckpointStore:
             first_sequence=started,
             recorded_by="tool",
         )
+        return existing, manifest.load(manifest_path)["files"][backup_name]
 
     def commit_after_edit(
-        self, turn_id: str, abs_path: str, *, operation: str | None = None,
+        self, turn_id: str, abs_path: str, *, after: bytes | None, operation: str | None = None,
     ) -> None:
+        """Record that ``after`` was written to the file, or that it was deleted (``None``).
+
+        It is what the tool wrote, not what the file holds by now: somebody may have saved it again.
+        """
         if not turn_id or not abs_path:
             return
         manifest_path = turn_manifest_path(self.session_dir, turn_id)
@@ -489,41 +495,34 @@ class CheckpointStore:
         if not entry:
             raise MutationJournalError(f"no prepared mutation for {abs_path}")
         backup_dir = turn_backup_dir(self.session_dir, turn_id)
-        target = Path(abs_path)
-        try:
-            target_stat = os.lstat(filesystem_path(target))
-        except FileNotFoundError:
-            target_stat = None
-        except OSError as exc:
-            raise MutationJournalError(f"cannot inspect {target}: {exc}") from exc
-
-        after_blob: Path | None = None
-        if target_stat is None:
-            after = {"kind": "absent"}
-        elif stat.S_ISREG(target_stat.st_mode):
-            after_blob = backup_dir / f"{backup_name}.after"
-            after = self._capture_regular(target, after_blob)
-            after_blob = backup_dir / after["blob_ref"]
-        else:
-            after = {"kind": _file_kind(target_stat.st_mode)}
-
         before = entry.get("before") or {
             "kind": "regular" if entry.get("pre_existing") else "absent",
         }
+        after_blob: Path | None = None
+        if after is None:
+            written = {"kind": "absent"}
+        else:
+            try:
+                mode = f"{stat.S_IMODE(os.lstat(filesystem_path(abs_path)).st_mode):04o}"
+            except OSError:
+                mode = before.get("mode") or "0644"
+            written = self._capture_bytes_blob(after, backup_dir / f"{backup_name}.after", mode=mode)
+            after_blob = backup_dir / written["blob_ref"]
+
         before_blob = (
             backup_dir / str(before.get("blob_ref"))
             if before.get("kind") == "regular" and before.get("blob_ref")
             else None
         )
-        if before.get("kind") == "absent" and after.get("kind") == "regular":
+        if before.get("kind") == "absent" and after is not None:
             canonical_operation = "create"
-        elif before.get("kind") == "regular" and after.get("kind") == "absent":
+        elif before.get("kind") == "regular" and after is None:
             canonical_operation = "delete"
         else:
             canonical_operation = operation or "modify"
             if canonical_operation in {"write", "edit", "update", "add"}:
                 canonical_operation = "modify"
-        stats, diff_state = self._count(turn_id, before, after, before_blob, after_blob)
+        stats, diff_state = self._count(turn_id, before, written, before_blob, after_blob)
         mutation_sequence = self._next_mutation_sequence(
             path=abs_path, session=self.session_dir.name,
         )
@@ -531,11 +530,11 @@ class CheckpointStore:
             manifest_path,
             backup_name,
             operation=canonical_operation,
-            after=after,
+            after=written,
             stats=stats,
             diff_state=diff_state,
             mutation_sequence=mutation_sequence,
-            folder_modes=folder_modes(abs_path, folder_root(entry), _mode_now) if after["kind"] == "absent" else None,
+            folder_modes=folder_modes(abs_path, folder_root(entry), _mode_now) if after is None else None,
         )
 
     @staticmethod
@@ -552,6 +551,7 @@ class CheckpointStore:
                     view = view[written:]
                 output.flush()
                 os.fsync(output.fileno())
+            sync_directory(destination.parent)
             return {
                 "kind": kind,
                 "digest": f"sha256:{hashlib.sha256(payload).hexdigest()}",
@@ -886,11 +886,23 @@ class CheckpointStore:
             finally:
                 locking.flock(lock.fileno(), locking.LOCK_UN)
 
-    def abort_edit(self, turn_id: str, abs_path: str, error: str | None = None) -> None:
-        if turn_id and abs_path:
-            self._note_writer(abs_path, "aborted")
-            manifest_path = turn_manifest_path(self.session_dir, turn_id)
-            manifest.abort(manifest_path, self._backup_name(manifest_path, abs_path), error)
+    def abort_edit(
+        self, turn_id: str, abs_path: str, error: str | None = None, *, unwritten: tuple[dict | None, dict] | None = None,
+    ) -> None:
+        """End an attempt that failed. One that wrote nothing gives, as ``unwritten``, what
+        :meth:`backup_before_edit` returned, and the record is again as it was before it."""
+        if not turn_id or not abs_path:
+            return
+        self._note_writer(abs_path, "aborted")
+        manifest_path = turn_manifest_path(self.session_dir, turn_id)
+        name = self._backup_name(manifest_path, abs_path)
+        if unwritten is None:
+            manifest.abort(manifest_path, name, error)
+            return
+        was, left = unwritten
+        copied = left["before"].get("blob_ref")
+        if manifest.take_back(manifest_path, name, was, left) and copied and copied != ((was or {}).get("before") or {}).get("blob_ref"):
+            (turn_backup_dir(self.session_dir, turn_id) / copied).unlink(missing_ok=True)
 
     def with_history(self, turn_ids: Iterable[str]) -> list[str]:
         """Those of these turns that changed a file, each once. One look, however many turns there are."""
