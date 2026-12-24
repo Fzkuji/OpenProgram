@@ -179,7 +179,8 @@ def test_hidden_tools_and_native_checkpoint_requirements_are_rejected(provider, 
         options["continuation"] = SimpleNamespace(resolved_snapshot={"model": {"provider": provider, "id": "model"}})
     else:
         req.permission_rules = PermissionRules(**{requirement: ["Bash"]})
-    with pytest.raises(LLMError, match=requirement) as exc:
+    said = {"sandbox": "Sandbox is on", "deny": "permission rules", "ask": "permission rules"}.get(requirement, requirement)
+    with pytest.raises(LLMError, match=said) as exc:
         _run(req, **options)
     assert not dispatched and not exc.value.retryable
 
@@ -187,7 +188,7 @@ def test_hidden_tools_and_native_checkpoint_requirements_are_rejected(provider, 
 def test_inherited_sandbox_cannot_be_relaxed_by_helper(dispatched):
     from openprogram.host.sandbox import turn_policy
 
-    with turn_policy(True), pytest.raises(LLMError, match="sandbox"):
+    with turn_policy(True), pytest.raises(LLMError, match="Sandbox is on"):
         _run(_request("cursor-harness", source="agent_spawn", advance_head=False, sandbox_enabled=False))
     assert not dispatched
 

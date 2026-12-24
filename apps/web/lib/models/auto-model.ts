@@ -46,30 +46,6 @@ export function autoReason(why: string, text: Text): string {
   }
 }
 
-/** Why Auto chose no model at all, from the failure it ends the reply with
- *  (`NO_MODEL` and its neighbours in auto_model.py); null for any other. */
-export function autoRefusal(said: string, text: Text): string | null {
-  if (said.includes("Auto found no model that can answer")) {
-    return text(
-      "Auto found no model that can answer — enable a model of a connected provider in Settings → Model Services, or pick a model.",
-      "“自动”没有找到能回答的模型 —— 在 设置 → 模型服务 启用一个已连接服务商的模型，或直接选择模型。",
-    );
-  }
-  if (said.includes("Auto found no enabled model that reads images")) {
-    return text(
-      "None of the models Auto may use reads images — allow or enable one in Settings → Model Services, or send the message without the image.",
-      "“自动”可以使用的模型都不能读图片 —— 在 设置 → 模型服务 允许或启用一个，或去掉图片再发送。",
-    );
-  }
-  if (said.includes("None of the models Auto may use can answer now")) {
-    return text(
-      "None of the models Auto may use can answer now — allow more in Settings → Model Services → Behavior, or pick a model.",
-      "“自动”可以使用的模型现在都不能回答 —— 在 设置 → 模型服务 → 行为 里允许更多模型，或直接选择模型。",
-    );
-  }
-  return null;
-}
-
 /** What stopped a model before another one answered. */
 export function switchCause(reason: string, name: string, text: Text): string {
   switch (reason) {

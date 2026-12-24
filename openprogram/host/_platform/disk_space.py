@@ -35,8 +35,9 @@ class DiskFull(OSError):
     #: Asking a model again frees no space.
     retryable = False
 
-    def __init__(self, message: str) -> None:
+    def __init__(self, message: str, *, zh: str = "") -> None:
         super().__init__(errno.ENOSPC, message)
+        self.zh = zh
 
     def __str__(self) -> str:
         return str(self.strerror)

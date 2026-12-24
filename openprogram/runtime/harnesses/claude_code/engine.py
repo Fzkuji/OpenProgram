@@ -39,6 +39,7 @@ from openprogram.runtime.harnesses import handoff, split_ref, steering, turn_fil
 from openprogram.runtime.harnesses import machine as machines
 from openprogram.runtime.harnesses.claude_code import account, client
 from openprogram.runtime.harnesses.claude_code.client import ClaudeError, ClaudeProcess
+from openprogram.runtime.harnesses.failure import not_installed, not_started, sign_in_error, stopped
 
 _log = logging.getLogger(__name__)
 
@@ -662,7 +663,7 @@ class ClaudeTurn:
         try:
             process.start()
         except OSError as exc:
-            raise ClaudeError(f"Claude Code did not start: {exc}", exited=True) from exc
+            raise ClaudeError(**not_started("Claude Code", exc), exited=True) from exc
         live = client.Live(process, identity)
         live.env = env
         live.user_model = mark
@@ -711,7 +712,7 @@ class ClaudeTurn:
         else:
             binary = client.binary_path()
         if binary is None:
-            raise LLMError(message="Claude Code is not installed on this computer.",
+            raise LLMError(**not_installed("Claude Code", HARNESS_ID),
                            reason=ErrorReason.INVALID_REQUEST, provider=PROVIDER, model=self.model_id)
         key = f"{self.req.session_id}:{self.thread_key}"
         client.pool().wait_closed(key, self.cancel_event)
@@ -768,10 +769,8 @@ class ClaudeTurn:
                         account.read_again(self.config_dir)
                     else:
                         account.read_again_there(self.machine)
-                    if self.machine is not None:
-                        message = f"{message} Sign in with `claude auth login` on {self.machine.name}."
-                    elif "ANTHROPIC_API_KEY" not in (live.env or {}) and "claude auth login" not in message.lower():
-                        message = f"{message} Sign in with `claude auth login` or add an Anthropic key in Model Services."
+                    raise sign_in_error("Claude Code", HARNESS_ID, PROVIDER, model=self.model_id,
+                                        machine=self.machine, said=message)
                 raise LLMError(message=f"Claude Code: {message}", reason=reason,
                                provider=PROVIDER, model=self.model_id,
                                failure=plan_limit_failure(message, self.rate_limit))
@@ -789,7 +788,11 @@ class ClaudeTurn:
             else:
                 tail = self.process.stderr_tail().splitlines()[-1:] if self.process else []
                 message = str(exc) + (f": {tail[0]}" if exc.exited and tail else "")
-                raise LLMError(message=message, reason=_error_reason(message) if tail else ErrorReason.PROVIDER_INTERNAL,
+                reason = _error_reason(message) if tail else ErrorReason.PROVIDER_INTERNAL
+                if reason == ErrorReason.AUTHENTICATION:
+                    raise sign_in_error("Claude Code", HARNESS_ID, PROVIDER, model=self.model_id,
+                                        machine=self.machine, said=message) from exc
+                raise LLMError(message=message, reason=reason,
                                provider=PROVIDER, model=self.model_id) from exc
         finally:
             for call_id in list(self.open_cards):
@@ -948,7 +951,7 @@ class ClaudeTurn:
             if kind == "openprogram/exited":
                 if stop_seen is not None or ended is not None:
                     return None if ended is None else ended
-                raise ClaudeError("Claude Code stopped unexpectedly", exited=True)
+                raise ClaudeError(**stopped("Claude Code"), exited=True)
             if kind == "result":
                 from openprogram.runtime.harnesses.usage import claude_result
 

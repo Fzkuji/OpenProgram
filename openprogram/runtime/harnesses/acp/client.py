@@ -36,6 +36,7 @@ from openprogram.runtime.harnesses.acp import agents
 from openprogram.runtime.harnesses.acp.agents import AcpAgent
 from openprogram.runtime.harnesses.codex.client import REQUEST_TIMEOUT_SECONDS, AppServerError, ProcessPool
 from openprogram.runtime.harnesses.deepseek.client import AcpServer
+from openprogram.runtime.harnesses.failure import REMOVED, not_installed, not_started, signed_out
 from openprogram.runtime.harnesses.machine import kept_as
 
 _log = logging.getLogger(__name__)
@@ -194,12 +195,7 @@ class AcpAgentServer(AcpServer):
         except AppServerError as exc:
             if exc.code == AUTH_REQUIRED and method != "authenticate":
                 self._note("unauthenticated")
-                command = self.sign_in()["command"]
-                how = (f"Run `{command}` in a terminal" if command and not self.agent.sign_in_command
-                       else self.agent.sign_in)
-                if self.machine is not None:
-                    how = how.replace(" in a terminal", "") + f" on {self.machine.name}"
-                raise AppServerError(f"not signed in. {how}, then send the message again.",
+                raise AppServerError(**signed_out(self.label, self.agent.id, self.machine, command=self.sign_in()["command"]),
                                      code=AUTH_REQUIRED, data=exc.data) from exc
             raise
         if method == "session/new":
@@ -222,7 +218,9 @@ def start_acp_server(agent: AcpAgent, extra_args: Optional[list[str]] = None,
         raise AppServerError(
             f"{agent.label} was not started: its environment variable{'s' if len(agent.missing_env) > 1 else ''} "
             f"{names} {'have' if len(agent.missing_env) > 1 else 'has'} no value on this computer. Enter one in "
-            f"Settings, Third-Party Clients, or with `openprogram harnesses edit {agent.id} --env NAME=VALUE`.")
+            f"Settings, Third-Party Clients, or with `openprogram harnesses edit {agent.id} --env NAME=VALUE`.",
+            zh=f"{agent.label} 没有启动：它的环境变量 {names} 在这台电脑上没有值。请在“设置 → 第三方客户端”中填写，"
+               f"或运行 `openprogram harnesses edit {agent.id} --env NAME=VALUE`。")
     if machine is not None:
         from openprogram.runtime.harnesses import machine as machines
         own = {**dict(agent.env), **(env or {})}
@@ -235,12 +233,12 @@ def start_acp_server(agent: AcpAgent, extra_args: Optional[list[str]] = None,
     else:
         binary = binary_path(agent)
         if binary is None:
-            raise AppServerError(f"{agent.label} is not installed on this computer.")
+            raise AppServerError(**not_installed(agent.label, agent.id))
         own = {**_path_env(binary), **dict(agent.env), **(env or {})}
         try:
             argv = launch.start_argv([*launch.command(binary), *agent.args, *(extra_args or [])], {**os.environ, **own})
         except launch.CommandLineError as exc:
-            raise AppServerError(f"{agent.label} did not start: {exc}") from exc
+            raise AppServerError(**not_started(agent.label, exc)) from exc
         server = AcpAgentServer(agent, argv, env=own)
     try:
         server.start()
@@ -252,9 +250,9 @@ def start_acp_server(agent: AcpAgent, extra_args: Optional[list[str]] = None,
         if running and not tail:
             typed = agents.command_text([agent.command, *agent.args])
             why = f"`{typed}` runs, but does not answer as an Agent Client Protocol server."
-        said = f"{agent.label} did not start: {why}"
-        _note_start(server.kept_as, said)
-        raise AppServerError(said) from exc
+        said = not_started(agent.label, why)
+        _note_start(server.kept_as, said["message"])
+        raise AppServerError(**said) from exc
     _note_start(server.kept_as, "")
     return server
 
@@ -284,7 +282,7 @@ def pool_of(agent_id: str) -> ProcessPool:
             def start(extra_args: list[str], env: dict[str, str], **there: Any) -> AcpAgentServer:
                 agent = agents.on_machine(agent_id) if there else agents.find(agent_id)  # as the config has it now
                 if agent is None:
-                    raise AppServerError("This agent was removed from OpenProgram.")
+                    raise AppServerError(**REMOVED)
                 return start_acp_server(agent, extra_args, env, **there)
 
             pool = _pools[agent_id] = ProcessPool(starter=start, idle_seconds=0)
@@ -350,7 +348,7 @@ def sign_in_argv(agent: AcpAgent) -> tuple[list[str], dict[str, str]]:
     from openprogram.runtime.harnesses import launch
     binary = binary_path(agent)
     if binary is None:
-        raise AppServerError(f"{agent.label} is not installed on this computer.")
+        raise AppServerError(**not_installed(agent.label, agent.id))
     env = {**_path_env(binary), **dict(agent.env)}
     if agent.sign_in_command:
         name, *args = agent.sign_in_command.split()

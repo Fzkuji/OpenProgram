@@ -58,8 +58,7 @@ function FailureLine({ msg }: { msg: ChatMsg }) {
   if (!failure) return null;
   const line = failure === "interrupted"
     ? text("This message stopped before it finished.", "这条消息没发完就中断了。")
-    // Message buttons are not drawn here, so no rewind can be offered.
-    : errorHeadline(msg, text, false) ?? text("This reply could not be completed.", "本次回复未能完成。");
+    : errorHeadline(msg, text);
   return <div className="bot-bubble bot-failed">{line}</div>;
 }
 

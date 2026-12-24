@@ -30,9 +30,10 @@ import time
 import uuid
 from typing import Callable, Iterator, Optional, Sequence
 
+from openprogram.host.language import said as _said
 from openprogram.host.language import tr
+from openprogram.models.providers.failures.failure_text import headline
 from openprogram.runtime.events import emit_ws_frame as _emit_ws_frame
-from openprogram.state import disk_room
 from openprogram.runtime.agent_registry import manager as _agents
 from openprogram.interfaces.channels.delivery import _format
 from openprogram.interfaces.channels import bindings as _bindings
@@ -972,9 +973,8 @@ def _run_turn_core(
             fixed_reply("stopped")
             if admission is not None
             and _stopped_on_request(adapter.store, admission.execution_id)
-            # A refusal for a full disk is a sentence for the sender as it stands.
-            else tr("[error] ", "[错误] ") + disk_room.for_person(str(e)) if getattr(e, "code", None) == "disk_full"
-            else tr("[error] ", "[错误] ") + f"{type(e).__name__}: {e}"
+            # A refusal of OpenProgram itself is a sentence for the sender as it stands.
+            else tr("[error] ", "[错误] ") + (_said(e) if getattr(e, "zh", "") else f"{type(e).__name__}: {e}")
         )
         if slot["execution_id"]:
             # 没能开始的轮次要收尾, 否则它的记录一直占着这个会话. 已经开始
@@ -1021,8 +1021,9 @@ def _run_turn_core(
             streamer.close()
         if ambient:
             return None
-        err_text = tr("[error] ", "[错误] ") + disk_room.for_person(
-            str(getattr(result, "error", "") or tr("the agent run failed", "Agent 运行失败")))
+        told = headline(*(getattr(result, name, None) for name in ("error_reason", "error_cause", "error_retry_after_s")))
+        err_text = tr("[error] ", "[错误] ") + (
+            tr(*told) if told else str(getattr(result, "error", "") or tr("the agent run failed", "Agent 运行失败")))
         from openprogram.interfaces.channels.inbound import _limits
         if goes_on := _limits.after_failure(session_key, admission.execution_id):
             err_text = f"{err_text}\n\n{goes_on}"

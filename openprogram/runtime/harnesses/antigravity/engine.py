@@ -59,6 +59,7 @@ from typing import Any, Callable, Optional
 
 from openprogram.runtime.harnesses import folder_files, handoff, launch, split_ref, steering, turn_files
 from openprogram.runtime.harnesses.antigravity import agy, client
+from openprogram.runtime.harnesses.failure import not_installed, sign_in_error
 
 _log = logging.getLogger(__name__)
 
@@ -332,8 +333,7 @@ class AntigravityTurn:
             return AGY, plan
         if not client.installed():
             from openprogram.models.providers.failures.errors import ErrorReason, LLMError
-            raise LLMError(message="Antigravity is not installed on this computer: install the Antigravity app, "
-                                   "or its agy CLI and run `agy` once to sign in.",
+            raise LLMError(**not_installed(LABEL, HARNESS_ID),
                            reason=ErrorReason.INVALID_REQUEST, provider=PROVIDER, model=self.model_id)
         return APP, plan
 
@@ -559,7 +559,9 @@ class AntigravityTurn:
         from openprogram.state.messages.attachment_markers import format_for_outside
         binary = agy.binary_path()
         if binary is None:
-            raise _failure("agy is not installed on this computer")
+            from openprogram.models.providers.failures.errors import ErrorReason, LLMError
+            raise LLMError(**not_installed("agy", HARNESS_ID),
+                           reason=ErrorReason.INVALID_REQUEST, provider=PROVIDER, model=self.model_id)
         resume = plan.action == "resume" and bool(plan.thread_id)
         self.cwd = self._workdir()
         if resume:
@@ -802,9 +804,7 @@ def _denied_note(lines: list[str]) -> str:
 
 
 def _signed_out(model: Optional[str] = None):
-    from openprogram.models.providers.failures.errors import ErrorReason, LLMError
-    return LLMError(message=f"{LABEL}: {agy.SIGN_IN_MESSAGE}", reason=ErrorReason.AUTHENTICATION,
-                    provider=PROVIDER, model=model)
+    return sign_in_error(LABEL, HARNESS_ID, PROVIDER, model=model)
 
 
 def _starting_model(model_id: Optional[str]) -> Optional[str]:

@@ -21,6 +21,7 @@ from openprogram.runtime.harnesses import handoff, split_ref, steering, turn_fil
 from openprogram.runtime.harnesses import machine as machines
 from openprogram.runtime.harnesses.codex import items as codex_items, rate_limits
 from openprogram.runtime.harnesses.codex.client import AppServer, AppServerError, pool
+from openprogram.runtime.harnesses.failure import sign_in_error, stopped
 
 _log = logging.getLogger(__name__)
 
@@ -116,9 +117,7 @@ def _raise_turn_error(error: Optional[dict], model: Optional[str], server: Any =
         "responseStreamConnectionFailed": ErrorReason.TRANSPORT,
     }.get(kind, ErrorReason.UNKNOWN)
     if reason == ErrorReason.AUTHENTICATION:
-        message = f"Codex: {message}"  # names whose sign-in it is
-        if machine is not None:
-            message += f" Run `{machines.setup(machine, 'codex')['signIn']}` on {machine.name}."
+        raise sign_in_error("Codex", "codex", PROVIDER, model=model, machine=machine, said=message)
     if kind == "usageLimitExceeded":
         failure = {**rate_limits.spent_plan(server, str(error.get("message") or "")), "codex_error": kind}
         raise LLMError(message=message, reason=reason, provider=PROVIDER, model=model, failure=failure)
@@ -611,7 +610,7 @@ class CodexTurn:
             })
             thread_id = ((answer or {}).get("thread") or {}).get("id")
             if not thread_id:
-                raise AppServerError("Codex did not start a thread")
+                raise AppServerError("Codex did not start a thread", zh="Codex 没有开始会话")
         if thread_id not in loaded:
             loaded_at[thread_id] = time.time()
         loaded.add(thread_id)
@@ -731,8 +730,8 @@ class CodexTurn:
             else:
                 from openprogram.models.providers.failures.errors import ErrorReason, LLMError
                 tail = server.stderr_tail().splitlines()[-1:] if crashed else []
-                message = str(exc) if not crashed else "Codex stopped unexpectedly" + (f": {tail[0]}" if tail else ".")
-                raise LLMError(message=message, reason=ErrorReason.PROVIDER_INTERNAL if crashed else ErrorReason.UNKNOWN,
+                said = stopped("Codex", *tail) if crashed else {"message": str(exc)}
+                raise LLMError(**said, reason=ErrorReason.PROVIDER_INTERNAL if crashed else ErrorReason.UNKNOWN,
                                provider=PROVIDER, model=self.model_id) from exc
         finally:
             unlisten()

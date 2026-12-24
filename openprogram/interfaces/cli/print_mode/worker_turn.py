@@ -80,12 +80,15 @@ class WorkerTurnError(RuntimeError):
     ``kind`` are the runtime's classification of a failed turn as the
     error frame carries it (``ErrorReason`` value, whether retrying may
     help, the stable exception category), ``None`` where it carried none.
+    ``headline`` is what happened in one sentence, in English and Chinese.
     """
 
     def __init__(self, message: str, *, code: str | None = None,
                  issues: list | None = None, reason: str | None = None,
-                 retryable: bool | None = None, kind: str | None = None):
+                 retryable: bool | None = None, kind: str | None = None,
+                 headline: tuple[str, str] | None = None):
         super().__init__(message)
+        self.headline = headline
         self.code = code
         self.issues = list(issues or [])
         self.reason = reason
@@ -982,6 +985,8 @@ class _Relay:
                     reason=data.get("reason"),
                     retryable=data.get("retryable"),
                     kind=data.get("kind"),
+                    headline=(data["error_headline"], data.get("error_headline_zh") or data["error_headline"])
+                    if data.get("error_headline") else None,
                 )
             elif what == "cancelled":
                 raise WorkerTurnCancelled(str(data.get("content") or "cancelled"))

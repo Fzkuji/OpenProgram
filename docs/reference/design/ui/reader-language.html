@@ -24,7 +24,7 @@
 <tr><th scope="row"><code translate="no">speaking(language)</code></th><td>A context variable around the work for one request, command or message. <code translate="no">asyncio.to_thread</code> copies it to its thread; <code translate="no">run_in_executor</code> does not, so such work is translated after it returns</td></tr>
 <tr><th scope="row"><code translate="no">use_for_process</code></th><td>For the command line, which serves one person. The Worker clears it, also when it is started from a terminal</td></tr>
 <tr><th scope="row">Agent run</th><td>Answers in English inside, whoever asked: what a tool returns is read by the model</td></tr>
-<tr><th scope="row">Kept text</th><td>Is stored in English with its Chinese beside it (<code translate="no">message_zh</code>, <code translate="no">content_zh</code>, <code translate="no">error_zh</code>); the client picks. An exception carries it as <code translate="no">zh</code></td></tr>
+<tr><th scope="row">Kept text</th><td>Is stored in English with its Chinese beside it (<code translate="no">message_zh</code>, <code translate="no">content_zh</code>, <code translate="no">error_zh</code>); the client picks. An exception carries it as <code translate="no">zh</code>, through every error that wraps it; a <a href="../providers/reliability/error-taxonomy-propagation.html#new-failure">failed reply</a> keeps both</td></tr>
 <tr><th scope="row">Refused file action</th><td>Is classified by its English words and kept for a repeated request, so <code translate="no">files/reasons.py</code> translates it only as the answer is sent</td></tr>
 <tr><th scope="row">Post without a request</th><td>A question or a notice in a chat asks for the language of that chat</td></tr>
 </tbody>

@@ -158,6 +158,8 @@ class LLMError(OpenProgramError):
     # Which limit or refusal the failure was (:func:`failure_cause`), carried
     # from the failed reply so it survives being re-raised.
     failure: Optional[dict] = None
+    # The message in Chinese, where it is a sentence of OpenProgram itself.
+    zh: str = ""
 
     def __post_init__(self) -> None:
         # Initialise Exception with the human-readable message so
@@ -641,12 +643,20 @@ def failure_cause(exc: BaseException, *, now: Optional[float] = None) -> Optiona
     whose limit is spent (null for an environment key or when unknown) and
     ``other_limits`` lists that key's other limits as
     ``{"label", "left_fraction", "resets_at"}`` ("Weekly 71% left").
+
+    A refusal of OpenProgram itself, the first error in the chain with a
+    Chinese text (``zh``), is its sentence in both languages: ``message`` and
+    ``message_zh``. Neither it nor a ``failure`` an error carries is read
+    from words.
     """
     import time as _time
-    if isinstance(exc, LLMError) and isinstance(exc.failure, dict):
-        return dict(exc.failure)
-    now = _time.time() if now is None else now
     chain = _chain(exc)
+    known = next((e.failure for e in chain if isinstance(getattr(e, "failure", None), dict)), None)
+    own = next((e for e in chain if isinstance(getattr(e, "zh", None), str) and e.zh), None)
+    if known is not None or own is not None:
+        said = {} if own is None else {"message": getattr(own, "message", None) or str(own), "message_zh": own.zh}
+        return {**said, **(known or {})}
+    now = _time.time() if now is None else now
     status = next((s for e in chain for s in (getattr(e, "http_status", None), getattr(e, "status_code", None))
                    if isinstance(s, int)), None)
     text = " ".join(str(e) + " " + str(getattr(e, "error_text", "") or "") for e in chain)

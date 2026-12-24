@@ -77,7 +77,7 @@ export interface RetryStatus {
 
 /** What a failed reply's `errorCause` carries (`errors.failure_cause`). */
 export interface FailureCause {
-  cause: "quota_exhausted" | "invalid_key" | "not_available" | "unreachable" | string;
+  cause?: "quota_exhausted" | "invalid_key" | "not_available" | "unreachable" | string;
   http_status?: number | null;
   provider?: string | null;
   limit?: string | null;
@@ -248,6 +248,9 @@ export interface ChatMsg {
    *  docs/design/providers/reliability/error-taxonomy-propagation.md. */
   /** Failure detail is separate from the partial reply text. */
   errorDetail?: string;
+  /** What happened, in one sentence; none where only the detail says it. */
+  errorHeadline?: string;
+  errorHeadlineZh?: string;
   errorReason?: string;
   errorRetryable?: boolean;
   errorRetryAfterS?: number;

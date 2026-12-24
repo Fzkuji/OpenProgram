@@ -23,6 +23,8 @@ from collections import deque
 from pathlib import Path
 from typing import Any, Callable, Optional
 
+from openprogram.runtime.harnesses.failure import not_installed, not_started
+
 _log = logging.getLogger(__name__)
 
 #: The name a session Codex records says started it.
@@ -46,8 +48,9 @@ class AppServerError(RuntimeError):
     """A request Codex answered with an error, or a process that went away."""
 
     def __init__(self, message: str, *, code: Optional[int] = None, data: Any = None,
-                 exited: bool = False) -> None:
+                 exited: bool = False, zh: str = "") -> None:
         super().__init__(message)
+        self.zh = zh
         self.code = code
         self.data = data
         self.exited = exited
@@ -444,7 +447,7 @@ def start_app_server(extra_args: Optional[list[str]] = None, env: Optional[dict[
     else:
         binary = binary_path()
         if binary is None:
-            raise AppServerError("Codex is not installed on this computer.")
+            raise AppServerError(**not_installed("Codex", "codex"))
         argv = [binary, "app-server", *(extra_args or [])]
         env = {**_node_path_env(), **(env or {})}
         home = codex_home(env)
@@ -465,8 +468,7 @@ def start_app_server(extra_args: Optional[list[str]] = None, env: Optional[dict[
                 if _SQLITE_STARTUP not in f"{exc} {tail}".lower():
                     break
                 time.sleep(0.3 * (attempt + 1))
-    message = str(last) if last else "Codex did not start"
-    raise AppServerError(f"Codex did not start: {message}")
+    raise AppServerError(**not_started("Codex", last or ""))
 
 
 # -- one process per conversation -------------------------------------------

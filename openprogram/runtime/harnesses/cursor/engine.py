@@ -33,6 +33,7 @@ from typing import Any, Optional
 
 from openprogram.runtime.harnesses import folder_files, handoff, launch, split_ref, turn_files
 from openprogram.runtime.harnesses.cursor import client
+from openprogram.runtime.harnesses.failure import not_installed, sign_in_error
 
 _log = logging.getLogger(__name__)
 
@@ -78,14 +79,15 @@ def _error_reason(message: str):
 
 
 def _failure(message: str, reason=None, model: Optional[str] = None):
-    from openprogram.models.providers.failures.errors import LLMError
-    return LLMError(message=f"{LABEL}: {message}", reason=reason or _error_reason(message),
-                    provider=PROVIDER, model=model)
+    from openprogram.models.providers.failures.errors import ErrorReason, LLMError
+    reason = reason or _error_reason(message)
+    if reason == ErrorReason.AUTHENTICATION:
+        return sign_in_error(LABEL, HARNESS_ID, PROVIDER, model=model, said=message)
+    return LLMError(message=f"{LABEL}: {message}", reason=reason, provider=PROVIDER, model=model)
 
 
 def _signed_out(model: Optional[str] = None):
-    from openprogram.models.providers.failures.errors import ErrorReason
-    return _failure(client.SIGN_IN_MESSAGE, ErrorReason.AUTHENTICATION, model)
+    return sign_in_error(LABEL, HARNESS_ID, PROVIDER, model=model)
 
 
 class CursorTurn:
@@ -253,7 +255,7 @@ class CursorTurn:
 
         binary = client.binary_path()
         if binary is None:
-            raise LLMError(message="Cursor's cursor-agent is not installed on this computer.",
+            raise LLMError(**not_installed("cursor-agent", HARNESS_ID),
                            reason=ErrorReason.INVALID_REQUEST, provider=PROVIDER, model=self.model_id)
         if self.cancel_event.is_set():
             return "", self.usage, self.tool_calls

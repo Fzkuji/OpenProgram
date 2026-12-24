@@ -759,6 +759,7 @@ class ProvidersOperations:
                 )
             else:
                 error = RuntimeError(message)
+                error.failure = final.error_cause  # type: ignore[attr-defined]
             if (model_call_budget is not None and session_max_iterations is not None
                     and self.last_agent_iteration_count >= session_max_iterations):
                 # An explicit Agent iteration cap is not a transport failure;

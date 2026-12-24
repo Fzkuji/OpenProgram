@@ -299,6 +299,8 @@ export interface TurnError {
   msg_id?: string;
   content: string;
   error_detail?: string;
+  error_headline?: string;
+  error_headline_zh?: string;
   row_id?: string;
   reason?: string | null;
   reason_code?: string;

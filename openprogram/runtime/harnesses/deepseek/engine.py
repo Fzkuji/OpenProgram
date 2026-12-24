@@ -28,6 +28,7 @@ from typing import Any, Optional
 from openprogram.runtime.harnesses import folder_files, handoff, split_ref, turn_files
 from openprogram.runtime.harnesses.codex.client import AppServer, AppServerError
 from openprogram.runtime.harnesses.deepseek import client
+from openprogram.runtime.harnesses.failure import sign_in_error, stopped
 from openprogram.runtime.harnesses.machine import id_of
 
 _log = logging.getLogger(__name__)
@@ -232,6 +233,16 @@ class DshTurn:
     def _reason(self, message: str):
         return _error_reason(message)
 
+    def _refused(self, error: AppServerError, message: str):
+        """The error of a turn the agent answered with ``error``."""
+        from openprogram.models.providers.failures.errors import ErrorReason, LLMError
+        reason = self._reason(message)
+        if reason == ErrorReason.AUTHENTICATION and not error.zh:
+            return sign_in_error(self.label, self.harness_id, self.provider, model=self.model_id,
+                                 machine=self.machine, said=message)
+        return LLMError(message=message if message.startswith(self.label) else f"{self.label}: {message}", reason=reason,
+                        provider=self.provider, model=self.model_id)
+
     def _settled(self, answer: Any) -> None:
         """A matching ACP response carries the stop reason and optional token counts."""
         if not isinstance(answer, dict):
@@ -328,7 +339,7 @@ class DshTurn:
             answer = server.request("session/new", {"cwd": cwd, "mcpServers": self._mcp_servers()}, timeout=120)
             session_id = (answer or {}).get("sessionId")
             if not session_id:
-                raise AppServerError(f"{self.label} did not start a session")
+                raise AppServerError(f"{self.label} did not start a session", zh=f"{self.label} 没有开始会话")
             options = self._options_of(answer)
             note = handoff.handoff_text(missed)
         if session_id not in loaded:
@@ -480,22 +491,19 @@ class DshTurn:
                 if error.exited:
                     raise error
                 if not self.cancel_event.is_set():
-                    from openprogram.models.providers.failures.errors import LLMError
-                    message = str(error).removeprefix("Internal error: ").removeprefix("turn failed: ")
-                    raise LLMError(message=f"{self.label}: {message}", reason=self._reason(message),
-                                   provider=self.provider, model=self.model_id)
+                    raise self._refused(error, str(error).removeprefix("Internal error: ").removeprefix("turn failed: ")) \
+                        from error
             finished = True
         except AppServerError as exc:
             crashed = exc.exited or not server.alive or self.prompt_sent.is_set() and not self.settled
             if self.cancel_event.is_set() and crashed:
                 finished = True
             else:
+                if not crashed:
+                    raise self._refused(exc, str(exc)) from exc
                 from openprogram.models.providers.failures.errors import ErrorReason, LLMError
-                tail = server.stderr_tail().splitlines()[-1:] if crashed else []
-                said = str(exc) if str(exc).startswith(self.label) else f"{self.label}: {exc}"
-                message = said if not crashed else f"{self.label} stopped unexpectedly" + (f": {tail[0]}" if tail else ".")
-                raise LLMError(message=message, reason=ErrorReason.PROVIDER_INTERNAL if crashed else self._reason(str(exc)),
-                               provider=self.provider, model=self.model_id) from exc
+                raise LLMError(**stopped(self.label, *server.stderr_tail().splitlines()[-1:]),
+                               reason=ErrorReason.PROVIDER_INTERNAL, provider=self.provider, model=self.model_id) from exc
         except BaseException:
             # Anything else leaves a prompt running with nobody reading it: stop it and the process.
             if self.prompt_sent.is_set() and not self.settled:

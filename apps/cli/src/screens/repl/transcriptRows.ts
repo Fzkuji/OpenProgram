@@ -116,6 +116,14 @@ function footnoteOf(row: ChatMsg): string | undefined {
   return [others ? '' : name(row.modelRef), why, others].filter(Boolean).join(' · ');
 }
 
+/** Why a reply failed: the Worker's sentence, or that it failed, and the raw text below. */
+function failureOf(row: ChatMsg): Turn['failure'] {
+  if (row.status !== 'error' || row.rowKind !== 'assistant') return undefined;
+  const said = row.errorHeadline ? tr(row.errorHeadline, row.errorHeadlineZh || row.errorHeadline)
+    : tr('This reply could not be completed.', '本次回复未能完成。');
+  return { said, ...(row.errorDetail ? { detail: row.errorDetail } : {}) };
+}
+
 /** The steps of a recorded task are written for the model alone, like the card of the web interface says. */
 const RECORDING_BLOCK = /<recorded-demonstration([^>]*)>[\s\S]*?<\/recorded-demonstration>/g;
 
@@ -133,12 +141,14 @@ function turnOf(row: ChatMsg, watched: Watched | undefined, typed: string | unde
   const text = row.role === 'user' ? withoutSteps(said) : said;
   if (row.role !== 'assistant') return text ? { id: row.id, role: row.role === 'user' ? 'user' : 'system', text } : null;
   const blocks = watched ? replyBlocks(row, watched) : [];
-  if (!blocks.length && (!text || (watched && !isSettled(row.status)))) return null;
+  const failure = failureOf(row);
+  if (!blocks.length && !failure && (!text || (watched && !isSettled(row.status)))) return null;
   const footnote = footnoteOf(row);
   return {
     id: row.id, role: 'assistant', text,
     ...(footnote ? { footnote } : {}),
-    ...(watched ? { blocks: blocks.length ? blocks : [{ kind: 'text', text }] } : {}),
+    ...(failure ? { failure } : {}),
+    ...(watched ? { blocks: blocks.length || !text ? blocks : [{ kind: 'text', text }] } : {}),
     ...(streaming ? { streaming } : {}),
   };
 }
@@ -416,12 +426,6 @@ export class TranscriptRows {
   withdrawOutput(): void {
     const reply = this.openReply();
     this.note(reply?.id, { skip: reply?.blocks?.length ?? 0 });
-    this.draw();
-  }
-
-  /** A reply that failed is not shown; the line that says so is. */
-  hide(rowId: string | undefined): void {
-    this.note(rowId, { hidden: true });
     this.draw();
   }
 

@@ -89,8 +89,9 @@ _log = logging.getLogger(__name__)
 class AgentDriverError(RuntimeError):
     """A production Agent driver operation cannot be performed."""
 
-    def __init__(self, code: str, message: str):
+    def __init__(self, code: str, message: str, *, zh: str = ""):
         self.code = code
+        self.zh = zh
         super().__init__(message)
 
 
@@ -410,7 +411,7 @@ class CanonicalAgentEntry:
     ) -> CanonicalAgentAdmission:
         from openprogram.state import disk_room
         if not disk_room.has_room_for_a_turn():
-            raise AgentDriverError(disk_room.CODE, disk_room.NOT_SENT)
+            raise AgentDriverError(disk_room.CODE, disk_room.NOT_SENT, zh=disk_room.NOT_SENT_ZH)
         payload = normalize_agent_turn_payload(turn_payload)
         supplied_session = (
             payload["request"].get("session_id")

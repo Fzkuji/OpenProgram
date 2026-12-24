@@ -29,6 +29,10 @@ BATCH_COMMAND_LINE = 8_191 - 1_000
 class CommandLineError(ValueError):
     """An argv Windows cannot hand to the program as it is; the text is for the person."""
 
+    def __init__(self, message: str, *, zh: str = "") -> None:
+        super().__init__(message)
+        self.zh = zh
+
 
 class CommandLineTooLong(CommandLineError):
     pass
@@ -114,7 +118,8 @@ def start_argv(argv: list[str], env: Optional[Mapping[str, str]] = None) -> list
         except ValueError as exc:
             raise CommandLineError(
                 f"{argv[0]} is a batch file, and Windows cannot pass a message with line breaks to one. "
-                "Install the agent's own program, or send the message as one line.") from exc
+                "Install the agent's own program, or send the message as one line.",
+                zh=f"{argv[0]} 是批处理文件，Windows 不能把带换行的消息传给它。请安装这个 Agent 自己的程序，或把消息写成一行。") from exc
         if started[1:2] == ["/d"]:
             longest = BATCH_COMMAND_LINE
         argv = started
@@ -122,5 +127,7 @@ def start_argv(argv: list[str], env: Optional[Mapping[str, str]] = None) -> list
     if length > longest:
         raise CommandLineTooLong(
             f"the message is too long: Windows starts {name} with at most {longest:,} characters, and this one "
-            f"needs {length:,}. Shorten it, or save the long text in a file and name the file in the message.")
+            f"needs {length:,}. Shorten it, or save the long text in a file and name the file in the message.",
+            zh=f"消息太长：Windows 启动 {name} 时最多接受 {longest:,} 个字符，这条消息需要 {length:,} 个。"
+               "请缩短它，或把长文本存成文件，在消息里写出文件名。")
     return argv

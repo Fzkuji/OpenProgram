@@ -61,12 +61,21 @@ _REPLY_TOKENS = 1_000
 
 EXCLUDE_SETTING = "auto_model.exclude"
 
-NO_MODEL = ("Auto found no model that can answer this message. Enable a model of a connected provider in "
-            "Settings → Model Services, or pick a model.")
-NO_IMAGE_MODEL = ("Auto found no enabled model that reads images. Enable one in Settings → Model Services, "
-                  "or send the message without the image.")
-NO_ALLOWED_MODEL = ("None of the models Auto may use can answer now. Allow more in Settings → Model Services → "
-                    "Behavior, or pick a model.")
+NO_MODEL = {
+    "message": "Auto found no model that can answer this message. Enable a model of a connected provider in "
+               "Settings → Model Services, or pick a model.",
+    "zh": "“自动”没有找到能回答这条消息的模型。请在“设置 → 模型服务”中启用一个已连接服务商的模型，或直接选择模型。",
+}
+NO_IMAGE_MODEL = {
+    "message": "Auto found no enabled model that reads images. Enable one in Settings → Model Services, "
+               "or send the message without the image.",
+    "zh": "“自动”没有找到能读图片的已启用模型。请在“设置 → 模型服务”中启用一个，或去掉图片再发送。",
+}
+NO_ALLOWED_MODEL = {
+    "message": "None of the models Auto may use can answer now. Allow more in Settings → Model Services → "
+               "Behavior, or pick a model.",
+    "zh": "“自动”可以使用的模型现在都不能回答。请在“设置 → 模型服务 → 行为”中允许更多模型，或直接选择模型。",
+}
 
 
 @dataclass(frozen=True)
@@ -368,8 +377,8 @@ def choice_for(prompt: str = "", *, session_id: Optional[str] = None, branch_id:
     models = {_ref(model): model for model in candidates(images=images, context_tokens=context_tokens)}
     if not models:
         from openprogram.models.providers.failures.errors import ErrorReason, LLMError
-        message = NO_IMAGE_MODEL if images and candidates() else NO_ALLOWED_MODEL if excluded() else NO_MODEL
-        raise LLMError(message=message, reason=ErrorReason.INVALID_REQUEST, retryable=False)
+        refusal = NO_IMAGE_MODEL if images and candidates() else NO_ALLOWED_MODEL if excluded() else NO_MODEL
+        raise LLMError(**refusal, reason=ErrorReason.INVALID_REQUEST, retryable=False)
     before = _last_model(session_id, branch_id)
     decision = None
     try:

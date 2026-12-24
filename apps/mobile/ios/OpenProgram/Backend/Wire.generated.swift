@@ -531,6 +531,8 @@ enum Wire {
         var msgId: String? { return json["msg_id"] as? String }
         var content: String? { return json["content"] as? String }
         var errorDetail: String? { return json["error_detail"] as? String }
+        var errorHeadline: String? { return json["error_headline"] as? String }
+        var errorHeadlineZh: String? { return json["error_headline_zh"] as? String }
         var rowId: String? { return json["row_id"] as? String }
         var reason: String? { return json["reason"] as? String }
         var reasonCode: String? { return json["reason_code"] as? String }

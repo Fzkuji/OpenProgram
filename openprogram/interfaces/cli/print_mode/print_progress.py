@@ -399,6 +399,8 @@ class Progress:
         text, hint = failure(message, kind=kind or self.run.error_reason, model=self.run.model)
         if not hint and "log in" in text.lower():
             hint = "openprogram providers status"
+        if self.run.error_headline:
+            text = tr(*self.run.error_headline)
         took = terminal.clock(time.monotonic() - self.started)
         self._close_with(f"{self.pen.mark('failed')} {tr(f'Failed after {took}: ', f'失败，用时 {took}：')}{self.pen.plain(text)}", hint,
                          note=print_turn.limit_line(self.run))

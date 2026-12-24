@@ -452,8 +452,10 @@ def resolve_agent_runtime(
         isinstance(attachment, dict) and attachment.get("type") == "image"
         and attachment.get("data") for attachment in (req.attachments or [])
     ):
-        raise ValueError(
-            "The selected model does not support image input. Choose a model that supports images."
+        from openprogram.models.providers.failures.errors import ErrorReason, LLMError
+        raise LLMError(
+            message="The selected model does not support image input. Choose a model that supports images.",
+            zh="所选模型不支持图片输入。请选择支持图片的模型。", reason=ErrorReason.INVALID_REQUEST,
         )
     # The Search switch follows the model: a provider with its own web search
     # runs it (request option, set by run_loop_blocking from this flag) and

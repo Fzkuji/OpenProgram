@@ -33,6 +33,8 @@ import time
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Iterable, Mapping, Optional
 
+from openprogram.runtime.harnesses import failure
+
 if TYPE_CHECKING:
     from openprogram.host.backend.program import Program
     from openprogram.host.machines import Machine
@@ -55,8 +57,9 @@ class MachineAgentError(RuntimeError):
     """An agent cannot run on the machine; the text is for the person. ``code`` and ``machine`` say the
     reason to a client that words it itself: those of ``MachineError``, or ``no_agents``."""
 
-    def __init__(self, message: str, *, code: str = "", machine: str = "") -> None:
+    def __init__(self, message: str, *, code: str = "", machine: str = "", zh: str = "") -> None:
         super().__init__(message)
+        self.zh = zh
         self.code = code
         self.machine = machine
 
@@ -86,7 +89,8 @@ def on(machine: Optional["Machine"]) -> Optional["Machine"]:
     if machine.method not in METHODS:
         raise MachineAgentError(
             f"Third-party agents run on this computer, on SSH hosts and in WSL distributions, not on {machine.name}. "
-            "Choose OpenProgram in the Harness menu.", code="no_agents", machine=machine.name)
+            "Choose OpenProgram in the Harness menu.", code="no_agents", machine=machine.name,
+            zh=f"第三方 Agent 在这台电脑、SSH 主机和 WSL 发行版上运行，不能在 {machine.name} 上运行。请在 Harness 菜单里选择 OpenProgram。")
     return machine
 
 
@@ -309,16 +313,13 @@ def find(machine: "Machine", harness_id: str, *, older: float = FRESH_SECONDS) -
 def binary(machine: "Machine", harness_id: str, label: str) -> str:
     """The agent's program on ``machine``. :class:`MachineAgentError` says why there is none."""
     if not runs_there(harness_id):
-        raise MachineAgentError(f"{label} runs on this computer only, and this conversation's folder is on {machine.name}.")
+        raise MachineAgentError(**failure.runs_here_only(label, machine))
     try:
         found = find(machine, harness_id)
     except ConnectionError as exc:
         raise MachineAgentError(str(exc)) from exc
     if found is None:
-        install = setup(machine, harness_id).get("install") or ""
-        raise MachineAgentError(
-            f"{label} is not installed on {machine.name}. "
-            + (f"Run `{install}` there" if install else "Install it there") + ", then send the message again.")
+        raise MachineAgentError(**failure.not_installed(label, harness_id, machine))
     return found[0]
 
 
@@ -416,12 +417,13 @@ def gateway_address(machine: "Machine", url: str) -> str:
     if not reaches_gateway(machine):
         raise MachineAgentError(
             f"{machine.name} does not reach OpenProgram on this computer, so an agent there runs on its own models "
-            "only. Choose one of them in the model menu.")
+            "only. Choose one of them in the model menu.",
+            zh=f"{machine.name} 连接不到这台电脑上的 OpenProgram，那里的 Agent 只能使用它自己的模型。请在模型菜单里选择其中一个。")
     from openprogram.models.gateway.agents import wsl, wsl_net
     name = str(machine.connection.get("distro"))
     distro = wsl.look(name)
     if distro is None:
-        raise MachineAgentError(f"The distribution {name} did not answer.")
+        raise MachineAgentError(f"The distribution {name} did not answer.", zh=f"发行版 {name} 没有响应。")
     there = distro.base(url)
     if time.monotonic() - _reached.get((name, there), float("-inf")) < wsl_net.REACH_AGE:
         return there

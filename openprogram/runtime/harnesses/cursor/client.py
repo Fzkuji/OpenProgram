@@ -36,6 +36,7 @@ from pathlib import Path
 from typing import Optional
 
 from openprogram.runtime.harnesses import launch
+from openprogram.runtime.harnesses.failure import not_started
 from openprogram.state.files.text_encoding import read_text
 
 #: The models a turn can ask for (``--model``); the first, Auto, is Cursor's own choice.
@@ -48,15 +49,15 @@ MODELS = (
 #: What a run with no sign-in prints instead of answering.
 _SIGN_IN = re.compile(r"press any key to sign in|not (?:logged|signed) in|not authenticated|"
                       r"run [`']?cursor-agent login|authentication required", re.I)
-SIGN_IN_MESSAGE = "Cursor is not signed in. Run `cursor-agent login` in a terminal, then send the message again."
 #: How long a Stop waits for the process to end before it is killed.
 STOP_GRACE_SECONDS = 3.0
 _MISSING_SECONDS = 300.0
 
 
 class CursorError(Exception):
-    def __init__(self, message: str, *, signed_out: bool = False) -> None:
+    def __init__(self, message: str, *, signed_out: bool = False, zh: str = "") -> None:
         super().__init__(message)
+        self.zh = zh
         self.signed_out = signed_out
 
 
@@ -196,19 +197,20 @@ def create_chat(binary: str, cwd: str, timeout: float = 60.0) -> str:
     except subprocess.TimeoutExpired as exc:
         said = (exc.stdout or b"").decode("utf-8", "replace") if isinstance(exc.stdout, bytes) else (exc.stdout or "")
         if signs_in(said):
-            raise CursorError(SIGN_IN_MESSAGE, signed_out=True) from exc
+            raise CursorError("not signed in", signed_out=True) from exc
         raise CursorError("cursor-agent create-chat did not answer") from exc
     except OSError as exc:
-        raise CursorError(f"cursor-agent did not start: {exc}") from exc
+        raise CursorError(**not_started("cursor-agent", exc)) from exc
     said = f"{out.stdout or ''}\n{out.stderr or ''}"
     if signs_in(said):
-        raise CursorError(SIGN_IN_MESSAGE, signed_out=True)
+        raise CursorError("not signed in", signed_out=True)
     for line in reversed((out.stdout or "").strip().splitlines()):
         match = _ID.search(line.strip())
         if match:
             return match.group(0)
     tail = said.strip().splitlines()[-1:] if said.strip() else []
-    raise CursorError("cursor-agent did not start a chat" + (f": {tail[0]}" if tail else ""))
+    raise CursorError("cursor-agent did not start a chat" + (f": {tail[0]}" if tail else ""),
+                      zh="cursor-agent 没有开始对话" + (f"：{tail[0]}" if tail else ""))
 
 
 def turn_args(binary: str, prompt: str, *, chat_id: Optional[str], model: Optional[str], force: bool) -> list[str]:
@@ -235,7 +237,7 @@ class Run:
                 launch.start_argv(argv, env), cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE, **process_tree_popen_kwargs())
         except (OSError, launch.CommandLineError) as exc:
-            raise CursorError(f"cursor-agent did not start: {exc}") from exc
+            raise CursorError(**not_started("cursor-agent", exc)) from exc
         self.lines: "queue.Queue[Optional[str]]" = queue.Queue()
         self.said: deque[str] = deque(maxlen=40)  # what it wrote that was not JSON, stderr too
         self.partial = ""  # the line being written: a screen waiting for a key ends none

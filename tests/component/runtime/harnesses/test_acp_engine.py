@@ -304,7 +304,7 @@ def test_a_refused_sign_in_says_which_command_signs_in(acp):
     acp.script(signed_in=False)
     with pytest.raises(LLMError) as raised:
         _run(_request())
-    assert "OpenCode: not signed in. Run `opencode auth login`" in str(raised.value)
+    assert "Run `opencode auth login` in a terminal" in str(raised.value)
     assert raised.value.reason == ErrorReason.AUTHENTICATION
     assert not acp.log("authenticate")
 

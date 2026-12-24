@@ -750,11 +750,15 @@ class EndingProjection:
         source = self.store.get_execution_input(execution.execution_id)
         if self._chat_request(execution) is None or source is None:
             return
+        from openprogram.models.providers.failures.failure_text import headline_fields
+        from openprogram.runtime.context.session_database import default_db
         from openprogram.runtime.events import emit_ws_frame
 
+        reply = default_db().get_node(execution.session_id, source.assistant_message_id)
         emit_ws_frame({"type": "chat_response", "data": {
             "type": "error", "session_id": execution.session_id, "msg_id": source.user_message_id,
             "row_id": source.assistant_message_id, "content": text, "error_detail": text,
+            **headline_fields((reply and reply.metadata) or {}),
         }})
 
     # The conversation status
