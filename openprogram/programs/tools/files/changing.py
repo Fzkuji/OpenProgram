@@ -1,10 +1,14 @@
-"""A change of files on this computer by the agent's tools: how it is read, written and recorded.
+"""A change of files by the agent's tools: how it is read, written and recorded.
 
-A tool reads a file with :func:`read_seen`, works out what it is to hold, and
-hands both to :func:`carry_out`. A file is written only while it still holds
-what the tool read, and what is recorded for Undo and for the next edit is
-what was written: a save by the user in between stays, and one right after it
-is not taken for the agent's.
+A tool reads a file with ``read_seen`` of its place, works out what it is to
+hold, and hands both to :func:`carry_out`. A file is written only while it
+still holds what the tool read, and what is recorded for Undo and for the next
+edit is what was written: a save by the user in between stays, and one right
+after it is not taken for the agent's.
+
+A place is where the files are: :class:`ThisComputer`, or ``_remote.OnMachine``
+for a project's machine. It answers for what depends on that; everything else
+is the same everywhere.
 """
 from __future__ import annotations
 
@@ -14,7 +18,9 @@ import stat
 from collections.abc import Callable, Collection
 from dataclasses import dataclass
 
-from openprogram.host._platform.filesystem import filesystem_path, replace_file, resolved_path
+from openprogram.host._platform.filesystem import (
+    filesystem_path, past_max_path, renamed_by_windows, replace_file, resolved_path,
+)
 from openprogram.host.machines.remote import version
 from openprogram.runtime.permissions.approvals.file_state import PartlyWritten, write_checked
 from openprogram.state.files.text_encoding import for_powershell
@@ -25,6 +31,7 @@ from openprogram.state.store.snapshot.checkpoint.helpers import (
     checkpoint_before_edit,
 )
 from openprogram.state.store.snapshot.checkpoint.paths import file_key
+from openprogram.state.worktree.path_resolve import resolve_path
 
 _log = logging.getLogger(__name__)
 
@@ -43,148 +50,200 @@ class Change:
     op: str
     text: str | None = None     # Of ``after``, for the syntax check.
     mode: int | None = None     # The access rights the file is given, when they are not to stay as they are.
+    had: int | None = None      # Those it had, when the change takes them.
     respelled: str = ""         # The name the file has now, when ``path`` is that name in other letter case.
     publish: Callable[[], None] | None = None  # Writes ``after`` in another way than in place.
 
 
-def file_named(path: str) -> str:
-    """What every path of one file has in common. A link in place of the file is a file of its own."""
-    folder, name = os.path.split(path)
-    return file_key(os.path.join(resolved_path(folder), name))
+class ThisComputer:
+    """The files of this computer."""
 
+    def locate(self, path: str, tool: str, *, creates: bool = False) -> tuple[str, str | None]:
+        """The absolute path a tool is to change, and the warning for one outside the worktree."""
+        from openprogram.host.sandbox import validate_write_path
 
-def read_seen(path: str) -> bytes | None:
-    """What the file at ``path`` holds, or ``None`` without one. ``Refused`` when the agent has not
-    read that content: a change made from it would undo what somebody else wrote."""
-    native = filesystem_path(path)
-    try:
-        if not stat.S_ISREG(os.stat(native).st_mode):
-            raise Refused(f"Error: {path} is a directory or a device, not a file")
-        with open(native, "rb") as stream:
-            data = stream.read()
-    except FileNotFoundError:
-        return None
-    except OSError as exc:
-        raise Refused(f"Error reading {path}: {type(exc).__name__}: {exc}") from exc
-    try:
-        state = read_tracking.check_fresh(path, data)
-    except Exception:
-        # Fail open: a tracking failure must not block the change.
-        _log.debug("freshness check unavailable for %s", path, exc_info=True)
+        path, outside = resolve_path(path)
+        if not os.path.isabs(path):
+            raise Refused(f"Error: the path of a file must be absolute, got {path!r}")
+        violation = validate_write_path(past_max_path(path))
+        if violation:
+            from openprogram.runtime.permissions import refusal
+            raise refusal.sandbox(tool, violation)
+        if creates and (renamed := renamed_by_windows(path)):
+            raise Refused(f"Error: {renamed}")
+        return path, outside
+
+    def shown(self, path: str) -> str:
+        """How an answer names the file."""
+        return path
+
+    def file_named(self, path: str) -> str:
+        """What every path of one file has in common. A link in place of the file is a file of its own."""
+        folder, name = os.path.split(path)
+        return file_key(os.path.join(resolved_path(folder), name))
+
+    def powershell_path(self, path: str) -> str:
+        """The path, or nothing where Windows PowerShell does not read the file."""
+        return path
+
+    def taken(self, path: str) -> bool:
+        return os.path.lexists(filesystem_path(path))
+
+    def mode(self, path: str) -> int | None:
+        """The access rights of the file, ``None`` when they are not known."""
+        return stat.S_IMODE(os.stat(filesystem_path(path)).st_mode)
+
+    def read_seen(self, path: str) -> bytes | None:
+        """What the file at ``path`` holds, or ``None`` without one. ``Refused`` when the agent has not
+        read that content: a change made from it would undo what somebody else wrote."""
+        native = filesystem_path(path)
+        try:
+            if not stat.S_ISREG(os.stat(native).st_mode):
+                raise Refused(f"Error: {path} is a directory or a device, not a file")
+            with open(native, "rb") as stream:
+                data = stream.read()
+        except FileNotFoundError:
+            return None
+        except OSError as exc:
+            raise Refused(f"Error reading {path}: {type(exc).__name__}: {exc}") from exc
+        try:
+            state = read_tracking.check_fresh(path, data)
+        except Exception:
+            # Fail open: a tracking failure must not block the change.
+            _log.debug("freshness check unavailable for %s", path, exc_info=True)
+            return data
+        if state in (read_tracking.NEVER_READ, read_tracking.STALE):
+            raise Refused(read_tracking.stale_message(path, state))
         return data
-    if state in (read_tracking.NEVER_READ, read_tracking.STALE):
-        raise Refused(read_tracking.stale_message(path, state))
-    return data
+
+    def prepare(self, change: Change) -> tuple | None:
+        """Prepare the undo of the change; what :meth:`take_back` gets as ``attempt``."""
+        return checkpoint_before_edit(change.path)
+
+    def take_back(self, change: Change, attempt: tuple | None, error: str, changed: bool) -> None:
+        """The change was not made, and its undo is as it was before :meth:`prepare`. With ``changed``
+        the file was written and could not be put back: its undo stays, marked as unfinished."""
+        checkpoint_abort_edit(change.path, error, unwritten=None if changed else attempt)
+
+    def write(self, change: Change) -> None:
+        """Make the change while the file holds ``change.before``."""
+        if change.before is None:
+            os.makedirs(filesystem_path(os.path.dirname(change.path)), exist_ok=True)
+        if change.publish is not None:
+            change.publish()
+            return
+        write_checked(change.respelled or change.path, change.after, version(change.before))
+        try:
+            if change.mode is not None:
+                os.chmod(filesystem_path(change.path), change.mode)
+            if change.respelled:
+                replace_file(change.respelled, change.path)
+        except OSError as exc:
+            raise PartlyWritten(str(exc)) from exc
+
+    def record(self, change: Change) -> None:
+        """Put the change that was made on the record for Undo."""
+        checkpoint_after_edit(change.path, change.op, after=change.after)
+
+    def mark_seen(self, path: str, data: bytes) -> None:
+        read_tracking.mark_seen(path, data)
+
+    def announce(self, path: str, op: str, text: str | None) -> str | None:
+        """Tell the rest of the program about the change; what the syntax check of ``text`` found."""
+        from openprogram.runtime.events import emit_safe
+        from . import _post_edit_sync
+
+        emit_safe("file.changed", "tool", {"path": path, "op": op})
+        return _post_edit_sync.sync_after_file_mutation(path, op=op, content=text)
 
 
-def as_bytes(path: str, text: str | bytes) -> bytes:
+THIS_COMPUTER = ThisComputer()
+
+
+def as_bytes(place, path: str, text: str | bytes) -> bytes:
     """The bytes a file at ``path`` is to hold: a ``str`` is a text in UTF-8, as Windows PowerShell needs it."""
     try:
-        return text if isinstance(text, bytes) else for_powershell(path, text).encode("utf-8")
+        return text if isinstance(text, bytes) else for_powershell(place.powershell_path(path), text).encode("utf-8")
     except UnicodeEncodeError as exc:
-        raise Refused(f"Error writing {path}: {exc}") from exc
+        raise Refused(f"Error writing {place.shown(path)}: {exc}") from exc
 
 
-def carry_out(changes: list[Change]) -> str:
+def carry_out(place, changes: list[Change]) -> str:
     """Make every change, or none, and return what the syntax check found.
 
     All are prepared for Undo first, then written, then recorded. When one
     cannot be written, those before it are put back. ``Refused`` says why, and
     which files could not be put back.
     """
-    prepared = _prepare([change.path for change in changes])
-    undo: list[Change] = []
+    prepared = _prepare(place, changes)
+    made: list[Change] = []
     try:
         for change in changes:
-            back = _reverse(change)
-            _write(change)
-            undo.append(back)
+            if change.before is not None and (change.after is None or change.mode is not None):
+                change.had = place.mode(change.respelled or change.path)
+            place.write(change)
+            made.append(change)
     except Exception as exc:
-        failed = changes[len(undo)]
-        left = _put_back(changes, undo)
-        _take_back(prepared, str(exc), [*left, failed.path] if isinstance(exc, PartlyWritten) else left)
-        rest = "".join(f"\n{path} was changed and could not be put back." for path in left)
-        raise Refused(f"Error writing {failed.path}: {type(exc).__name__}: {exc}{rest}") from exc
-    return _record(changes)
+        failed = changes[len(made)]
+        left = _put_back(place, made)
+        _take_back(place, prepared, str(exc), [*left, failed.path] if isinstance(exc, PartlyWritten) else left)
+        rest = "".join(f"\n{place.shown(path)} was changed and could not be put back." for path in left)
+        raise Refused(f"Error writing {place.shown(failed.path)}: {type(exc).__name__}: {exc}{rest}") from exc
+    return _record(place, changes)
 
 
-def _prepare(paths: list[str]) -> dict[str, tuple | None]:
+def _prepare(place, changes: list[Change]) -> list[tuple[Change, tuple | None]]:
     """Prepare the undo of each file, or of none; what :func:`_take_back` takes back."""
-    prepared: dict[str, tuple | None] = {}
-    for path in paths:
+    prepared: list[tuple[Change, tuple | None]] = []
+    for change in changes:
         try:
-            prepared[path] = checkpoint_before_edit(path)
+            prepared.append((change, place.prepare(change)))
         except Exception as exc:
-            _take_back(prepared, str(exc))
-            raise Refused(f"Error: mutation journal preparation failed for {path}: {exc}") from exc
+            _take_back(place, prepared, str(exc))
+            raise Refused(f"Error: mutation journal preparation failed for {place.shown(change.path)}: {exc}") from exc
     return prepared
 
 
-def _take_back(prepared: dict[str, tuple | None], error: str, changed: Collection[str] = ()) -> None:
-    """Leave the undo of these files as it was before :func:`_prepare`; those in ``changed`` stay marked as unfinished."""
-    for path, attempt in reversed(prepared.items()):
-        checkpoint_abort_edit(path, error, unwritten=None if path in changed else attempt)
-
-
-def _write(change: Change) -> None:
-    if change.before is None:
-        os.makedirs(filesystem_path(os.path.dirname(change.path)), exist_ok=True)
-    if change.publish is not None:
-        change.publish()
-        return
-    write_checked(change.respelled or change.path, change.after, version(change.before))
-    try:
-        if change.mode is not None:
-            os.chmod(filesystem_path(change.path), change.mode)
-        if change.respelled:
-            replace_file(change.respelled, change.path)
-    except OSError as exc:
-        raise PartlyWritten(str(exc)) from exc
+def _take_back(place, prepared: list[tuple[Change, tuple | None]], error: str, changed: Collection[str] = ()) -> None:
+    for change, attempt in reversed(prepared):
+        place.take_back(change, attempt, error, change.path in changed)
 
 
 def _reverse(change: Change) -> Change:
-    """The change that gives the file, as it is now, what it holds and its access rights again."""
-    path = change.respelled or change.path
-    mode = None
-    if change.before is not None and (change.after is None or change.mode is not None):
-        mode = stat.S_IMODE(os.stat(filesystem_path(path)).st_mode)
-    return Change(path, change.after, change.before, change.op, mode=mode, respelled=change.respelled and change.path)
+    """The change that gives the file what it held and its access rights again."""
+    return Change(change.respelled or change.path, change.after, change.before, change.op,
+                  mode=change.had, respelled=change.respelled and change.path)
 
 
-def _put_back(changes: list[Change], undo: list[Change]) -> list[str]:
+def _put_back(place, made: list[Change]) -> list[str]:
     """Take back the changes made so far; the paths where that failed, or that somebody changed since."""
     left = []
-    for change, back in reversed(list(zip(changes, undo))):
+    for change in reversed(made):
         try:
-            _write(back)
+            place.write(_reverse(change))
         except (OSError, ValueError):
             _log.warning("%s could not be put back", change.path, exc_info=True)
             left.append(change.path)
     return left
 
 
-def _record(changes: list[Change]) -> str:
-    from openprogram.runtime.events import emit_safe
-    from . import _post_edit_sync
-
+def _record(place, changes: list[Change]) -> str:
     problems, notes = [], []
     for change in changes:
         try:
-            checkpoint_after_edit(change.path, change.op, after=change.after)
+            place.record(change)
         except Exception as exc:
-            problems.append(f"Error: mutation journal commit failed for {change.path}: {exc}")
+            problems.append(f"Error: mutation journal commit failed for {place.shown(change.path)}: {exc}")
         if change.after is not None:
             try:
                 # The agent knows this content, so it can change the file again without reading it.
-                read_tracking.mark_seen(change.path, change.after)
+                place.mark_seen(change.path, change.after)
             except Exception:
                 # The read baseline is bookkeeping; without it a later edit asks for a re-read.
                 _log.debug("read baseline not recorded for %s", change.path, exc_info=True)
         for path, op in ((change.respelled, "delete"), (change.path, change.op)):
             if path:
-                emit_safe("file.changed", "tool", {"path": path, "op": op})
-                text = change.text if op != "delete" else None
-                notes.append(_post_edit_sync.sync_after_file_mutation(path, op=op, content=text))
+                notes.append(place.announce(path, op, change.text if op != "delete" else None))
     if problems:
         raise Refused("\n".join(problems))
     return "\n".join(filter(None, notes))

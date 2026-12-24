@@ -182,9 +182,13 @@ def _publish(there, target: str, made: str, another) -> tuple[str, str]:
             return target, f"Error: {target} was made in the meantime by something else; name another output_path"
         target = another()
     if there is not None:
-        from ._remote import create
+        from ._remote import OnMachine
+        from .changing import Change, Refused, carry_out
 
-        return target, create(there, target, Path(made).read_bytes())
+        try:
+            return target, carry_out(OnMachine(there), [Change(target, None, Path(made).read_bytes(), "write")])
+        except Refused as exc:
+            return target, str(exc)
     from .write import execute
 
     return target, execute(target, source_path=made)

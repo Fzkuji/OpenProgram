@@ -15,8 +15,8 @@ from openprogram.host.machines.remote import ABSENT, ChangedThere, RemoteStat
 from openprogram.interfaces.server.websocket_actions import files as ws_files
 from openprogram.interfaces.server.websocket_actions.files import mutations, remote
 from openprogram.interfaces.server.websocket_actions.turn_files import hunk as review
+from openprogram.programs._host.runtime import get as get_tool
 from openprogram.programs.tools.files import _remote as machine_tools
-from openprogram.programs.tools.files import write as write_tool
 from openprogram.programs.tools.files._edit_match import plan_edit
 from openprogram.state.files import text_encoding
 from openprogram.state.store.project import project_store
@@ -93,11 +93,21 @@ def place(request, tmp_path, monkeypatch, web_app, as_owner):
     def put(raw: bytes) -> None:
         file.write_bytes(raw) if machine is None else machine.files.update({"/p/f.txt": raw})
 
+    monkeypatch.setattr(machine_tools, "remote_target", lambda: machine)
+    path = str(file) if machine is None else "/p/f.txt"
+
+    def tool(name: str, **arguments) -> str:
+        if machine is not None:
+            machine_tools.mark_seen(machine.machine, path, machine.files[path])  # As ``read`` does.
+        if name == "apply_patch":
+            arguments["patch"] = f"*** Begin Patch\n*** Update File: {path}\n{arguments['patch']}\n*** End Patch"
+        else:
+            arguments["file_path"] = path
+        result = asyncio.run(get_tool(name).execute("call", arguments, None, None))
+        return "".join(part.text for part in result.content)
+
     def write(text: str) -> str:
-        if machine is None:
-            return write_tool.execute(str(file), text)
-        machine_tools.mark_seen(machine.machine, "/p/f.txt", machine.files["/p/f.txt"])  # As ``read`` does.
-        return machine_tools.write(machine, "/p/f.txt", text)
+        return tool("write", content=text)
 
     def websocket(text: str, revision: str) -> dict:
         sent = []
@@ -122,7 +132,7 @@ def place(request, tmp_path, monkeypatch, web_app, as_owner):
                 text, hunk["old_lines"], hunk["new_lines"], hunk["new_start"])) is not None else None)
 
     yield SimpleNamespace(put=put, get=lambda: file.read_bytes() if machine is None else machine.files["/p/f.txt"],
-                          write=write, websocket=websocket, document=document, revert=revert, client=client)
+                          write=write, tool=tool, websocket=websocket, document=document, revert=revert, client=client)
     client.close()
 
 
@@ -147,6 +157,17 @@ def test_a_new_text_changes_nothing_but_its_lines(place, monkeypatch, kind):
     answer = place.write(text)
     assert answer.startswith("Wrote") and ("CRLF" in answer) == (b"\r" in raw), answer
     assert place.get() == changed(raw)
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_an_edit_and_a_patch_change_nothing_but_their_line(place, monkeypatch, kind):
+    monkeypatch.setattr(text_encoding, "_FALLBACK", {"gbk": "cp936", "cp1252": "cp1252"}.get(kind, "utf-8"))
+    for name, arguments, answered in (("edit", {"old_string": "value = 1", "new_string": "value = 2"}, "Edited"),
+                                      ("apply_patch", {"patch": "@@\n-value = 1\n+value = 2"}, "Updated")):
+        place.put(KINDS[kind])
+        answer = place.tool(name, **arguments)
+        assert answer.startswith(answered), answer
+        assert place.get() == changed(KINDS[kind])
 
 
 def test_the_canvas_writes_an_svg_without_its_declaration(place):

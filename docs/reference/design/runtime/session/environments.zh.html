@@ -97,6 +97,7 @@
 
 <h2 id="file-tools">远程文件工具</h2>
 <p><code translate="no">read</code>、<code translate="no">write</code>、<code translate="no">edit</code>、<code translate="no">apply_patch</code>、<code translate="no">glob</code>、<code translate="no">grep</code>、<code translate="no">list</code> 调用 <code translate="no">remote_target()</code>。Shell 类型带 <code translate="no">remote_files</code> 的机器（SSH、WSL、已配对的电脑）得到 <code translate="no">RemoteFS</code>（<code translate="no">host/machines/remote.py</code>），交给 <code translate="no">programs/tools/files/_remote.py</code>，输出格式与本地工具相同；结果用机器 id 指明位置（<code translate="no">devbox:/path</code>）。</p>
+<p>修改文件的工具对本机和机器运行同一段代码：<a href="../operations/file-management.zh.html#agent-writes">agent 工具的写入</a>。</p>
 <p>Docker 和本机得到 <code translate="no">None</code>，走本地路径。机器用不了的对话得到 <code translate="no">RefusedFS</code>：每个操作都抛带原因的 <code translate="no">ConnectionError</code>，工具报告它，绝不读本机磁盘。</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">操作</th><th scope="col">做法</th></tr></thead>

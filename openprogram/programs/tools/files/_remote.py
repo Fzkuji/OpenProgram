@@ -5,7 +5,9 @@ conversation's environment keeps its files on its own machine (its shell
 kind declares ``remote_files``) the tool delegates to the matching
 function here, which works on that machine's disk through
 :class:`openprogram.host.machines.remote.RemoteFS`. Output formats match
-the local tools so the model sees the same shapes either way.
+the local tools so the model sees the same shapes either way. The tools that
+change files run the same lines everywhere, with :func:`place` for what
+depends on the machine.
 
 A write, an edit and a patch are recorded for the undo of the turn under
 the file's machine and path (``machine://<id>/…``), as those on this
@@ -16,7 +18,7 @@ from __future__ import annotations
 from collections import deque
 import contextlib
 from contextvars import ContextVar
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 import inspect
 import os
 import posixpath
@@ -44,9 +46,13 @@ from openprogram.host.machines.remote import (
     version,
 )
 from openprogram.state.files.search_scope import SKIPPED_FOLDERS, VERSION_CONTROL, matcher, normalized_glob
-from openprogram.state.files.text_encoding import (
-    HEAD_BYTES, FileText, UndecodableText, UnwritableText, file_text, holds_text, rewritten, wide_encoding,
+from openprogram.state.files.text_encoding import HEAD_BYTES, holds_text, wide_encoding
+from openprogram.state.store.snapshot.checkpoint.helpers import (
+    checkpoint_after_mesh_edit,
+    checkpoint_before_mesh_edit,
 )
+
+from .changing import THIS_COMPUTER, Change, Refused, ThisComputer
 
 
 def remote_target() -> Optional[RemoteFS]:
@@ -143,47 +149,7 @@ def _shown_text(data: bytes) -> tuple[str, str | None]:
         return local.legacy_text(data) or (data.decode("utf-8-sig", "replace"), local._NOT_UTF8)
 
 
-# ---- write / edit ---------------------------------------------------------
-
-
-def _gate(fs: RemoteFS, path: str) -> tuple[Optional[bytes], Optional[str]]:
-    """Current bytes of an existing file plus a refusal when the agent
-    never read it or it changed since. ``(None, None)`` = new file."""
-    info = fs.stat(path)
-    if not info.exists:
-        return None, None
-    if info.is_dir:
-        return None, f"Error: {path} is a directory, not a file"
-    data = fs.read_bytes(path)
-    state = check_fresh(fs.machine, path, data)
-    if state != FRESH:
-        return data, stale_message(f"{fs.label}:{path}", state)
-    return data, None
-
-
-def write(fs: RemoteFS, file_path: str, content: str) -> str:
-    path, err = resolve_remote(file_path, fs)
-    if err:
-        return err
-    assert path is not None
-    encoding_note = ""
-    try:
-        current, refusal = _gate(fs, path)
-        if refusal:
-            return refusal
-        text: str | bytes = content
-        if current is not None:
-            # Without the path: what Windows PowerShell needs of a script does not hold on that machine.
-            text, encoding_note = rewritten("", current, content)
-        payload = _as_bytes(text)
-        _change(fs, path, current, payload)
-    except UnwritableText as exc:
-        return f"Error: {path} {exc}"
-    except (OSError, ConnectionError) as exc:
-        return f"Error writing {path}: {exc}"
-    mark_seen(fs.machine, path, payload)
-    _emit(path, "write")
-    return f"Wrote {len(payload)} bytes to {fs.label}:{path}{encoding_note}"
+# ---- write / edit / apply_patch -------------------------------------------
 
 
 def kept_here(path: str | None) -> str | None:
@@ -199,208 +165,98 @@ def kept_here(path: str | None) -> str | None:
     return str(found) if found is not None else None
 
 
-def publish(fs: RemoteFS, file_path: str, source_path: str) -> str:
-    """``write`` with ``source_path``: a file attached to the conversation, or one on that machine, as ``file_path`` there."""
-    path, err = resolve_remote(file_path, fs)
-    if err:
-        return err
-    assert path is not None
-    try:
-        kept = kept_here(source_path)
-        if kept is not None:
-            with open(filesystem_path(kept), "rb") as stream:
-                payload = stream.read()
-        else:
-            source, err = resolve_remote(source_path, fs)
-            if err:
-                return err
-            if source == path:
-                return "Error reading staged file: source_path and file_path are the same file"
-            payload = fs.read_bytes(source or "")
-    except (OSError, ConnectionError) as exc:
-        return f"Error reading staged file: {type(exc).__name__}: {exc}"
-    return create(fs, path, payload)
+class OnMachine:
+    """The files of a project's machine, for the tools that change files; the operations of ``changing.ThisComputer``."""
 
+    def __init__(self, fs: RemoteFS) -> None:
+        self.fs = fs
 
-def create(fs: RemoteFS, path: str, payload: bytes) -> str:
-    """Writes the bytes as the file ``path`` of that machine; one that is there must have been read."""
-    try:
-        current, refusal = _gate(fs, path)
-        if refusal:
-            return refusal
-        _change(fs, path, current, payload)
-    except (OSError, ConnectionError) as exc:
-        return f"Error writing {path}: {exc}"
-    mark_seen(fs.machine, path, payload)
-    _emit(path, "write")
-    return f"Wrote {len(payload)} bytes to {fs.label}:{path}"
-
-
-def _change(fs: RemoteFS, path: str, before: bytes | None, after: bytes | None) -> None:
-    """Write (or with None delete) a file on the machine, recorded for the undo of the turn.
-
-    ``before`` is what the caller read. The machine refuses the change when the file has other content by then.
-    """
-    from openprogram.state.store.snapshot.checkpoint.helpers import (
-        checkpoint_after_mesh_edit, checkpoint_before_mesh_edit,
-    )
-    uri = file_uri(fs.machine, path)
-    recorded = checkpoint_before_mesh_edit(uri, before)
-    mode = ""
-    if after is None:
-        # Brought back, it gets this mode; a file that stays keeps its own.
-        mode = fs.mode(path) if recorded else ""
-        fs.delete(path, expected=version(before))
-    else:
-        fs.write_bytes(path, after, expected=version(before))
-    if recorded:
-        checkpoint_after_mesh_edit(uri, before_bytes=before, after_bytes=after, mode=mode)
-
-
-def _as_bytes(text: str | bytes) -> bytes:
-    return text if isinstance(text, bytes) else text.encode("utf-8")
-
-
-def edit(fs: RemoteFS, file_path: str, old_string: str, new_string: str,
-         replace_all: bool) -> str:
-    path, err = resolve_remote(file_path, fs)
-    if err:
-        return err
-    assert path is not None
-    if old_string == new_string:
-        return "Error: old_string and new_string are identical — nothing to change"
-    try:
-        current, refusal = _gate(fs, path)
-        if current is None and refusal is None:
-            return f"Error: file not found: {path}"
-        if refusal:
-            return refusal
-        assert current is not None
+    def _ask(self, call: Callable[[str], Any], path: str) -> Any:
+        """What ``call`` finds out about ``path``, ``None`` without a file there."""
         try:
-            before = file_text(current)
-        except UndecodableText as exc:
-            return f"Error: {path} {exc}"
-        text = before.text
-        from ._edit_match import format_line_list, format_not_found_diagnostic, plan_edit
-        match = plan_edit(text, old_string, new_string, replace_all)
-        if match.status == "not_found":
-            diag = format_not_found_diagnostic(text, old_string)
-            base_err = f"Error: old_string not found in {path}"
-            return f"{base_err}\n{diag}" if diag else base_err
-        if match.status == "ambiguous":
-            where = (f" after normalizing {' and '.join(match.normalizations)}"
-                     if match.normalizations else "")
-            at_lines = format_line_list(match.line_numbers, match.count)
-            return (f"Error: old_string occurs {match.count} times in {path}{at_lines}{where}. "
-                    "Add surrounding context to make it unique, or set replace_all=true.")
-        new_text = match.new_text or ""
-        payload = _as_bytes(before.encoded(new_text))
-        _change(fs, path, current, payload)
-    except UnwritableText as exc:
-        return f"Error: {path} {exc}"
-    except (OSError, ConnectionError) as exc:
-        return f"Error editing {path}: {exc}"
-    mark_seen(fs.machine, path, payload)
-    _emit(path, "edit")
-    replaced = match.count
-    return (f"Edited {fs.label}:{path} "
-            f"({replaced} replacement{'s' if replaced != 1 else ''}{match.note()}{before.written_note(new_text)})")
+            return call(path)
+        except FileNotFoundError:
+            return None
+        except IsADirectoryError as exc:
+            raise Refused(f"Error: {self.shown(path)} is a directory, not a file") from exc
+        except OSError as exc:
+            raise Refused(f"Error reading {self.shown(path)}: {exc}") from exc
+
+    def locate(self, path: str, _tool: str, *, creates: bool = False) -> tuple[str, str | None]:
+        found, error = resolve_remote(path, self.fs)
+        if found is None:
+            raise Refused(error or "")
+        return found, None
+
+    def shown(self, path: str) -> str:
+        return f"{self.fs.label}:{path}"
+
+    def file_named(self, path: str) -> str:
+        return path
+
+    def powershell_path(self, _path: str) -> str:
+        return ""
+
+    def taken(self, path: str) -> bool:
+        return self._ask(self.fs.stat, path).exists
+
+    def mode(self, path: str) -> int | None:
+        said = self.fs.mode(path)
+        return int(said, 8) if said else None
+
+    def read_seen(self, path: str) -> bytes | None:
+        data = self._ask(self.fs.read_bytes, path)
+        if data is not None and (state := check_fresh(self.fs.machine, path, data)) != FRESH:
+            raise Refused(stale_message(self.shown(path), state))
+        return data
+
+    def staged(self, source_path: str, path: str) -> bytes:
+        """The bytes of ``source_path`` of the ``write`` tool: a file attached to the conversation, or one on that machine."""
+        try:
+            kept = kept_here(source_path)
+            if kept is not None:
+                with open(filesystem_path(kept), "rb") as stream:
+                    return stream.read()
+            source, _outside = self.locate(source_path, "write")
+            if source == path:
+                raise ValueError("source_path and file_path are the same file")
+            return self.fs.read_bytes(source)
+        except (OSError, ValueError) as exc:
+            raise Refused(f"Error reading staged file: {type(exc).__name__}: {exc}") from exc
+
+    def prepare(self, change: Change) -> None:
+        checkpoint_before_mesh_edit(file_uri(self.fs.machine, change.path), change.before)
+
+    def take_back(self, change: Change, _attempt: None, _error: str, changed: bool) -> None:
+        # Preparing left nothing in the journal; a file that keeps the change is recorded with it.
+        if changed:
+            self.record(change)
+
+    def write(self, change: Change) -> None:
+        if change.after is None:
+            self.fs.delete(change.path, expected=version(change.before))
+        else:
+            self.fs.write_bytes(change.path, change.after, mode=_octal(change.mode), expected=version(change.before))
+
+    def record(self, change: Change) -> None:
+        checkpoint_after_mesh_edit(file_uri(self.fs.machine, change.path), before_bytes=change.before,
+                                   after_bytes=change.after, mode=_octal(change.had))
+
+    def mark_seen(self, path: str, data: bytes) -> None:
+        mark_seen(self.fs.machine, path, data)
+
+    def announce(self, path: str, op: str, _text: str | None) -> None:
+        _emit(path, op)
 
 
-def apply_patch(fs: RemoteFS, sections: list[tuple[str, str, list[str]]]) -> str:
-    from .apply_patch import _add_content, _patched
+def _octal(mode: int | None) -> str:
+    return "" if mode is None else f"{mode:03o}"
 
-    drafts: dict[str, Optional[str]] = {}
-    originals: dict[str, Optional[bytes]] = {}
-    #: The text and encoding of the files that are there; one deleted by the patch and added again is UTF-8.
-    files: dict[str, FileText] = {}
-    undecodable: dict[str, UndecodableText] = {}
-    errors: list[str] = []
-    try:
-        for op, raw_path, body in sections:
-            if not raw_path.startswith("/"):
-                errors.append(f"Error: path must be absolute: {raw_path}")
-                continue
-            path = posixpath.normpath(raw_path)
-            if path not in originals:
-                try:
-                    originals[path] = fs.read_bytes(path)
-                except FileNotFoundError:
-                    originals[path] = None
-                data = originals[path]
-                drafts[path] = None
-                try:
-                    if data is not None:
-                        files[path] = file_text(data)
-                        drafts[path] = files[path].text
-                except UndecodableText as exc:
-                    # Enough to delete it; a write would replace its other bytes too.
-                    drafts[path] = ""
-                    undecodable[path] = exc
-            if op == "add":
-                if drafts[path] is not None:
-                    errors.append(f"Error: Add File target already exists: {path}")
-                else:
-                    drafts[path] = _add_content(body)
-            elif op == "update":
-                if drafts[path] is None:
-                    errors.append(f"Error: Update File target not found: {path}")
-                    continue
-                original = originals[path]
-                if original is not None:
-                    state = check_fresh(fs.machine, path, original)
-                    if state != FRESH:
-                        errors.append(stale_message(f"{fs.label}:{path}", state))
-                        continue
-                if path in undecodable:
-                    errors.append(f"Error: {path} {undecodable[path]}")
-                    continue
-                before = replace(files.get(path) or FileText(b"", ""), text=drafts[path] or "")
-                new_text, err, _, _ = _patched(before, body, path)
-                try:
-                    before.encoded(new_text or "")
-                except UnwritableText as exc:
-                    err = err or f"Error: {path} {exc}"
-                if err:
-                    errors.append(err)
-                else:
-                    drafts[path] = new_text
-            elif op == "delete":
-                if drafts[path] is None:
-                    errors.append(f"Error: Delete File target not found: {path}")
-                elif originals[path] is not None and (
-                        state := check_fresh(fs.machine, path, originals[path])) != FRESH:
-                    errors.append(stale_message(f"{fs.label}:{path}", state))
-                else:
-                    drafts[path] = None
-                    undecodable.pop(path, None)
-                    files.pop(path, None)
-            else:
-                errors.append(f"Error: unknown op {op!r} for {path}")
-    except (OSError, ConnectionError) as exc:
-        return f"Error reading patch targets on {fs.label}: {exc}"
-    if errors:
-        return "\n".join(errors)
-    results: list[str] = []
-    try:
-        for path, text in drafts.items():
-            if text is None:
-                if originals[path] is not None:
-                    _change(fs, path, originals[path], None)
-                    _emit(path, "delete")
-                    results.append(f"Deleted {fs.label}:{path}")
-                continue
-            before = files.get(path)
-            payload = _as_bytes(before.encoded(text) if before else text)
-            _change(fs, path, originals[path], payload)
-            mark_seen(fs.machine, path, payload)
-            op = "add" if originals[path] is None else "update"
-            _emit(path, op)
-            note = before.written_note(text) if before else ""
-            results.append(f"{'Added' if op == 'add' else 'Updated'} {fs.label}:{path}{note}")
-    except (OSError, ConnectionError) as exc:
-        results.append(f"Error: patch stopped part-way on {fs.label}: {exc}")
-    return "\n".join(results)
+
+def place() -> ThisComputer | OnMachine:
+    """Where the conversation's files are, for a tool that changes them."""
+    fs = remote_target()
+    return THIS_COMPUTER if fs is None else OnMachine(fs)
 
 
 # ---- discovery ----------------------------------------------------------
@@ -842,11 +698,6 @@ def mesh_write(uri: str, content: str) -> str:
         lease_holder, lease_tok, lease_err = _acquire_mesh_write_lease(backend, target, canon)
         if lease_err is not None:
             return lease_err
-        from openprogram.state.store.snapshot.checkpoint.helpers import (
-            checkpoint_after_mesh_edit,
-            checkpoint_before_mesh_edit,
-        )
-
         checkpoint_before_mesh_edit(canon, before_bytes)
         if lease_tok is not None and _supports_fencing_token(backend.write_file):
             backend.write_file(target.rel_path, content, fencing_token=lease_tok)
@@ -921,11 +772,6 @@ def mesh_edit(
         lease_holder, lease_tok, lease_err = _acquire_mesh_write_lease(backend, target, canon)
         if lease_err is not None:
             return lease_err
-        from openprogram.state.store.snapshot.checkpoint.helpers import (
-            checkpoint_after_mesh_edit,
-            checkpoint_before_mesh_edit,
-        )
-
         checkpoint_before_mesh_edit(canon, cur_bytes)
         if lease_tok is not None and _supports_fencing_token(backend.write_file):
             backend.write_file(target.rel_path, match.new_text, fencing_token=lease_tok)
@@ -1057,11 +903,6 @@ def mesh_apply_patch(sections: list[tuple[str, str, list[str]]]) -> str:
 
     if errors:
         return "\n".join(errors)
-
-    from openprogram.state.store.snapshot.checkpoint.helpers import (
-        checkpoint_after_mesh_edit,
-        checkpoint_before_mesh_edit,
-    )
 
     def _journal_unchanged(canon: str) -> None:
         """The patch left this file as it was: undo has nothing to put back."""

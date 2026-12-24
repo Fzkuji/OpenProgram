@@ -33,12 +33,10 @@ Rules:
 from __future__ import annotations
 
 import os
-import stat
 from collections.abc import Mapping
 from dataclasses import replace
 from typing import Any
 
-from openprogram.host._platform.filesystem import filesystem_path, past_max_path, renamed_by_windows
 from openprogram.programs._host.runtime import function
 from openprogram.runtime.permissions import tool_profiles
 from openprogram.state.files.text_encoding import FileText, UndecodableText, UnwritableText, file_text
@@ -301,30 +299,37 @@ def _add_content(body: list[str]) -> str:
     return content + ("" if content.endswith("\n") else "\n")
 
 
-def _plan(sections: list[tuple[str, str, str | None, list[str]]]) -> tuple[list, list[str]]:
+def _plan(place, sections: list[tuple[str, str, str | None, list[str]]]) -> tuple[list, list[str]]:
     """The changes a patch makes, one for each file, and what the result says of each section.
 
     A section is applied to what those before it leave. Nothing is written;
     ``Refused`` names everything that is wrong with the patch.
     """
-    from .changing import Change, Refused, as_bytes, file_named, read_seen
+    from .changing import Change, Refused, as_bytes
 
     files: dict[str, Change] = {}  # By the file, in the order of the last section of each.
     texts: dict[str, FileText | None] = {}
     said: list[str] = []
     errors: list[str] = []
+    outside: list[str] = []
+
+    def located(path: str, creates: bool) -> tuple[str, str, str]:
+        path, warning = place.locate(path, "apply_patch", creates=creates)
+        if warning and warning not in outside:
+            outside.append(warning)
+        return place.file_named(path), path, place.shown(path)
 
     def held(op: str, key: str, path: str) -> Change:
         if key not in files:
-            data = read_seen(path)
+            data = place.read_seen(path)
             files[key] = Change(path, data, data, "")
         if files[key].after is None:
-            raise Refused(f"Error: {op} File target not found: {path}")
+            raise Refused(f"Error: {op} File target not found: {place.shown(path)}")
         return files[key]
 
     def vacant(op: str, key: str, path: str) -> None:
-        if files[key].after is not None if key in files else os.path.lexists(filesystem_path(path)):
-            raise Refused(f"Error: {op} target already exists: {path}")
+        if files[key].after is not None if key in files else place.taken(path):
+            raise Refused(f"Error: {op} target already exists: {place.shown(path)}")
 
     def leave(key: str, path: str, after: bytes | None, text: FileText | None = None, mode: int | None = None) -> None:
         was = files.pop(key, None) or Change(path, None, None, "")
@@ -333,61 +338,57 @@ def _plan(sections: list[tuple[str, str, str | None, list[str]]]) -> tuple[list,
             path = there or path
         respelled = there if there != path else ""
         op = "delete" if after is None else "add" if respelled or was.before is None else "update"
-        files[key] = Change(path, was.before, after, op, text and text.text, mode, respelled)
+        files[key] = Change(path, was.before, after, op, text and text.text, mode, respelled=respelled)
         texts[key] = text
 
     for op, path, move_to, body in sections:
+        shown = path
         try:
-            if not os.path.isabs(path):
-                raise Refused(f"Error: path must be absolute: {path}")
-            if move_to is not None and not os.path.isabs(move_to):
-                raise Refused(f"Error: Move to path must be absolute: {move_to}")
-            created = path if op == "add" else move_to
-            if created and (renamed := renamed_by_windows(created)):
-                raise Refused(f"Error: {renamed}")
-            key = file_named(path)
+            key, path, shown = located(path, op == "add")
+            target, new, new_shown = located(move_to, True) if move_to else (key, path, shown)
             has_body = any(ln.strip() for ln in body)
             if op == "add":
                 vacant("Add File", key, path)
                 content = _add_content(body)
-                leave(key, path, as_bytes(path, content), FileText(b"", content))
-                said.append(f"Added {path} ({len(body)} lines)")
+                leave(key, path, as_bytes(place, path, content), FileText(b"", content))
+                said.append(f"Added {shown} ({len(body)} lines)")
             elif op == "delete":
                 if has_body:
-                    raise Refused(f"Error: Delete File section for {path} must not contain body lines")
+                    raise Refused(f"Error: Delete File section for {shown} must not contain body lines")
                 held("Delete", key, path)
                 leave(key, path, None)
-                said.append(f"Deleted {path}")
+                said.append(f"Deleted {shown}")
             else:
                 file = held("Update", key, path)
-                target = file_named(move_to) if move_to else key
                 if target != key:
-                    vacant("Move to", target, move_to)
+                    vacant("Move to", target, new)
                 after, text, mode, detail = file.after, texts.get(key), file.mode, ""
-                if has_body or move_to in (None, path):
+                if has_body or new == path:
                     before = text or file_text(after)
-                    new_text, err, applied, used = _patched(before, body, path)
+                    new_text, err, applied, used = _patched(before, body, shown)
                     if new_text is None:
                         raise Refused(err)
-                    after = as_bytes(move_to or path, before.encoded(new_text))
+                    after = as_bytes(place, new, before.encoded(new_text))
                     text = replace(before, text=new_text)
                     note = f"; matched after normalizing {' and '.join(used)}" if used else ""
                     detail = f" ({applied} hunk{'s' if applied != 1 else ''}{note}{before.written_note(new_text)})"
                 if target != key and mode is None and file.before is not None:
-                    mode = stat.S_IMODE(os.stat(filesystem_path(file.respelled or file.path)).st_mode)
-                leave(target, move_to or file.path, after, text, mode)
+                    mode = place.mode(file.respelled or file.path)
+                leave(target, new if move_to else file.path, after, text, mode)
                 if target != key:
                     leave(key, path, None)
-                said.append((f"Updated {path}" if move_to in (None, path) else f"Moved {path} -> {move_to}") + detail)
+                said.append((f"Updated {shown}" if new == path else f"Moved {shown} -> {new_shown}") + detail)
         except Refused as exc:
             errors.append(str(exc))
+            if isinstance(exc.__cause__, ConnectionError):
+                break  # The machine does not answer; it is not asked again for each file.
         except (UndecodableText, UnwritableText) as exc:
-            errors.append(f"Error: {path} {exc}")
+            errors.append(f"Error: {shown} {exc}")
         except (OSError, ValueError) as exc:
-            errors.append(f"Error applying {op} to {path}: {type(exc).__name__}: {exc}")
+            errors.append(f"Error applying {op} to {shown}: {type(exc).__name__}: {exc}")
     if errors:
         raise Refused("\n".join(errors))
-    return [file for file in files.values() if file.after != file.before or file.respelled], said
+    return [file for file in files.values() if file.after != file.before or file.respelled], [*outside, *said]
 
 
 def execute(patch: str, **_: Any) -> str:
@@ -397,67 +398,34 @@ def execute(patch: str, **_: Any) -> str:
         return f"Error parsing patch: {e}"
     if not parsed_ops:
         return "Error: patch contains no file operations"
-    sections = [(_op, _path, _body) for _op, _path, _move, _body in parsed_ops]
 
     # An SSH conversation patches the remote disk.
-    from ._remote import is_mesh_uri, remote_target
-    _remote_fs = remote_target()
-    if _remote_fs is not None:
+    from . import _remote
+    from .changing import THIS_COMPUTER, Refused, carry_out
+    place = _remote.place()
+    if place is not THIS_COMPUTER:
         if any(_m is not None for _, _, _m, _ in parsed_ops):
             return "Error: '*** Move to:' is only supported on local workspace files"
-        from . import _remote
-        return _remote.apply_patch(_remote_fs, sections)
-
-    _non_empty_paths = [
-        _p
-        for _op, _path, _move, _body in parsed_ops
-        for _p in ((_path, _move) if _move else (_path,))
-        if _p
-    ]
-    _mesh_flags = [is_mesh_uri(_p) for _p in _non_empty_paths]
-    if any(_mesh_flags):
-        if not all(_mesh_flags):
-            return "Error: apply_patch cannot mix local paths and mesh:// URIs in one patch"
-        if any(_m is not None for _, _, _m, _ in parsed_ops):
-            return "Error: '*** Move to:' is not supported on mesh:// URIs"
-        from . import _remote
-        return _remote.mesh_apply_patch(sections)
-
-    # Relative paths resolve against the bound worktree, as for write and
-    # edit; with none bound they stay relative and are refused below.
-    from openprogram.state.worktree.path_resolve import resolve_path
-    outside: list[str] = []
-    resolved_ops: list[tuple[str, str, str | None, list[str]]] = []
-    for _op, _path, _move, _body in parsed_ops:
-        _abs, _warn = resolve_path(_path) if _path else (_path, None)
-        if _warn and _warn not in outside:
-            outside.append(_warn)
-        _abs_move: str | None = None
-        if _move is not None:
-            _abs_move, _move_warn = resolve_path(_move) if _move else (_move, None)
-            if _move_warn and _move_warn not in outside:
-                outside.append(_move_warn)
-        resolved_ops.append((_op, _abs, _abs_move, _body))
-
-    # Validate the complete patch before changing its first file; a later
-    # denied path must not leave an earlier section partially applied.
-    from openprogram.host.sandbox import validate_write_path
-    for _op, path, move_to, _body in resolved_ops:
-        for candidate in ((path, move_to) if move_to else (path,)):
-            if candidate and os.path.isabs(candidate):
-                violation = validate_write_path(past_max_path(candidate))
-                if violation:
-                    from openprogram.runtime.permissions import refusal
-                    raise refusal.sandbox("apply_patch", violation)
-
-    from .changing import Refused, carry_out
+    else:
+        _mesh_flags = [
+            _remote.is_mesh_uri(_p)
+            for _op, _path, _move, _body in parsed_ops
+            for _p in ((_path, _move) if _move else (_path,))
+            if _p
+        ]
+        if any(_mesh_flags):
+            if not all(_mesh_flags):
+                return "Error: apply_patch cannot mix local paths and mesh:// URIs in one patch"
+            if any(_m is not None for _, _, _m, _ in parsed_ops):
+                return "Error: '*** Move to:' is not supported on mesh:// URIs"
+            return _remote.mesh_apply_patch([(_op, _path, _body) for _op, _path, _move, _body in parsed_ops])
 
     try:
-        changes, said = _plan(resolved_ops)
-        diag_note = carry_out(changes)
+        changes, said = _plan(place, parsed_ops)
+        diag_note = carry_out(place, changes)
     except Refused as exc:
         return str(exc)
-    return "\n".join([*outside, *said, *([diag_note] if diag_note else [])])
+    return "\n".join([*said, *([diag_note] if diag_note else [])])
 
 
 def _file_changes(args: Mapping[str, Any]) -> list[tool_profiles.FileChange]:

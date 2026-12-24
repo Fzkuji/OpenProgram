@@ -820,6 +820,16 @@ def remote(monkeypatch):
     reset_worktree(token)
 
 
+def _run(name: str, **arguments) -> str:
+    """What a tool answers the model."""
+    import asyncio
+
+    from openprogram.programs._host.runtime import get
+    from openprogram.programs.tools import files  # noqa: F401
+    result = asyncio.run(get(name).execute("call", arguments, None, None))
+    return "".join(getattr(part, "text", "") for part in result.content)
+
+
 def test_remote_read_routes_and_resolves_relative_paths(remote):
     from openprogram.programs.tools.files import read
     remote.files["/srv/app/notes.txt"] = b"one\ntwo\n"
@@ -831,13 +841,13 @@ def test_remote_read_routes_and_resolves_relative_paths(remote):
 def test_remote_edit_requires_a_fresh_read(remote):
     from openprogram.programs.tools.files import _remote as r
     remote.files["/srv/app/a.txt"] = b"hello world"
-    assert "before changing it" in r.edit(remote, "a.txt", "world", "there", False)
+    assert "before changing it" in _run("edit", file_path="a.txt", old_string="world", new_string="there")
     r.read(remote, "a.txt", 1, 100)
-    assert r.edit(remote, "a.txt", "world", "there", False).startswith("Edited devbox:")
+    assert _run("edit", file_path="a.txt", old_string="world", new_string="there").startswith("Edited devbox:")
     assert remote.files["/srv/app/a.txt"] == b"hello there"
     # Changed behind the agent's back: refuse until read again.
     remote.files["/srv/app/a.txt"] = b"hello again"
-    assert "changed on its machine" in r.edit(remote, "a.txt", "again", "x", False)
+    assert "changed on its machine" in _run("edit", file_path="a.txt", old_string="again", new_string="x")
 
 
 def test_a_remote_file_that_is_not_utf8_keeps_its_other_bytes(remote):
@@ -850,10 +860,10 @@ def test_a_remote_file_that_is_not_utf8_keeps_its_other_bytes(remote):
     r.read(remote, path, 1, 100)
     patch = f"*** Begin Patch\n*** Update File: {path}\n@@\n-b = 2\n+b = 9\n*** End Patch"
     if text_encoding._FALLBACK != "utf-8":  # the ANSI code page of Windows
-        assert "not valid UTF-8" not in r.edit(remote, path, "b = 2", "b = 9", False)
+        assert "not valid UTF-8" not in _run("edit", file_path=path, old_string="b = 2", new_string="b = 9")
         assert remote.files[path] == b"caf\xe9\nb = 9\n"
         return
-    for answer in (r.edit(remote, path, "b = 2", "b = 9", False), apply_patch.execute(patch)):
+    for answer in (_run("edit", file_path=path, old_string="b = 2", new_string="b = 9"), apply_patch.execute(patch)):
         assert "not valid UTF-8" in answer
     assert remote.files[path] == content
 
@@ -883,8 +893,7 @@ def test_a_paired_computers_file_with_text_left_out_is_not_rewritten(monkeypatch
 
 
 def test_remote_write_creates_new_files(remote):
-    from openprogram.programs.tools.files import _remote as r
-    assert r.write(remote, "/srv/app/new.txt", "hi").startswith("Wrote 2 bytes")
+    assert _run("write", file_path="/srv/app/new.txt", content="hi").startswith("Wrote 2 bytes")
     assert remote.files["/srv/app/new.txt"] == b"hi"
 
 

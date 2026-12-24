@@ -2,12 +2,8 @@
 
 from __future__ import annotations
 
-import os
-
 from openprogram.programs._host.runtime import function
-from openprogram.host._platform.filesystem import past_max_path
 from openprogram.state.files.text_encoding import UndecodableText, UnwritableText, file_text, holds_text
-from openprogram.state.worktree.path_resolve import resolve_path
 
 
 _DESCRIPTION = (
@@ -51,71 +47,56 @@ def edit(file_path: str,
     if not target_symbol and not old_string:
         return "Error: specify old_string (or symbol for structural AST symbol editing)"
     # An SSH conversation edits the remote disk.
-    from ._remote import is_mesh_uri, mesh_edit, remote_target
-    _remote_fs = remote_target()
-    if _remote_fs is not None:
-        if target_symbol and not old_string:
-            return "Error: structural symbol-only replacement is only supported on local workspace files; pass old_string for remote targets"
-        from . import _remote
-        return _remote.edit(_remote_fs, file_path, old_string, new_string, replace_all)
-    if is_mesh_uri(file_path):
+    from . import _remote
+    from .changing import THIS_COMPUTER, Change, Refused, as_bytes, carry_out
+    place = _remote.place()
+    if place is THIS_COMPUTER and _remote.is_mesh_uri(file_path):
         if target_symbol and not old_string:
             return "Error: structural symbol-only replacement requires old_string on mesh:// URIs"
-        return mesh_edit(file_path, old_string, new_string, replace_all)
+        return _remote.mesh_edit(file_path, old_string, new_string, replace_all)
 
-    # Worktree-aware resolution: if an agent worktree is bound to the
-    # current context, treat a relative path as relative to the
-    # worktree root; if the LLM passed an absolute path outside the
-    # worktree, surface a soft warning but still proceed (D6 — warn,
-    # don't block).
-    resolved_path, outside_warning = resolve_path(file_path)
-    file_path = resolved_path
-    if not os.path.isabs(file_path):
-        return f"Error: file_path must be absolute, got {file_path!r}"
-    from openprogram.host.sandbox import validate_write_path
-    violation = validate_write_path(past_max_path(file_path))
-    if violation:
-        from openprogram.runtime.permissions import refusal
-        raise refusal.sandbox("edit", violation)
-    if not target_symbol and old_string == new_string:
-        return "Error: old_string and new_string are identical — nothing to change"
-
-    from .changing import Change, Refused, as_bytes, carry_out, read_seen
+    shown = file_path
     try:
-        data = read_seen(file_path)
+        # A relative path is one of the worktree bound to the current context; an
+        # absolute one outside it gets a warning and is edited (D6 — warn, don't block).
+        path, outside_warning = place.locate(file_path, "edit")
+        shown = place.shown(path)
+        if not target_symbol and old_string == new_string:
+            return "Error: old_string and new_string are identical — nothing to change"
+        data = place.read_seen(path)
         if data is None:
-            return f"Error: file not found: {file_path}"
+            return f"Error: file not found: {shown}"
         if not holds_text(data):
-            return f"Error: {file_path} appears to be a binary file (contains NUL bytes) and cannot be edited as text."
+            return f"Error: {shown} appears to be a binary file (contains NUL bytes) and cannot be edited as text."
         before = file_text(data)
     except Refused as exc:
         return str(exc)
     except UndecodableText as exc:
-        return f"Error: {file_path} {exc}"
+        return f"Error: {shown} {exc}"
     text = before.text
 
     from ._edit_match import format_line_list, format_not_found_diagnostic, plan_edit, split_lines
 
     prefix, body, suffix = "", text, ""
     first_line = 1
-    where, symbol_note = f"in {file_path}", ""
+    where, symbol_note = f"in {shown}", ""
     if target_symbol:
         from openprogram.state.code_index import find_symbol_span, list_file_symbol_names, source_lines
 
         try:
-            span = find_symbol_span(file_path, target_symbol, content=text)
+            span = find_symbol_span(path, target_symbol, content=text)
         except ValueError as exc:
-            return f"Error: {exc} in {file_path}. Specify a unique qualified symbol name or use old_string."
+            return f"Error: {exc} in {shown}. Specify a unique qualified symbol name or use old_string."
         if span is None:
-            known = list_file_symbol_names(file_path, content=text, limit=15)
+            known = list_file_symbol_names(path, content=text, limit=15)
             hint = f" Known symbols: {', '.join(known)}" if known else ""
-            return f"Error: symbol {target_symbol!r} not found in {file_path}.{hint}"
+            return f"Error: symbol {target_symbol!r} not found in {shown}.{hint}"
         first_line, e_line, qualname = span
-        lines = source_lines(file_path, text)
+        lines = source_lines(path, text)
         prefix = "".join(lines[: first_line - 1])
         body = "".join(lines[first_line - 1 : e_line])
         suffix = "".join(lines[e_line:])
-        where = f"inside symbol {qualname!r} (lines {first_line}-{e_line}) of {file_path}"
+        where = f"inside symbol {qualname!r} (lines {first_line}-{e_line}) of {shown}"
         symbol_note = f" in AST symbol {qualname}"
     if target_symbol and not old_string:
         if not new_string and not body:
@@ -146,13 +127,13 @@ def edit(file_path: str,
         repl, replaced, match_note = match.new_text, match.count, match.note() + symbol_note
     new_text = prefix + repl + suffix
     try:
-        diag_note = carry_out([Change(file_path, data, as_bytes(file_path, before.encoded(new_text)), "edit", new_text)])
+        diag_note = carry_out(place, [Change(path, data, as_bytes(place, path, before.encoded(new_text)), "edit", new_text)])
     except UnwritableText as exc:
-        return f"Error: {file_path} {exc}"
+        return f"Error: {shown} {exc}"
     except Refused as exc:
         return str(exc)
 
-    msg = (f"Edited {file_path} ({replaced} replacement{'s' if replaced != 1 else ''}"
+    msg = (f"Edited {shown} ({replaced} replacement{'s' if replaced != 1 else ''}"
            f"{match_note}{before.written_note(new_text)})")
     if outside_warning:
         msg = f"{outside_warning}\n{msg}"

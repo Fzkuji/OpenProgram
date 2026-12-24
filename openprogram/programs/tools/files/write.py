@@ -7,7 +7,7 @@ import os
 import stat
 
 from openprogram.programs._host.runtime import function
-from openprogram.host._platform.filesystem import filesystem_path, past_max_path, renamed_by_windows
+from openprogram.host._platform.filesystem import filesystem_path, past_max_path
 from openprogram.state.files.text_encoding import UnwritableText, rewritten
 from openprogram.state.worktree.path_resolve import resolve_path
 
@@ -81,62 +81,49 @@ def execute(file_path: str, content: str | None = None,
         return "Error: provide exactly one of content or source_path"
     # An SSH conversation writes the remote disk; source_path is a file
     # there, or one attached to the conversation.
-    from ._remote import is_mesh_uri, mesh_write, remote_target
-    _remote_fs = remote_target()
-    if _remote_fs is not None:
-        from . import _remote
-        if source_path is not None:
-            return _remote.publish(_remote_fs, file_path, source_path)
-        return _remote.write(_remote_fs, file_path, content or "")
-    if is_mesh_uri(file_path):
+    from openprogram.runtime.permissions.approvals.file_state import fingerprint, write_checked_atomic
+    from . import _remote
+    from .changing import THIS_COMPUTER, Change, Refused, as_bytes, carry_out
+    place = _remote.place()
+    if place is THIS_COMPUTER and _remote.is_mesh_uri(file_path):
         if source_path is not None:
             return "Error: source_path is not available for mesh:// URIs; pass text content directly"
-        return mesh_write(file_path, content or "")
-    # Worktree-aware resolution: relative paths bind to the active
-    # worktree root when one is set; absolute paths outside the
-    # worktree get a soft warning but still proceed (D6).
-    resolved_path, outside_warning = resolve_path(file_path)
-    file_path = resolved_path
-    if not os.path.isabs(file_path):
-        return f"Error: file_path must be absolute, got {file_path!r}"
-    from openprogram.host.sandbox import validate_write_path
-    violation = validate_write_path(past_max_path(file_path))
-    if violation:
-        from openprogram.runtime.permissions import refusal
-        raise refusal.sandbox("write", violation)
-    renamed = renamed_by_windows(file_path)
-    if renamed:
-        return f"Error: {renamed}"
+        return _remote.mesh_write(file_path, content or "")
 
-    from openprogram.runtime.permissions.approvals.file_state import fingerprint, write_checked_atomic
-    from .changing import Change, Refused, as_bytes, carry_out, read_seen
     publish = None
     encoding_note = ""
+    shown = file_path
     try:
-        if source_path is not None:
+        # Relative paths bind to the active worktree root when one is set; absolute
+        # paths outside the worktree get a soft warning but still proceed (D6).
+        path, outside_warning = place.locate(file_path, "write", creates=True)
+        shown = place.shown(path)
+        if content is not None:
+            before = place.read_seen(path)
+            text, encoding_note = (content, "") if before is None else rewritten(place.powershell_path(path), before, content)
+            payload = as_bytes(place, path, text)
+        elif place is not THIS_COMPUTER:
+            payload = place.staged(source_path, path)
+            before = place.read_seen(path)
+        else:
             source_path, _source_warning = resolve_path(source_path)
             if not os.path.isabs(source_path):
                 return f"Error: source_path must be absolute, got {source_path!r}"
             try:
-                target_state = fingerprint(file_path)
-                payload, source_state = _read_staged_source(source_path, file_path)
+                target_state = fingerprint(path)
+                payload, source_state = _read_staged_source(source_path, path)
             except (OSError, ValueError) as exc:
                 return f"Error reading staged file: {exc}"
-            publish = functools.partial(write_checked_atomic, file_path, payload, expected_state=target_state,
+            publish = functools.partial(write_checked_atomic, path, payload, expected_state=target_state,
                                         source_state={source_path: source_state})
-            before = read_seen(file_path)
-        else:
-            assert content is not None
-            before = read_seen(file_path)
-            text, encoding_note = (content, "") if before is None else rewritten(file_path, before, content)
-            payload = as_bytes(file_path, text)
-        diag_note = carry_out([Change(file_path, before, payload, "write", content, publish=publish)])
+            before = place.read_seen(path)
+        diag_note = carry_out(place, [Change(path, before, payload, "write", content, publish=publish)])
     except UnwritableText as exc:
-        return f"Error: {file_path} {exc}"
+        return f"Error: {shown} {exc}"
     except Refused as exc:
         return str(exc)
 
-    msg = f"Wrote {len(payload)} bytes to {file_path}{encoding_note}"
+    msg = f"Wrote {len(payload)} bytes to {shown}{encoding_note}"
     if outside_warning:
         msg = f"{outside_warning}\n{msg}"
     if diag_note:
