@@ -42,7 +42,7 @@ def test_mcp_log_history_thread_safety():
             mcp_client._log_history[:] = orig_history
 
 
-def test_mcp_refresh_tools_and_stop_idle_servers(monkeypatch):
+def test_mcp_refresh_tools_and_end_idle(monkeypatch):
     async def _scenario() -> None:
         cfg = MCPServerConfig(name="dyn-srv", type=LOCAL, command="echo")
         cli = mcp_client.MCPClient(cfg)
@@ -71,7 +71,7 @@ def test_mcp_refresh_tools_and_stop_idle_servers(monkeypatch):
         active_cli._session = _FakeSession()
         active_cli.touch()
 
-        cli.last_used_at = time.monotonic() - 120.0
+        cli.last_used_at = time.monotonic() - 1801.0
         stopped: list[str] = []
 
         async def _fake_end():
@@ -85,16 +85,16 @@ def test_mcp_refresh_tools_and_stop_idle_servers(monkeypatch):
         monkeypatch.setitem(mcp_registry._registered_tool_names, "active-srv", [])
         monkeypatch.setattr(mcp_registry, "signal", lambda *_args: None)
 
-        assert await mcp_registry.stop_idle_servers(60.0) == ["dyn-srv"]
+        assert await mcp_registry.end_idle() == ["dyn-srv"]
         assert stopped == ["dyn-srv"]
         assert mcp_registry._clients["dyn-srv"].standby and not cli.is_ready
         assert [t.name for t in cli.tools] == ["alpha", "beta"]
         assert active_cli.is_ready
 
         # Inflight calls protect server even if idle threshold elapsed
-        active_cli.last_used_at = time.monotonic() - 120.0
+        active_cli.last_used_at = time.monotonic() - 1801.0
         active_cli._inflight_calls = 1
-        assert await mcp_registry.stop_idle_servers(60.0) == []
+        assert await mcp_registry.end_idle() == []
         mcp_registry._clients.pop("active-srv", None)
         mcp_registry._registered_tool_names.pop("active-srv", None)
 

@@ -29,7 +29,6 @@ from openprogram.operations.billing import (
     StripeMeterExporter,
     reset_billing_period_store,
 )
-from openprogram.operations.worker.idle_reaper import IdleResourceReaper
 from openprogram.runtime.evals import (
     AgentVCRCassette,
     EvalAssertion,
@@ -591,22 +590,13 @@ def test_streamable_http_mcp_transport_and_proactive_oauth_refresh(monkeypatch, 
         assert updated_tok.access_token == "new_acc_2"
         assert updated_tok.refresh_token == "keep_rt_1"
 
-        # 3. IdleResourceReaper wires mcp_tokens_refreshed into ReapReport
-        reaper = IdleResourceReaper(
-            lsp_reaper=lambda _s: [],
-            mcp_reaper=lambda _s: [],
-            docker_reaper=lambda **_kw: [],
-            worktree_reaper=lambda **_kw: [],
-            approval_escalator=lambda: 0,
-            mcp_token_refresher=lambda: refresh_all_expiring_mcp_tokens(
-                margin_s=300.0,
-                transport=httpx.MockTransport(_oauth_handler),
-                now=now_ts,
-            ),
-        )
-        report = reaper.run_once()
         # expiring_srv now has expires_in=3600, so 0 refreshed and no duplicate HTTP call!
-        assert report.mcp_tokens_refreshed == 0
+        again = refresh_all_expiring_mcp_tokens(
+            margin_s=300.0,
+            transport=httpx.MockTransport(_oauth_handler),
+            now=now_ts,
+        )
+        assert again["refreshed"] == 0
         assert len(refresh_calls) == 1
     finally:
         asyncio.run(mgr.aclose_all())

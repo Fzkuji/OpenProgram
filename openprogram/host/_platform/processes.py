@@ -734,6 +734,12 @@ def physical_memory() -> tuple[int, int] | None:
         return None
 
 
+def memory_is_short() -> bool:
+    """Whether less than a tenth of this computer's memory is free, and less than 2 GB."""
+    memory = physical_memory()
+    return memory is not None and memory[1] < min(memory[0] / 10, 2 * 1024 ** 3)
+
+
 def computer_started_at() -> float | None:
     """When this computer last started, in seconds since the epoch; None when it does not say."""
     import time

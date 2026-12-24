@@ -261,7 +261,7 @@ def test_a_running_turn_leaves_the_turn_before_it_to_fork():
 
 
 def test_an_old_request_is_dropped_on_use_and_by_the_idle_reaper(monkeypatch):
-    from openprogram.operations.worker.idle_reaper import IdleResourceReaper
+    from openprogram.operations.worker import idle_reaper
 
     clock = [1_000.0]
     monkeypatch.setattr(fork.time, "time", lambda: clock[0])
@@ -272,12 +272,7 @@ def test_an_old_request_is_dropped_on_use_and_by_the_idle_reaper(monkeypatch):
 
     fork.remember_request("c", "u2", MODEL, _request(), branch_id="main")
     clock[0] += fork._MAX_AGE_S + 1
-    none = lambda *_a, **_k: []  # noqa: E731
-    report = IdleResourceReaper(
-        lsp_reaper=none, mcp_reaper=none, docker_reaper=none, worktree_reaper=none,
-        approval_escalator=lambda: 0, mcp_token_refresher=lambda: 0, sandbox_reaper=lambda: 0,
-    ).run_once()
-    assert report.errors == () and report.compaction_requests_dropped == 1
+    assert idle_reaper.PASSES["compaction requests"]() == 1
     assert _kept() == []
 
 

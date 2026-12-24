@@ -126,7 +126,7 @@
 <tr><th scope="row">状态和工具注册表</th><td>启动中和失败的客户端显示真实的就绪、错误、认证字段，密钥已掩码，不提前出现工具</td></tr>
 <tr><th scope="row">连接成功</th><td>带命名空间的工具和 prompt 变为可用</td></tr>
 <tr><th scope="row">已保存工具列表的本地服务</th><td>不启动：由 <code translate="no">tool_cache.py</code> 注册其工具和 prompt，状态为 <code translate="no">standby</code>。首个请求启动它（<code translate="no">MCPClient._wake</code>），随后它对 <code translate="no">tools/list</code> 的回答替换已保存的列表。<code translate="no">keep_running</code> 让它随 worker 启动。</td></tr>
-<tr><th scope="row">空闲的本地服务</th><td><code translate="no">stop_idle_servers</code> 在 30 分钟后，或在条目的 <code translate="no">idle_minutes</code> 之后结束进程，客户端回到 standby。进行中的请求、正在跟踪的 task 和资源更新的监听者都算作使用。</td></tr>
+<tr><th scope="row">空闲的本地服务</th><td><code translate="no">registry.end_idle</code> 在 30 分钟后，或在条目的 <code translate="no">idle_minutes</code> 之后结束进程，客户端回到 standby。进行中的请求、正在跟踪的 task 和资源更新的监听者都算作使用。</td></tr>
 <tr><th scope="row">用包运行器启动的服务</th><td>沙箱里主目录是只读的，所以 <code translate="no">npx</code>、<code translate="no">uvx</code> 等会在状态目录的 <code translate="no">mcp/cache/</code> 下得到自己可写的下载缓存。</td></tr>
 <tr><th scope="row">启动中关闭</th><td>启动被取消并排空；客户端、supervisor、回调资源和注册都释放；不会迟到注册</td></tr>
 <tr><th scope="row">所有者删除或停用排队中的服务</th><td>保持缺失或停用；没有新进程或工具；管理操作的替换优先于启动快照</td></tr>

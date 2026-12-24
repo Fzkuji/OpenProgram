@@ -18,6 +18,7 @@ from openprogram.host.processes import ProcessStore, control
 
 SERVER = Path(__file__).parent / "_mcp_task_server.py"
 _CEILING = 60
+HALF_AN_HOUR = 1801.0
 
 
 class _Worker:
@@ -114,24 +115,26 @@ def test_a_changed_command_and_keep_running_start_with_the_worker(worker):
     worker.configure(env={"SOME": "value"}, keep_running=True)
     worker.restart()
     assert worker.status()["ready"] and worker.status()["keep_running"]
-    assert asyncio.run(registry.stop_idle_servers(0)) == []
+    registry.get_client("jobs").last_used_at -= HALF_AN_HOUR
+    assert asyncio.run(registry.end_idle()) == []
 
 
 def test_an_idle_time_of_its_own_goes_before_the_general_one(worker):
     worker.configure(idle_minutes=0.5)
     worker.run(registry.load_mcp_servers())
     worker.call("plain", {})
-    assert asyncio.run(registry.stop_idle_servers(0)) == [], "used less than half a minute ago"
+    assert asyncio.run(registry.end_idle()) == [], "used less than half a minute ago"
     registry.get_client("jobs").last_used_at -= 31.0
-    assert asyncio.run(registry.stop_idle_servers(3600)) == ["jobs"]
+    assert asyncio.run(registry.end_idle()) == ["jobs"]
 
 
 def test_an_idle_server_stops_and_the_next_call_starts_it_again(worker):
     worker.run(registry.load_mcp_servers())
     first = worker.call("plain", {}).content[0].text
-    assert asyncio.run(registry.stop_idle_servers(3600)) == []
+    assert asyncio.run(registry.end_idle()) == []
+    registry.get_client("jobs").last_used_at -= HALF_AN_HOUR
     # From another thread's loop, as the idle reaper does.
-    assert asyncio.run(registry.stop_idle_servers(0)) == ["jobs"]
+    assert asyncio.run(registry.end_idle()) == ["jobs"]
     assert worker.status()["standby"] and worker.status()["tool_count"] == 2
     assert worker.call("plain", {}).content[0].text != first
 
@@ -151,7 +154,8 @@ def test_a_long_task_goes_on_in_the_background_and_hands_over_its_result(worker,
     moved = worker.call("long", {"steps": 4})
     record_id = moved.details["background_session"]
     assert record_id in moved.content[0].text
-    assert asyncio.run(registry.stop_idle_servers(0)) == [], "a followed task keeps its server"
+    registry.get_client("jobs").last_used_at -= HALF_AN_HOUR
+    assert asyncio.run(registry.end_idle()) == [], "a followed task keeps its server"
     record, output = _ended(worker, record_id)
     assert (record["status"], record["exit_code"], output) == ("exited", 0, "long done\n")
     store = ProcessStore(worker.state / "processes.db")

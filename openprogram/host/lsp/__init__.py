@@ -6,7 +6,7 @@ thinks of the file the agent just edited — against the working tree as
 it stands, not a pre-built index.
 
 One server per language per workspace, started on first use, cached for
-the life of the process, shut down at exit. A missing server binary is
+while they are used, at most four at rest, shut down at exit. A missing server binary is
 reported as ``unavailable``; the tools stay registered so the model
 learns installing it is possible.
 """
@@ -22,7 +22,6 @@ from .client import (
     prewarm_workspace,
     register_server_spec,
     shutdown_all,
-    shutdown_idle_servers,
     sync_warm_file,
     unregister_server_spec,
     wait_for_warming_server,
@@ -40,7 +39,6 @@ __all__ = [
     "prewarm_workspace",
     "register_server_spec",
     "shutdown_all",
-    "shutdown_idle_servers",
     "sync_warm_file",
     "unregister_server_spec",
     "wait_for_warming_server",

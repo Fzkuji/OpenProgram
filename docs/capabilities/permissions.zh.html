@@ -184,7 +184,7 @@ web_fetch(domain:example.com)      pages read as text</code></pre>
 <tr><th scope="row">Shell</th><td>PowerShell。沙箱外有 Git Bash 运行时，Git Bash 及其工具无法在沙箱里启动，所以用 shell 脚本写的 git hook 会失败。</td></tr>
 <tr><th scope="row">无法启动</th><td>例如在 FAT 或 exFAT 驱动器上，或文件夹属于另一个账户：命令不会运行，结果说明原因。</td></tr>
 <tr><th scope="row">你的文件</th><td>会得到临时的完整性标签，在项目中最后一个沙箱程序结束之后 5 秒到 10 分钟内、OpenProgram 结束时，或崩溃后下次启动时移除。访问权限保持不变。大项目里的第一条命令要等标签设好：10,000 个文件约 2 秒。</td></tr>
-<tr><th scope="row">你构建的程序</th><td>标签移除之前，在项目里新构建的程序由你启动时受同样的限制。后台命令运行期间标签一直保留，语言服务器则保留到最后一次使用后 15 分钟。</td></tr>
+<tr><th scope="row">你构建的程序</th><td>标签移除之前，在项目里新构建的程序由你启动时受同样的限制。后台命令运行期间标签一直保留，语言服务器则保留到它停止，即最后一次使用后 15 分钟或更早。</td></tr>
 </tbody></table>
 </details>
 <details>

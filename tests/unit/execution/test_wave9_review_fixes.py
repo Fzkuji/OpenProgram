@@ -53,7 +53,6 @@ from openprogram.operations.worker.config_reloader import (
     install_default_reload_hooks,
     reset_config_reloader,
 )
-from openprogram.operations.worker.idle_reaper import IdleResourceReaper
 from openprogram.programs.tools.code.repo_index import RepoCodeIndex
 from openprogram.programs.tools.code.semble.shared import (
     clear_repo_code_index_cache,
@@ -553,7 +552,7 @@ def test_p1_adapters_config_reloader_bash_utf8_event_parsing_and_eval_diff(tmp_p
     clear_repo_code_index_cache()
     _ = RepoCodeIndex  # symbol verified
 
-    # 7) DockerWarmPool dedup + health check, IdleResourceReaper, EvalRunDiff.suite_mismatch.
+    # 7) DockerWarmPool dedup + health check, EvalRunDiff.suite_mismatch.
     pool = DockerWarmPool(max_warm=3, ttl_s=60.0)
     assert pool.release("img", "c1") is True
     assert pool.release("img", "c1") is True
@@ -561,10 +560,6 @@ def test_p1_adapters_config_reloader_bash_utf8_event_parsing_and_eval_diff(tmp_p
     destroyed: list[list[str]] = []
     assert pool.acquire("img", health_check=lambda _c: False, creator=lambda: "fresh", destroyer=destroyed.append) == "fresh"
     assert destroyed == [["c1"]]
-
-    reaper = IdleResourceReaper()
-    monkeypatch.setattr("openprogram.host.backend.docker.reap_idle_containers", lambda **kw: [])
-    reaper.run_once()
 
     d = diff_eval_runs(
         EvalRunReport("r1", "s_a", 1, 1, 1.0, 1.0, (EvalCaseResult("c1", "e1", True, 1.0),), 1.0),

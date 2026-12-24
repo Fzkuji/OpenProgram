@@ -51,13 +51,13 @@ for the conversation's next turn (:data:`IDLE_LONGEST`, at most
 :data:`IDLE_MOST` waiting), told only what the user said since; any other
 request starts a run told the whole conversation in one message, earlier turns
 marked as answered. Each run keeps its session on disk: a run let go past
-:data:`IDLE_MOST` leaves it on a shelf, and the conversation's next turn
-resumes it (``--resume``) told only what came since; a request going on
-from an earlier reply (a fork, an edit, a retry, tool results whose run is
-gone) resumes a copy of that run's session cut after the reply
-(:func:`cut_session`). A caller that goes away mid-reply has the turn taken
-back (``rewind_conversation``), its run waiting again where it was
-(:meth:`Run.let_go`). The sessions are the runs' own and are removed once
+:data:`IDLE_MOST`, or while memory is short (:func:`end_idle`), leaves it on a
+shelf, and the conversation's next turn resumes it (``--resume``) told only
+what came since; a request going on from an earlier reply (a fork, an edit, a
+retry, tool results whose run is gone) resumes a copy of that run's session
+cut after the reply (:func:`cut_session`). A caller that goes away mid-reply
+has the turn taken back (``rewind_conversation``), its run waiting again where
+it was (:meth:`Run.let_go`). The sessions are the runs' own and are removed once
 nothing goes on from them.
 
 The run is served as an OpenProgram API (:data:`API`), so the gateway's
@@ -968,7 +968,6 @@ class Run:
         self.started = threading.Event()
         self.owed_results = 0  # turns ended at their reply's end whose result line is still to come
         self._state = _Reading(self)
-        self._timer: Optional[threading.Timer] = None
 
     # starting and telling it
 
@@ -1113,9 +1112,6 @@ class Run:
         with _lock:
             self.segment = segment
             self._state.begin()
-            if self._timer is not None:
-                self._timer.cancel()
-                self._timer = None
         return segment
 
     def put(self, item: Any) -> None:
@@ -1159,22 +1155,15 @@ class Run:
                 return
             self.idle_key = key
             self.idle_since = time.time()
+            if key in _idle:  # the same conversation, held twice
+                drop.append(_idle.pop(key))
             _idle[key] = self
             while len(_idle) > IDLE_MOST:
                 oldest = next(iter(_idle))
                 drop.append(_idle.pop(oldest))
-            self._timer = threading.Timer(IDLE_LONGEST, self._expire)
-            self._timer.daemon = True
-            self._timer.start()
         for run in drop:
-            # let go past IDLE_MOST: its session waits on the shelf
+            # its session waits on the shelf
             shelve(run)
-
-    def _expire(self) -> None:
-        with _lock:
-            idle = bool(self.idle_key) and _idle.get(self.idle_key) is self
-        if idle:
-            self.end()
 
     def let_go(self) -> None:
         """The caller went away mid-reply: a turn told to a run that had the
@@ -1231,8 +1220,6 @@ class Run:
             if self.idle_key and _idle.get(self.idle_key) is self:
                 _idle.pop(self.idle_key, None)
             pending, self.pending = self.pending, {}
-            if self._timer is not None:
-                self._timer.cancel()
         self.started.set()
         for waiting in pending.values():
             if not waiting.done():
@@ -1862,6 +1849,19 @@ def ensure_registered() -> None:
             return
         _provider = Provider()
         register_api_provider(API, _provider, supports_web_search=True)
+
+
+def end_idle(at_most: Optional[float] = None) -> list[str]:
+    """Shelve the runs that wait for :data:`IDLE_LONGEST`, or ``at_most`` when that is
+    shorter; their sessions. The shelf keeps a session for what is left of its hour."""
+    longest = IDLE_LONGEST if at_most is None else min(IDLE_LONGEST, at_most)
+    with _lock:
+        over = [run for run in _idle.values() if time.time() - run.idle_since >= longest]
+        for run in over:
+            del _idle[run.idle_key]
+    for run in over:
+        shelve(run)
+    return [run.sid for run in over]
 
 
 def end_all() -> None:
