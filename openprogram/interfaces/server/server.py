@@ -1341,7 +1341,11 @@ def create_app(*, owner_auth=None, port: int = 18100):
             if go_on is not None:
                 # A conversation from another computer that was being put together when the last Worker ended.
                 from openprogram.host._platform.asyncio import run_in_background
-                run_in_background(asyncio.to_thread(go_on), what="completing a moved conversation")
+
+                async def complete_moved_conversations() -> None:
+                    await asyncio.to_thread(go_on)
+
+                run_in_background(complete_moved_conversations(), what="completing a moved conversation")
             started_listeners["wsl"] = wsl_listener
             if _app.state.owner_auth is not None:
                 # WSL distros under NAT reach the gateway at Windows' address on the WSL network

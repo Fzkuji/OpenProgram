@@ -18,6 +18,7 @@ import threading
 from pathlib import Path
 
 from openprogram.host._platform import disk_space
+from openprogram.host._platform.filesystem import replace_file
 
 _log = logging.getLogger(__name__)
 
@@ -79,7 +80,7 @@ def _make(path: Path) -> None:
             handle.write(os.urandom(BYTES))
             handle.flush()
             os.fsync(handle.fileno())
-        os.replace(beside, path)
+        replace_file(beside, path)
     except OSError as error:
         beside.unlink(missing_ok=True)
         if error.errno != errno.ENOENT:     # the state directory is not there yet, or no longer

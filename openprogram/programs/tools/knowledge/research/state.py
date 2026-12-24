@@ -90,7 +90,7 @@ def load(session_id: str) -> list[dict]:
         return []
     document = _document(session_id, DOCUMENT)
     try:
-        return _parse(document.read_text()) if document.exists() else []
+        return _parse(document.read_text(encoding="utf-8")) if document.exists() else []
     except FileNotFoundError:
         return []
 
@@ -234,12 +234,12 @@ def _path(research_id: str, name: str) -> str:
 
 
 def write_part(session_id: str, research_id: str, name: str, content: str) -> None:
-    _document(session_id, _path(research_id, name)).write_text(content)
+    _document(session_id, _path(research_id, name)).write_text(content, encoding="utf-8")
 
 
 def read_part(session_id: str, research_id: str, name: str) -> str | None:
     try:
-        return _document(session_id, _path(research_id, name)).read_text()
+        return _document(session_id, _path(research_id, name)).read_text(encoding="utf-8")
     except FileNotFoundError:
         return None
 

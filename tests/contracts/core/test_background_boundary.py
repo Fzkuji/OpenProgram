@@ -61,6 +61,7 @@ SERVER = {
     "call _remote_access.start_anywhere_if_configured": "runs the tunnel program",
     "thread gateway-agents-keep": "keeps other agents' settings on this Worker's address",
     "task run_remote_machines": "holds the connections to other machines",
+    "task complete_moved_conversations": "writes conversations, which only the Worker does; runs only when one was left unfinished",
     "loop run_exit_notices": "waits for processes of conversations and writes to them",
     "loop run_job_notices": "waits for Jobs and writes to conversations",
     "loop run_checkpoints": "memory passes read and write conversations and call models",

@@ -47,7 +47,7 @@ installLoader({
     "/lib/net/ws/ws-request.ts":
       "export const wsRequest = async (action) => (action === 'list_projects' ? (globalThis.__projectsReply?.() ?? null) : null); export const wsListen = () => () => {}; export const wsFire = () => true;",
     "/lib/session-store/index.ts":
-      "export const useSessionStore = (selector) => selector(globalThis.__testSessionStore ?? { conversations: {}, archivedCount: 0, archivedLoaded: true }); useSessionStore.getState = () => (globalThis.__testSessionStore ?? { conversations: {}, archivedCount: 0, archivedLoaded: true });",
+      "export const useSessionStore = (selector) => selector(globalThis.__testSessionStore ?? { conversations: {}, archivedCount: 0, archivedLoaded: true }); useSessionStore.subscribe = () => () => {}; useSessionStore.getState = () => (globalThis.__testSessionStore ?? { conversations: {}, archivedCount: 0, archivedLoaded: true });",
     "/lib/keybindings/use-keybindings.ts": "export const useShortcutLabel = () => ''; export const useShortcutCaps = () => '';",
   },
 });

@@ -127,6 +127,8 @@ describe("scope", () => {
     "components/chat/badges/context-badge.tsx",
     "components/chat/badges/context-breakdown-panel.tsx",
     "components/chat/badges/goal-chip.tsx",
+    // The list the Commands chip opens.
+    "components/project-commands/command-list.tsx",
   ];
   const inComposer = (file) => COMPOSER.some((prefix) => file.startsWith(prefix));
   // The components that offer the rule (and name it in their comments).
