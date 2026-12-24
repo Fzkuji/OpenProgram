@@ -289,7 +289,7 @@ test("failed submission leaves the actual answer and error visible in the output
 
 
 test("persistent approval scopes are visible and submit their exact scope", async () => {
-  for (const [scope, label] of [["always", "Always allow"], ["always_path", "Always allow this path"]]) {
+  for (const [scope, label] of [["session", "Allow this conversation"], ["always", "Always allow"]]) {
     await mounted({ ...decision, allowedScopes: ["once", scope] }, async ({ button, frames }) => {
       assert.ok(button(label));
       await act(async () => button(label).click());
@@ -298,6 +298,6 @@ test("persistent approval scopes are visible and submit their exact scope", asyn
   }
   await mounted({ ...decision, allowedScopes: ["once"] }, async ({ button }) => {
     assert.equal(button("Always allow"), undefined);
-    assert.equal(button("Always allow this path"), undefined);
+    assert.equal(button("Allow this conversation"), undefined);
   });
 });

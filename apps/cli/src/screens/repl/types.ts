@@ -143,7 +143,7 @@ export interface PendingDecision {
   /** approval-only: the gated tool + its args, for the danger summary. */
   tool?: string;
   args?: Record<string, unknown>;
-  /** approval-only: how far an answer may allow (`once`, `session`, `always`, `always_path`).
+  /** approval-only: how far an answer may allow (`once`, `session`, `always`).
    *  The Worker refuses any other. */
   scopes?: string[];
   /** approval-only: a folder the tool may also write to once it is allowed for the conversation. */

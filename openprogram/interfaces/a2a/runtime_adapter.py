@@ -98,15 +98,14 @@ def _coerce_wait_answer(wait: Any, prompt_text: str, data_part: Any) -> tuple[bo
     low = text.lower()
 
     if kind == "approval":
-        if isinstance(data_part, dict) and "answer" in data_part:
-            ans = str(data_part.get("answer") or "").strip().lower()
-            if ans in {"deny", "decline", "reject", "no", "false"}:
-                return True, str(data_part.get("reason") or text or "declined")
-            scope = str(data_part.get("scope") or "once")
-            return False, {"answer": ans or "allow", "scope": scope}
-        if low in {"deny", "decline", "reject", "no", "n", "false", "cancel"}:
-            return True, text or "declined"
-        return False, {"answer": "allow", "scope": "once"}
+        from openprogram.runtime.execution.waits import APPROVAL_ANSWERS
+
+        given = data_part if isinstance(data_part, dict) else {}
+        answer = str(given.get("answer") or text).strip().lower()
+        if answer in APPROVAL_ANSWERS:
+            return False, {"answer": answer, "scope": str(given.get("scope") or "once")}
+        # Only an explicit yes allows; any other text declines and reaches the model as the reason.
+        return True, str(given.get("reason") or text or "declined")
 
     if kind == "confirm":
         if isinstance(data_part, bool):

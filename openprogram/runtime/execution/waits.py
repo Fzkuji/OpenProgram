@@ -102,8 +102,9 @@ _WAIT_KINDS = frozenset({"ask", "confirm", "approval", "form", "ask_many", "syst
 _HUMAN_TAKEOVER_ACTIONS = frozenset({"handback", "resume", "completed", "cancel"})
 _MAX_WAIT_REQUEST_BYTES = 256 * 1024
 _MAX_WAIT_ANSWER_BYTES = 64 * 1024
-_APPROVAL_ANSWERS = frozenset({"approve", "allow", "允许", "yes", "是"})
-_APPROVAL_SCOPES = frozenset({"once", "session", "always", "always_path"})
+#: What an approval is answered with. Anything else is refused here, so a resolved approval is a yes.
+APPROVAL_ANSWERS = frozenset({"approve", "allow", "允许", "yes", "是"})
+_APPROVAL_SCOPES = frozenset({"once", "session", "always"})
 #: The whole answer kept for a protected form (``approvals/secure_input.py``): that it was filled in.
 SECURE_INPUT_ANSWER = {"status": "filled"}
 _CONFIRM_ANSWERS = frozenset({"确认", "取消", "yes", "no", "y", "n", "true", "false", "ok" , "是", "否"})
@@ -630,7 +631,7 @@ class DurableWaitStore:
         if kind == "approval":
             if not isinstance(answer, Mapping) or set(answer) != {"answer", "scope"}:
                 raise cls._invalid_answer("approval answer must contain answer and scope")
-            if answer.get("answer") not in _APPROVAL_ANSWERS:
+            if answer.get("answer") not in APPROVAL_ANSWERS:
                 raise cls._invalid_answer("approval answer is not an explicit approval")
             allowed_scopes = policy.get("allowed_scopes", ["once"])
             if (

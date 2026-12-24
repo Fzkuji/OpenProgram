@@ -50,8 +50,8 @@ test("a request says what it means, what the Agent says of it, and how long each
     /“Allow once” is for this one request/, /“Allow this conversation”/, /Settings > Permissions/]) assert.match(text, part);
   await view.rerender(h(PlainApproval, { tool: "bash", args: {}, outsideSandbox: false, allowedScopes: ["once"] }));
   assert.doesNotMatch(view.container.textContent, /this conversation|Always allow|describes it/);
-  await view.rerender(h(PlainApproval, { tool: "read", args: {}, outsideSandbox: false, allowedScopes: ["once", "always_path"] }));
-  assert.match(view.container.textContent, /changes nothing.*“Always allow this path”/s);
+  await view.rerender(h(PlainApproval, { tool: "read", args: {}, outsideSandbox: false, allowedScopes: ["once", "always"] }));
+  assert.match(view.container.textContent, /changes nothing.*“Always allow”/s);
   await view.rerender(h(PlainApproval, { tool: "exit_plan_mode", args: {}, outsideSandbox: false }));
   assert.equal(view.container.textContent, "", "a plan says itself what it asks");
 });

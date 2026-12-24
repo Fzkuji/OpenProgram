@@ -25,8 +25,6 @@ export function PlainApproval({ tool, args, outsideSandbox, allowedScopes }: {
       ? text("After “Allow this conversation” the same request is not asked about again here.", "选择“允许此对话”后，本对话里同样的请求不再询问。") : "",
     scopes.includes("always")
       ? text("“Always allow” is kept for this same request in this project; you can remove it in Settings > Permissions.", "“始终允许”会为本项目保留这条规则，同样的请求不再询问；可以在“设置 > 权限”里删除。") : "",
-    scopes.includes("always_path")
-      ? text("“Always allow this path” is kept for this path in this project; you can remove it in Settings > Permissions.", "“始终允许此路径”会为本项目保留这个路径的规则；可以在“设置 > 权限”里删除。") : "",
   ].filter(Boolean).join(text(" ", ""));
   return (
     <div className="flex flex-col gap-2 text-fs-sm text-text-secondary" data-plain-approval="">

@@ -43,7 +43,7 @@ import approvalStyles from "../approval/approval-mode.module.css";
 import formStyles from "./form-mode.module.css";
 
 /** Wire value meaning "approved" in the approval protocol. Matches the
- *  locale-independent token accepted by ``_approval.await_user_approval``.
+ *  locale-independent token the durable wait store accepts.
  *  Not user-visible — the button labels are translated separately. */
 const APPROVE_ANSWER = "approve";
 
@@ -52,8 +52,8 @@ interface QuestionModeProps {
   onResolve: (id: string) => void;
 }
 
-/** Wire pick for an approval card. ``session`` lasts this conversation; ``always_path`` saves a blocked read path. */
-type ApprovalPick = "once" | "session" | "always" | "always_path" | "deny";
+/** Wire pick for an approval card. ``session`` lasts this conversation. */
+type ApprovalPick = "once" | "session" | "always" | "deny";
 
 /** 一步（一道题）的统一形状。kind 决定 body 怎么渲染、答案怎么收集。 */
 type Step =
@@ -208,13 +208,10 @@ export function QuestionMode({ decision: q, onResolve }: QuestionModeProps) {
     if (q.kind === "approval") {
       const pick = (answers[0] as { pick: ApprovalPick | null }).pick;
       // ``APPROVE_ANSWER`` is a PROTOCOL value, not UI text — it must never
-      // follow the user's locale. ``_approval.await_user_approval`` accepts
-      // it verbatim; a localized string would fail the comparison in every
-      // language it doesn't happen to list.
+      // follow the user's locale: the wait store refuses other words.
       if (pick === "once") void sendAnswer("execution.wait.answer", { answer: APPROVE_ANSWER, scope: "once" });
       else if (pick === "session") void sendAnswer("execution.wait.answer", { answer: APPROVE_ANSWER, scope: "session" });
       else if (pick === "always") void sendAnswer("execution.wait.answer", { answer: APPROVE_ANSWER, scope: "always" });
-      else if (pick === "always_path") void sendAnswer("execution.wait.answer", { answer: APPROVE_ANSWER, scope: "always_path" });
       else if (pick === "deny") void sendAnswer("execution.wait.decline");
       else return;
       return;
@@ -275,7 +272,7 @@ export function QuestionMode({ decision: q, onResolve }: QuestionModeProps) {
   if (!cur) return null;
 
   const extraScopes = cur.kind === "approval"
-    ? (["session", "always", "always_path"] as const).filter((scope) => cur.allowedScopes?.includes(scope))
+    ? (["session", "always"] as const).filter((scope) => cur.allowedScopes?.includes(scope))
     : [];
 
   return (
@@ -356,7 +353,7 @@ export function QuestionMode({ decision: q, onResolve }: QuestionModeProps) {
               </Button>
               {extraScopes.map((scope, idx) => {
                 const scopeLabel = scope === "session" ? text("Allow this conversation", "允许此对话")
-                  : scope === "always" ? text("Always allow", "始终允许") : text("Always allow this path", "始终允许此路径");
+                  : text("Always allow", "始终允许");
                 return (
                   <Button key={scope} type="button" variant="elevated" data-choice-number={String(idx + 3)}
                     aria-label={scopeLabel}

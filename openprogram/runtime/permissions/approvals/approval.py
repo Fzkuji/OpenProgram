@@ -670,17 +670,17 @@ async def await_user_approval(
     tool_name: str,
     args: dict,
     on_event: EventCallback,
-    timeout: float = 300.0,
     tool_call_id: str | None = None,
 ) -> tuple[bool, "str | None", str]:
     """Consume the resolved approval wait selected by the Agent safe point.
     返回 (approved, reason, scope)：approved=是否放行；reason=拒绝理由（可为 None）；
-    scope ∈ {"once","session","always","always_path"}——"总是允许"经 canonical
+    scope ∈ {"once","session","always"}——"总是允许"经 canonical
     wait answer command 的 scope 字段带回。
 
     审批等待由 Agent safe-point handoff 预先发布，答案通过 canonical
     ``execution.wait.answer`` / ``execution.wait.decline`` command 写入 durable
     execution state；此函数只读取该结果，不创建第二个本地审批状态。
+    答案就是等待的状态：RESOLVED 是同意（写入时只接受明确的同意），其余都不是。
     """
     from openprogram.runtime.permissions.session_facts import facts
     preapproved_wait_id = facts().preapproved_wait_id()
@@ -718,18 +718,7 @@ async def await_user_approval(
             if moved := site_rules.not_answered(_asked_sites(req, tool_name, args), site_rules.answered_by(on_card)):
                 return False, (f"the call now touches {', '.join(host for host, _ in moved)}, which the user was not "
                                "asked about; repeat it and they are asked"), "once"
-            value = wait.answer
-            answer, scope = (
-                (value.get("answer"), value.get("scope", "once"))
-                if isinstance(value, dict) else (value, "once")
-            )
-            allowed = (
-                answer.strip() in ("允许", "approve", "yes", "y", "true", "ok", "是")
-                if isinstance(answer, str) else bool(answer)
-            )
-            return allowed, None, (
-                scope if scope in ("once", "session", "always", "always_path") else "once"
-            )
+            return True, None, wait.answer["scope"]
         if wait.status is WaitStatus.DECLINED and isinstance(wait.answer, str) and wait.answer.strip():
             return False, UserDeclineReason(wait.answer.strip()), "once"
         if wait.status in {WaitStatus.DECLINED, WaitStatus.EXPIRED, WaitStatus.CANCELLED}:

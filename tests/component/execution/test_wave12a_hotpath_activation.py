@@ -177,8 +177,8 @@ def test_approval_wait_registers_escalates_in_reaper_and_syncs_resolution(tmp_pa
     assert rec_after["status"] == "resolved"
     assert rec_after["resolution"] == "approve"
 
-    # Second approval wait that expires triggers auto-deny via IdleResourceReaper.
-    wait_timeout = waits.open_wait(
+    # The sweep reminds of an approval nobody answers. It never ends one: only the wait's own deadline does.
+    unanswered = waits.open_wait(
         execution_id=ex.execution_id,
         attempt_id=attempt.attempt_id,
         generation=attempt.generation,
@@ -191,13 +191,13 @@ def test_approval_wait_registers_escalates_in_reaper_and_syncs_resolution(tmp_pa
             "producer_id": "test:1",
             "allowed_scopes": ["once"],
         },
-        expires_at=time.time() + 120.0,
+        expires_at=0,
         wait_id="wait_esc_2",
     )
     with router._lock:
         router._conn.execute(
-            "UPDATE approval_escalations SET created_at = ?, expires_at = ? WHERE wait_id = ?",
-            (time.time() - 500.0, time.time() - 5.0, wait_timeout.wait_id),
+            "UPDATE approval_escalations SET created_at = ? WHERE wait_id = ?",
+            (time.time() - 301.0, unanswered.wait_id),
         )
         router._conn.commit()
 
@@ -209,14 +209,14 @@ def test_approval_wait_registers_escalates_in_reaper_and_syncs_resolution(tmp_pa
     )
     report = reaper.run_once()
     assert report.errors == ()
-    assert report.approvals_escalated >= 1
-    rec_timeout = router.get_escalation(wait_timeout.wait_id)
-    assert rec_timeout is not None
-    assert rec_timeout["status"] == "timed_out"
-    assert rec_timeout["resolution"] == "deny"
-    durable_after = waits.get_wait(wait_timeout.wait_id)
-    assert durable_after is not None
-    assert durable_after.status is WaitStatus.DECLINED
+    assert report.approvals_escalated == 1
+    assert waits.get_wait(unanswered.wait_id).status is WaitStatus.OPEN
+    assert router.get_escalation(unanswered.wait_id)["status"] == "pending"
+
+    # A wait that ended with its run is reminded of no more.
+    waits.cancel_execution(ex.execution_id)
+    assert reaper.run_once().approvals_escalated == 0
+    assert router.get_escalation(unanswered.wait_id)["resolution"] == "cancelled"
 
 
 def test_team_coordinator_merge_completed_worktrees(tmp_path) -> None:

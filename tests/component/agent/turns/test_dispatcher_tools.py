@@ -256,7 +256,7 @@ def _durable_approval_wait(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
         },
         policy_snapshot={
             "version": 1, "kind": "approval",
-            "allowed_scopes": ["once", "always", "always_path"],
+            "allowed_scopes": ["once", "always"],
         },
         expires_at=time.time() + 60,
     )

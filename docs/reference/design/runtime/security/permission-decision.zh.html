@@ -42,6 +42,7 @@
 </ul>
 <p>模式和规则在每次操作时重新读取（提供调用、审查、开始执行、给模型的说明），所以任何进程做的改动都决定下一次操作。一次读取只取一次对话的字段：模式和规则属于同一时刻（<code translate="no">state.one_reading</code>）。</p>
 <p>所有 ask 都经过 <code translate="no">_ask_or_nobody</code>：<code translate="no">can_approve(req)</code> 为假时结果是 <code translate="no">deny</code>，代码 <code translate="no">NO_ONE_TO_APPROVE</code>；由其他 Agent 启动的助手则是 <code translate="no">HELPER_CANNOT_ASK</code>。不会为执行时必被拒绝的轮次发布卡片；<code translate="no">APPROVAL_LOCAL_OWNER_REQUIRED</code> 仍是恢复时的防御性断言。</p>
+<p>对询问的回答就是持久等待的状态：resolved 是同意，declined 是拒绝。无论由哪个客户端提交，<code translate="no">execution/waits.py</code> 只接受明确的同意（<code translate="no">APPROVAL_ANSWERS</code>）和卡片提供的范围。等待的 <code translate="no">expires_at</code> 是唯一的截止时间，零表示没有。<code translate="no">approvals/escalation.py</code> 提醒还没有人回答的审批，不会结束它。</p>
 <p>程序在自己的进程里运行。模型调用程序时，判定包在这个进程外面：被拒绝或被用户否决的调用不会启动进程。</p>
 <p id="two-names">对 <code translate="no">program</code> 工具的调用，要就 <code translate="no">program</code> 和它点名的程序各判定一次（<a href="../core-boundary.zh.html#two-names">原因</a>）。对其中任一个的拒绝或询问都有效；对其中任一个的允许规则就放行这次调用。规则之外只看程序：它的 <code translate="no">unsafe_in</code>，以及当前模式对它的处理。卡片写明程序的名字，并给出完整调用。</p>
 

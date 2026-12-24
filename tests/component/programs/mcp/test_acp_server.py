@@ -287,7 +287,7 @@ def _open_acp_question(store, execution, attempt, *, wait_id, kind="approval",
             "schema": {}, "questions": [], "tool": "bash", "args": {},
         }, policy_snapshot={
             "version": 1, "kind": kind,
-            **({"allowed_scopes": ["once", "always", "always_path"]}
+            **({"allowed_scopes": ["once", "always"]}
                if kind == "approval" else {}),
         }, expires_at=time.time() + 60,
     )
@@ -1163,7 +1163,7 @@ def test_permission_request_is_forwarded_and_answered(
         "id": "wait_acp_allow", "session_id": sid,
         "execution_id": execution.execution_id, "kind": "approval",
         "prompt": "允许执行 bash？", "tool": "bash", "args": {},
-        "wait_generation": 0,
+        "wait_generation": 0, "allowed_scopes": ["once", "always"],
     }))
     assert c.pump(lambda: waits.get_wait("wait_acp_allow") is not None and waits.get_wait("wait_acp_allow").status.value == "resolved"), "the gate's question was never answered"
     resolved = waits.get_wait("wait_acp_allow")
@@ -1203,6 +1203,8 @@ def test_permission_reject_declines_the_question(
     assert c.pump(lambda: waits.get_wait("wait_acp_decline") is not None and waits.get_wait("wait_acp_decline").status.value == "declined")
     declined = waits.get_wait("wait_acp_decline")
     assert declined is not None and declined.outcome == "declined"
+    # A request that may only be allowed once offers nothing longer.
+    assert [o["optionId"] for o in c.permission_requests[0]["options"]] == ["allow_once", "reject_once"]
 
 
 def test_non_approval_questions_are_not_forwarded(

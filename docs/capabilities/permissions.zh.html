@@ -24,7 +24,6 @@
 <tr><th scope="row">在 Claude Code、Codex 等外部 agent 里运行的对话</th><td>Auto：读取、普通命令和编辑直接运行；破坏性或有风险的命令（sudo、递归删除、强制推送）问你。绕过权限：不询问。agent 工作途中改的模式从它的下一次请求起生效，切到绕过权限会收回正在等待的卡片。</td></tr>
 <tr><th scope="row">Auto</th><td>按固定规则判定，不调用模型：读取、工作目录内的编辑和普通命令直接运行。已知危险的命令（sudo、递归删除、强制推送、硬重置、把网上内容直接交给 shell 执行、格式化磁盘、以管理员身份启动程序、删除注册表项）、工作目录外的编辑、破坏性的外部服务工具会问你。</td></tr>
 <tr><th scope="row">带模型审查的 Auto</th><td>上表展示的是把 <code translate="no">tools.auto_mode_review</code> 设为 <code translate="no">model</code> 的情况：规则定不下来的调用交给模型审查，审查无法进行时拒绝该调用。</td></tr>
-<tr><th scope="row">授权一直没回答</th><td>五分钟后按拒绝处理，卡片收回。之后再提交的回答不起作用，并会提示。</td></tr>
 <tr><th scope="row">Manual</th><td>首次操作某个应用时询问，可以在本对话内允许。</td></tr>
 <tr><th scope="row">Plan</th><td>会改动内容的工具同时对模型隐藏，允许和询问规则也放不过去。批准 <code translate="no">exit_plan_mode</code> 后回到之前选择的模式。</td></tr>
 <tr><th scope="row">接受编辑</th><td>旧模式。保存为它的对话继续使用，只在它是当前模式时作为第五行出现。</td></tr>
