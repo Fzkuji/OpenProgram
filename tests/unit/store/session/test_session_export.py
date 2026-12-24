@@ -59,7 +59,7 @@ def test_collect_turns_walks_branch_and_attaches_calls(session):
     assert len(turns[1]["calls"]) == 1
     call = turns[1]["calls"][0]
     assert call["name"] == "read_file"
-    assert call["status"] == "ok"
+    assert call["status"] == "done"
     assert "/tmp/x" in call["args"]
     assert call["result"] == "tool output body"
 
@@ -131,7 +131,7 @@ def test_markdown_has_headers_content_and_call(session):
     assert "## [1] user" in out
     assert "## [2] assistant" in out
     assert "hello there" in out
-    assert "**Tool call: `read_file` → ok**" in out
+    assert "**Tool call: `read_file` → done**" in out
     assert "tool output body" in out
 
 

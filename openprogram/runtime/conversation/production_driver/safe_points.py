@@ -306,7 +306,7 @@ class _AgentSafePointHook:
         return True
 
     def _open_wait(self, service, payload, pre_wait, wait_kind: str, wait_id: str) -> None:
-        """Checkpoint at the wait, open it durably and announce it."""
+        """Record the wait on its call, checkpoint there, open it durably and announce it."""
 
         attempt = self.attempt
         current = service.executions.get_execution(attempt.execution_id)
@@ -334,12 +334,14 @@ class _AgentSafePointHook:
         policy = pre_wait.get("policy_snapshot")
         if not isinstance(policy, shared.Mapping):
             raise shared.AgentDriverError("invalid_wait_policy", "approval wait policy is invalid")
+        tool_call_id = str(payload.get("tool_call_id") or "")
+        self.record.record_tool_suspended(tool_call_id, wait_kind)
         suspension = service.open_wait_at_safe_point(
             execution_id=attempt.execution_id,
             attempt_id=attempt.attempt_id,
             generation=attempt.generation,
             expected_version=current.status_version,
-            fragment=self._fragment(service, waiting_on=str(payload.get("tool_call_id") or "")),
+            fragment=self._fragment(service, waiting_on=tool_call_id),
             kind=wait_kind, request=wait_request,
             policy_snapshot=dict(policy), expires_at=0 if timeout is None else time.time() + float(timeout),
             wait_id=wait_id,

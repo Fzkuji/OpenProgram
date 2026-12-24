@@ -17,6 +17,8 @@ from functools import lru_cache
 from typing import Any, Callable
 from urllib.parse import unquote
 
+from openprogram.state.messages.call_state import WORDS as STATE_WORDS
+
 #: The address of a file the page has beside it, by the path the conversation names, and the name of an
 #: attachment as a second argument; ``""`` when it is left out.
 FileAddress = Callable[..., str]
@@ -34,13 +36,13 @@ _MAX_COLOURED = 100_000
 _WORDS: dict[str, dict[str, str]] = {
     "en": {
         "lang": "en", "user": "You", "assistant": "Assistant", "thinking": "Thinking", "call": "Tool call",
-        "arguments": "Arguments", "result": "Result", "failed": "failed", "ok": "done", "messages": "messages",
+        "arguments": "Arguments", "result": "Result", "messages": "messages",
         "session": "Session", "exported": "exported", "shared": "shared", "image": "Image", "steer": "Added while it worked",
         "compaction summary": "Summary of earlier messages",
     },
     "zh": {
         "lang": "zh-CN", "user": "用户", "assistant": "助手", "thinking": "思考", "call": "工具调用",
-        "arguments": "参数", "result": "结果", "failed": "失败", "ok": "完成", "messages": "条消息",
+        "arguments": "参数", "result": "结果", "messages": "条消息",
         "session": "会话", "exported": "导出于", "shared": "分享于", "image": "图片", "steer": "运行中补充",
         "compaction summary": "较早消息的摘要",
     },
@@ -107,7 +109,8 @@ a.file { color: var(--accent); }
 
 
 def words(language: str) -> dict[str, str]:
-    return _WORDS["zh" if str(language or "").lower().startswith("zh") else "en"]
+    language = "zh" if str(language or "").lower().startswith("zh") else "en"
+    return {**_WORDS[language], **STATE_WORDS[language]}
 
 
 @lru_cache(maxsize=1)
@@ -211,9 +214,8 @@ def markdown_html(source: str, file_address: FileAddress = no_files, image_word:
 
 def _call(call: dict[str, str], say: dict[str, str], opened: str) -> str:
     esc = html.escape
-    failed = call["status"] == "failed"
     parts = [f'<details class="call"{opened}><summary>{esc(say["call"])} <code>{esc(call["name"])}</code> · '
-             f'<span{" class=\"failed\"" if failed else ""}>{esc(say["failed" if failed else "ok"])}</span></summary>']
+             f'<span{" class=\"failed\"" if call["status"] == "failed" else ""}>{esc(say[call["status"]])}</span></summary>']
     if call["args"]:
         parts.append(f'<div class="label">{esc(say["arguments"])}</div><pre>{esc(call["args"])}</pre>')
     if call["result"]:

@@ -44,6 +44,7 @@ from collections.abc import Iterable, Mapping
 from typing import TYPE_CHECKING, Any
 
 from openprogram.host._platform.lean_imports import on_use
+from openprogram.state.messages.call_state import state_of_block, state_of_call
 from openprogram.state.store.record import reading
 from openprogram.state.store.record.nodes import Part as StoredPart
 from openprogram.state.store.record.schema import INPUT, NODE_COLUMNS, OPEN, OUTPUT, SEEN_INPUT, SEEN_OUTPUT
@@ -66,7 +67,7 @@ SUMMARY = "summary"
 #: The parts of a reply no client is shown.
 UNSEEN = ("round", "view", "file")
 #: What the node of a call keeps for the turn that made it. It says nothing of the call to anybody else.
-TURN_FACTS = frozenset({"started", "resumes", "file_evidence", "failures", "loaded"})
+TURN_FACTS = frozenset({"started", "resumes", "file_evidence", "failures", "loaded", "waits_for"})
 
 #: The state a word of the product stands for. A word that is not here is no state of a node: it was done.
 STATES = {**dict.fromkeys(("queued", "pending"), "pending"),
@@ -152,6 +153,10 @@ class RecordSource:
     def blocks(self) -> list[dict[str, Any]]:
         """The parts of a reply as the clients' frames carry them."""
         return blocks_from(self.parts)
+
+    def call_states(self) -> list[dict[str, str] | None]:
+        """For each of :meth:`blocks` the state of its call; None for one that is no call."""
+        return [state_of_part(part) for part in self.parts if part.type not in UNSEEN]
 
     def _output(self) -> Any:
         bodies = self._content()
@@ -244,6 +249,22 @@ def said_of(part: StoredPart) -> dict[str, Any]:
     facts = {"tool": form.get("seen_name", node.name), "tool_call_id": node.attrs.get("tool_call_id"),
              "input": node.seen_input, "result": node.seen_output, "is_error": bool(node.attrs.get("is_error"))}
     return {**facts, **{key: part.attrs[key] for key in _SAID if key in part.attrs}}
+
+
+def state_of_part(part: StoredPart) -> dict[str, str] | None:
+    """The state of the call a part stands for (``call_state.state_of_call``); None for a part that is no call.
+
+    What the reply says of its call counts before what the call's node says.
+    """
+    if part.type == "x.tool":
+        return state_of_block(part.attrs)
+    if part.type != "call":
+        return None
+    node = part.node
+    assert node is not None
+    said = {**node.attrs, **part.attrs}
+    details = (node.bodies.get(RECEIPT) or {}).get("details") or node.attrs.get("details")
+    return state_of_call(node.status, said.get("outcome"), bool(said.get("is_error")), details, said.get("waits_for"))
 
 
 def attrs_beside_call(part: StoredPart) -> dict[str, Any]:
@@ -423,5 +444,5 @@ def items_of(meta: Mapping[str, Any], find: Any) -> tuple[dict[str, Any], dict[s
 __all__ = [
     "FIELDS", "JOINED", "MAIN", "NODE_ROW", "OPEN", "READS", "RECEIPT", "SUMMARY", "TURN_FACTS", "UNSEEN",
     "RecordSource", "attrs_beside_call", "block_from", "blocks_from", "call_of_row", "facts_beside", "fields_of",
-    "items_of", "read_together", "said_of", "state_of",
+    "items_of", "read_together", "said_of", "state_of", "state_of_part",
 ]

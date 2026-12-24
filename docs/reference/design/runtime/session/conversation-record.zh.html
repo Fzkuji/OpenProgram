@@ -78,10 +78,24 @@
 <thead class="sr"><tr><th scope="col">函数</th><th scope="col">结果</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">parts_of</code></th><td>一条回复的 part，按顺序：<code translate="no">text</code>、<code translate="no">thinking</code>、<code translate="no">call</code>、<code translate="no">steer</code>，每次响应结束处的 <code translate="no">round</code>；未知类型保留文本和属性</td></tr>
-<tr><th scope="row"><code translate="no">calls_of</code>、<code translate="no">call_of</code></th><td>一条回复的调用，或调用节点自己的那一次调用。<code translate="no">input</code> 和 <code translate="no">output</code> 是工具的输入输出，<code translate="no">seen_input</code> 和 <code translate="no">seen_output</code> 是模型所见；<code translate="no">status</code> 为 <code translate="no">running</code>、<code translate="no">done</code>、<code translate="no">failed</code>、<code translate="no">stopped</code> 或 <code translate="no">interrupted</code></td></tr>
+<tr><th scope="row"><code translate="no">calls_of</code>、<code translate="no">call_of</code></th><td>一条回复的调用，或调用节点自己的那一次调用。<code translate="no">input</code> 和 <code translate="no">output</code> 是工具的输入输出，<code translate="no">seen_input</code> 和 <code translate="no">seen_output</code> 是模型所见；<code translate="no">status</code> 是调用的状态</td></tr>
+<tr><th scope="row"><code translate="no">call_states_of</code></th><td>一条回复的每个 block 对应的调用状态，已知时带 <code translate="no">reason</code> 和 <code translate="no">note</code>。回复的消息行以 <code translate="no">call_states</code> 携带这个列表；它在读取时得出，从不存储</td></tr>
 <tr><th scope="row"><code translate="no">responses_of</code></th><td>每次响应的 part，请求把一次响应作为一条 assistant 消息发送。失败后重新请求过的响应不包含在内，用户在它之前说的话归入下一次响应。没有轮次标记的回复没有结果</td></tr>
 <tr><th scope="row"><code translate="no">blocks_of</code>、<code translate="no">block_of</code></th><td>客户端帧格式的 part</td></tr>
 <tr><th scope="row"><code translate="no">fact_of</code>、<code translate="no">attach_of</code></th><td>内容之外的一项事实，以及子智能体卡片的事实</td></tr>
+</tbody>
+</table>
+<p>调用的状态只由一个函数读出：<code translate="no">openprogram/state/messages/call_state.py</code> 中的 <code translate="no">state_of_call</code>。结局优先于节点的状态，回复对调用的记录优先于节点的记录。</p>
+<table class="stack fixed">
+<thead><tr><th scope="col">状态</th><th scope="col">记录内容</th><th scope="col"><code translate="no">reason</code></th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">queued</code></th><td>状态 <code translate="no">pending</code></td><td>无</td></tr>
+<tr><th scope="row"><code translate="no">waiting</code></th><td>状态 <code translate="no">suspended</code></td><td><code translate="no">approval</code>、<code translate="no">access</code> 或 <code translate="no">answer</code>，取自 <code translate="no">waits_for</code>；持久化函数停在自己的等待处时没有</td></tr>
+<tr><th scope="row"><code translate="no">running</code></th><td>状态 <code translate="no">running</code></td><td>无</td></tr>
+<tr><th scope="row"><code translate="no">done</code>、<code translate="no">failed</code></th><td>结局 <code translate="no">completed</code> 或 <code translate="no">failed</code>；已完成但结果是错误的调用为 <code translate="no">failed</code></td><td>无</td></tr>
+<tr><th scope="row"><code translate="no">not_run</code></th><td>结局 <code translate="no">not_started</code></td><td><code translate="no">declined</code>，带用户的 <code translate="no">note</code>；或 <code translate="no">blocked</code>。取自回执中的拒绝信息；没有被拒绝时没有</td></tr>
+<tr><th scope="row"><code translate="no">stopped</code></th><td>结局 <code translate="no">cancelled</code></td><td>无</td></tr>
+<tr><th scope="row"><code translate="no">unknown</code></th><td>结局或状态 <code translate="no">interrupted</code></td><td>无</td></tr>
 </tbody>
 </table>
 <ul>
@@ -97,7 +111,8 @@
 <tbody>
 <tr><th scope="row">文本到达</th><td>在 250 毫秒内写入未结束的 part</td><td>否。进程被终止时丢失的不超过这一段；中断在这里的响应会重新请求</td></tr>
 <tr><th scope="row">一次响应结束</th><td>模型发来的各个 part；每次调用一个 <code translate="no">pending</code> 状态的调用节点，带模型给出的输入；以及 <code translate="no">round</code>，包含停止原因、用量、签名、已加载的工具，以及本次请求的提示词和工具的摘要值</td><td>是，在同一个事务里，先于任何工具启动</td></tr>
-<tr><th scope="row">工具启动</th><td><code translate="no">running</code> 和 <code translate="no">started</code>；能否自行接着执行（<code translate="no">resumes</code>）；编辑文件时还有文件当时的状态</td><td>是，只读工具除外</td></tr>
+<tr><th scope="row">调用在开始前需要等待</th><td><code translate="no">suspended</code> 和 <code translate="no">waits_for</code>，即等待的种类</td><td>是，先于等待打开</td></tr>
+<tr><th scope="row">工具启动</th><td><code translate="no">running</code> 和 <code translate="no">started</code>，并去掉先前的结局；能否自行接着执行（<code translate="no">resumes</code>）；编辑文件时还有文件当时的状态</td><td>是，只读工具除外</td></tr>
 <tr><th scope="row">工具结束</th><td>输出、模型所见的结果、状态、结局、累计的失败及其文本、已加载的工具</td><td>是，在同一个事务里</td></tr>
 <tr><th scope="row">用户在轮次中发言</th><td>一个 <code translate="no">steer</code> part，指向那条消息</td><td>是</td></tr>
 <tr><th scope="row">响应失败并重新请求</th><td>它的 <code translate="no">round</code> 标记为 <code translate="no">failed</code></td><td>是。任何请求都不包含它；其间的 <code translate="no">steer</code> 归入下一次响应</td></tr>
@@ -106,6 +121,7 @@
 <ul>
 <li><strong>调用已结束</strong>：节点上有回执，回执保存结果中节点本身没有的字段。已结束的调用不会再次执行。</li>
 <li><strong>已启动但没有回执的调用</strong>，结局未知。只读工具、文件未改变的编辑和持久化函数会再次执行；其他调用得到“已中断”的结果。</li>
+<li><strong>尚未开始的调用</strong>，在回复结束时，或它的等待过期或被拒绝时，算作没有执行：<code translate="no">stopped</code>，结局 <code translate="no">not_started</code>。回复在同一份记录中继续时，这次调用照常执行。</li>
 <li><strong>检查点</strong>只记位置：哪条回复、其中多少个 part、多少次已结束的调用。它不保存内容。</li>
 <li><strong>分叉</strong>从复制该位置之前的 part 开始：共用当时已结束的调用，其余调用重新建立节点，因此来源之后做的事不会出现在分叉里。</li>
 <li><strong>持久化函数</strong>把步骤保存为 <code translate="no">step.&lt;execution&gt;</code> 中的 item（<code translate="no">runtime/execution/function_steps.py</code>）。</li>

@@ -78,12 +78,14 @@ def response_start(w: Write, reply: int) -> int:
 
 
 def start_call(w: Write, call: int, facts: Mapping[str, Any]) -> None:
-    w.set(call, status=_unless_its_own(w, call, "running"), attrs={"started": True, **facts})
+    """The call runs, also one whose reply was closed before and goes on: how it ended then is no longer so."""
+    w.set(call, status=_unless_its_own(w, call, "running"), attrs={"started": True, "outcome": None, **facts})
 
 
-def suspend_call(w: Write, call: int) -> None:
-    """The call stopped at a boundary of its own and goes on by running again."""
-    w.set(call, status=_unless_its_own(w, call, "suspended"), attrs={"started": None})
+def suspend_call(w: Write, call: int, waits_for: str | None = None) -> None:
+    """The call goes on by running again. ``waits_for`` is the kind of the wait it has to pass before it begins;
+    None for a call that began and stopped at a boundary of its own."""
+    w.set(call, status=_unless_its_own(w, call, "suspended"), attrs={"started": None, "waits_for": waits_for})
 
 
 def _unless_its_own(w: Write, call: int, status: str) -> str | None:

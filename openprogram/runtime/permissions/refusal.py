@@ -28,6 +28,7 @@ class Refusal:
     what: str  # the call that did not run, in plain words
     why: str  # the specific reason; quotes the rule or names the mode
     change: str  # exactly where the owner changes this
+    person_note: str | None = None  # what the person who declined the call said about it
 
     @property
     def text(self) -> str:
@@ -82,6 +83,8 @@ def details(item: Refusal | Retry, *, rule=None, mode=None, authority=None, **ex
         "execution_started": False,
         **extra,
     }
+    if note := getattr(item, "person_note", None):
+        found["person_note"] = note
     if authority is not None:
         found["authority_decision"] = authority.to_dict()
     return found
@@ -344,7 +347,7 @@ def unavailable(name: str, args: Any, why: str) -> Refusal:
 
 def declined(name: str, args: Any, *, layer: Layer = "mode", note: str | None = None) -> Refusal:
     why = f'you declined it and said: "{note}". Follow that instead of retrying this call' if note else "you declined it"
-    return Refusal(layer, "APPROVAL_DENIED", describe(name, args), why, "ask again, or change the mode")
+    return Refusal(layer, "APPROVAL_DENIED", describe(name, args), why, "ask again, or change the mode", note)
 
 
 def auto(name: str, args: Any, code: str, reason: str, *, standalone_mcp: bool = False) -> Refusal:
@@ -384,7 +387,7 @@ def sandbox(what: str, violation: str) -> Refused:
 def escalation_declined(name: str, args: Any, note: str | None = None) -> Refusal:
     why = "you did not let this command leave the sandbox"
     return Refusal("sandbox", "SANDBOX_ESCALATION_NOT_APPROVED", describe(name, args),
-                   f'{why} and said: "{note}"' if note else why, "ask again, or change the mode")
+                   f'{why} and said: "{note}"' if note else why, "ask again, or change the mode", note)
 
 
 # -- settings and built-in limits ----------------------------------------------

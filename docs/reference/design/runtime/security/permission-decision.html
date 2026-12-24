@@ -105,7 +105,7 @@
 <dl class="pairs">
 <dt><code translate="no">Refusal</code></dt><dd><code translate="no">layer</code>, <code translate="no">code</code>, <code translate="no">what</code> (the call, in plain words), <code translate="no">why</code> (the reason, quoting the rule or naming the mode), <code translate="no">change</code> (where the owner changes this)</dd>
 <dt><code translate="no">Refused</code></dt><dd>What tool code raises; wraps a <code translate="no">Refusal</code> and is built only through this module's constructors. <code translate="no">_execute_bound</code> in <code translate="no">programs/_host/runtime.py</code>, <code translate="no">_gated_execute</code> and the agent loop turn it into the standard result, so an <code translate="no">AgentTool</code> call never raises it. A plain Python call of a tool's implementation does.</dd>
-<dt>Result <code translate="no">details</code></dt><dd><code translate="no">denied: true</code>, <code translate="no">reason_code</code>, <code translate="no">layer</code>, <code translate="no">rule</code>, <code translate="no">mode</code>, <code translate="no">outcome: "not_started"</code>, <code translate="no">execution_started: false</code>. The existing tool row displays the text.</dd>
+<dt>Result <code translate="no">details</code></dt><dd><code translate="no">denied: true</code>, <code translate="no">reason_code</code>, <code translate="no">layer</code>, <code translate="no">rule</code>, <code translate="no">mode</code>, <code translate="no">outcome: "not_started"</code>, <code translate="no">execution_started: false</code>; for a declined call also <code translate="no">person_note</code>, the words of the person who declined it. The existing tool row displays the text.</dd>
 </dl>
 
 <table class="stack">

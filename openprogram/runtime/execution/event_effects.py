@@ -832,7 +832,7 @@ class EndingProjection:
             tool = tools.get(str(call.get("id")))
             if tool is not None and "result" not in tool:
                 tool.update(result="Not executed: request declined." if execution.reason_code == "wait_declined"
-                            else "Not executed: request expired.", is_error=True)
+                            else "Not executed: request expired.", is_error=True, outcome="not_started")
         return blocks
 
 

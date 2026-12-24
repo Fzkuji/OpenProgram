@@ -105,7 +105,7 @@
 <dl class="pairs">
 <dt><code translate="no">Refusal</code></dt><dd><code translate="no">layer</code>、<code translate="no">code</code>、<code translate="no">what</code>（用平实语言描述调用）、<code translate="no">why</code>（原因，引用规则或点名模式）、<code translate="no">change</code>（Owner 在哪里改）</dd>
 <dt><code translate="no">Refused</code></dt><dd>工具代码抛出的异常；包裹 <code translate="no">Refusal</code>，只能经本模块的构造函数创建。<code translate="no">programs/_host/runtime.py</code> 的 <code translate="no">_execute_bound</code>、<code translate="no">_gated_execute</code> 和 agent 循环把它转成标准结果，所以 <code translate="no">AgentTool</code> 调用不会抛出它；直接用 Python 调用工具实现会抛出。</dd>
-<dt>结果 <code translate="no">details</code></dt><dd><code translate="no">denied: true</code>、<code translate="no">reason_code</code>、<code translate="no">layer</code>、<code translate="no">rule</code>、<code translate="no">mode</code>、<code translate="no">outcome: "not_started"</code>、<code translate="no">execution_started: false</code>。现有工具行显示这段文字。</dd>
+<dt>结果 <code translate="no">details</code></dt><dd><code translate="no">denied: true</code>、<code translate="no">reason_code</code>、<code translate="no">layer</code>、<code translate="no">rule</code>、<code translate="no">mode</code>、<code translate="no">outcome: "not_started"</code>、<code translate="no">execution_started: false</code>；被拒绝批准的调用还有 <code translate="no">person_note</code>，即用户拒绝时写的话。现有工具行显示这段文字。</dd>
 </dl>
 <p class="note">下表 why 和 change 的内容就是发给模型的英文原文或其所指位置。</p>
 
