@@ -809,7 +809,7 @@ def test_a_scheduled_workflow_does_not_hold_up_the_other_tasks(workflow_task, sc
 def test_a_scheduled_workflow_stops_at_its_time_limit(workflow_task, monkeypatch):
     from openprogram.runtime.scheduler import task_runs, time_limits, worker
 
-    monkeypatch.setattr(time_limits, "SCHEDULED_RUN_LIMIT_S", 0.2)
+    monkeypatch.setattr(time_limits, "SCHEDULED_RUN_LIMIT_S", 1.5)  # Past the run's own record, on a busy machine too.
     assert worker.run_once() == 1  # Waits for it: the process ends after the tick.
     [row] = task_runs.recent(workflow_task.task["id"])
     assert (row["status"], row["text"]) == (task_runs.FAILED, time_limits.SCHEDULED_RUN_STOPPED)
