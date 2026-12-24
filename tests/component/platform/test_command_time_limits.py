@@ -292,17 +292,17 @@ def test_a_command_prompts_where_the_user_can_answer(tmp_path):
     look = ("import ctypes, os; ids = (ctypes.c_uint32 * 64)(); "
             "count = ctypes.windll.kernel32.GetConsoleProcessList(ids, 64); "
             "print(os.environ['ASKER'] in map(str, ids[:count]), os.environ.get('GIT_TERMINAL_PROMPT'), "
-            "os.environ.get('SSH_ASKPASS_REQUIRE'))")
+            "os.environ.get('SSH_ASKPASS_REQUIRE'), os.environ.get('GCM_INTERACTIVE'))")
     found = _in_a_console(tmp_path, f"""
 os.environ["ASKER"] = str(os.getpid())
-for name in ("GIT_TERMINAL_PROMPT", "SSH_ASKPASS_REQUIRE"):
+for name in ("GIT_TERMINAL_PROMPT", "SSH_ASKPASS_REQUIRE", "GCM_INTERACTIVE"):
     os.environ.pop(name, None)
 look = [sys.executable, "-c", {look!r}]
 def ask(**options):
     return run_with_deadline(look, timeout=30, text=True, **options).stdout.strip()
 found["terminal"], found["hidden"] = ask(terminal=True), ask()
 """)
-    assert found == {"terminal": "True None None", "hidden": "False 0 force"}
+    assert found == {"terminal": "True None None None", "hidden": "False 0 force never"}
 
 
 def test_clones_prompt_in_the_terminal_there_is(tmp_path, monkeypatch):

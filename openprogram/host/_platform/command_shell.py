@@ -44,6 +44,8 @@ import sys
 from dataclasses import dataclass
 from typing import Any, Callable, Mapping, Optional, Sequence
 
+from openprogram.host._platform.git_locks import NO_SIGN_IN_WINDOW
+
 SUPPORTED = "supported"
 PARTIAL = "partial"
 UNSUPPORTED = "unsupported"
@@ -506,8 +508,10 @@ def environment_without_terminal(env: Mapping[str, str] | None = None,
     is closed: a ``git commit`` without ``-m`` would wait for ever. ``EDITOR``
     is the last place Git looks, after ``GIT_EDITOR``, ``core.editor`` and
     ``VISUAL``, so any editor the user chose is still used and only the
-    fallback is replaced, by one that fails and says why. On POSIX, where the
-    editor ends by itself, ``env`` is returned unchanged.
+    fallback is replaced, by one that fails and says why. Git's credential
+    manager opens no sign-in window either, unless the user set how it asks
+    (``git_locks.NO_SIGN_IN_WINDOW``). On POSIX, where the editor ends by
+    itself, ``env`` is returned unchanged.
     """
     if (platform or sys.platform) != "win32":
         return env  # type: ignore[return-value]
@@ -515,6 +519,8 @@ def environment_without_terminal(env: Mapping[str, str] | None = None,
     names = {name.upper() for name, value in child.items() if value}
     if not names & {"EDITOR", "VISUAL", "GIT_EDITOR"}:
         child["EDITOR"] = _NO_EDITOR
+    if "GCM_INTERACTIVE" not in names:
+        child.update(NO_SIGN_IN_WINDOW)
     return child
 
 

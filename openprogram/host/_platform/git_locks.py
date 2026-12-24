@@ -21,6 +21,11 @@ _log = logging.getLogger(__name__)
 #: in their environment they do not.
 READ_WITHOUT_LOCKS = {"GIT_OPTIONAL_LOCKS": "0"}
 
+#: Git's credential managers open a window that asks for a sign-in, also from a
+#: command nobody watches; ``GIT_TERMINAL_PROMPT`` does not keep them from it.
+#: With this set they answer with what they have stored, or fail.
+NO_SIGN_IN_WINDOW = {"GCM_INTERACTIVE": "never"}
+
 #: The file each command locks for as long as it works on it.
 _LOCKED = {
     **dict.fromkeys(("add", "apply", "checkout", "cherry-pick", "commit", "merge", "mv", "read-tree", "rebase",
@@ -69,4 +74,4 @@ def remove_locks_left_by(command, *, since: float, cwd=None, env=None) -> None:
         _log.warning("the lock file of an ended git %s stays: %s", words[at], exc)
 
 
-__all__ = ["READ_WITHOUT_LOCKS", "remove_locks_left_by"]
+__all__ = ["NO_SIGN_IN_WINDOW", "READ_WITHOUT_LOCKS", "remove_locks_left_by"]
