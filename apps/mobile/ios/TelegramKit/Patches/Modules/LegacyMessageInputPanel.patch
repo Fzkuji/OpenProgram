@@ -1,0 +1,129 @@
+The caption of a photo has no button that moves it above the photo: the
+computer keeps a message's words and files, not how they are laid out.
+
+--- a/Sources/LegacyMessageInputPanel.swift
++++ b/Sources/LegacyMessageInputPanel.swift
+@@ -66,7 +66,6 @@
+         return self.currentAdditionalInputHeight
+     }
+ 
+-    private weak var undoController: UndoOverlayController?
+     private weak var tooltipController: TooltipScreen?
+ 
+     private var isAIEnabled: Bool = false
+@@ -444,10 +443,7 @@
+                         lockMediaRecording: nil,
+                         stopAndPreviewMediaRecording: nil,
+                         discardMediaRecordingPreview: nil,
+-                        attachmentAction: { [weak self] in
+-                            self?.toggleIsCaptionAbove()
+-                        },
+-                        attachmentButtonMode: self.currentIsCaptionAbove ? .captionDown : .captionUp,
++                        attachmentAction: nil,
+                         myReaction: nil,
+                         likeAction: nil,
+                         likeOptionsAction: nil,
+@@ -460,9 +456,7 @@
+                         forwardAction: nil,
+                         paidMessageAction: nil,
+                         moreAction: nil,
+-                        presentCaptionPositionTooltip: { [weak self] sourceView in
+-                            self?.presentCaptionPositionTooltip(sourceView: sourceView)
+-                        },
++                        presentCaptionPositionTooltip: nil,
+                         presentVoiceMessagesUnavailableTooltip: nil,
+                         presentTextLengthLimitTooltip: nil,
+                         presentTextFormattingTooltip: nil,
+@@ -775,30 +769,6 @@
+         }
+     }
+ 
+-    private func toggleIsCaptionAbove() {
+-        self.currentIsCaptionAbove = !self.currentIsCaptionAbove
+-        self.captionIsAboveUpdated?(self.currentIsCaptionAbove)
+-        self.update(transition: .animated(duration: 0.3, curve: .spring))
+-
+-        self.dismissAllTooltips()
+-
+-        let presentationData = self.context.sharedContext.currentPresentationData.with { $0 }
+-
+-        let title = self.currentIsCaptionAbove ? presentationData.strings.MediaPicker_InvertCaption_Updated_Up_Title : presentationData.strings.MediaPicker_InvertCaption_Updated_Down_Title
+-        let text = self.currentIsCaptionAbove ? presentationData.strings.MediaPicker_InvertCaption_Updated_Up_Text : presentationData.strings.MediaPicker_InvertCaption_Updated_Down_Text
+-        let animationName = self.currentIsCaptionAbove ? "message_preview_sort_above" : "message_preview_sort_below"
+-
+-        let controller = UndoOverlayController(
+-            presentationData: presentationData,
+-            content: .universal(animation: animationName, scale: 1.0, colors: ["__allcolors__": UIColor.white], title: title, text: text, customUndoText: nil, timeout: 2.0),
+-            elevatedLayout: false,
+-            position: self.currentIsCaptionAbove ? .bottom : .top,
+-            action: { _ in return false }
+-        )
+-        self.present(controller)
+-        self.undoController = controller
+-    }
+-
+     private func presentTimeoutSetup(sourceView: UIView, gesture: ContextGesture?) {
+         self.hapticFeedback.impact(.light)
+ 
+@@ -856,10 +826,6 @@
+     }
+ 
+     private func dismissAllTooltips() {
+-        if let undoController = self.undoController {
+-            self.undoController = nil
+-            undoController.dismissWithCommitAction()
+-        }
+         if let tooltipController = self.tooltipController {
+             self.tooltipController = nil
+             tooltipController.dismiss()
+@@ -908,50 +874,6 @@
+         )
+         self.tooltipController = tooltipController
+         self.presentInGlobalOverlay(tooltipController)
+-    }
+-
+-    private func presentCaptionPositionTooltip(sourceView: UIView) {
+-        guard let superview = self.view.superview?.superview else {
+-            return
+-        }
+-        self.dismissAllTooltips()
+-
+-        let _ = (ApplicationSpecificNotice.getCaptionAboveMediaTooltip(accountManager: self.context.sharedContext.accountManager)
+-        |> deliverOnMainQueue).start(next: { [weak self] count in
+-            guard let self else {
+-                return
+-            }
+-            if count > 2 {
+-                return
+-            }
+-
+-            let parentFrame = superview.convert(superview.bounds, to: nil)
+-            let absoluteFrame = sourceView.convert(sourceView.bounds, to: nil).offsetBy(dx: -parentFrame.minX, dy: 0.0)
+-            let location = CGRect(origin: CGPoint(x: absoluteFrame.midX + 2.0, y: absoluteFrame.minY + 6.0), size: CGSize())
+-
+-            let presentationData = self.context.sharedContext.currentPresentationData.with { $0 }
+-
+-            let tooltipController = TooltipScreen(
+-                account: self.context.account,
+-                sharedContext: self.context.sharedContext,
+-                text: .plain(text: presentationData.strings.MediaPicker_InvertCaptionTooltip),
+-                balancedTextLayout: false,
+-                style: .customBlur(UIColor(rgb: 0x18181a), 4.0),
+-                arrowStyle: .small,
+-                icon: nil,
+-                location: .point(location, .bottom),
+-                displayDuration: .default,
+-                inset: 4.0,
+-                cornerRadius: 10.0,
+-                shouldDismissOnTouch: { _, _ in
+-                    return .ignore
+-                }
+-            )
+-            self.tooltipController = tooltipController
+-            self.presentInGlobalOverlay(tooltipController)
+-
+-            let _ = ApplicationSpecificNotice.incrementCaptionAboveMediaTooltip(accountManager: self.context.sharedContext.accountManager).start()
+-        })
+     }
+ 
+     public override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {

@@ -142,6 +142,8 @@ def _download_one(
     channel: str, account_id: str, att: Attachment,
     url: str, headers: dict,
 ) -> dict | None:
+    from openprogram.models.providers.shared import image_scaling
+
     consumer = {
         "slack": "channel.slack.attachment",
         "telegram": "channel.telegram.attachment",
@@ -175,21 +177,21 @@ def _download_one(
                     for chunk in response.iter_bytes():
                         if decryptor is not None:
                             chunk = decryptor.update(chunk)
-                        if len(head) < 16:
-                            head += chunk[:16]
+                        if len(head) < 32:
+                            head += chunk[:32]
                         output.write(chunk)
                         size += len(chunk)
                         if size > MAX_DOWNLOAD_BYTES:
                             raise _AttachmentTooLarge("attachment exceeds download limit")
                     if decryptor is not None:
                         tail = decryptor.finish()
-                        head = (head + tail)[:16] if len(head) < 16 else head
+                        head = head + tail[:32] if len(head) < 32 else head
                         output.write(tail)
                         size += len(tail)
                     output.flush()
                     os.fsync(output.fileno())
                 if not mime:
-                    mime = _wechat_media.sniff_image_mime(head) or "application/octet-stream"
+                    mime = image_scaling.mime_of(head) or "application/octet-stream"
                 dest = folder / _dest_name(att.name, mime)
                 replace_file(temporary, dest)
             finally:

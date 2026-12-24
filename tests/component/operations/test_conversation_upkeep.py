@@ -112,6 +112,24 @@ def test_a_purge_that_a_reader_held_up_is_ended(root: Path, monkeypatch: pytest.
     assert b"zircon" not in raw(root / "c") and open_record("c", root=root).items("clean") == {}
 
 
+def test_the_search_index_of_the_former_program_goes_when_no_old_conversation_waits(
+        root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _conversation(root, "c", "keep this")
+    projects = root.parent / "projects"
+    projects.mkdir()
+    index = [projects / f"search_index.sqlite{end}" for end in ("", "-wal", "-shm")]
+    beside = projects / "somebody's search_index.sqlite"
+    for path in (*index, beside):
+        path.write_text("text of a message")
+    with monkeypatch.context() as patch:
+        patch.setattr(old_form, "due", lambda _root: 0.0)
+        _keep(root)
+    assert all(path.exists() for path in index)
+    _keep(root)
+    assert list(projects.iterdir()) == [beside]
+    assert open_record("c", root=root).node("c0").status == "done"
+
+
 def test_a_deletion_that_was_killed_is_ended(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     record = _conversation(root, "c", "forget zircon")
     monkeypatch.setattr(removal, "_empty", lambda _record: False)

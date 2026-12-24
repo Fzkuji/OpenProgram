@@ -4,8 +4,11 @@ from __future__ import annotations
 import logging
 import asyncio
 import json
+from typing import Any
 
+from openprogram.interfaces.server.ws_errors import OperationError, safe_operation_metadata
 from openprogram.state.store.session.conversation_work import run_for_conversation
+from openprogram.state.store.session.read_marks import read_by, valid_time
 
 from .listing import handle_list_sessions
 
@@ -32,9 +35,22 @@ def _remove_conversation_instances(*session_ids: str) -> None:
         threading.Thread(target=run, name="remove-instances", daemon=True).start()
 
 
+# A client whose connection ended before the answer cannot tell whether a
+# rename or a flag was written, so it sends the change again under the same
+# ``request_id``. Written a second time it would undo what somebody else has
+# changed since, so a conversation keeps the ids of the last changes written.
+# A deletion needs none: repeated, it finds nothing to delete.
+_APPLIED = "_applied_changes"
+_APPLIED_KEPT = 32
+
+
+def _applied_changes(row: dict | None) -> list[str]:
+    held = ((row or {}).get("extra_meta") or {}).get(_APPLIED)
+    return [change for change in held if isinstance(change, str)] if isinstance(held, list) else []
+
+
 async def handle_delete_session(ws, cmd: dict):
     from openprogram.interfaces.server import server as _s
-    from openprogram.interfaces.server.ws_errors import OperationError, safe_operation_metadata
 
     session_id = cmd.get("session_id")
     request_id = safe_operation_metadata(cmd.get("request_id"))
@@ -126,19 +142,24 @@ async def handle_rename_session(ws, cmd: dict):
     next ``list_sessions`` and any live reference both see the new
     title. Echoes ``session_updated`` so every connected client can
     patch the one row without a full re-list.
+
+    Answers ``session_rename_result``; a failed one says why in ``code``. A
+    typed title sent again under its ``request_id`` is answered with the
+    title the conversation has now and changes nothing.
     """
     from openprogram.interfaces.server import server as _s
     from openprogram.runtime.context.session_database import default_db
 
     session_id = cmd.get("session_id")
+    change = safe_operation_metadata(cmd.get("request_id"))
 
-    async def reply(status: str, title: str | None = None):
+    async def reply(status: str, title: str | None = None, code: str | None = None):
         try:
             await ws.send_text(json.dumps({
                 "type": "session_rename_result",
                 "data": {"session_id": session_id, "action": "rename_session",
                          "request_id": cmd.get("request_id"), "status": status,
-                         "title": title},
+                         "title": title, **({"code": code} if code else {})},
             }))
         except Exception:
             # Persistence and broadcasts remain valid if the requesting socket left.
@@ -149,11 +170,11 @@ async def handle_rename_session(ws, cmd: dict):
     before = (await run_for_conversation(session_id, db.get_session, session_id)
               if isinstance(session_id, str) else None)
     if not before:
-        await reply("failed")
+        await reply("failed", code="session_not_found")
         return
     title = cmd.get("title")
     if title is not None and not isinstance(title, str):
-        await reply("failed")
+        await reply("failed", code="invalid_request")
         return
     title = (title or "").strip()
     async def finish():
@@ -187,11 +208,26 @@ async def handle_rename_session(ws, cmd: dict):
             # A typed title is the user's choice; background titling
             # never replaces it.
             fields = {"_user_titled": True}
+
+        def write() -> str | None:
+            """Write the title; for a change written before, the title there is now."""
+            if change and not generated:
+                row = db.get_session(session_id) or {}
+                applied = _applied_changes(row)
+                if change in applied:
+                    return str(row.get("title") or "")
+                fields[_APPLIED] = [*applied, change][-_APPLIED_KEPT:]
+            db.update_session(session_id, title=title, **fields)
+            return None
+
         try:
-            await run_for_conversation(session_id, lambda: db.update_session(session_id, title=title, **fields))
+            held = await run_for_conversation(session_id, write)
         except Exception as exc:
             _s._log(f"[rename_session] {session_id}: {type(exc).__name__}")
-            await reply("failed")
+            await reply("failed", code="not_saved")
+            return
+        if held is not None:
+            await reply("ok", held)
             return
         if session_id in _s._sessions:
             _s._sessions[session_id]["title"] = title
@@ -294,12 +330,32 @@ async def handle_update_session_flags(ws, cmd: dict):
     empty string to ungroup (``update_session`` drops ``None`` but
     keeps ``""`` / ``False``, so booleans + the ungroup sentinel
     persist correctly). Dual-writes meta.json + the in-memory conv
-    and echoes ``session_updated``.
+    and echoes ``session_updated``, with the values from before when they
+    could not be written.
+
+    A command with a ``request_id`` is answered ``session_flags_result``
+    with its ``status``, ``ok`` or ``failed`` (then with a ``code``), and
+    the flags as they are now; sent again under that id it changes nothing.
     """
     from openprogram.interfaces.server import server as _s
     from openprogram.runtime.context.session_database import default_db
 
     session_id = cmd.get("session_id")
+    change = safe_operation_metadata(cmd.get("request_id"))
+
+    async def reply(status: str, code: str | None = None, **flags) -> None:
+        if change is None:
+            return
+        try:
+            await ws.send_text(json.dumps({
+                "type": "session_flags_result",
+                "data": {"action": "update_session_flags", "request_id": change, "session_id": session_id,
+                         "status": status, **({"code": code} if code else {}), "flags": flags},
+            }, default=str))
+        except Exception:
+            # What was written stands if the requesting socket left.
+            _s._log(f"[update_session_flags] {session_id}: reply not delivered")
+
     if not session_id:
         return
     fields: dict = {}
@@ -318,28 +374,43 @@ async def handle_update_session_flags(ws, cmd: dict):
             sort_at = 0.0
         fields["sort_at"] = sort_at
     if not fields:
+        await reply("failed", "invalid_request")
         return
+    if change and not await run_for_conversation(session_id, lambda: default_db().get_session(session_id)):
+        await reply("failed", "session_not_found")
+        return
+    before: dict = {}
 
     def write() -> bool:
-        """Write the flags; whether the conversation was archived before.
+        """Write the flags; False for a change written before.
         Read and written under the conversation's lock: in its lane."""
         row = default_db().get_session(session_id) or {}
         # Read before the write: the row may be the live conversation's dict.
-        was_archived = bool(row.get("archived"))
+        before.update({name: row.get(name) for name in ("archived", *fields)})
+        applied = _applied_changes(row)
+        if change and change in applied:
+            return False
         if sort_at is not None:
             fields["sort_since"] = float(row.get("updated_at") or 0) if sort_at else 0.0
+        default_db().update_session(
+            session_id, **fields, **({_APPLIED: [*applied, change][-_APPLIED_KEPT:]} if change else {}))
         with _s._sessions_lock:
             conv = _s._sessions.get(session_id)
             if conv is not None:
                 conv.update(fields)
-        default_db().update_session(session_id, **fields)
-        return was_archived
+        return True
 
     try:
-        was_archived = await run_for_conversation(session_id, write)
+        written = await run_for_conversation(session_id, write)
     except Exception as e:
         _s._log(f"[update_session_flags] {session_id}: {e}")
+        fields = {name: before[name] for name in fields if name in before}
+        await reply("failed", "not_saved", **fields)
     else:
+        if not written:
+            await reply("ok", **{name: before[name] for name in fields})
+            return
+        was_archived = bool(before["archived"])
         if fields.get("archived"):
             _close_browser_tabs(session_id)
         if "archived" in fields and fields["archived"] != was_archived:
@@ -347,10 +418,12 @@ async def handle_update_session_flags(ws, cmd: dict):
             from openprogram.runtime.harnesses.archive_sync import schedule_sync
             await run_for_conversation(session_id, archive_changed, session_id, fields["archived"])
             await run_for_conversation(session_id, schedule_sync, session_id, fields["archived"])
-    _s._broadcast(json.dumps({
-        "type": "session_updated",
-        "data": {"id": session_id, **fields},
-    }, default=str))
+        await reply("ok", **fields)
+    if fields:
+        _s._broadcast(json.dumps({
+            "type": "session_updated",
+            "data": {"id": session_id, **fields},
+        }, default=str))
 
 
 async def handle_clear_sessions(ws, cmd: dict):
@@ -439,48 +512,78 @@ async def handle_mark_session_read(ws, cmd: dict):
     to re-mark this session unread for a client that's actively on it.
     Broadcasts so every open tab clears the dot together. A hidden window
     keeps its focus but has not seen anything, so dot and news stay.
+
+    ``read_up_to`` is the ``unread_at`` of what the client has shown: what
+    arrived later stays unread. Without ``session_id`` the client left the
+    conversation it had open and shows none.
     """
     sid = cmd.get("session_id") or None
     ws._focused_session_id = sid
     if not sid or getattr(ws, "_window_hidden", False):
         return
-    await _clear_unread(sid, "mark_session_read")
+    await _clear_unread(sid, "mark_session_read", cmd.get("read_up_to"))
 
 
 async def handle_mark_sessions_read(ws, cmd: dict):
     """The sidebar Activity's "Mark all as read": clear the dot and the
     pending news of each listed conversation, as opening it would, without
-    moving this client's focus (``mark_session_read`` records focus)."""
+    moving this client's focus (``mark_session_read`` records focus).
+
+    A client that was not connected as it read says so afterwards with this
+    action. ``read_up_to`` then gives the time of each conversation, by id."""
     ids = cmd.get("session_ids")
     if not isinstance(ids, list):
         return
+    times = cmd.get("read_up_to")
+    if times is not None and not isinstance(times, dict):
+        return
     for sid in dict.fromkeys(i for i in ids if isinstance(i, str) and i):
-        await _clear_unread(sid, "mark_sessions_read")
+        await _clear_unread(sid, "mark_sessions_read", (times or {}).get(sid))
 
 
-async def _clear_unread(sid: str, action: str) -> None:
+async def _clear_unread(sid: str, action: str, up_to: Any = None) -> None:
     """Clear a conversation's unread flag and its pending news, and tell
-    every window."""
+    every window. What arrived after ``up_to`` is left (``read_marks``)."""
     from openprogram.interfaces.server import server as _s
     from openprogram.runtime.context.session_database import default_db
 
-    with _s._sessions_lock:
-        conv = _s._sessions.get(sid)
-        if conv is not None:
-            conv["unread"] = False
+    if up_to is not None and not valid_time(up_to):
+        return
+    cleared = True
     try:
         # Writing the flag takes the conversation's lock: off the loop.
-        await run_for_conversation(sid, default_db().update_session, sid, unread=False)
+        if up_to is None:
+            await run_for_conversation(sid, default_db().update_session, sid, unread=False)
+        else:
+            cleared = await run_for_conversation(sid, _clear_up_to, sid, up_to)
     except Exception as e:
         _s._log(f"[{action}] {sid}: {e}")
-    _s._broadcast(json.dumps({
-        "type": "session_updated",
-        "data": {"id": sid, "unread": False},
-    }, default=str))
+        cleared = up_to is None
+    if cleared:
+        with _s._sessions_lock:
+            conv = _s._sessions.get(sid)
+            if conv is not None:
+                conv["unread"] = False
+        _s._broadcast(json.dumps({
+            "type": "session_updated",
+            "data": {"id": sid, "unread": False},
+        }, default=str))
     try:
         from openprogram.runtime.conversation.always_on import pending
-        if await run_for_conversation(sid, pending.mark_seen, sid):
+        until = {} if up_to is None else {"up_to": up_to}
+        if await run_for_conversation(sid, lambda: pending.mark_seen(sid, **until)):
             # Its news left the pending inbox.
             _s._broadcast(json.dumps({"type": "always_on_update", "data": {"session_id": sid}}))
     except Exception as e:  # noqa: BLE001 - reading the conversation goes on
         _s._log(f"[{action}] pending {sid}: {e}")
+
+
+def _clear_up_to(sid: str, up_to: float) -> bool:
+    """Compared and cleared under the conversation's lock: a turn may end at this moment."""
+    from openprogram.runtime.context.session_database import default_db
+
+    db = default_db()
+    row = db.listed_session(sid)
+    if row is not None and not row.get("unread"):
+        return False
+    return db.clear_session_field(sid, "unread", when=lambda fields: read_by(fields, up_to))

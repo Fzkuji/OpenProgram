@@ -19,12 +19,14 @@ import time
 
 import pytest
 
+from scripts.testing import gate
 from tests.support.copies import copy_folder, remove_folder
 
 if os.name == "nt":
     pytest.skip("the gate holds its lock with fcntl and does not run on Windows", allow_module_level=True)
 
 ROOT = Path(__file__).resolve().parents[3]
+needs_lsof = pytest.mark.skipif(shutil.which("lsof") is None, reason="nothing tells what processes use")
 
 # Runs in every gate. It writes down the tested tree, and does what a file in
 # the control folder asks for while the tests run.
@@ -396,6 +398,107 @@ def test_a_merge_enters_beside_unrelated_changes(scratch: Scratch) -> None:
     assert scratch.gate("--all-recorded", base)[0] == 0
     assert scratch.gate("--all-recorded", "side")[0] == 0 and scratch.gate("--all-recorded", "0" * 40)[0] == 1
     assert "already in dev" in scratch.gate("--merge", "side")[1]
+
+
+@needs_lsof
+def test_a_merge_removes_the_worktree_of_the_branch(scratch: Scratch) -> None:
+    linked = scratch.branch("side", {"openprogram/value.py": "VALUE = 3\n"})
+    _write(linked / "openprogram/__pycache__/value.cpython-313.pyc", "")
+    _write(linked / ".venv/bin/python", "")
+    status, output = scratch.gate("--merge", "side")
+    assert status == 0 and f"removed the worktree {linked}" in output, output
+    assert not linked.exists() and str(linked) not in scratch.git("worktree", "list").stdout
+    assert scratch.git("rev-parse", "--verify", "side").returncode == 0, "the branch stays"
+
+
+@needs_lsof
+@pytest.mark.parametrize("name, why", [("notes.txt", "it holds what no commit has: notes.txt"), (None, "a process ")])
+def test_a_worktree_somebody_may_need_stays_after_the_merge(scratch: Scratch, name: str | None, why: str) -> None:
+    linked = scratch.branch("side", {"openprogram/value.py": "VALUE = 3\n", ".gitignore": FILES[".gitignore"] + "notes.txt\n"})
+    worker = None
+    if name:
+        _write(linked / name, "written by hand, and ignored")    # Git would remove it with the worktree
+    else:
+        worker = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(100)"], cwd=linked)
+    try:
+        status, output = scratch.gate("--merge", "side")
+    finally:
+        if worker is not None:
+            worker.kill()
+            worker.wait()
+    assert status == 0 and why in output and "git worktree remove" in output, output
+    assert (linked / (name or ".git")).exists()
+
+
+@pytest.fixture
+def in_use(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """Whether a worktree with a name outside ASCII is in use while a process started like this runs; in the C locale."""
+    checkout = tmp_path / "项目 副本"
+    for folder in (checkout, tmp_path / "项目 副本 2"):
+        _write(folder / "mod.py", "import sys, time\nprint(flush=True)\ntime.sleep(100)\n")
+    monkeypatch.setenv("LC_ALL", "C")
+
+    def ask(*command: str, cwd: Path = tmp_path, **environment: str) -> str | None:
+        if not command:
+            return gate._used_by_a_process(checkout)
+        process = subprocess.Popen([sys.executable, *command], cwd=cwd, env={**os.environ, **environment},
+                                   stdout=subprocess.PIPE)
+        try:
+            assert process.stdout is not None and process.stdout.readline()
+            # What this process started itself is over when it asks, so ask as another one.
+            told = subprocess.run([sys.executable, "-c", "import sys; from pathlib import Path; from scripts.testing import gate; "
+                                   "print(gate._used_by_a_process(Path(sys.argv[1])))", str(checkout)],
+                                  cwd=ROOT, env={**os.environ, "PYTHONPATH": str(ROOT), "PYTHONIOENCODING": "utf-8"},
+                                  capture_output=True, text=True)
+            assert told.returncode == 0, told.stderr
+            return None if told.stdout.strip() == "None" else told.stdout.strip()
+        finally:
+            process.kill()
+            process.communicate()
+
+    ask.checkout = checkout
+    return ask
+
+
+SLEEP = "print(flush=True); import time; time.sleep(100)"
+
+
+@needs_lsof
+def test_a_worktree_is_in_use_by_what_works_in_it_or_was_started_from_it(in_use, tmp_path: Path) -> None:
+    checkout = in_use.checkout
+    assert in_use("-c", SLEEP, cwd=checkout) == "a process works in it"
+    assert in_use("-c", "held = open('项目 副本/mod.py'); " + SLEEP) == "a process works in it"
+    assert in_use(str(checkout / "mod.py")) == "a process was started from it"
+    assert in_use("-c", SLEEP, PYTHONPATH=f"{tmp_path}{os.pathsep}{checkout}") == "a process was started from it"
+
+    beside = tmp_path / "项目 副本 2"
+    assert in_use("mod.py", cwd=beside, OLDPWD=str(checkout)) is None
+
+
+def test_a_worktree_stays_when_nothing_tells_who_uses_it(in_use, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    unknown = "nothing tells whether a process uses it"
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    monkeypatch.setenv("PATH", str(tools))
+    assert in_use() == unknown, "there is no lsof"
+    for name in ("lsof", "ps"):
+        _write(tools / name, "#!/bin/sh\nexit 1\n")
+        (tools / name).chmod(0o755)
+    assert in_use() == unknown, "lsof says nothing"
+
+
+def test_the_status_names_worktrees_whose_work_is_in_dev(scratch: Scratch) -> None:
+    made = {name: scratch.branch(name, {f"openprogram/{name}.py": "X = 1\n"}) for name in ("merged", "recent", "open", "dirty")}
+    for name in ("merged", "recent", "dirty"):
+        assert scratch.git("merge", "--quiet", "--no-edit", name).returncode == 0
+    _write(made["dirty"] / "openprogram/new.py", "X = 1\n")
+    for name in ("merged", "open", "dirty"):
+        log = scratch.git("rev-parse", "--path-format=absolute", "--git-path", "logs/HEAD", cwd=made[name]).stdout.strip()
+        os.utime(log, (time.time() - 3 * 86400,) * 2)
+    status, output = scratch.gate("--status")
+    assert status == 0
+    assert re.findall(r"git worktree remove (.+)", output) == [str(made["merged"])], output
+    assert all(path.exists() for path in made.values())
 
 
 def test_a_merge_names_the_changed_files_it_would_overwrite(scratch: Scratch) -> None:
@@ -896,6 +999,7 @@ def test_a_file_a_test_leaves_is_no_change(scratch: Scratch) -> None:
     status, output = scratch.gate("--merge", "side")
     assert status == 0, output
     assert output.count("changed files: 2\n") == 1 and "test_left" not in output
+    assert scratch.git("worktree", "add", "--quiet", str(linked), "side").returncode == 0  # it went with the merge
     _write(linked / "openprogram/value.py", "VALUE = 5\n")
     assert scratch.git("commit", "--quiet", "-am", "Again", cwd=linked).returncode == 0
     status, output = scratch.gate("--merge", "side")

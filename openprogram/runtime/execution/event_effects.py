@@ -562,11 +562,14 @@ class EndingProjection:
             })
         # A cancelled owner may not reach TurnWriter.finalize.
         self._advance_head_to_reply(execution, source, db, node)
-        from .projections.foreground import later_turn_ended
+        from .projections.foreground import another_turn_runs, is_conversation_turn, later_turn_ended
 
-        if not any(item.status.value in _RUNNING_STATUSES
-                   for item in self.store.list_nonterminal(session_id=execution.session_id)) \
-                and not later_turn_ended(self.store, execution):
+        # Background work does not carry the conversation's status, so a turn's
+        # stop does not wait for it.
+        busy = (another_turn_runs(self.store, execution.session_id) if is_conversation_turn(self.store, execution)
+                else any(item.status.value in _RUNNING_STATUSES
+                         for item in self.store.list_nonterminal(session_id=execution.session_id)))
+        if not busy and not later_turn_ended(self.store, execution):
             if (db.get_session(execution.session_id) or {}).get("status") != "idle":
                 db.update_session(execution.session_id, status="idle")
 
@@ -777,7 +780,7 @@ class EndingProjection:
 
     def _settle_session_status(self, execution: ExecutionRecord) -> None:
         """A chat turn has ended: a conversation it left ``running`` behind
-        another turn is ``done`` once no such turn is left (``settle_session_status``)."""
+        another turn gets its status once no such turn is left (``settle_session_status``)."""
         if execution.parent_execution_id:
             return
         current = self.store.get_execution(execution.execution_id)

@@ -13,12 +13,13 @@ import itertools
 import json
 import logging
 import os
+import re
 import shutil
 import subprocess
 import sys
 import threading
 import time
-from collections import OrderedDict, deque
+from collections import deque
 from pathlib import Path
 from typing import Any, Callable, Optional
 
@@ -91,38 +92,31 @@ def _node_path_env() -> dict[str, str]:
     return node_path_env()
 
 
-_versions: OrderedDict[tuple[str, float, int], str] = OrderedDict()
-_versions_lock = threading.Lock()
-_MAX_VERSIONS = 64
-
-
 def binary_version(binary: str) -> str:
-    """``codex --version`` of ``binary`` (``0.171.0``), kept until the file changes."""
+    """What ``codex --version`` of ``binary`` says now (``0.171.0``)."""
+    from openprogram.runtime.harnesses.launch import ask_version
+    return ask_version(binary, _ask_version)
+
+
+def known_version(binary: str) -> str:
+    """The version ``binary`` said last; asked only when it never did."""
+    from openprogram.runtime.harnesses.launch import version_of
+    return version_of(binary, _ask_version)
+
+
+_VERSION = re.compile(r"\d+\.\d+\.\d+(?:[-+][\w.+-]+)?")
+
+
+def _ask_version(binary: str) -> str:
+    from openprogram.host._platform.process_ownership import run_with_deadline
     try:
-        stat = Path(binary).resolve().stat()
-    except OSError:
-        return ""
-    key = (binary, stat.st_mtime, stat.st_size)
-    with _versions_lock:
-        cached = _versions.get(key)
-        if cached is not None:
-            _versions.move_to_end(key)
-            return cached
-    version = ""
-    try:
-        from openprogram.host._platform.process_ownership import run_with_deadline
         out = run_with_deadline([binary, "--version"], text=True, errors="replace", timeout=10,
                                 env={**os.environ, **_node_path_env()})
-        lines = (out.stdout or out.stderr or "").strip().splitlines()
-        version = lines[0].split()[-1] if lines else ""
     except (OSError, subprocess.TimeoutExpired):
-        version = ""
-    with _versions_lock:
-        _versions[key] = version
-        _versions.move_to_end(key)
-        while len(_versions) > _MAX_VERSIONS:
-            _versions.popitem(last=False)
-    return version
+        return ""
+    if out.returncode != 0:
+        return ""  # what it printed says why it did not run
+    return next((word for word in (out.stdout or out.stderr or "").split() if _VERSION.fullmatch(word)), "")
 
 
 def codex_home(env: Optional[dict[str, str]] = None) -> str:

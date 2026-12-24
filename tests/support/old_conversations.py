@@ -64,9 +64,14 @@ def write_long(state: Path, id: str, turns: int, *, calls: int = 5, characters: 
                 metadata={"tool_call_id": f"c{turn}.{at}", "status": "completed"})
     with open(place / "main.jsonl", "wb") as log:
         for at, (kind, data) in enumerate(lines):
-            body = json.dumps({"ts": at + 1, "type": kind, "data": data}, separators=(",", ":")).encode()[:-1]
-            log.write(body + f',"crc":"{zlib.crc32(body):08x}"}}\n'.encode())
+            log.write(signed({"ts": at + 1, "type": kind, "data": data}).encode() + b"\n")
     return len(lines) - 1
+
+
+def signed(line: dict[str, Any]) -> str:
+    """A line of a log, with the checksum its reader asks for."""
+    body = json.dumps(line, separators=(",", ":"))[:-1]
+    return body + f',"crc":"{zlib.crc32(body.encode()):08x}"}}'
 
 
 def files(place: Path) -> dict[str, bytes]:

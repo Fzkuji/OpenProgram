@@ -111,7 +111,7 @@
 <thead class="sr"><tr><th scope="col">领域</th><th scope="col">行为</th></tr></thead>
 <tbody>
 <tr><th scope="row">构建</th><td>x64 按用户、assisted 的 NSIS，由薄壳和解包进 App 的 seed 组成（arm64 跟随 W2 的开关）。Release 任务要求 seed 在 App 内</td></tr>
-<tr><th scope="row">发布门禁</th><td>Windows 这一路先跑 Windows 契约测试（<code translate="no">scripts/release/windows-contracts.txt</code>），再安装刚构建的 App，启动到 Worker 健康，经它发一轮对话，然后卸载。这轮对话发给本机回环上的替身模型，它唯一的回复是调用命令工具执行 <code translate="no">echo 你好; exit 3</code>；文字和退出码都要回来。失败只把这个 App 留在发布之外，和 macOS、Linux 一样。Windows ZIP 安装在记 <code translate="no">cli-verified</code> 前跑同一轮</td></tr>
+<tr><th scope="row">发布门禁</th><td>Windows 契约测试（<code translate="no">scripts/release/windows-contracts.txt</code>）分三份与构建同时跑。Windows 这一路安装刚构建的 App，启动到 Worker 健康，经它发一轮对话，然后卸载。这轮对话发给本机回环上的替身模型，它唯一的回复是调用命令工具执行 <code translate="no">echo 你好; exit 3</code>；文字和退出码都要回来。失败只把这个 App 留在发布之外，和 macOS、Linux 一样。Windows ZIP 安装在记 <code translate="no">cli-verified</code> 前跑同一轮</td></tr>
 <tr><th scope="row">签名</th><td>有 <code translate="no">WINDOWS_CSC_LINK</code> 和 <code translate="no">WINDOWS_CSC_KEY_PASSWORD</code> 时：<code translate="no">OpenProgram.exe</code> 和安装包 Authenticode 为 Valid，否则任务失败。没有时：两者都必须是 NotSigned，安装包改名为 <code translate="no">-unsigned.exe</code></td></tr>
 <tr><th scope="row">证书</th><td><code translate="no">WINDOWS_CSC_LINK</code> 是 PFX，可以是 base64 或 HTTPS 链接；<code translate="no">WINDOWS_CSC_KEY_PASSWORD</code> 是它的密码。两者都有时这一项改为签名构建。公共证书机构把代码签名密钥放在硬件或云服务里，可导出的 PFX 很少见；用云签名服务需要另写签名步骤</td></tr>
 <tr><th scope="row">未签名安装包的提示</th><td>浏览器可能提示该文件不常被下载。运行时出现<strong>Windows 已保护你的电脑</strong>，发布者未知；点<strong>更多信息 → 仍要运行</strong>继续，不会要求管理员权限。智能应用控制会直接阻止，无法放行。用新证书签名的文件在积累信誉前也可能遇到同样的警告</td></tr>
@@ -287,7 +287,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">等级</th><th scope="col">状态</th></tr></thead>
 <tbody>
-<tr><th scope="row">W1</th><td>已有。契约测试在 Release 工作流构建 Windows 包之前运行，也和全部单元测试一起在 <code translate="no">ci.yml</code> 的 Windows 任务里运行。停止请求、Ctrl-Break 处理、终端、批处理文件和钩子在测试里以真实进程运行。登录启动脚本经真实的控制台宿主和 <code translate="no">cmd.exe</code> 运行；没有测试注册这个任务，注册命令只按文本检查</td></tr>
+<tr><th scope="row">W1</th><td>已有。契约测试在 Release 工作流里与构建同时运行，也和全部单元测试一起在 <code translate="no">ci.yml</code> 的 Windows 任务里运行。停止请求、Ctrl-Break 处理、终端、批处理文件和钩子在测试里以真实进程运行。登录启动脚本经真实的控制台宿主和 <code translate="no">cmd.exe</code> 运行；没有测试注册这个任务，注册命令只按文本检查</td></tr>
 <tr><th scope="row">W2</th><td>已实现并发布。Release 任务在 Windows PowerShell 5.1 下用 <code translate="no">install-release.ps1</code> 安装 x64 ZIP，并做一次工具调用；安装冒烟工作流在 x64 和 Arm runner 上都从它启动过健康的 worker。在 Restricted 策略下用管道运行公开的 <code translate="no">install.ps1</code>，这一步只用于已发布的版本，还没有运行过</td></tr>
 <tr><th scope="row">W3</th><td>已实现并发布，x64，未签名。Release 任务在上传前安装 App、启动它、做一次工具调用并卸载。冒烟脚本比较版本时去掉 electron-builder 加上的为零的第四段</td></tr>
 <tr><th scope="row">W4</th><td>已实现；原生 AppContainer 是未来工作。<code translate="no">OPENPROGRAM_WINDOWS_NATIVE_JOB_SANDBOX=1</code>（默认关闭）在缺少 WSL2 时改用 Job Object：清理环境变量，结束命令留下的进程，并限制进程数、内存和处理器时间（<code translate="no">OPENPROGRAM_SANDBOX_MAX_*</code>）。此时 OpenProgram 视沙箱为可用，但文件和网络不受限制</td></tr>

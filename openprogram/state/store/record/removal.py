@@ -22,6 +22,7 @@ from . import reading
 from .database import ASIDE, Busy, Damaged, Deleted, NeedsNewer, close_here
 from .files import IN_FILE, is_stored_name
 from .old_form import CHATS, PROJECTS, RECOVERY, StillOld, folders, is_presumed
+from .old_ids import NOTE, was_another
 from .packing import dumps, loads, pack, unpack
 from .record import RECORD, Record, folder_name, id_of, open_record
 from .salvage import DAMAGED, WORK
@@ -223,7 +224,8 @@ def delete(record: Record) -> bool:
     """Delete the conversation with its folder for good.
 
     What stays is ``.deleted/<id>``: it names the foreign conversations this
-    one followed, so that no import brings it back, and its forks. ``False``
+    one followed, so that no import brings it back, its forks, and whether it
+    was ``converted`` from the old form. ``False``
     when Windows refuses because another process has a file open: the
     conversation is removed all the same, and :func:`finish_deletions`
     empties the folder later.
@@ -233,7 +235,8 @@ def delete(record: Record) -> bool:
     try:
         remove(record)
         mark.update(id=record.session_id, sources=record.items("source"),
-                    forked_from=record.item("field", "forked_from"), forks=sorted(record.items("fork")))
+                    forked_from=record.item("field", "forked_from"), forks=sorted(record.items("fork")),
+                    converted=record.item("op", NOTE) is not None)
     except Damaged:
         _log.warning("%s is damaged: what it followed and its forks are not known", record.path)
     write_json_atomic(folder.parent / ".deleted" / folder.name, mark, durable=True)
@@ -312,7 +315,7 @@ def _former_folders(root: Path) -> Iterator[Path]:
         for project in folders(root.parent / PROJECTS):
             chats = project / CHATS
             for folder in (*folders(chats), *folders(chats / RECOVERY)):
-                if is_gone(folder_name(folder.name)):
+                if is_gone(name := folder_name(folder.name)) and not was_another(root, name):
                     yield folder
     except OSError:
         _log.warning("not every folder of the old form can be looked at", exc_info=True)

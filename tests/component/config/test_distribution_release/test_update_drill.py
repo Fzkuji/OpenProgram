@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import os
 from pathlib import Path
 import signal
@@ -10,6 +11,9 @@ import sys
 import time
 
 import pytest
+
+from openprogram.host._platform import runtime_layout as paths
+from tests.component.self_update.versions.test_build import build, commit_change, log, repo  # noqa: F401 - two are fixtures
 
 ROOT = Path(__file__).resolve().parents[4]
 
@@ -90,3 +94,129 @@ def test_an_update_that_was_not_cut_short_fails_the_drill(drill, cut_short):
     found.layout = type("Layout", (), {"root": found.home, "versions": found.home})
     with pytest.raises(drill.DrillFailed, match="never got to building"):
         found._json([sys.executable, "-c", "pass"], {}, lambda process: drill._wait_for(found, process, "building"))
+
+
+INSTALLED_UV = """#!/bin/sh
+if [ "$1" = --version ]; then echo "uv 0 (a build)"; exit; fi
+while [ $# -gt 1 ]; do [ "$1" != --target ] || target=$2; shift; done
+mkdir -p "$target/bin"
+printf '#!/bin/sh\\necho "uv %s (a build)"\\n' "${1#uv==}" > "$target/bin/uv"
+chmod 755 "$target/bin/uv"
+"""
+
+
+@pytest.fixture
+def installed(drill, repo, log, tmp_path, monkeypatch):  # noqa: F811
+    """A computer with one installed version of the checkout ``repo``."""
+    layout = paths.for_state(tmp_path / "home/.openprogram")
+    layout.root.mkdir(parents=True)
+    base = layout.base(build(layout, repo).base)
+    (base / "bin/uv").write_text(INSTALLED_UV)
+    (base / "bin/uv").chmod(0o755)
+    monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
+    monkeypatch.setattr(drill, "REPOSITORY", repo)
+    log.write_text("")
+    return layout
+
+
+def new_dependencies(repo) -> str:  # noqa: F811
+    """A commit with another lock and another uv, whose base build notes the uv it finds and keeps it."""
+    script = repo / "scripts/release/build-base.sh"
+    commit_change(repo, "scripts/release/build-base.sh", script.read_text()
+                  + 'uv --version >> "$OPENPROGRAM_TEST_LOG"\ncp "$(command -v uv)" "$dest/bin/uv"\n')
+    commit_change(repo, "scripts/release/product-runtime.json",
+                  json.dumps({"python": f"{sys.version_info.major}.{sys.version_info.minor}.1", "uv": "7"}) + "\n")
+    return commit_change(repo, "uv.lock", "lock two\n")
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the drill runs on macOS and Linux")
+def test_a_commit_with_new_dependencies_gets_its_own_base_and_pages(drill, installed, repo, log, tmp_path):  # noqa: F811
+    """No installation has that base before the release, and the build takes only the uv the commit pins."""
+    there = sorted(installed.root.rglob("*"))
+    head = new_dependencies(repo)
+
+    base, frontend = drill.build_runtime(tmp_path / "gate", head)
+
+    assert base.name not in {found.name for found in installed.bases.iterdir()} and paths.base_python(base).exists()
+    assert (frontend / "index.html").read_text().strip() == f"built from {head}"
+    assert base.is_relative_to(tmp_path / "gate") and frontend.is_relative_to(tmp_path / "gate")
+    lines = log.read_text().splitlines()
+    [cloned_from] = [line.split("--clone-from ")[1] for line in lines if line.startswith("base ")]
+    assert Path(cloned_from).is_relative_to(tmp_path / "gate")
+    assert "uv 7 (a build)" in lines
+    assert sorted(installed.root.rglob("*")) == there
+
+    log.write_text("")
+    assert drill.build_runtime(tmp_path / "gate", head) == (base, frontend), "the next drill takes what is there"
+    later = commit_change(repo, "openprogram/module.py", "number = 2\n")
+    assert drill.build_runtime(tmp_path / "gate", later)[0].name == base.name, "and so does another commit"
+    assert not [line for line in log.read_text().splitlines() if line.startswith("base ")]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the drill runs on macOS and Linux")
+def test_a_build_that_failed_is_done_again(drill, installed, repo, log, tmp_path, monkeypatch):  # noqa: F811
+    head = new_dependencies(repo)
+    monkeypatch.setenv("FAIL_BASE", "1")
+    with pytest.raises(drill.build.BuildError, match="building the base"):
+        drill.build_runtime(tmp_path / "gate", head)
+    monkeypatch.delenv("FAIL_BASE")
+    base, frontend = drill.build_runtime(tmp_path / "gate", head)
+    assert paths.base_python(base).exists() and (frontend / "index.html").is_file()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the drill runs on macOS and Linux")
+def test_a_failed_build_leaves_no_temporary_folder(drill, installed, repo, log, tmp_path, monkeypatch):  # noqa: F811
+    new_dependencies(repo)
+    monkeypatch.setenv("FAIL_BASE", "1")
+    monkeypatch.setattr(sys, "argv", ["update_drill.py", "--node", "node", "--root", str(tmp_path / "root")])
+    with pytest.raises(drill.build.BuildError, match="building the base"):
+        drill.main()
+    assert not (tmp_path / "root").exists()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the drill runs on macOS and Linux")
+def test_the_old_version_has_its_own_base_only(drill, installed, repo, log, tmp_path, monkeypatch):  # noqa: F811
+    """The checkout's base is what every installation has to fetch: it is not there before the update."""
+    [old_base] = installed.bases.iterdir()
+    (old_base / "released").write_text("the old packages")
+    for name in ("scripts/release/runtime-launcher.c", "scripts/release/bootstrap/versions.py", "apps/desktop/shell/code-update.js"):
+        commit_change(repo, name, (ROOT / name).read_text(encoding="utf-8"))
+    old = commit_change(repo, drill.KEYS, "RELEASE_PUBLIC_KEYS: tuple[str, ...] = ()\n")
+    commit_change(repo, drill.CHANGES["core"], "")
+    new_dependencies(repo)
+
+    root = tmp_path / "root"
+    root.mkdir()
+    built = drill.build_both(tmp_path / "gate", old)
+    prepared = drill.Drill(root, **built, old=old, node="node", change="core")
+    monkeypatch.setattr(prepared, "_publish", lambda _source, identity: named.append(identity))
+    named: list[str] = []
+    prepared.prepare()
+
+    assert named == [built["base"].name] and named != [old_base.name]
+    for home in (prepared.home, root / "snapshot"):
+        bases = home / prepared.layout.bases.relative_to(prepared.home)
+        assert [base.name for base in bases.iterdir()] == [old_base.name]
+        assert (bases / old_base.name / "released").read_text() == "the old packages"
+        assert "uv 0 " in subprocess.run([bases / old_base.name / "bin/uv", "--version"], capture_output=True, text=True).stdout
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the drill runs on macOS and Linux")
+def test_the_base_of_a_release_that_is_not_installed_is_built(drill, installed, repo, log, tmp_path):  # noqa: F811
+    old = new_dependencies(repo)
+    commit_change(repo, "uv.lock", "lock three\n")
+    log.write_text("")
+    built = drill.build_both(tmp_path / "gate", old)
+    names = {built["base"].name, built["old_base"].name, *(base.name for base in installed.bases.iterdir())}
+    assert len(names) == 3
+    lines = log.read_text().splitlines()
+    assert len([line for line in lines if line.startswith("base ")]) == 2
+    assert len([line for line in lines if line.startswith("stage ")]) == 1, "its pages are not needed"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the drill runs on macOS and Linux")
+def test_what_a_commit_leaves_unchanged_is_taken_from_the_installation(drill, installed, repo, log, tmp_path):  # noqa: F811
+    head = commit_change(repo, "openprogram/module.py", "number = 2\n")
+    base, frontend = drill.build_runtime(tmp_path / "gate", head)
+    assert [base.name] == [found.name for found in installed.bases.iterdir()]
+    assert (frontend / "index.html").is_file() and not log.read_text()

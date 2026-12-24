@@ -537,8 +537,9 @@ def _build_output_style(agent: Any) -> str:
         # The output style is the profile owner's choice for their chats.
         return ""
     try:
+        from openprogram.state.store.project.current import current_folder
         from openprogram.state.user.output_style import style_text
-        return style_text().strip()
+        return style_text(project=current_folder()).strip()
     except Exception:
         _log.debug("output style unavailable", exc_info=True)
         return ""

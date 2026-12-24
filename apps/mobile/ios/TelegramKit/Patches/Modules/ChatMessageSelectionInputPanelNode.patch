@@ -1,0 +1,128 @@
+Selected messages can be shared, and deleted as far as they were not sent yet:
+the computer keeps every message it has taken. Forward and Report are left out,
+as the computer does neither.
+
+--- a/Sources/ChatMessageSelectionInputPanelNode.swift
++++ b/Sources/ChatMessageSelectionInputPanelNode.swift
+@@ -467,26 +467,13 @@
+         if self.presentationInterfaceState != interfaceState {
+             self.presentationInterfaceState = interfaceState
+         }
++        // The computer keeps no forwards and takes no reports, and Delete is for what has not been sent yet.
++        self.forwardButton.isHidden = true
++        self.reportButton.isHidden = true
+         if let actions = self.actions {
+-            self.deleteButton.isEnabled = false
+-            self.reportButton.isEnabled = false
+-            self.forwardButton.isImplicitlyDisabled = !actions.options.contains(.forward)
+-            
+-            if self.peerMedia {
+-                self.deleteButton.isEnabled = !actions.options.intersection([.deleteLocally, .deleteGlobally]).isEmpty
+-            } else {
+-                self.deleteButton.isEnabled = !actions.disableDelete
+-            }
++            self.deleteButton.isEnabled = !actions.disableDelete && !actions.options.intersection([.deleteLocally, .deleteGlobally]).isEmpty
+             self.shareButton.isImplicitlyDisabled = actions.options.intersection(.forward).isEmpty || actions.options.intersection(.externalShare).isEmpty
+-            self.reportButton.isEnabled = !actions.options.intersection([.report]).isEmpty
+             
+-            if self.peerMedia {
+-                self.deleteButton.isHidden = !self.deleteButton.isEnabled
+-            } else {
+-                self.deleteButton.isHidden = false
+-            }
+-            self.reportButton.isHidden = !self.reportButton.isEnabled
+-            
+             if actions.setTag {
+                 if !actions.editTags.isEmpty {
+                     self.tagButton.isHidden = true
+@@ -501,10 +488,6 @@
+             }
+         } else {
+             self.deleteButton.isEnabled = false
+-            self.deleteButton.isHidden = self.peerMedia
+-            self.reportButton.isEnabled = false
+-            self.reportButton.isHidden = true
+-            self.forwardButton.isImplicitlyDisabled = true
+             self.shareButton.isImplicitlyDisabled = true
+             self.tagButton.isHidden = true
+             self.tagEditButton.isHidden = true
+@@ -512,13 +495,7 @@
+             self.tagEditButton.isHidden = true
+         }
+         
+-        if self.reportButton.isHidden || (self.peerMedia && self.deleteButton.isHidden && self.reportButton.isHidden) {
+-            if let peer = interfaceState.renderedPeer?.peer as? TelegramChannel, case .broadcast = peer.info {
+-                self.reportButton.isHidden = false
+-            } else if self.peerMedia {
+-                self.deleteButton.isHidden = false
+-            }
+-        }
++        self.deleteButton.isHidden = false
+         
+         var width = width
+         if additionalSideInsets.right > 0.0 {
+@@ -532,62 +509,12 @@
+             tagButton = self.tagEditButton
+         }
+         
+-        let buttons: [GlassButtonView]
+-        if self.reportButton.isHidden {
+-            if let tagButton {
+-                buttons = [
+-                    self.deleteButton,
+-                    tagButton,
+-                    self.shareButton,
+-                    self.forwardButton
+-                ]
+-            } else {
+-                buttons = [
+-                    self.deleteButton,
+-                    self.shareButton,
+-                    self.forwardButton
+-                ]
+-            }
+-        } else if !self.deleteButton.isHidden {
+-            if let tagButton {
+-                buttons = [
+-                    self.deleteButton,
+-                    self.reportButton,
+-                    tagButton,
+-                    self.shareButton,
+-                    self.forwardButton
+-                ]
+-            } else {
+-                buttons = [
+-                    self.deleteButton,
+-                    self.reportButton,
+-                    self.shareButton,
+-                    self.forwardButton
+-                ]
+-            }
+-        } else {
+-            if let tagButton {
+-                buttons = [
+-                    self.deleteButton,
+-                    self.reportButton,
+-                    tagButton,
+-                    self.shareButton,
+-                    self.forwardButton
+-                ]
+-            } else {
+-                buttons = [
+-                    self.deleteButton,
+-                    self.reportButton,
+-                    self.shareButton,
+-                    self.forwardButton
+-                ]
+-            }
+-        }
++        let buttons: [GlassButtonView] = [self.deleteButton, tagButton, self.shareButton].compactMap { $0 }
+         
+         let buttonSize = CGSize(width: 40.0, height: 40.0)
+         
+         let availableWidth = width - leftInset - rightInset
+-        let spacing: CGFloat = floor((availableWidth - buttonSize.width * CGFloat(buttons.count)) / CGFloat(buttons.count - 1))
++        let spacing: CGFloat = floor((availableWidth - buttonSize.width * CGFloat(buttons.count)) / CGFloat(max(1, buttons.count - 1)))
+         var offset: CGFloat = leftInset
+         for i in 0 ..< buttons.count {
+             let button = buttons[i]

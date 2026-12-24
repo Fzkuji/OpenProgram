@@ -1,0 +1,183 @@
+As many photos can be chosen as one message to an agent carries: twenty, where
+Telegram sends a hundred as ten messages. The next one tapped is answered
+with Telegram's notice for the end of a selection. The menu of the picker has
+no "Hide with Spoiler" and no "Move Caption Up": the computer keeps a message's
+words and files alone.
+
+--- a/Sources/MediaPickerScreen.swift
++++ b/Sources/MediaPickerScreen.swift
+@@ -2753,7 +2753,8 @@
+         self.mainButtonAction = mainButtonAction
+         self.secondaryButtonAction = secondaryButtonAction
+         
+-        let selectionContext = selectionContext ?? TGMediaSelectionContext(groupingAllowed: false, selectionLimit: Int32(enableMultiselection ? (selectionLimit ?? 100) : 1))!
++        let hasOwnSelection = selectionContext == nil
++        let selectionContext = selectionContext ?? TGMediaSelectionContext(groupingAllowed: false, selectionLimit: Int32(enableMultiselection ? (selectionLimit ?? 20) : 1))!
+         self.explicitMultipleSelection = forCollage && selectionContext.selectionLimit > 1
+         let editingContext = editingContext ?? (subject.isFile(filePickerOn: self.routesFilePicker) ? TGMediaEditingContext.forCaptionsOnly() : TGMediaEditingContext())!
+         
+@@ -2847,6 +2848,15 @@
+         }
+         self.statusBar.statusBarStyle = .Ignore
+         
++        if hasOwnSelection && selectionContext.selectionLimit > 1 {
++            selectionContext.selectionLimitExceeded = { [weak self] in
++                guard let self else {
++                    return
++                }
++                self.present(textAlertController(context: self.context, updatedPresentationData: self.updatedPresentationData, title: nil, text: self.presentationData.strings.Chat_AttachmentLimitReached, actions: [TextAlertAction(type: .defaultAction, title: self.presentationData.strings.Common_OK, action: {})]), in: .window(.root))
++            }
++        }
++        
+         selectionContext.attemptSelectingItem = { [weak self] item in
+             guard let self else {
+                 return false
+@@ -3872,44 +3882,24 @@
+                 break
+             case .more:
+                 let selectionCount = self.selectionCount
+-            
+-                var isSpoilerAvailable = true
+-                if let peer = self.peer, case .secretChat = peer {
+-                    isSpoilerAvailable = false
+-                }
+             
+-                var hasSpoilers = false
+                 var price: Int64?
+-                var hasGeneric = false
+                 if let selectionContext = self.interaction?.selectionState, let editingContext = self.interaction?.editingState {
+                     for case let item as TGMediaEditableItem in selectionContext.selectedItems() {
+                         if price == nil, let itemPrice = editingContext.price(for: item) as? Int64 {
+                             price = itemPrice
+                         }
+-                        if editingContext.spoiler(for: item) {
+-                            hasSpoilers = true
+-                        } else {
+-                            hasGeneric = true
+-                        }
+                     }
+                 }
+             
+-                var isCaptionAboveMediaAvailable: Signal<Bool, NoError> = .single(false)
+-                if let mediaPickerContext = self.mediaPickerContext {
+-                    isCaptionAboveMediaAvailable = .single(mediaPickerContext.hasCaption)
+-                }
+-                        
+-                let items: Signal<ContextController.Items, NoError> = combineLatest(
+-                    self.groupedPromise.get(),
+-                    isCaptionAboveMediaAvailable
+-                )
++                let items: Signal<ContextController.Items, NoError> = self.groupedPromise.get()
+                 |> deliverOnMainQueue
+-                |> map { [weak self] grouped, isCaptionAboveMediaAvailable -> ContextController.Items in
++                |> map { [weak self] _ -> ContextController.Items in
+                     guard let self else {
+                         return ContextController.Items(content: .list([]))
+                     }
+                     var items: [ContextMenuItem] = []
+-                    if !hasSpoilers && price == nil {
++                    if price == nil {
+                         items.append(.action(ContextMenuActionItem(text: selectionCount > 1 ? strings.Attachment_SendAsFiles : strings.Attachment_SendAsFile, icon: { theme in
+                             return generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/File"), color: theme.contextMenu.primaryColor)
+                         }, action: { [weak self] _, f in
+@@ -3945,78 +3935,41 @@
+                     if self.paidMediaAllowed, selectionCount <= 10 {
+                         isPaidAvailable = true
+                     }
+-                    if isSpoilerAvailable || isPaidAvailable || (selectionCount > 0 && isCaptionAboveMediaAvailable) {
++                    if isPaidAvailable {
+                         if !items.isEmpty {
+                             items.append(.separator)
+                         }
+                         
+-                        if isCaptionAboveMediaAvailable {
+-                            var mediaCaptionIsAbove = false
+-                            if let interaction = self.interaction {
+-                                mediaCaptionIsAbove = interaction.editingState.isCaptionAbove()
++                        let title: String
++                        let titleLayout: ContextMenuActionItemTextLayout
++                        if let price {
++                            title = strings.Attachment_Paid_EditPrice
++                            titleLayout = .secondLineWithValue(strings.Attachment_Paid_EditPrice_Stars(Int32(clamping: price)))
++                        } else {
++                            title = strings.Attachment_Paid_Create
++                            titleLayout = .twoLinesMax
++                        }
++                        items.append(.action(ContextMenuActionItem(text: title, textLayout: titleLayout, icon: { theme in
++                            return generateTintedImage(image: UIImage(bundleImageName: "Media Grid/Paid"), color: theme.contextMenu.primaryColor)
++                        }, action: { [weak self]  _, f in
++                            f(.default)
++                            guard let  self else {
++                                return
+                             }
+                             
+-                            items.append(.action(ContextMenuActionItem(text: mediaCaptionIsAbove ? strings.Chat_SendMessageMenu_MoveCaptionDown : strings.Chat_SendMessageMenu_MoveCaptionUp, icon: { _ in return nil }, iconAnimation: ContextMenuActionItem.IconAnimation(
+-                                name: !mediaCaptionIsAbove ? "message_preview_sort_above" : "message_preview_sort_below"
+-                            ), action: { [weak self]  _, f in
+-                                f(.default)
+-                                guard let strongSelf = self else {
+-                                    return
+-                                }
+-                                
+-                                if let interaction = strongSelf.interaction {
+-                                    interaction.editingState.setCaptionAbove(!interaction.editingState.isCaptionAbove())
+-                                }
+-                            })))
+-                        }
+-                        if isSpoilerAvailable && price == nil {
+-                            items.append(.action(ContextMenuActionItem(text: hasGeneric ? strings.Attachment_EnableSpoiler : strings.Attachment_DisableSpoiler, icon: { _ in return nil }, iconAnimation: ContextMenuActionItem.IconAnimation(
+-                                name: "anim_spoiler",
+-                                loop: true
+-                            ), action: { [weak self]  _, f in
+-                                f(.default)
++                            let controller = self.context.sharedContext.makeStarsAmountScreen(context: self.context, initialValue: price, completion: { [weak self] amount in
+                                 guard let self else {
+                                     return
+                                 }
+                                 if let selectionContext = self.interaction?.selectionState, let editingContext = self.interaction?.editingState {
++                                    selectionContext.selectionLimit = Int32(self.enableMultiselection ? self.selectionLimit ?? 10 : 1)
+                                     for case let item as TGMediaEditableItem in selectionContext.selectedItems() {
+-                                        editingContext.setSpoiler(hasGeneric, for: item)
++                                        editingContext.setPrice(NSNumber(value: amount), for: item)
+                                     }
+                                 }
+-                            })))
+-                        }
+-                        if isPaidAvailable {
+-                            let title: String
+-                            let titleLayout: ContextMenuActionItemTextLayout
+-                            if let price {
+-                                title = strings.Attachment_Paid_EditPrice
+-                                titleLayout = .secondLineWithValue(strings.Attachment_Paid_EditPrice_Stars(Int32(clamping: price)))
+-                            } else {
+-                                title = strings.Attachment_Paid_Create
+-                                titleLayout = .twoLinesMax
+-                            }
+-                            items.append(.action(ContextMenuActionItem(text: title, textLayout: titleLayout, icon: { theme in
+-                                return generateTintedImage(image: UIImage(bundleImageName: "Media Grid/Paid"), color: theme.contextMenu.primaryColor)
+-                            }, action: { [weak self]  _, f in
+-                                f(.default)
+-                                guard let  self else {
+-                                    return
+-                                }
+-                                
+-                                let controller = self.context.sharedContext.makeStarsAmountScreen(context: self.context, initialValue: price, completion: { [weak self] amount in
+-                                    guard let self else {
+-                                        return
+-                                    }
+-                                    if let selectionContext = self.interaction?.selectionState, let editingContext = self.interaction?.editingState {
+-                                        selectionContext.selectionLimit = Int32(self.enableMultiselection ? self.selectionLimit ?? 10 : 1)
+-                                        for case let item as TGMediaEditableItem in selectionContext.selectedItems() {
+-                                            editingContext.setPrice(NSNumber(value: amount), for: item)
+-                                        }
+-                                    }
+-                                })
+-                                self.parentController()?.push(controller)
+-                            })))
+-                        }
++                            })
++                            self.parentController()?.push(controller)
++                        })))
+                     }
+                     return ContextController.Items(content: .list(items))
+                 }

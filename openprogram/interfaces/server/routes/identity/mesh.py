@@ -609,6 +609,8 @@ def register(app: FastAPI, *, coordinator: MeshCoordinator | None = None) -> Non
         st = coord.store()
         ident = await asyncio.to_thread(st.get_identity)
         payload = body.get("projects") if isinstance(body.get("projects"), list) else [body]
+        from openprogram.interfaces.server.remote_machines.mesh_bridge import with_repo_fingerprints
+        payload = await asyncio.to_thread(with_repo_fingerprints, payload)
         cnt = await asyncio.to_thread(st.upsert_projects, ident.node_id, payload)
         await coord.broadcast_event_to_peers({"type": "mesh.projects_updated", "node_id": ident.node_id})
         return JSONResponse({"published": cnt})

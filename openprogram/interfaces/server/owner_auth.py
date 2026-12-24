@@ -592,22 +592,6 @@ def _app_socket_sender(send):
     return wrapped
 
 
-def _computer_name() -> str:
-    """This computer's short host name, with the active profile when non-default."""
-    import socket
-    from openprogram.state.paths import get_active_profile
-
-    try:
-        host = socket.gethostname().split(".", 1)[0].strip() or "OpenProgram"
-    except OSError:
-        host = "OpenProgram"
-    profile = get_active_profile()
-    if profile:
-        label = "Dev" if profile.lower() == "dev" else profile
-        return f"{host} ({label})"
-    return host
-
-
 def _peer_is_loopback(scope) -> bool:
     client = scope.get("client")
     return bool(client and is_loopback_host(str(client[0])))
@@ -719,6 +703,22 @@ async def _empty_response(send, status: int) -> None:
         }
     )
     await send({"type": "http.response.body", "body": b""})
+
+
+async def _json_response(send, value: dict) -> None:
+    body = json.dumps(value, separators=(",", ":")).encode("utf-8")
+    await send(
+        {
+            "type": "http.response.start",
+            "status": 200,
+            "headers": [
+                (b"content-type", b"application/json"),
+                (b"content-length", str(len(body)).encode("ascii")),
+                (b"cache-control", b"no-store"),
+            ],
+        }
+    )
+    await send({"type": "http.response.body", "body": body})
 
 
 def _openai_path(scope) -> bool:
@@ -1218,6 +1218,13 @@ def _names_office_host(scope: dict[str, Any]) -> bool:
                for name, value in scope.get("headers") or ())
 
 
+def _this_computer() -> dict[str, str]:
+    """This OpenProgram and its computer, as the handshake names them. Reads files."""
+    from openprogram.interfaces.server.handshake import host_identity
+
+    return host_identity()
+
+
 class OwnerAuthMiddleware:
     """Authenticate HTTP, SSE, and WebSocket before route dispatch."""
 
@@ -1348,7 +1355,7 @@ class OwnerAuthMiddleware:
             return
 
         rooted = None
-        if (scope["type"] == "http" and not path.startswith(("/gateway/", "/api/"))
+        if (scope["type"] == "http" and not path.startswith(("/gateway/", "/api/", "/via/"))
                 and path not in _PROBES and not _public_shell(scope)):
             # A path an agent asks for at its endpoint host's root, where its
             # address's key can't reach (Muse Code's model list), is served
@@ -1766,8 +1773,8 @@ class OwnerAuthMiddleware:
         from openprogram.interfaces.server.rbac import request_usage_scope
 
         with request_usage_scope(scope):
-            if scope["type"] == "websocket" and device_id is not None:
-                await self._device_socket(scope, receive, sender, device_id)
+            if device_id is not None:
+                await self._until_revoked(scope, receive, sender, device_id)
                 return
             await self.app(scope, receive, sender)
 
@@ -1808,33 +1815,55 @@ class OwnerAuthMiddleware:
             return any(verify_gateway_key(value) for value in query.get("key", [])[:1])
         return False
 
-    async def _device_socket(self, scope, receive, send, device_id: str) -> None:
-        """Run a paired device's WebSocket; revoking the device closes it."""
+    async def _until_revoked(self, scope, receive, send, device_id: str) -> None:
+        """Run a paired device's WebSocket or request; revoking the device ends it.
+
+        An event stream lasts as long as a WebSocket. Only an answer in parts
+        is cut short: the answer of the request that revokes its own device is
+        still sent.
+        """
+        socket = scope["type"] == "websocket"
+        started = False
+        revoked = False
+        waiting: set[asyncio.Timeout] = set()
         loop = asyncio.get_running_loop()
-        revoked = asyncio.Event()
+
+        async def sender(message):
+            nonlocal started
+            if not socket and revoked and message.get("more_body"):
+                raise OSError("the device was revoked")  # As for a client that went away.
+            started = True
+            await send(message)
+
+        def revoke() -> None:
+            nonlocal revoked
+            revoked = True
+            for wait in waiting:
+                wait.reschedule(loop.time())
+
         unwatch = self.auth_state.devices.watch(
-            device_id, lambda: loop.call_soon_threadsafe(revoked.set)
+            device_id, lambda: loop.call_soon_threadsafe(revoke)
         )
 
         async def guarded_receive():
-            if not revoked.is_set():
-                incoming = asyncio.ensure_future(receive())
-                waiting = asyncio.ensure_future(revoked.wait())
-                done, _ = await asyncio.wait(
-                    {incoming, waiting}, return_when=asyncio.FIRST_COMPLETED
-                )
-                if incoming in done:
-                    waiting.cancel()
-                    try:
-                        await waiting
-                    except BaseException:
-                        _log.debug("cancelled device revocation waiter", exc_info=True)
-                    return incoming.result()
-                incoming.cancel()
+            # ``receive`` is awaited here, not in a task of its own: a message
+            # that is there comes without a pause, which is how
+            # ``Request.is_disconnected`` asks, and a caller that gives up
+            # leaves nothing behind.
+            if not revoked:
+                wait = asyncio.timeout(None)
                 try:
-                    await incoming
-                except BaseException:
-                    _log.debug("cancelled device websocket receive", exc_info=True)
+                    async with wait:
+                        waiting.add(wait)
+                        try:
+                            return await receive()
+                        finally:
+                            waiting.discard(wait)
+                except TimeoutError:
+                    if not revoked:
+                        raise
+            if not socket:
+                return {"type": "http.disconnect"}
             try:
                 await send({"type": "websocket.close", "code": 4401})
             except Exception:
@@ -1843,7 +1872,14 @@ class OwnerAuthMiddleware:
             return {"type": "websocket.disconnect", "code": 4401}
 
         try:
-            await self.app(scope, guarded_receive, send)
+            try:
+                await self.app(scope, guarded_receive, sender)
+            except Exception:
+                if socket or not revoked:
+                    raise
+                _log.debug("a revoked device's request ended", exc_info=True)
+            if not socket and not started and revoked:
+                await _http_response(send, 401, "authentication_required")
         finally:
             unwatch()
 
@@ -1864,6 +1900,9 @@ class OwnerAuthMiddleware:
             if key in values:
                 failed = True
             values[key] = value
+        if not failed and set(values) == {"nonce", "device"}:
+            await self._device_challenge(send, values["device"], values["nonce"])
+            return
         if set(values) not in ({"nonce"}, {"nonce", "revision"}):
             failed = True
         revision = values.get("revision", "")
@@ -1884,22 +1923,20 @@ class OwnerAuthMiddleware:
         if failed:
             await _http_response(send, 400, "invalid_challenge")
             return
-        body = json.dumps(
-            {"proof": proof},
-            separators=(",", ":"),
-        ).encode("utf-8")
-        await send(
-            {
-                "type": "http.response.start",
-                "status": 200,
-                "headers": [
-                    (b"content-type", b"application/json"),
-                    (b"content-length", str(len(body)).encode("ascii")),
-                    (b"cache-control", b"no-store"),
-                ],
-            }
-        )
-        await send({"type": "http.response.body", "body": body})
+        await _json_response(send, {"proof": proof})
+
+    async def _device_challenge(self, send, device: str, nonce: str) -> None:
+        """Prove this server to a paired device before it sends its credential."""
+        try:
+            proven = self.auth_state.devices.prove(device, nonce)
+        except OwnerAuthError:
+            await _http_response(send, 400, "invalid_challenge")
+            return
+        if proven is None:
+            await _http_response(send, 401, "authentication_required")
+            return
+        state, proof = proven
+        await _json_response(send, {"device": state, "proof": proof})
 
     async def _pair(
         self,
@@ -1941,23 +1978,11 @@ class OwnerAuthMiddleware:
             return
         device, credential = redeemed
         if origin is None:
-            body = json.dumps(
-                # The name lets the phone app list this computer by name, not by address.
-                {"device_id": device.id, "token": credential, "name": _computer_name()},
-                separators=(",", ":"),
-            ).encode("utf-8")
-            await send(
-                {
-                    "type": "http.response.start",
-                    "status": 200,
-                    "headers": [
-                        (b"content-type", b"application/json"),
-                        (b"content-length", str(len(body)).encode("ascii")),
-                        (b"cache-control", b"no-store"),
-                    ],
-                }
-            )
-            await send({"type": "http.response.body", "body": body})
+            host = await asyncio.to_thread(_this_computer)
+            # The name lets the phone app list this computer by name, not by address. By ``host`` it
+            # finds the entry of a computer it was paired with before.
+            await _json_response(send, {
+                "device_id": device.id, "token": credential, "name": host["name"] or "OpenProgram", "host": host})
             return
         secure = request_origin.startswith("https://")
         # The browser keeps the cookie as long as it may (400 days); the

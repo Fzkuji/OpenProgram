@@ -400,13 +400,20 @@ def _forget_tls_context() -> None:
     _tls = None
 
 
-async def open_socket(route: str, token: str):
-    """A WebSocket to another computer's Worker, signed in as this paired computer."""
+def _websocket_client() -> tuple[Any, Any]:
+    """``(connect, its connection class)``. The first connection loads the library: not on the event loop."""
     from websockets.asyncio.client import connect
 
     from openprogram.host.security.websocket_proxy import client_connection
+
+    return connect, client_connection()
+
+
+async def open_socket(route: str, token: str):
+    """A WebSocket to another computer's Worker, signed in as this paired computer."""
     from openprogram.interfaces.server.ws_protocol import REMOTE_HOP_HEADER
 
+    connect, connection = await asyncio.to_thread(_websocket_client)
     is_local = _is_local_route(route)
     # The system proxy lookup can take milliseconds and is asked on every
     # attempt, so a proxy that changed is used by the next one.
@@ -429,7 +436,7 @@ async def open_socket(route: str, token: str):
             proxy=proxy_url,
             ping_interval=15,
             ping_timeout=20,
-            create_connection=client_connection(),
+            create_connection=connection,
             **tls,
         )
     except ssl.SSLCertVerificationError:
@@ -537,7 +544,7 @@ def _note(machine, ok: bool, message: str = "") -> None:
 
 
 def _note_host(machine, told: Any) -> None:
-    """Keep the other computer's own name and system, and show them everywhere at once. A name the user typed
+    """Keep the other computer's own name, system and permanent id, and show them everywhere at once. A name the user typed
     stays; a Worker that does not say them yet is asked for its system."""
     from openprogram.host.machines import note_host
     from openprogram.host.machines.peer import credential, named_by_address, system_of
@@ -546,7 +553,7 @@ def _note_host(machine, told: Any) -> None:
     told = told if isinstance(told, dict) else {}
     name = str(told.get("name") or "").strip()[:64] if named_by_address(machine) else ""
     system = str(told.get("system") or "") or machine.system or system_of(route_of(machine.id), credential(machine)[1])
-    if note_host(machine.id, name=name, system=system):
+    if note_host(machine.id, name=name, system=system, host_id=str(told.get("id") or "")[:64]):
         changed()
 
 
@@ -789,6 +796,8 @@ def _wanted_machine_ids() -> set[str]:
 def _sync_on_loop(wanted: set[str] | None = None) -> None:
     if _stop is None or _stop.is_set():
         return
+    from openprogram.interfaces.server.remote_machines import passage
+
     if wanted is None:
         wanted = _wanted_machine_ids()
     for machine_id, task in list(_tasks.items()):
@@ -797,6 +806,8 @@ def _sync_on_loop(wanted: set[str] | None = None) -> None:
             _tasks.pop(machine_id, None)
             _wakeups.pop(machine_id, None)
             _forget(machine_id)
+            if machine_id not in wanted:
+                passage.end(machine_id)
     for machine_id in wanted:
         if machine_id in _tasks:
             _wakeups[machine_id].set()  # an edited machine tries again now

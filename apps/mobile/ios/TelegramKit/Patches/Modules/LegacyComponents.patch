@@ -1,0 +1,17 @@
+The menu of the Send button in the older media screens, the one that records
+a video message among them, has no "Schedule Message" and no "Send When
+Online": see ChatSendMessageActionUI.patch.
+
+--- a/Sources/TGMediaPickerSendActionSheetController.m
++++ b/Sources/TGMediaPickerSendActionSheetController.m
+@@ -136,8 +136,8 @@
+         _isDark = isDark;
+         _sendButtonFrame = sendButtonFrame;
+         _canSendSilently = canSendSilently;
+-        _canSendWhenOnline = canSendWhenOnline;
+-        _canSchedule = canSchedule;
++        _canSendWhenOnline = false;
++        _canSchedule = false;
+         _reminder = reminder;
+         _hasTimer = hasTimer;
+     }

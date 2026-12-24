@@ -1,9 +1,10 @@
 Allow WebP, HEIC, and HEIF image documents to preview inside the native
 gallery viewer as well as JPEG and PNG.
+Delete is left out for a message the computer has taken.
 
 --- a/Sources/GalleryController.swift
 +++ b/Sources/GalleryController.swift
-@@ -166,7 +166,10 @@ func selectedMediaForMessage(message: Message, mediaSubject: GalleryMediaSubj
+@@ -166,7 +166,10 @@
  private let internalExtensions = Set<String>([
      "jpg",
      "png",
@@ -15,7 +16,7 @@ gallery viewer as well as JPEG and PNG.
  ])
  
  private let internalNotSupportedExtensions = Set<String>([
-@@ -180,7 +183,9 @@ private let internalMimePrefixes: [String] = [
+@@ -180,7 +183,9 @@
      "image/jpeg",
      "image/jpg",
      "image/png",
@@ -25,3 +26,39 @@ gallery viewer as well as JPEG and PNG.
      "image/jxl"
  ]
  
+--- a/Sources/ChatItemGalleryFooterContentNode.swift
++++ b/Sources/ChatItemGalleryFooterContentNode.swift
+@@ -1001,7 +1001,8 @@
+             canFullscreen = false
+         }
+         
+-        if message.media.contains(where: { $0 is TelegramMediaPoll }) {
++        // The computer keeps every message it has taken.
++        if message.id.namespace == Namespaces.Message.Cloud || message.media.contains(where: { $0 is TelegramMediaPoll }) {
+             canDelete = false
+         }
+         
+--- a/Sources/Items/ChatImageGalleryItem.swift
++++ b/Sources/Items/ChatImageGalleryItem.swift
+@@ -1249,7 +1249,8 @@
+         } else {
+             canDelete = false
+         }
+-        if let _ = message.media.first(where: { $0 is TelegramMediaPoll }) {
++        // The computer keeps every message it has taken.
++        if message.id.namespace == Namespaces.Message.Cloud || message.media.contains(where: { $0 is TelegramMediaPoll }) {
+             canDelete = false
+         }
+         return canDelete
+--- a/Sources/Items/UniversalVideoGalleryItem.swift
++++ b/Sources/Items/UniversalVideoGalleryItem.swift
+@@ -3326,7 +3326,8 @@
+         } else {
+             canDelete = false
+         }
+-        if let _ = message.media.first(where: { $0 is TelegramMediaPoll }) {
++        // The computer keeps every message it has taken.
++        if message.id.namespace == Namespaces.Message.Cloud || message.media.contains(where: { $0 is TelegramMediaPoll }) {
+             canDelete = false
+         }
+         return canDelete

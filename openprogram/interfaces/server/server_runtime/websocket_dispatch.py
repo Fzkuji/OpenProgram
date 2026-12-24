@@ -8,6 +8,7 @@ import threading
 import time
 import uuid
 from collections.abc import MutableMapping
+from urllib.parse import parse_qs
 
 from openprogram.host import runtime_facts
 
@@ -383,6 +384,7 @@ async def _websocket_handler(ws):
     from openprogram.interfaces.server.ws_delivery import QueuedWebSocket
 
     ws = QueuedWebSocket(ws, state.asyncio.get_running_loop())
+    _note_frames(ws)
     ws.start()
 
     # Read-only actions in flight beside the ordered lane: the last task per
@@ -667,6 +669,17 @@ def _note_history_protocol(ws, cmd: dict) -> None:
     """The web and the terminal read turns (history protocol 3); every other client gets plain rows."""
     if cmd.get("action") in ("list_sessions", "load_session", "chat") and cmd.get("history_version") == 3:
         ws._history_protocol = 3
+
+
+def _note_frames(ws) -> None:
+    """``?frames=``: the frames this client reads, separated by commas; one that names none gets them all.
+
+    It stands in the address because some frames go out before the client can send any.
+    """
+    query = (getattr(ws, "scope", None) or {}).get("query_string", b"")
+    named = parse_qs(query.decode("latin-1")).get("frames")
+    if named:
+        ws.take_frames(named[-1].split(","))
 
 
 def _note_shown(ws, cmd: dict) -> None:

@@ -1384,7 +1384,9 @@ class MeshStateStore:
                 mpid = f"{nid}:{pid}"
                 name = str(proj.get("name") or pid).strip()[:160]
                 workdir = str(proj.get("workdir") or proj.get("path") or "") or None
-                fp = str(proj.get("repo_fingerprint") or "") or None
+                # Left out keeps the stored one; an empty text says there is none.
+                given = proj.get("repo_fingerprint")
+                fp = None if given is None else str(given)
                 scnt = max(0, _safe_int(proj.get("session_count"), 0))
                 meta = proj.get("metadata") if isinstance(proj.get("metadata"), dict) else {}
                 deleted = 1 if proj.get("deleted") else 0
@@ -1420,6 +1422,26 @@ class MeshStateStore:
                     count += 1
         return count
 
+    def refresh_local_repo_fingerprints(self, by_project: Mapping[str, str]) -> int:
+        """Bring this computer's published projects to the fingerprints given; the number changed."""
+        nid = self.get_identity().node_id
+        changed = 0
+        with self._lock, self._store.transaction():
+            for row in self._store.fetchall(
+                "SELECT project_id, repo_fingerprint FROM mesh_projects WHERE owner_node_id = ? AND deleted = 0",
+                (nid,),
+            ):
+                fp = by_project.get(str(row["project_id"]))
+                if fp is None or fp == str(row["repo_fingerprint"] or ""):
+                    continue
+                self._store.execute(
+                    "UPDATE mesh_projects SET repo_fingerprint = ?, updated_at = ? "
+                    "WHERE owner_node_id = ? AND project_id = ?",
+                    (fp, time.time(), nid, str(row["project_id"])),
+                )
+                changed += 1
+        return changed
+
     def list_unified_projects(self, *, include_offline: bool = True) -> list[dict[str, Any]]:
         ident = self.get_identity()
         peers = {p.node_id: p for p in self.list_peers()}
@@ -1447,7 +1469,7 @@ class MeshStateStore:
                 owner_name = owner_nid
             if not include_offline and not online:
                 continue
-            fp = str(r["repo_fingerprint"]) if r["repo_fingerprint"] is not None else None
+            fp = str(r["repo_fingerprint"] or "") or None
             out.append({
                 "mesh_project_id": str(r["mesh_project_id"]),
                 "owner_node_id": owner_nid,
@@ -1595,7 +1617,7 @@ class MeshStateStore:
             "project_id": str(row["project_id"]),
             "name": str(row["name"]),
             "workdir": str(row["workdir"]) if row["workdir"] is not None else None,
-            "repo_fingerprint": str(row["repo_fingerprint"]) if row["repo_fingerprint"] is not None else None,
+            "repo_fingerprint": str(row["repo_fingerprint"] or "") or None,
             "metadata": json.loads(str(row["metadata_json"] or "{}")),
             "session_count": int(row["session_count"]),
             "updated_at": float(row["updated_at"]),

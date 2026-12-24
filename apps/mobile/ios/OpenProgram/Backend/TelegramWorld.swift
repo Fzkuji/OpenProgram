@@ -2,18 +2,25 @@ import CryptoKit
 import Foundation
 import TelegramApi
 
-/// What the paired computer holds, kept the way the server answers from it:
+/// What one paired computer holds, kept the way the server answers from it:
 /// projects (Telegram's forums), their chats (topics), a chat's turns
-/// (messages) and the agents (users). It reads the computer's lists when the
+/// (messages) and the agents (users). It begins with what the phone kept of
+/// the computer (`TelegramKept`), reads the computer's lists when the
 /// connection opens, a chat's turns when Telegram first asks for them, and
 /// follows the frames the computer sends after.
+///
+/// `TelegramCatalogue` puts the computers together. Nothing here is another
+/// computer's, so what a computer sends or fails to send changes only itself.
 final class TelegramWorld {
     struct Project {
         let id: String
         var name: String
         var channel: Int64
         var isDefault: Bool
-        var sessions: Set<String>
+        var path = ""
+        /// What it has in common with the same project of another computer:
+        /// empty when nothing, nil for a Worker that does not say.
+        var sameAs: String?
     }
 
     struct Agent {
@@ -26,70 +33,41 @@ final class TelegramWorld {
         var avatarShape: String?
         var avatarColor: String?
         var avatarFile: String?
-    }
 
-    struct AgentSnapshot: Codable, Equatable {
-        let id: String
-        let about: String
-        let alwaysOn: Bool
-        let avatarKind: String?
-        let avatarShape: String?
-        let avatarColor: String?
-        let avatarFile: String?
-    }
-
-    private static let agentSnapshotLock = NSLock()
-    private static let agentSnapshotsDefaultsKey = "openprogram.agentSnapshots.v1"
-    private static var agentSnapshotsLoaded = false
-    private static var cachedAgentSnapshots: [Int64: AgentSnapshot] = [:]
-
-    private static func ensureAgentSnapshotsLoadedLocked() {
-        guard !self.agentSnapshotsLoaded else {
-            return
-        }
-        self.agentSnapshotsLoaded = true
-        guard let data = UserDefaults.standard.data(forKey: self.agentSnapshotsDefaultsKey),
-              let decoded = try? JSONDecoder().decode([String: AgentSnapshot].self, from: data) else {
-            return
-        }
-        var map: [Int64: AgentSnapshot] = [:]
-        for (key, value) in decoded {
-            if let userId = Int64(key) {
-                map[userId] = value
+        /// The person gave it a picture: one they uploaded, or a character
+        /// they chose. The computer keeps neither for an agent without.
+        private var hasPicture: Bool {
+            switch self.avatarKind {
+            case "upload":
+                return self.avatarFile?.isEmpty == false
+            case "bot":
+                return self.avatarShape?.isEmpty == false
+            default:
+                return false
             }
         }
-        self.cachedAgentSnapshots = map
-    }
 
-    static func agentSnapshot(userId: Int64) -> AgentSnapshot? {
-        self.agentSnapshotLock.lock()
-        defer { self.agentSnapshotLock.unlock() }
-        self.ensureAgentSnapshotsLoadedLocked()
-        return self.cachedAgentSnapshots[userId]
-    }
+        /// The colours of a character, as Telegram's peer colours.
+        private static let characterColors: [String: Int32] = ["red": 0, "orange": 1, "yellow": 1, "violet": 2, "green": 3, "teal": 4, "blue": 5, "pink": 6]
 
-    private static func updateAgentSnapshotCache(_ agents: [Agent]) {
-        var map: [Int64: AgentSnapshot] = [:]
-        var encodedMap: [String: AgentSnapshot] = [:]
-        for agent in agents {
-            let snapshot = AgentSnapshot(
-                id: agent.id,
-                about: agent.about,
-                alwaysOn: agent.alwaysOn,
-                avatarKind: agent.avatarKind,
-                avatarShape: agent.avatarShape,
-                avatarColor: agent.avatarColor,
-                avatarFile: agent.avatarFile
-            )
-            map[agent.user] = snapshot
-            encodedMap[String(agent.user)] = snapshot
+        /// Its peer colour: of its name, and of what stands behind its
+        /// letters or its character. The one Telegram gives a peer without a
+        /// colour, unless the person chose the character's.
+        var color: Int32 {
+            return (self.avatarKind == "bot" && self.hasPicture ? self.avatarColor.flatMap { Self.characterColors[$0] } : nil) ?? Int32(self.user.magnitude % 7)
         }
-        self.agentSnapshotLock.lock()
-        self.agentSnapshotsLoaded = true
-        self.cachedAgentSnapshots = map
-        self.agentSnapshotLock.unlock()
-        if let data = try? JSONEncoder().encode(encodedMap) {
-            UserDefaults.standard.set(data, forKey: self.agentSnapshotsDefaultsKey)
+
+        /// The number of its profile photo: another picture has another. Nil:
+        /// it has none, and Telegram draws the letters of its name.
+        var photo: Int64? {
+            guard self.hasPicture else {
+                return nil
+            }
+            var hash: UInt64 = 0xcbf2_9ce4_8422_2325
+            for byte in ["2", String(self.user), self.avatarKind ?? "", self.avatarShape ?? "", self.avatarColor ?? "", self.avatarFile ?? ""].joined(separator: "\n").utf8 {
+                hash = (hash ^ UInt64(byte)) &* 0x0000_0100_0000_01b3
+            }
+            return Int64(hash & UInt64(Int64.max)) | 1
         }
     }
 
@@ -97,36 +75,93 @@ final class TelegramWorld {
         let id: String
         var role: String
         var kind: String
-        var content: String
+        var content: String { didSet { self.made = Made() } }
         var date: Int32
-        var blocks: [[String: Any]]
-        var running: Bool
+        var blocks: [[String: Any]] { didSet { self.made = Made() } }
+        var running: Bool { didSet { self.made = Made() } }
         /// The files it carries; `content` is its words without them.
         var files: [TelegramFile] = []
+        /// What it was made of; nil for one that is not the computer's.
+        var source: Source?
+        private(set) var made = Made()
+
+        /// The same turn's row, and shown in the same way, is the same row.
+        struct Source: Equatable {
+            let version: Int
+            let isStale: Bool
+            let isStopped: Bool
+        }
+
+        /// What Telegram is given for the row, made when it is first needed
+        /// and kept as long as the row stays as it is.
+        final class Made {
+            /// By what the person chose to see of it, at its place in the chat.
+            var context: TelegramRich.ThinkingContext?
+            var mark: Mark?
+            var formatted: TelegramRich.Formatted?
+        }
+
+        /// `steps` is nil for a row of words alone (`TelegramRich.steps`).
+        struct Mark {
+            let steps: Int?
+            let whole: Int
+        }
     }
 
     final class Chat {
+        /// The computer it is on.
+        let world: TelegramWorld
         var id: String
         var machineID: String?
         /// Begun on the phone and not sent to yet: the computer does not have it.
         var local = false
+        /// Telegram's number of the message a chat begun on the phone was
+        /// begun by; 0 for one made by hand. Telegram sends the message again
+        /// after the app was closed, and it belongs in the same chat.
+        var begunBy: Int64 = 0
+        /// Something was sent in it, or is to be.
+        var written = false
+        /// Its turns are from before this connection: the ones the phone
+        /// kept, or those a lost connection left behind.
+        var stale = false
+        /// "… is typing" is shown in it.
+        var typing = false
         /// Waiting for `set_session_project` + `projects_list` to confirm its project binding.
         var projectBindPending = false
-        /// The computer took the chat after the list of chats held was read;
-        /// this is the request of the first list that has to have it.
+        /// The computer took the chat and has not listed it yet; this is the
+        /// request of the first list that has to have it, once there is one.
         var listing: String?
         var title: String
+        /// What the person wrote last in it.
         var preview: String
+        /// The list's words that were compared with the last message the phone kept.
+        var compared: [Side: Last] = [:]
+        /// What was said last in it, and whether the person said it; nil from
+        /// a Worker that gives only what the person wrote.
+        var last: Last?
         var updated: Int32
         var created: Int32
         var pinned: Bool
-        var unread: Bool
+        var unread: Bool {
+            didSet {
+                self.isRecounted = self.isRecounted || self.unread != oldValue
+            }
+        }
+        /// The unread chats of the rows it is in are others than Telegram was told.
+        var isRecounted = false
+        /// The computer's own time of what is unread; nil from a Worker that gives none.
+        var unreadAt: Double?
         var agent: String
         var project: String
         var channel: Int64 = 0
         var topic: Int32 = 0
         /// Its topic in the chat with its agent; 0 when it has none.
         var direct: Int32 = 0
+        /// Where Telegram has something unread of it.
+        var news: Set<Side> = []
+        /// The computer says it is read with nothing running in it, and
+        /// Telegram is not told of that yet.
+        var readThere = false
         /// Where the person last read it or wrote in it. A chat is shown in
         /// its project and with its agent, and a message new in it is told
         /// of once: here.
@@ -134,31 +169,62 @@ final class TelegramWorld {
         /// Where Telegram has asked for its turns: elsewhere it is still the
         /// one line of a chat not read yet.
         var shown: Set<Side> = []
+        /// Up to where Telegram was told that what the person wrote is read.
+        var taken: [Side: Int32] = [:]
+        /// The messages Telegram holds from an earlier run of the app and was
+        /// told anew: this app may write them otherwise than that one did.
+        var renewed: [Side: Set<Int32>] = [:]
         /// The title is the first words of its first message, until the computer names it.
         var untitled = false
-        /// Turns by their place in the chat, as far as they have been read.
-        var transcriptRevision: UInt64 = 0
-        var turns: [Int: [Row]] = [:] {
-            didSet { transcriptRevision &+= 1 }
-        }
-        var turnIds: [Int: String] = [:]
+        /// Its turns as the computer has them.
+        let transcript = TelegramTranscript()
+        /// What is shown of them, by their place in the chat, and behind them
+        /// the turn a message begins that the computer does not have yet.
+        var turns: [Int: [Row]] = [:]
+        /// The places of turns that changed and are not shown so yet.
+        var changed: Set<Int> = []
+        var changedPending = false
+        /// Telegram asked for its turns, or it is on the screen: the computer
+        /// sends what changes in it, until it is left.
+        var opened = false
+        var onScreen = false
         /// What was asked for of tool results, by `TelegramToolResult.key`:
         /// the turns read again keep it.
         var results: [String: TelegramToolResult] = [:]
         /// How many turns the chat has; nil until its newest turns are read.
         var total: Int?
         var reading: [(Bool) -> Void] = []
-        /// What Telegram holds of this chat: each message's text by its id.
-        var told: [Int32: String] = [:]
+        /// Which wait for a connection its reading is in (`waitForConnection`).
+        var wait = 0
+        /// Why its turns could not be read; shown until they are.
+        var failure: TelegramLoadFailure?
+        /// Telegram was answered with a failure in place of the turns, and
+        /// asks for them no more: it is told each of them (`readAgain`).
+        var isOwed = false
+        /// Its turns were let go, and Telegram still has their messages.
+        var released: Released?
+        /// Messages of turns before the first one held are Telegram's from
+        /// before the turns were let go, or before a read gave only later ones.
+        /// Telegram does not ask for what lies between: it is told (`readBack`).
+        var isCut = false
+        /// What Telegram holds of this chat: each message's mark by its id.
+        var told: [Int32: Int] = [:]
         /// The same of the chat with its agent, and the agent it is.
-        var toldDirect: [Int32: String] = [:]
+        var toldDirect: [Int32: Int] = [:]
         var toldAgent: Int64 = 0
-        /// The turn being answered now, as the computer streams it.
+        /// The turn a message of this phone's began, until the computer has it.
         var live: Int?
+        /// That message, as the computer names it in the turn.
+        var liveRequest: String?
+        /// Messages with files whose place at the computer is being read:
+        /// Telegram gets the chat's changes after them.
+        var filing = 0
         /// Whether the computer currently holds an active run slot for this chat.
         var runActive = false
-        /// Invalidates stale delayed `run_active` fallback timers when a new turn or settle happens.
-        var runActiveFallbackGeneration: UInt64 = 0
+        /// The number of the last thing the computer said of its runs.
+        var runSeq = 0
+        /// The run state was asked for because messages wait for it.
+        var asksRunState = false
         /// Outgoing sends waiting for the active turn (or disconnect) to clear.
         var queuedSends: [QueuedSend] = []
         /// Its queue waits to hear whether a restarted Worker goes on with
@@ -168,33 +234,77 @@ final class TelegramWorld {
         /// The branch of the chat its turns were read on: a message is sent
         /// to that one, and the computer refuses it if another is selected.
         var branch: String?
-        /// A title given on the phone and not yet the computer's: the list
-        /// read meanwhile still has the one before it.
-        var naming: String?
         var refreshing = false
         var refreshAgain = false
-        /// The reply being streamed: Telegram's id for its draft, and its text so far.
+        /// The passage being written: Telegram's id for its draft, and its text so far.
         var draft: Int64?
         var draftText = ""
+        let drafted = TelegramRich.Draft()
         var draftPending = false
-        var liveBlocksPending = false
+        /// Which passage of which reply the draft is.
+        var passage: String?
+        /// How often the draft was given to Telegram.
+        var draftSaid = 0
         /// The run answering in this chat, as the computer names it.
         var execution: (id: String, version: Int)?
+        /// Stop was pressed before the computer had said which run it is.
+        var stopWanted = false
+        /// The reply the person stopped: all of it is in its message.
+        var stopped: String?
         /// Open or recently resolved approvals and questions.
         var waits: [TelegramWaitItem] = []
         var waitOrder: [String: Int] = [:]
         /// Turn settings for this chat (`session_loaded` + live updates).
-        var settings = ChatSettings()
-        /// Visible fallback error shown when a turn fails after `chat_ack`
-        /// and the server transcript didn't save an assistant error row.
-        var lastError: (turn: Int, text: String, date: Int32)?
+        var settings = ChatSettings() {
+            didSet {
+                if self.topic != 0, TelegramGlance.Settings(self.settings) != TelegramGlance.Settings(oldValue) {
+                    TelegramGlance.say(self)
+                }
+            }
+        }
+        struct Last: Equatable {
+            let text: String
+            let isOut: Bool
 
-        struct ChatSettings {
+            init?(_ item: [String: Any]?) {
+                guard let item, let text = item["text"] as? String, !text.isEmpty else {
+                    return nil
+                }
+                self.text = text
+                self.isOut = item["role"] as? String == "user"
+            }
+        }
+
+        /// Why a turn failed, shown while the computer has no reply for it.
+        var lastError: (turn: Int, text: String, date: Int32)?
+        /// What the last read gave beside the turns, for the page kept.
+        var head: [String: Any] = [:]
+
+        /// What the person chose of a chat the computer does not have yet.
+        var choices: [TelegramChoice] = []
+        /// What was chosen and the computer has not answered.
+        var choosing: [TelegramChoice.Kind: TelegramChoice.Pending] = [:]
+
+        /// What stands for the turns that were let go.
+        struct Released {
+            /// The last message the person wrote and the last of all, by where they are shown.
+            let last: [Side: [Entry]]
+            /// When it was written in since, by the computer's list.
+            var later: Int32?
+        }
+
+        /// Whether its turns are here, for Telegram on that side.
+        func isRead(_ side: Side) -> Bool {
+            return self.total != nil && self.released == nil && self.shown.contains(side)
+        }
+
+        struct ChatSettings: Equatable {
             var provider: String = ""
             var model: String = ""
             var harness: String = ""
             var thinkingEffort: String = "default"
-            var permissionMode: String = "bypass"
+            /// "" until the computer says it.
+            var permissionMode: String = ""
             var permissionVersion: Int = 0
             var webSearch: Bool = false
             var fastMode: Bool = false
@@ -203,7 +313,8 @@ final class TelegramWorld {
             var unattended: Bool = false
         }
 
-        init(id: String, title: String, preview: String, updated: Int32, created: Int32, pinned: Bool, unread: Bool, agent: String, project: String) {
+        init(world: TelegramWorld, id: String, title: String, preview: String, updated: Int32, created: Int32, pinned: Bool, unread: Bool, agent: String, project: String) {
+            self.world = world
             self.id = id
             self.title = title
             self.preview = preview
@@ -216,88 +327,86 @@ final class TelegramWorld {
         }
     }
 
-    let identity: TelegramIdentity
-
-    init(persistentIdentity: Bool = true) {
-        self.identity = TelegramIdentity(persistent: persistentIdentity)
-    }
-
-    /// The combined list lets go of a world it stops, and the end of the
-    /// connection does not reach one that is gone.
-    deinit {
-        self.sends.values.forEach { $0.done(false) }
-        self.chats.values.flatMap(\.queuedSends).forEach { $0.completion(nil) }
-    }
-    let files = TelegramFiles()
+    /// Its name and addresses may change, not which one it is.
+    var computer: Computer
+    unowned let catalogue: TelegramCatalogue
+    let queue: DispatchQueue
+    let connection: ComputerConnection
+    let files: TelegramFiles
     let thinkingTranslations = TelegramThinkingTranslationStore()
-    /// Updates for Telegram, as the computer's frames make them.
-    var changed: ((Api.Updates) -> Void)?
-    /// The computer answers (true) or cannot be reached (false).
-    var reachable: ((Bool) -> Void)?
-    /// A chat's messages may differ from what Telegram holds.
-    var touched: ((Chat) -> Void)?
-    /// A chat is gone from the computer.
-    var removed: ((Chat) -> Void)?
-    /// An agent is working in a chat (true) or has stopped.
-    var working: ((Chat, Bool) -> Void)?
-    /// A chat's title, or whether it is pinned, changed on the computer.
-    var retitled: ((Chat) -> Void)?
-    var repinned: ((Chat) -> Void)?
-    /// A project is new on the computer or has another name (joined), or is
-    /// gone from it (left).
-    var joined: ((Project) -> Void)?
-    var left: ((Project) -> Void)?
-    /// More of the reply being streamed in a chat is here.
-    var streamed: ((Chat, Int64) -> Void)?
-    /// The streamed reply with this id is over.
-    var streamEnded: ((Chat, Int64) -> Void)?
+    private let kept: TelegramKept
+    private var identity: TelegramIdentity { return self.catalogue.identity }
 
-    private(set) var connection: ComputerConnection!
-    var computer: Computer?
-    var isConnected: Bool { connected }
-    var catalogueChanged: (() -> Void)?
-    var catalogueMachines: [String: (name: String, origins: Set<String>)] = [:]
-    private var isCatalogue = false
-    private var onlyLocalSessions = false
-    var projects: [Project] = []
-    var chats: [String: Chat] = [:]
-    var agents: [Agent] = [] {
-        didSet {
-            if !self.isCatalogue { Self.updateAgentSnapshotCache(self.agents) }
-        }
-    }
+    private(set) var projects: [Project] = []
+    var chats: [String: Chat] = [:] { didSet { self.catalogue.chatsChanged() } }
+    private(set) var agents: [Agent] = []
     private var rawProjects: [[String: Any]]?
-    private var rawSessions: [[String: Any]]?
+    /// What the projects held are known by, and up to where the list of chats
+    /// is the computer's: it answers with what changed after that.
+    private var projectsDigest: String?
+    private var listStamp: String?
+    /// The computer's rows of its chats, by id, with the fields of `rowFields`.
+    private var rawSessions: [String: [String: Any]]?
+    private var rawAgents: [[String: Any]] = []
+    /// The list of chats that is asked for, and whether it is needed again.
+    private var listRequest: String?
+    private var listsAgain = false
+    /// Whether the computer has said on this connection which chats run.
+    private var runsRead = false
+    /// The conversations the computer was last told it is to send the text of.
+    private var toldShown: Set<String>?
     /// Whether the computer's agents are read: they author the messages and
     /// are the contacts, so nothing is answered before them.
-    var agentsRead = false
-    private var ready = false
-    private var waiting: [() -> Void] = []
+    private var agentsRead = false
+    /// Whether the lists held are the computer's own, on this connection.
+    private var projectsRead = false
+    private var sessionsRead = false
+    /// The list of chats is this connection's, not the one kept.
+    var isListed: Bool { return self.connected && self.sessionsRead }
+    /// The chats the computer was told are read, and has not listed since.
+    private var toldRead = Set<String>()
+    /// The changes of chats that were sent on this connection.
+    private var sentChanges = Set<String>()
     private var pendingLoads: [String: String] = [:]
     private var pendingRequests: [String: (String, Any) -> Void] = [:]
-    private var pendingTypeCallbacks: [String: [(Any?) -> Void]] = [:]
+    /// What waits for the next frame of a type (`requestByType`).
+    private struct Awaited {
+        let id: UUID
+        let isAnswer: (Any) -> Bool
+        let completion: (Any?) -> Void
+    }
+    private var awaited: [String: [Awaited]] = [:]
     /// When each read was asked for, for the server's log.
     private var asked: [String: Date] = [:]
     private var pages: [String: (Bool) -> Void] = [:]
     private var refreshes = Set<String>()
+    private var waits = 0
+    /// Counts the connections, to tell what belongs to an earlier one.
+    private var connections = 0
     struct QueuedSend {
         let side: Side
         let text: String
         let files: [TelegramUpload]
         let random: Int64
+        /// When it began to wait; 0 for one that had been on its way.
+        var since: Int32 = 0
         let completion: ((ids: [Int32], date: Int32)?) -> Void
     }
+
+    /// How long a message waits for a computer that is not connected. An old
+    /// instruction is not carried out days later.
+    static var waitLimit: TimeInterval = 24 * 3600
 
     /// A message on its way to the computer: its chat, the turn it began
     /// and what its sender is told once the computer takes or refuses it.
     private struct Send {
         let chat: Chat
-        let turn: Int
-        let previousLive: Int?
+        var turn: Int
         let hadTotal: Bool
         let side: Side
         let text: String
-        let messages: [Int32]
+        var messages: [Int32]
+        let date: Int32
         let files: [TelegramUpload]
         let random: Int64
         /// The chat frame, without the files' bytes: `transmit` adds them.
@@ -306,7 +415,6 @@ final class TelegramWorld {
         /// An earlier time it went out may have been taken: refusing this one
         /// does not say that nothing runs.
         var repeated: Bool
-        let done: (Bool) -> Void
         /// How often it went out without an answer that tells what became of it.
         var attempts = 0
         /// The `request_id` it went out with last, on this connection. Each time
@@ -364,196 +472,201 @@ final class TelegramWorld {
         let frame: [String: Any]
     }
 
+    /// When the computer was connected last, in this run or an earlier one.
+    private(set) var lastSeen: Int32?
+    /// What the Worker says it can do, on this connection or the last one.
+    private(set) var abilities: Set<String>?
+    /// Computers are linked to this one, and its Worker cannot lead to them yet.
+    private(set) var hidesLinked = false
+    /// Computers it knows without being linked to them: no way leads there.
+    private(set) var found: [(name: String, host: String?)] = []
+    /// A chat of this computer is open on the phone, as the computer knows it.
+    private var onScreen = false
+
+    /// The search each part of Telegram's screens waits for (`search`).
+    var searches: [String: Search] = [:]
+
     /// By command id.
     private var waitCommands: [String: WaitCommand] = [:]
-    private var connected = false
-    var built = false
-    /// The lists being read are another computer's: its projects are news.
-    var arriving = false
-    private var formatterAsked = false
-    private var relisting = false
-    var queue: DispatchQueue!
-    /// Where an update sequence begins that nothing is kept of: past any
-    /// earlier run's. The account's begins there on every run, so Telegram
-    /// reads the chat list again as the app opens.
-    let firstPts: Int32 = Int32(Date().timeIntervalSince1970 - 1_750_000_000)
-    /// Where each sequence stands. A forum's is kept in a file and goes on
-    /// from where the last run left it: Telegram, reading the chat list
-    /// again, keeps the topics of a forum that stands where it left it, and
-    /// drops those of one that moved without it.
-    private var channelPts: [Int64: Int32] = TelegramWorld.keptPts()
-
-    private static var ptsFile: URL? {
-        return FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?.appendingPathComponent("telegram-points.json")
+    private(set) var connected = false
+    /// A chat without a name and without a word in it.
+    static var unnamed: String {
+        return AppLanguage.isChinese ? "新会话" : "New chat"
     }
 
-    private static func keptPts() -> [Int64: Int32] {
-        guard let url = self.ptsFile, let data = try? Data(contentsOf: url), let kept = try? JSONDecoder().decode([String: Int32].self, from: data) else {
-            return [:]
-        }
-        var result: [Int64: Int32] = [:]
-        for (name, pts) in kept {
-            if let channel = Int64(name), channel != TelegramWorld.account {
-                result[channel] = pts
-            }
-        }
-        return result
+    /// Its lists are put together: those kept, or the computer's own.
+    private(set) var built = false
+    private var ended = false
+
+    init(computer: Computer, catalogue: TelegramCatalogue) {
+        self.computer = computer
+        self.catalogue = catalogue
+        self.queue = catalogue.queue
+        self.connection = ComputerConnection(queue: catalogue.queue)
+        self.files = TelegramFiles(computer: computer.id)
+        self.kept = TelegramKept(computer: computer.isDemo ? nil : computer.id)
+        self.lastSeen = self.kept.connected
     }
 
-    /// Written before the point is used: a point Telegram has and this file
-    /// has not would be given a second time, and Telegram skips what comes
-    /// at a point it has passed.
-    private func keepPts() {
-        guard !self.isCatalogue, let url = TelegramWorld.ptsFile else {
-            return
-        }
-        var kept: [String: Int32] = [:]
-        for (channel, pts) in self.channelPts where channel != TelegramWorld.account {
-            kept[String(channel)] = pts
-        }
-        if let data = try? JSONEncoder().encode(kept) {
-            try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try? data.write(to: url, options: .atomic)
-        }
-    }
-    private var log: [Int64: [(pts: Int32, update: Api.Update)]] = [:]
-
-    func start(queue: DispatchQueue, target: ComputerConnection.Target? = nil, localOnly: Bool = false) {
-        self.isCatalogue = target != nil
-        self.onlyLocalSessions = localOnly
-        self.queue = queue
-        let connection = ComputerConnection(queue: queue)
-        self.connection = connection
-        connection.connected = { [weak self] open in
+    /// Takes what the phone kept of the computer. It is reached when
+    /// `connection` is told where.
+    func start() {
+        self.connection.frames = Self.frames
+        self.connection.connected = { [weak self] open in
             self?.connectionChanged(open)
         }
-        connection.announced = { [weak self] capabilities in
+        self.connection.announced = { [weak self] capabilities in
             self?.capabilitiesRead(capabilities)
         }
-        connection.received = { [weak self] type, data, envelope in
+        self.connection.introduced = { [weak self] server in
+            guard let self else {
+                return
+            }
+            self.catalogue.introduced?(self, server)
+            // Also of a Worker that cannot lead to them, to say so.
+            if self.connection.target?.through == nil {
+                self.connection.send(["action": "list_machines", "fields": ["items"]])
+            }
+        }
+        self.connection.refused = { [weak self] in
+            guard let self else {
+                return
+            }
+            self.catalogue.refused?(self)
+        }
+        self.connection.proved = { [weak self] route in
+            guard let self else {
+                return
+            }
+            self.catalogue.proved?(route.through ?? self.computer.id)
+        }
+        self.connection.absent = { [weak self] in
+            guard let self, !self.connected else {
+                return
+            }
+            for chat in self.chats.values where !chat.reading.isEmpty {
+                self.finishReading(chat, self.failure(nil))
+            }
+            // Telegram is answered with what there is.
+            self.catalogue.becomeReady()
+        }
+        self.connection.doubted = { [weak self] in
+            self?.catalogue.connectionChanged()
+        }
+        self.connection.received = { [weak self] type, data, envelope in
             self?.received(type, data, envelope: envelope)
         }
-        if let target { connection.start(target: target) } else { connection.start() }
-    }
-
-    /// Runs once the computer's lists are here; at once when no computer is paired.
-    func whenReady(_ block: @escaping () -> Void) {
-        if self.ready {
-            block()
-        } else {
-            self.waiting.append(block)
+        if self.isDemo {
+            self.loadDemoData()
+        } else if let lists = self.kept.lists() {
+            self.rawProjects = lists.projects
+            self.rawSessions = Self.byId(lists.sessions)
+            self.projectsDigest = lists.digest
+            self.listStamp = lists.stamp
+            self.take(agents: lists.agents)
+            self.rebuild()
         }
     }
 
-    /// The account's own update sequence: what changes in the chats with agents.
-    /// It is kept as the forums' are, under no forum's number.
-    static let account: Int64 = 0
-
-    var currentPts: Int32 {
-        return self.pts(channel: TelegramWorld.account)
+    /// The phone does not have this computer any more. What it was asked and
+    /// did not answer ends here.
+    func end() {
+        self.connected = false
+        self.capabilities = nil
+        for request in Array(self.sends.keys) {
+            if self.sends[request]?.commandAnswer != nil {
+                self.ranCommand(request)
+            } else {
+                self.refuse(request, code: "computer_changed")
+            }
+        }
+        self.failAllLoads()
+        self.endAwaited()
+        for chat in self.chats.values {
+            self.failQueuedSends(for: chat, code: "computer_changed")
+            self.catalogue.gone?(chat)
+        }
+        self.ended = true
+        self.projects = []
+        self.catalogue.projectsChanged()
+        self.catalogue.ended(self)
+        self.chats = [:]
+        self.agents = []
+        self.connection.end()
+        self.catalogue.forgotten?(self.catalogue.worlds.filter { $0 !== self }.reduce(self.files.resources) { $0.subtracting($1.files.resources) })
+        self.files.close()
+        self.kept.close()
     }
 
-    /// Where a forum's update sequence stands.
-    func pts(channel: Int64) -> Int32 {
-        if let pts = self.channelPts[channel] {
-            return pts
+    /// What the demo shows, in place of a computer's lists. `asleep` since
+    /// then; nil for a connected computer.
+    func fill(asleep: Int32? = nil, projects: [Project], chats: [Chat], agents: [Agent]) {
+        self.isAsleep = asleep != nil
+        self.lastSeen = asleep
+        self.agents = agents
+        self.catalogue.agentsChanged()
+        self.projects = projects
+        for chat in chats {
+            chat.last = Chat.Last(["text": chat.preview, "role": "assistant"])
         }
-        self.channelPts[channel] = self.firstPts
-        if channel != TelegramWorld.account {
-            self.keepPts()
-        }
-        return self.firstPts
+        self.chats = Dictionary(uniqueKeysWithValues: chats.map { ($0.id, $0) })
+        self.catalogue.projectsChanged()
+        self.opened()
+        self.catalogue.connectionChanged()
+        self.catalogue.becomeReady()
     }
 
-    /// The next point of a forum's update sequence.
-    func nextPts(channel: Int64) -> Int32 {
-        let next = self.pts(channel: channel) + 1
-        self.channelPts[channel] = next
-        if channel != TelegramWorld.account {
-            self.keepPts()
+    /// What the lists say first is what Telegram is given when it asks: none
+    /// of it is news.
+    private func opened() {
+        self.built = true
+        for chat in self.chats.values {
+            for side in [Side.forum, .agent] where self.place(chat, side) != nil {
+                _ = self.last(of: chat, side)
+            }
         }
-        return next
-    }
-
-    /// Keeps an update a forum was sent, for a Telegram that asks what it missed.
-    func record(_ update: Api.Update, channel: Int64, pts: Int32) {
-        var entries = self.log[channel] ?? []
-        entries.append((pts, update))
-        if entries.count > 400 {
-            entries.removeFirst(entries.count - 400)
-        }
-        self.log[channel] = entries
-    }
-
-    /// A forum's updates after `pts`; nil when they reach back before what is kept.
-    func updates(channel: Int64, after pts: Int32) -> [Api.Update]? {
-        if pts >= self.pts(channel: channel) {
-            return []
-        }
-        let entries = self.log[channel] ?? []
-        guard let first = entries.first, first.pts <= pts + 1 else {
-            return nil
-        }
-        return entries.filter({ $0.pts > pts }).map(\.update)
+        self.catalogue.agentsJoined(self)
     }
 
     var isDemo: Bool {
-        return self.computer?.id == Computer.demoID
+        return self.computer.isDemo
     }
 
     func project(channel: Int64) -> Project? {
         return self.projects.first(where: { $0.channel == channel })
     }
 
+    /// The demo shows a computer that is not connected.
+    private var isAsleep = false
+    /// The demo was opened in an earlier run of the app, and Telegram holds its messages.
+    var isDemoAgain = false
+
+    var isHere: Bool {
+        return self.connected || (self.isDemo && !self.isAsleep)
+    }
+
     private var goneTaken = false
 
-    /// The messages of the chats that went while the app was closed, by
-    /// where they are counted; given once, when the computer's lists are
-    /// read. Telegram still holds what it was given of these chats, and a
-    /// forum's sequence did not move for them.
+    /// The numbers of the chats that went while the app was closed, by where
+    /// they are counted; given once, when the computer's own lists are read:
+    /// the lists the phone kept say nothing about that.
     func takeGone() -> [(space: Int64, ids: [Int32])] {
-        guard self.built, !self.goneTaken, let computer = self.computer else {
+        guard self.built, self.projectsRead, self.sessionsRead, !self.goneTaken else {
             return []
         }
         self.goneTaken = true
         var result: [(space: Int64, ids: [Int32])] = []
-        for project in self.projects {
-            for (chat, ids) in self.identity.held(in: project.channel) where self.chats[chat]?.channel != project.channel {
-                result.append((project.channel, ids.sorted()))
-                self.identity.release(in: project.channel, chat: chat)
+        let prefix = TelegramIdentity.name(self.computer.id, "")
+        for space in Set(self.projects.map(\.channel)).union([TelegramIdentity.account]) {
+            for (name, ids) in self.identity.held(in: space) where name.hasPrefix(prefix) {
+                let chat = self.chats[String(name.dropFirst(prefix.count))]
+                if chat == nil || (space != TelegramIdentity.account && chat?.channel != space) {
+                    result.append((space, ids.sorted()))
+                    self.identity.release(in: space, chat: name)
+                }
             }
-        }
-        let prefix = computer.id + "/"
-        for (name, ids) in self.identity.held(in: TelegramIdentity.account) where name.hasPrefix(prefix) && self.chats[String(name.dropFirst(prefix.count))] == nil {
-            result.append((TelegramIdentity.account, ids.sorted()))
-            self.identity.release(in: TelegramIdentity.account, chat: name)
         }
         return result
-    }
-
-    func chat(channel: Int64, topic: Int32) -> Chat? {
-        return self.chat(channel: channel, message: topic).flatMap { $0.topic == topic ? $0 : nil }
-    }
-
-    /// The chat a message of a forum lies in.
-    func chat(channel: Int64, message id: Int32) -> Chat? {
-        guard let found = self.identity.spot(in: channel, id: id) else {
-            return nil
-        }
-        return self.chats[found.chat].flatMap { $0.channel == channel ? $0 : nil }
-    }
-
-    /// A project's chats, newest first with the pinned ones on top.
-    func chats(of project: Project) -> [Chat] {
-        return self.chats.values.filter({ $0.channel == project.channel }).sorted(by: { a, b in
-            if a.pinned != b.pinned {
-                return a.pinned
-            }
-            if a.updated != b.updated {
-                return a.updated > b.updated
-            }
-            return a.id < b.id
-        })
     }
 
     func agent(_ id: String) -> Agent? {
@@ -564,31 +677,6 @@ final class TelegramWorld {
         return self.agents.first(where: { $0.user == user })
     }
 
-    func chat(direct topic: Int32) -> Chat? {
-        return self.chat(directMessage: topic).flatMap { $0.direct == topic ? $0 : nil }
-    }
-
-    /// The chat a message of the chats with agents lies in.
-    func chat(directMessage id: Int32) -> Chat? {
-        guard let computer = self.computer, let found = self.identity.spot(in: TelegramIdentity.account, id: id), found.chat.hasPrefix(computer.id + "/") else {
-            return nil
-        }
-        return self.chats[String(found.chat.dropFirst(computer.id.count + 1))]
-    }
-
-    /// The chats with an agent, newest first with the pinned ones on top.
-    func chats(with agent: Agent) -> [Chat] {
-        return self.chats.values.filter({ $0.direct != 0 && self.agent($0.agent)?.user == agent.user }).sorted(by: { a, b in
-            if a.pinned != b.pinned {
-                return a.pinned
-            }
-            if a.updated != b.updated {
-                return a.updated > b.updated
-            }
-            return a.id < b.id
-        })
-    }
-
     /// The project a chat begun with an agent alone is in.
     var defaultProject: Project? {
         return self.projects.first(where: \.isDefault) ?? self.projects.first
@@ -596,127 +684,153 @@ final class TelegramWorld {
 
     // MARK: The computer's frames
 
+    /// The app may be ended while it is away: what is kept says when the
+    /// computer was here last.
+    func rest() {
+        if self.connected {
+            self.noteConnected()
+        }
+        self.leftChat()
+    }
+
+    private func noteConnected() {
+        self.lastSeen = TelegramWorld.now
+        self.kept.connected(at: TelegramWorld.now)
+    }
+
     private func connectionChanged(_ open: Bool) {
+        if open || self.connected {
+            self.noteConnected()
+        }
         self.connected = open
+        self.onScreen = false
         self.capabilities = nil
-        defer { self.catalogueChanged?() }
-        // With no computer paired there is nothing to wait for.
-        self.reachable?(open || self.connection.target == nil)
+        self.projectsRead = false
+        self.sessionsRead = false
+        self.toldRead = []
+        self.sentChanges = []
+        self.listRequest = nil
+        self.listsAgain = false
+        self.runsRead = false
+        self.toldShown = nil
+        self.chats.values.forEach { $0.projectBindPending = false }
+        self.catalogue.connectionChanged()
         if !open {
+            self.endAwaited()
             // The computer may have taken what was on its way: it stays so
-            // until the next connection (`capabilitiesRead`), unless that is
-            // to another computer.
-            let sameComputer = self.connection.target != nil && self.connection.target?.computer.id == self.computer?.id
+            // until the next connection (`capabilitiesRead`).
             for request in Array(self.sends.keys) {
                 self.sends[request]?.interrupted = true
                 self.sends[request]?.transmission = nil
                 if self.sends[request]?.commandAnswer != nil {
                     self.ranCommand(request)
-                } else if !sameComputer {
-                    self.refuse(request, code: "computer_changed")
                 } else if let send = self.sends[request], send.attempts >= Self.attemptLimit {
                     self.refuse(request, code: "connection_lost")
                 }
             }
             self.failAllLoads()
             for chat in self.chats.values {
+                // What came meanwhile is read on the next connection.
+                chat.stale = chat.stale || chat.transcript.revision != nil || chat.runActive || chat.live != nil
+                chat.transcript.leave()
+                chat.runSeq = 0
                 chat.execution = nil
-                if self.hasInFlightSend(for: chat) {
-                    continue
+                chat.asksRunState = false
+                self.catalogue.working?(chat, false)
+                if !self.hasInFlightSend(for: chat) {
+                    chat.runActive = false
                 }
-                chat.runActive = false
-                chat.runActiveFallbackGeneration &+= 1
-                chat.live = nil
             }
         }
-        if open {
-            self.files.askAgain()
-        }
-        guard open, let target = self.connection.target else {
-            if self.connection.target == nil {
-                // No computer is paired: there is nothing to list.
-                for chat in self.chats.values {
-                    self.failQueuedSends(for: chat, code: "computer_changed")
-                }
-                self.computer = nil
-                self.projects = []
-                self.chats = [:]
-                self.agents = []
-                self.thinkingTranslations.resetModes()
-                self.becomeReady()
-            } else if self.connection.target?.computer.id == Computer.demoID {
-                self.loadDemoData(for: self.connection.target!.computer)
-            }
+        guard open else {
             return
         }
-        if self.computer?.id != target.computer.id {
-            // Another computer: none of the chats held are its chats.
-            for chat in self.chats.values {
-                self.failQueuedSends(for: chat, code: "computer_changed")
-                self.removed?(chat)
-            }
-            for project in self.projects {
-                self.left?(project)
-            }
-            self.arriving = self.built
-            self.chats = [:]
-            self.projects = []
-            self.built = false
-            self.failedRequests = [:]
-            self.spentRequests = []
-            self.thinkingTranslations.resetModes()
-            self.computer = target.computer
-            self.rawProjects = nil
-            self.rawSessions = nil
-            self.agentsRead = false
+        if let address = self.connection.target?.base {
+            self.catalogue.reached?(self, address)
         }
+        self.files.askAgain()
         self.resendWaitCommands()
-        self.connection.send(["action": "list_projects", "session_id": "", "local_only": self.onlyLocalSessions])
-        self.listSessions(having: self.chats.values.filter { $0.listing != nil })
-        if self.isCatalogue && !self.onlyLocalSessions {
-            self.connection.send(["action": "list_machines"])
+        self.listProjects()
+        self.listSessions()
+        self.send(["action": "get_running_sessions"])
+        for chat in self.chats.values {
+            if !chat.reading.isEmpty {
+                self.ask(chat)
+            } else if chat.failure != nil || chat.isOwed {
+                self.readAgain(chat)
+            } else if chat.stale {
+                self.refresh(chat)
+            } else if chat.opened {
+                self.follow(chat)
+            }
         }
-        if self.isCatalogue {
-            self.agentsRead = true
-            self.rebuild()
-            return
-        }
+        self.connections += 1
+        self.readAgents()
+    }
+
+    /// Asks again while this connection lasts, at the pauses of a connection
+    /// that fails: the lists stand meanwhile, with the agents there were.
+    private func readAgents(attempt: Int = 0) {
+        let connection = self.connections
         self.connection.http("/api/agents") { [weak self] value in
-            guard let self, let computer = self.computer, computer.id == target.computer.id else {
+            guard let self, !self.ended, connection == self.connections else {
                 return
             }
             if let list = (value as? [String: Any])?["agents"] as? [[String: Any]] {
-                self.agents = list.compactMap { item in
-                    guard let id = item["id"] as? String else {
-                        return nil
+                self.take(agents: list)
+            } else {
+                let pauses = ComputerConnection.retry.pauses
+                self.queue.asyncAfter(deadline: .now() + pauses[min(attempt, pauses.count - 1)]) { [weak self] in
+                    if let self, self.connected, connection == self.connections {
+                        self.readAgents(attempt: attempt + 1)
                     }
-                    let alwaysOn = ((item["always_on"] as? [String: Any])?["enabled"] as? Bool)
-                        ?? (item["always_on"] as? Bool)
-                        ?? false
-                    let avatar = item["avatar"] as? [String: Any]
-                    return Agent(
-                        id: id,
-                        name: (item["name"] as? String) ?? id,
-                        about: (item["description"] as? String) ?? "",
-                        user: self.identity.user(computer: computer.id, agent: id),
-                        alwaysOn: alwaysOn,
-                        avatarKind: avatar?["kind"] as? String,
-                        avatarShape: avatar?["shape"] as? String,
-                        avatarColor: avatar?["color"] as? String,
-                        avatarFile: avatar?["file"] as? String
-                    )
                 }
             }
             self.agentsRead = true
+            self.keepLists()
             self.rebuild()
             if !self.agents.isEmpty {
                 let nowSec = Int32(Date().timeIntervalSince1970)
                 let statusUpdates: [Api.Update] = self.agents.map { agent in
                     return .updateUserStatus(.init(userId: agent.user, status: .userStatusEmpty))
                 }
-                self.changed?(.updates(.init(updates: statusUpdates, users: self.users, chats: [], date: nowSec, seq: 0)))
+                self.catalogue.changed?(.updates(.init(updates: statusUpdates, users: self.catalogue.users, chats: [], date: nowSec, seq: 0)))
             }
         }
+    }
+
+    private func take(agents list: [[String: Any]]) {
+        self.rawAgents = list
+        self.agentsRead = true
+        self.agents = list.compactMap { item in
+            guard let id = item["id"] as? String else {
+                return nil
+            }
+            let alwaysOn = ((item["always_on"] as? [String: Any])?["enabled"] as? Bool)
+                ?? (item["always_on"] as? Bool)
+                ?? false
+            let avatar = item["avatar"] as? [String: Any]
+            return Agent(
+                id: id,
+                name: (item["name"] as? String) ?? id,
+                about: (item["description"] as? String) ?? "",
+                user: self.identity.user(computer: self.computer.id, agent: id, isBuiltIn: item["builtin"] as? Bool == true),
+                alwaysOn: alwaysOn,
+                avatarKind: avatar?["kind"] as? String,
+                avatarShape: avatar?["shape"] as? String,
+                avatarColor: avatar?["color"] as? String,
+                avatarFile: avatar?["file"] as? String
+            )
+        }
+        self.catalogue.agentsChanged()
+    }
+
+    /// For the next run of the app.
+    private func keepLists() {
+        guard self.agentsRead, let projects = self.rawProjects, let sessions = self.rawSessions else {
+            return
+        }
+        self.kept.keep(TelegramKept.Lists(projects: projects, sessions: Array(sessions.values), agents: self.rawAgents, digest: self.projectsDigest, stamp: self.listStamp))
     }
 
     /// The Worker of this connection has said what it can do. A message the
@@ -724,6 +838,7 @@ final class TelegramWorld {
     /// starts nothing twice; elsewhere it is not sent, for the person to decide.
     private func capabilitiesRead(_ capabilities: Set<String>) {
         self.capabilities = capabilities
+        self.abilities = capabilities
         for (request, send) in self.sends {
             if self.repeatsSends(send.chat) {
                 TelegramServerLog.write("send again \(send.chat.id) req \(request.request.prefix(8))")
@@ -743,12 +858,13 @@ final class TelegramWorld {
             self.askRunState(chat)
         }
         self.drainAllQueuedSends()
+        self.sendChanges()
     }
 
     // MARK: The queue after a restart of the Worker
 
     private func askRunState(_ chat: Chat) {
-        self.connection.send(["action": "get_run_state", "session_id": chat.id])
+        self.send(["action": "get_run_state", "session_id": chat.id])
     }
 
     /// The Worker sends the run state again once it has decided. A lost one
@@ -773,7 +889,7 @@ final class TelegramWorld {
     }
 
     private func runState(_ data: [String: Any]) {
-        guard let session = data["session_id"] as? String, let chat = self.chats[session] else {
+        guard let session = data["session_id"] as? String, let chat = self.chats[session], self.isNews(data, of: chat) else {
             return
         }
         if data["restart_undecided"] as? Bool == true {
@@ -785,19 +901,63 @@ final class TelegramWorld {
             self.runs(chat, data["run_task"] as? [String: Any])
         } else if self.hasInFlightSend(for: chat) {
             return
-        } else if chat.runActive || chat.live != nil {
-            // Its end was missed, or a load named a turn the restart had ended.
-            self.settle(chat, slotCleared: true)
         } else {
-            self.drainQueuedSend(for: chat)
+            // Its end was missed, or a load named a turn the restart had ended.
+            self.runEnded(chat)
         }
+    }
+
+    /// Whether the computer said this of a chat's runs after what is known of them.
+    private func isNews(_ data: [String: Any], of chat: Chat) -> Bool {
+        guard let number = data["run_seq"] as? Int else {
+            return true
+        }
+        guard number >= chat.runSeq else {
+            return false
+        }
+        chat.runSeq = number
+        return true
     }
 
     private func runs(_ chat: Chat, _ task: [String: Any]?) {
         chat.runActive = true
         if let id = task?["execution_id"] as? String, let version = task?["status_version"] as? Int {
             chat.execution = (id, version)
+            if chat.stopWanted {
+                self.stop(chat)
+            }
         }
+        self.catalogue.working?(chat, true)
+    }
+
+    /// Every chat that runs, as the computer says once per connection.
+    private func running(_ sessions: [[String: Any]]) {
+        self.runsRead = true
+        let states = Dictionary(sessions.compactMap { state in (state["session_id"] as? String).map { ($0, state) } }, uniquingKeysWith: { $1 })
+        for chat in Array(self.chats.values) {
+            if let state = states[chat.id] {
+                self.runState(state)
+            } else if !self.hasInFlightSend(for: chat), chat.runActive || chat.stopWanted {
+                self.runEnded(chat)
+            }
+        }
+    }
+
+    /// No run is going in the chat, whether or not one was known.
+    private func runEnded(_ chat: Chat) {
+        let wasBusy = chat.runActive || chat.live != nil
+        chat.runActive = false
+        chat.execution = nil
+        chat.asksRunState = false
+        if !self.hasInFlightSend(for: chat) {
+            chat.stopWanted = false
+        }
+        self.catalogue.working?(chat, false)
+        if wasBusy, chat.total != nil, chat.released == nil || chat.opened, chat.transcript.revision == nil || chat.live != nil {
+            // The computer does not send what changes in it, or not all of it came.
+            self.refresh(chat)
+        }
+        self.drainQueuedSend(for: chat)
     }
 
     /// Whether a send repeated with its id is known not to start a second
@@ -807,6 +967,19 @@ final class TelegramWorld {
         return self.capabilities?.contains("repeat_send") == true && chat.machineID == nil && !chat.project.hasPrefix("@")
     }
 
+    /// The frames read below and by the screens that ask by type
+    /// (`requestByType`). A turn's own events are not among them: what it does
+    /// comes as `transcript_update`, and its text as it is written.
+    private static let frames = [
+        "projects_list", "projects_changed", "sessions_list", "session_updated", "session_deleted", "sessions_batch_updated", "sessions_batch_deleted",
+        "session_rename_result", "session_flags_result", "session_delete_result", "external_transcript_changed", "machines", "running_sessions", "run_state", "running_task", "running_task_clear",
+        "chat_ack", "chat_response:error", "chat_response:local_command", "chat_response:stream_event:text", "chat_response:stream_event:thinking",
+        "transcript_update", "transcript_gap", "view_closed", "session_loaded", "session_history_page", "error", "action_error", "operation_error",
+        "question.asked", "question.replied", "question.rejected", "execution.command.updated", "execution.updated",
+        "permission_changed", "sandbox_changed", "attended_changed", "provider_changed", "model_switched",
+        "project_updated", "models_list", "settings", "setting_result", "search_results",
+    ]
+
     private func received(_ type: String, _ data: Any, envelope: [String: Any]) {
         if let data = data as? [String: Any], type != "chat_response" || (data["type"] as? String) != "stream_event" {
             TelegramServerLog.write("got \(type) \((data["type"] as? String) ?? "") \((data["session_id"] as? String) ?? "")")
@@ -815,77 +988,78 @@ final class TelegramWorld {
            let callback = self.pendingRequests.removeValue(forKey: requestId) {
             callback(type, data)
         }
-        if let callbacks = self.pendingTypeCallbacks.removeValue(forKey: type) {
-            for cb in callbacks {
-                cb(data)
-            }
+        // Each request has its own answer, and the first asked is answered first.
+        if let index = self.awaited[type]?.firstIndex(where: { $0.isAnswer(data) }), let first = self.awaited[type]?.remove(at: index) {
+            first.completion(data)
         }
         switch type {
-        case "machines":
-            if self.isCatalogue, let items = (data as? [String: Any])?["items"] as? [[String: Any]] {
-                var machines: [String: (name: String, origins: Set<String>)] = [:]
-                for item in items {
-                    guard let id = item["id"] as? String, let name = item["name"] as? String else { continue }
-                    let connection = item["connection"] as? [String: Any]
-                    var origins = Set(connection?["routes"] as? [String] ?? [])
-                    if let url = connection?["url"] as? String { origins.insert(url) }
-                    machines[id] = (name, origins)
-                }
-                self.catalogueMachines = machines
-                self.catalogueChanged?()
-            }
         case "projects_list":
-            if let list = (data as? [String: Any])?["projects"] as? [[String: Any]] {
+            let answer = data as? [String: Any] ?? [:]
+            if let list = (answer["projects"] as? [[String: Any]])?.filter({ !self.isForeign($0) }) {
                 self.rawProjects = list
+                self.projectsDigest = answer["digest"] as? String
+                self.projectsRead = true
+                self.keepLists()
                 self.rebuild()
+            } else if answer["unchanged"] as? Bool == true, !self.projectsRead {
+                self.projectsRead = true
+                self.listsRead()
             }
         case "sessions_list":
-            if let list = data as? [[String: Any]] {
-                let rows = self.onlyLocalSessions ? list.filter { ($0["machine_id"] as? String)?.isEmpty != false } : list
-                let partial = envelope["has_more"] as? Bool == true || envelope["append"] as? Bool == true
-                if partial {
-                    // Live page-one broadcasts only describe their own rows.
-                    // Keep everything else from the last complete response.
-                    self.mergeSessionRows(rows)
-                    if envelope["broadcast"] as? Bool != true { self.relist() }
-                } else if !self.onlyLocalSessions || envelope["local_only"] as? Bool == true {
-                    self.rawSessions = rows
-                } else {
-                    // A federated broadcast can omit rows shadowed by a linked
-                    // machine. It is not proof a local-only session disappeared.
-                    self.mergeSessionRows(rows)
-                }
-                if let request = envelope["request_id"] as? String {
-                    for chat in self.chats.values where chat.listing == request {
-                        chat.listing = nil
-                    }
-                }
-                self.rebuild()
+            if let list = (data as? [[String: Any]])?.filter({ !self.isForeign($0) }) {
+                self.take(list: list, envelope)
             }
+        case "running_sessions":
+            self.running((data as? [String: Any])?["sessions"] as? [[String: Any]] ?? [])
         case "projects_changed":
-            self.connection.send(["action": "list_projects", "session_id": "", "local_only": self.onlyLocalSessions])
+            self.listProjects()
         case "external_transcript_changed":
             let notice = data as? [String: Any] ?? [:]
             var ids = Set(notice["session_ids"] as? [String] ?? [])
             if let id = notice["session_id"] as? String { ids.insert(id) }
             for id in ids {
-                if let chat = self.chats[id] {
+                if let chat = self.chats[id], chat.opened {
                     if chat.total != nil { self.refresh(chat) }
                     else if !chat.reading.isEmpty { chat.refreshAgain = true }
                 }
             }
-            // The matching session_updated frame inserts newly imported chats.
+            // The matching session_updated frame inserts newly imported chats,
+            // and has those read again that are not open.
+        case "machines":
+            if let items = (data as? [String: Any])?["items"] as? [[String: Any]] {
+                self.take(machines: items)
+            }
         case "session_updated":
             let row = data as? [String: Any] ?? [:]
-            if !self.onlyLocalSessions || (row["machine_id"] as? String)?.isEmpty != false {
-                self.patch(row)
+            if !self.isForeign(row, envelope) {
+                self.take(rows: [row])
             }
         case "session_deleted":
-            self.relist()
-        case "session_rename_result":
+            if let id = (data as? [String: Any])?["session_id"] as? String, !self.isForeign(envelope) {
+                self.take(rows: [], removed: [id])
+            }
+        case "sessions_batch_updated":
+            if let data = data as? [String: Any], let patch = data["patch"] as? [String: Any], !self.isForeign(envelope) {
+                self.take(rows: (data["ids"] as? [String] ?? []).map { patch.merging(["id": $0]) { $1 } })
+            }
+        case "sessions_batch_deleted":
+            if let data = data as? [String: Any], !self.isForeign(envelope) {
+                self.take(rows: [], removed: data["session_ids"] as? [String] ?? [])
+            }
+        case "session_rename_result", "session_flags_result", "session_delete_result":
+            if let data = data as? [String: Any] {
+                self.answered(data)
+            }
+        case "transcript_update":
+            // Another view of a chat is not one the phone has.
+            if let data = data as? [String: Any], let session = data["session_id"] as? String, data["view"] as? String ?? session == session, let chat = self.chats[session] {
+                self.show(chat, chat.transcript.take(update: data))
+            }
+        case "view_closed":
             if let session = (data as? [String: Any])?["session_id"] as? String, let chat = self.chats[session] {
-                chat.naming = nil
-                self.relist()
+                // The computer sends the changes of so many chats at once and no more.
+                chat.transcript.leave()
+                chat.opened = chat.onScreen
             }
         case "chat_response":
             if let data = data as? [String: Any] {
@@ -894,30 +1068,32 @@ final class TelegramWorld {
         case "running_task", "chat_ack":
             if type == "chat_ack", let data = data as? [String: Any], let session = data["session_id"] as? String, let request = self.sendNamed(by: data) {
                 TelegramServerLog.write("chat_ack \(session) req \(request.request.prefix(8))")
-                self.take(request, session: session, stored: (data["text"] as? String) ?? "")
+                self.take(request, session: session, stored: (data["text"] as? String) ?? "", read: data["first_read"] as? [String: Any])
             }
-            if let data = data as? [String: Any], let session = data["session_id"] as? String, let chat = self.chats[session] {
-                chat.runActive = true
-                chat.runActiveFallbackGeneration &+= 1
-                if let id = data["execution_id"] as? String, let version = data["status_version"] as? Int {
-                    chat.execution = (id, version)
-                }
-                if type == "running_task" {
-                    self.working?(chat, true)
-                }
+            if let data = data as? [String: Any], let session = data["session_id"] as? String, let chat = self.chats[session], self.isNews(data, of: chat) {
+                self.runs(chat, data)
             }
         case "running_task_clear":
-            if let session = (data as? [String: Any])?["session_id"] as? String, let chat = self.chats[session] {
-                self.working?(chat, false)
-                self.settle(chat, slotCleared: true)
+            if let data = data as? [String: Any], let session = data["session_id"] as? String, let chat = self.chats[session], self.isNews(data, of: chat) {
+                self.runEnded(chat)
+            }
+        case "execution.updated":
+            // A run that waited for the person goes on without another
+            // `running_task`, and ends without a clear.
+            if let execution = (data as? [String: Any])?["execution"] as? [String: Any], let session = execution["session_id"] as? String, let chat = self.chats[session],
+               let held = chat.execution, held.id == execution["execution_id"] as? String, let version = execution["status_version"] as? Int, version > held.version {
+                chat.execution = (held.id, version)
+                if execution["terminal_at"] is Double {
+                    self.askRunState(chat)
+                }
             }
         case "run_state":
             if let data = data as? [String: Any] {
                 self.runState(data)
             }
         case "transcript_gap":
-            if let sid = (data as? [String: Any])?["session_id"] as? String, let chat = self.chats[sid], chat.total != nil, chat.live == nil {
-                self.refresh(chat)
+            if let sid = (data as? [String: Any])?["session_id"] as? String, let chat = self.chats[sid], chat.transcript.revision != nil {
+                self.show(chat, .missed)
             }
         case "session_loaded":
             if let data = data as? [String: Any] {
@@ -929,19 +1105,22 @@ final class TelegramWorld {
             }
         case "error":
             self.notTaken(type, envelope)
+            self.notChanged(envelope, code: envelope["error"] as? String)
             if envelope["data"] == nil, envelope["action"] as? String == "load_session", let request = envelope["request_id"] as? String {
-                self.failLoad(request: request)
+                self.failLoad(request: request, code: envelope["error"] as? String)
             }
         case "action_error":
             self.notTaken(type, envelope)
+            self.notChanged(data as? [String: Any], code: (data as? [String: Any])?["code"] as? String)
         case "operation_error":
             self.notTaken(type, envelope)
             if let data = data as? [String: Any] {
                 let code = (data["code"] as? String) ?? ""
+                self.notChanged(data, code: code)
                 let request = (data["request_id"] as? String) ?? ""
                 TelegramServerLog.write("operation_error \(code) action=\((data["action"] as? String) ?? "") session=\((data["session_id"] as? String) ?? "") req=\(request)")
                 if self.pendingLoads[request] != nil {
-                    self.failLoad(request: request, permanent: code == "session_not_found")
+                    self.failLoad(request: request, code: code)
                 }
             }
         case "question.asked":
@@ -950,12 +1129,12 @@ final class TelegramWorld {
             }
         case "question.replied":
             if let dict = data as? [String: Any], let waitId = dict["id"] as? String {
-                let zh = Locale.preferredLanguages.first?.hasPrefix("zh") == true
+                let zh = AppLanguage.isChinese
                 self.handleWaitEnded(id: waitId, summary: zh ? "已在电脑端处理" : "Answered on computer")
             }
         case "question.rejected":
             if let dict = data as? [String: Any], let waitId = dict["id"] as? String {
-                let zh = Locale.preferredLanguages.first?.hasPrefix("zh") == true
+                let zh = AppLanguage.isChinese
                 self.handleWaitEnded(id: waitId, summary: zh ? "已取消" : "Cancelled")
             }
         case "execution.command.updated":
@@ -967,6 +1146,7 @@ final class TelegramWorld {
                let sid = dict["session_id"] as? String, let chat = self.chats[sid] {
                 if let mode = dict["mode"] as? String { chat.settings.permissionMode = mode }
                 if let ver = dict["version"] as? Int { chat.settings.permissionVersion = ver }
+                self.showChoosing(in: chat)
             }
         case "sandbox_changed":
             if let dict = data as? [String: Any], dict["error"] == nil,
@@ -977,191 +1157,486 @@ final class TelegramWorld {
                 if let available = dict["sandbox_available"] as? Bool {
                     chat.settings.sandboxAvailable = available
                 }
+                self.showChoosing(in: chat)
             }
         case "attended_changed":
             if let dict = data as? [String: Any], let sid = dict["session_id"] as? String, let chat = self.chats[sid],
                let attended = dict["attended"] as? Bool {
                 chat.settings.unattended = !attended
+                self.pendingRequests.removeValue(forKey: Self.attendedRequest(sid))?(type, dict)
+                self.showChoosing(in: chat)
             }
         case "provider_changed", "model_switched":
             if let dict = data as? [String: Any], let sid = dict["session_id"] as? String, let chat = self.chats[sid] {
                 self.applyProviderInfo(dict, to: chat)
+                self.showChoosing(in: chat)
             }
         default:
             break
         }
     }
 
-    private func rebuild() {
-        guard self.agentsRead, let computer = self.computer, let rawProjects = self.rawProjects, let rawSessions = self.rawSessions else {
+    /// What Telegram shows of a chat's row in the computer's list.
+    private struct Shown: Equatable {
+        let title: String
+        let preview: String
+        let last: Chat.Last?
+        let updated: Int32
+        let created: Int32
+        let pinned: Bool
+        let unread: Bool
+        let author: Int64?
+
+        init(_ chat: Chat, author: Int64?) {
+            self.title = chat.title
+            self.preview = chat.preview
+            self.last = chat.last
+            self.updated = chat.updated
+            self.created = chat.created
+            self.pinned = chat.pinned
+            self.unread = chat.unread
+            self.author = author
+        }
+    }
+
+    /// The agents each chat was last shown under, by the agent it names.
+    private var authors: [String: Int64] = [:]
+    /// Which project each chat is in, from the list of projects.
+    private struct Owners {
+        /// The forums of the projects shown.
+        var channels: [String: Int64] = [:]
+        var names: [String: String] = [:]
+        /// Every project, the hidden ones too, and the one of a chat in none.
+        var known: Set<String> = []
+        var home: String?
+        /// By chat, from a Worker whose rows do not name the project.
+        var named: [String: String] = [:]
+    }
+
+    private var owners = Owners()
+
+    /// What the list says anew, for Telegram and the computer.
+    private struct News {
+        var added = false
+        var gone: [Chat] = []
+        var retitled: [Chat] = []
+        var repinned: [Chat] = []
+        var changed: [Chat] = []
+        var grown: [Chat] = []
+        var nowRead: [String] = []
+    }
+
+    /// The fields of a chat's row that are read here; the computer sends these.
+    private static let rowFields = ["id", "title", "preview", "last", "status", "created_at", "updated_at", "archived", "pinned", "unread", "unread_at", "agent_id", "harness", "machine_id", "project", "project_id"]
+    private static let projectFields = ["id", "name", "path", "is_default", "hidden", "same_as", "machine_id"]
+
+    private static func byId(_ rows: [[String: Any]]) -> [String: [String: Any]] {
+        return rows.reduce(into: [:]) { found, row in
+            if let id = row["id"] as? String, row["archived"] as? Bool != true {
+                found[id] = row.filter { self.rowFields.contains($0.key) }
+            }
+        }
+    }
+
+    /// Takes an answer to `listSessions`, or the newest chats when many changed at once.
+    private func take(list: [[String: Any]], _ envelope: [String: Any]) {
+        let request = envelope["request_id"] as? String
+        let isAnswer = request != nil && request == self.listRequest
+        if let request {
+            for chat in self.chats.values where chat.listing == request {
+                chat.listing = nil
+            }
+        }
+        if isAnswer {
+            self.listRequest = nil
+            self.listStamp = envelope["stamp"] as? String
+        }
+        let isFirst = !self.sessionsRead
+        if envelope["changes"] as? Bool == true {
+            self.sessionsRead = true
+            self.take(rows: list, removed: envelope["removed"] as? [String] ?? [])
+            // A chat the computer took is among them, or is gone.
+            self.apply(self.chats.values.filter { !$0.local && self.rawSessions?[$0.id] == nil }.map(\.id))
+            self.keepLists()
+        } else if envelope["has_more"] as? Bool == true || envelope["append"] as? Bool == true {
+            self.take(rows: list)
+            if self.listStamp != nil {
+                // Some of what changed may not be among the newest.
+                self.listSessions()
+            }
+        } else {
+            self.rawSessions = Self.byId(list)
+            self.sessionsRead = true
+            self.keepLists()
+            self.rebuild()
+        }
+        if isFirst, self.sessionsRead {
+            self.listsRead()
+            self.sendChanges()
+        }
+        if isAnswer, self.listsAgain {
+            self.listsAgain = false
+            self.listSessions()
+        }
+    }
+
+    /// The lists held are the computer's own now, without a change that would have said so.
+    private func listsRead() {
+        if self.projectsRead, self.sessionsRead, !self.goneTaken || !self.kept.reads.isEmpty {
+            self.rebuild()
+        }
+    }
+
+    /// Takes the rows that changed, each whole or in part, and what the
+    /// computer has no longer. Nothing is done for any other chat.
+    private func take(rows: [[String: Any]], removed: [String] = []) {
+        guard self.rawSessions != nil else {
+            // The list that is on its way has them.
             return
         }
-        var projects: [Project] = []
-        var owner: [String: String] = [:]
-        var defaultProject: String?
+        var changed: [String] = []
+        for row in rows {
+            guard let id = row["id"] as? String else {
+                continue
+            }
+            let fields = row.filter { Self.rowFields.contains($0.key) }
+            if fields["archived"] as? Bool == true {
+                if self.rawSessions?.removeValue(forKey: id) != nil {
+                    changed.append(id)
+                }
+            } else if let held = self.rawSessions?[id] {
+                let next = held.merging(fields) { $1 }
+                if !(next as NSDictionary).isEqual(to: held) {
+                    self.rawSessions?[id] = next
+                    changed.append(id)
+                }
+            } else if fields["title"] is String, fields["updated_at"] is Double {
+                self.rawSessions?[id] = fields
+                changed.append(id)
+            } else if fields.count > 1 {
+                // A part of a row that is not held: of a chat taken out of the
+                // archive, or of one in it where a reply ended.
+                self.listSessions()
+            }
+        }
+        for id in removed {
+            self.settle(.deleted, of: id)
+            self.chats[id]?.listing = nil
+            if self.rawSessions?.removeValue(forKey: id) != nil || self.chats[id] != nil {
+                changed.append(id)
+            }
+        }
+        if !changed.isEmpty {
+            self.keepLists()
+            self.apply(changed)
+        }
+    }
+
+    /// Shows the chats with these ids as the list has them now.
+    private func apply(_ ids: [String]) {
+        guard !self.ended, self.built, self.rawSessions != nil else {
+            self.rebuild()
+            return
+        }
+        var news = News()
+        for id in ids {
+            let before = self.chats[id]
+            if let chat = self.rawSessions?[id].flatMap({ self.listed($0, &news) }) {
+                self.chats[id] = chat
+            } else if let before, !before.local, before.listing == nil {
+                self.chats[id] = nil
+                news.gone.append(before)
+            }
+        }
+        self.tell(news)
+    }
+
+    /// The chat of a row of the list, as the row has it now; nil when it is
+    /// not shown.
+    private func listed(_ item: [String: Any], _ news: inout News, authors: [String: Int64]? = nil) -> Chat? {
+        guard let id = item["id"] as? String, (item["archived"] as? Bool) != true, self.kept.change(.deleted, of: id) == nil else {
+            return nil
+        }
+        let held = self.chats[id]
+        var named = self.owners.named[id]
+        if item.keys.contains("project_id") {
+            named = (item["project_id"] as? String).flatMap { self.owners.known.contains($0) ? $0 : nil }
+        }
+        if let held {
+            if let named, named == held.project {
+                held.projectBindPending = false
+            } else if self.owners.channels[held.project] != nil {
+                let name = item["project"] as? String ?? ""
+                if held.projectBindPending || held.live != nil || self.hasInFlightSend(for: held)
+                    || (named == nil && (name.isEmpty || self.owners.names[held.project] == name)) {
+                    // One list is ahead of the other for a chat begun a moment
+                    // ago: it stays in its project.
+                    named = held.project
+                }
+            }
+        }
+        guard let project = named ?? self.owners.home, let channel = self.owners.channels[project] else {
+            return nil
+        }
+        let preview = TelegramMarkers.line((item["preview"] as? String) ?? "")
+        var title = (item["title"] as? String) ?? ""
+        if title.isEmpty || title == "New conversation" || title == "Untitled" {
+            title = preview.isEmpty ? Self.unnamed : String(preview.prefix(60))
+        }
+        let created = Int32((item["created_at"] as? Double) ?? 0)
+        let updated = Int32((item["updated_at"] as? Double) ?? Double(created))
+        var chat = held ?? Chat(world: self, id: id, title: title, preview: preview, updated: updated, created: created, pinned: false, unread: false, agent: "", project: project)
+        let owner = (item["machine_id"] as? String).flatMap { $0.isEmpty || $0 == "local" ? nil : $0 }
+        if chat.channel != 0 && (chat.channel != channel || chat.machineID != owner) {
+            // Moved to another project: there it is a chat Telegram has not seen.
+            TelegramServerLog.write("moved \(id)")
+            self.failQueuedSends(for: chat)
+            self.leave(chat)
+            self.catalogue.gone?(chat)
+            chat = Chat(world: self, id: id, title: title, preview: preview, updated: updated, created: created, pinned: false, unread: false, agent: "", project: project)
+        }
+        let isNew = chat.channel == 0
+        let before = Shown(chat, author: (authors ?? self.authors)[chat.agent])
+        let isWritten = !preview.isEmpty && preview != chat.preview
+        let isLater = updated > chat.updated
+        var pinned = (item["pinned"] as? Bool) ?? false
+        // What was changed here and is not the computer's yet stands: a list
+        // read meanwhile still has what was before it.
+        if let change = self.pending(.title, of: id, isMade: { $0.title == title }) {
+            title = change.title ?? title
+        }
+        if let change = self.pending(.pinned, of: id, isMade: { $0.pinned == pinned }) {
+            pinned = change.pinned ?? pinned
+        }
+        if !isNew && chat.title != title {
+            news.retitled.append(chat)
+        }
+        if !isNew && chat.pinned != pinned {
+            news.repinned.append(chat)
+        }
+        chat.title = title
+        chat.preview = preview
+        chat.last = Chat.Last(item["last"] as? [String: Any])
+        chat.updated = chat.live != nil ? max(chat.updated, updated) : updated
+        chat.created = created
+        chat.pinned = pinned
+        if isLater {
+            chat.released?.later = updated
+        }
+        chat.unread = (item["unread"] as? Bool) ?? false
+        chat.unreadAt = chat.unread ? item["unread_at"] as? Double : nil
+        if let second = self.kept.reads[id] {
+            let isUnseen: Bool
+            if let time = chat.unreadAt, let seen = self.kept.seen(id) {
+                isUnseen = time > seen
+            } else {
+                isUnseen = updated > second
+            }
+            if !chat.unread || isUnseen {
+                self.kept.read(id, upTo: nil)
+            } else {
+                // Read here, and the computer's list is from before it knew.
+                chat.unread = false
+                if self.connected, self.sessionsRead, self.toldRead.insert(id).inserted {
+                    news.nowRead.append(id)
+                }
+            }
+        }
+        let agent = (item["agent_id"] as? String) ?? ""
+        if !isNew && chat.agent != agent {
+            TelegramServerLog.write("agent of \(id.suffix(6)): \(chat.agent) -> \(agent)")
+        }
+        chat.agent = agent
+        if let harness = item["harness"] as? String {
+            chat.settings.harness = harness
+        }
+        chat.project = project
+        chat.machineID = owner
+        chat.channel = channel
+        if isNew {
+            // A chat the computer gives no beginning for is numbered by when it was last written to.
+            let begun = created != 0 ? created : updated
+            chat.topic = self.identity.topic(in: channel, of: TelegramIdentity.name(self.computer.id, id), begun: begun)
+            chat.direct = self.identity.topic(in: TelegramIdentity.account, of: TelegramIdentity.name(self.computer.id, id), begun: begun)
+            TelegramGlance.say(chat)
+            news.added = true
+        }
+        if self.authors[agent] == nil {
+            self.authors[agent] = self.agent(agent)?.user
+        }
+        chat.readThere = !chat.news.isEmpty && !chat.unread && chat.live == nil && !chat.runActive && item["status"] as? String != "running"
+        if isNew || chat.readThere || Shown(chat, author: self.authors[agent]) != before {
+            news.changed.append(chat)
+        }
+        // The computer does not send what changes in a chat that is not open.
+        // While it runs its end is waited for, not each thing it does.
+        if !isNew, isWritten || isLater && !chat.runActive, chat.total != nil, chat.released == nil, chat.live == nil, chat.transcript.revision == nil {
+            news.grown.append(chat)
+        }
+        chat.listing = nil
+        return chat
+    }
+
+    /// Tells Telegram what the list says anew, and the computer what was read here.
+    private func tell(_ news: News) {
+        for chat in news.gone {
+            TelegramServerLog.write("gone \(chat.id)")
+            self.failQueuedSends(for: chat, code: "chat_gone")
+            self.kept.forget(chat.id)
+            self.catalogue.gone?(chat)
+        }
+        for chat in news.retitled {
+            self.catalogue.retitled?(chat)
+        }
+        for chat in news.repinned {
+            self.catalogue.repinned?(chat)
+        }
+        for chat in news.changed {
+            self.catalogue.touched?(chat)
+        }
+        if self.connected {
+            for chat in news.grown {
+                self.refresh(chat)
+            }
+        }
+        if news.added || !news.gone.isEmpty {
+            self.catalogue.remark()
+        }
+        if !news.nowRead.isEmpty {
+            // Without a chat on screen: the person may be in another by now.
+            var frame: [String: Any] = ["action": "mark_sessions_read", "session_ids": news.nowRead]
+            let times = news.nowRead.reduce(into: [String: Double]()) { $0[$1] = self.kept.seen($1) }
+            if self.capabilities?.contains("read_up_to") == true, !times.isEmpty {
+                frame["read_up_to"] = times
+            }
+            self.send(frame)
+        }
+    }
+
+    /// Puts the lists together: at the start, and when the projects, the
+    /// agents or the whole list of chats are others.
+    func rebuild() {
+        guard !self.ended, self.agentsRead, let rawProjects = self.rawProjects, let rawSessions = self.rawSessions else {
+            return
+        }
+        var listed: [(item: [String: Any], id: String, isDefault: Bool)] = []
+        var owners = Owners()
         for item in rawProjects {
             guard let id = item["id"] as? String else {
                 continue
             }
-            let sessions = Set((item["session_ids"] as? [String]) ?? [])
             let isDefault = (item["is_default"] as? Bool) ?? false
             if isDefault {
-                defaultProject = id
+                owners.home = id
             }
-            for session in sessions {
-                owner[session] = id
+            for session in (item["session_ids"] as? [String]) ?? [] {
+                owners.named[session] = id
             }
-            if (item["hidden"] as? Bool) == true {
-                continue
+            let isKnown = !owners.known.insert(id).inserted
+            if (item["hidden"] as? Bool) != true && !isKnown {
+                listed.append((item, id, isDefault))
             }
-            projects.append(Project(id: id, name: (item["name"] as? String) ?? "", channel: self.identity.channel(computer: computer.id, project: id), isDefault: isDefault, sessions: sessions))
         }
-        let channels = Dictionary(uniqueKeysWithValues: projects.map { ($0.id, $0.channel) })
-        let names = Dictionary(projects.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
+        owners.channels = self.catalogue.forums(of: self, listed.map { ($0.id, $0.item["same_as"] as? String) })
+        self.projects = listed.compactMap { listed in
+            owners.channels[listed.id].map { Project(id: listed.id, name: (listed.item["name"] as? String) ?? "", channel: $0, isDefault: listed.isDefault, path: (listed.item["path"] as? String) ?? "", sameAs: listed.item["same_as"] as? String) }
+        }
+        owners.names = Dictionary(self.projects.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
+        self.owners = owners
+        var news = News()
         var chats: [String: Chat] = [:]
-        var retitled: [Chat] = []
-        var repinned: [Chat] = []
-        var toRefresh: [Chat] = []
-        for item in rawSessions {
-            guard let id = item["id"] as? String, (item["archived"] as? Bool) != true else {
-                continue
+        let authors = self.authors
+        self.authors = [:]
+        // In one order at every start: chats begun in the same second are numbered by it.
+        for (_, item) in rawSessions.sorted(by: { $0.key < $1.key }) {
+            if let chat = self.listed(item, &news, authors: authors) {
+                chats[chat.id] = chat
             }
-            var named = owner[id]
-            let heldChat = self.chats[id]
-            if let heldChat {
-                if let named, named == heldChat.project {
-                    heldChat.projectBindPending = false
-                } else if named == nil, channels[heldChat.project] != nil {
-                    let itemProjName = item["project"] as? String
-                    if heldChat.projectBindPending || heldChat.live != nil || self.hasInFlightSend(for: heldChat)
-                        || itemProjName == nil || itemProjName!.isEmpty || names[heldChat.project] == itemProjName {
-                        // The list of chats is ahead of the list of projects for a
-                        // chat begun a moment ago: keep its held project.
-                        named = heldChat.project
-                    }
-                }
-            }
-            guard let project = named ?? defaultProject, let channel = channels[project] else {
-                continue
-            }
-            let preview = TelegramMarkers.line((item["preview"] as? String) ?? "")
-            var title = (item["title"] as? String) ?? ""
-            if title.isEmpty || title == "New conversation" || title == "Untitled" {
-                title = preview.isEmpty ? "New conversation" : String(preview.prefix(60))
-            }
-            let created = Int32((item["created_at"] as? Double) ?? 0)
-            let updated = Int32((item["updated_at"] as? Double) ?? Double(created))
-            var chat = self.chats[id] ?? Chat(id: id, title: title, preview: preview, updated: updated, created: created, pinned: false, unread: false, agent: "", project: project)
-            let owner = (item["machine_id"] as? String).flatMap { $0.isEmpty || $0 == "local" ? nil : $0 }
-            if chat.channel != 0 && (chat.channel != channel || chat.machineID != owner) {
-                // Moved to another project: there it is a chat Telegram has not seen.
-                TelegramServerLog.write("moved \(id)")
-                self.removed?(chat)
-                chat = Chat(id: id, title: title, preview: preview, updated: updated, created: created, pinned: false, unread: false, agent: "", project: project)
-            }
-            let grew = chat.channel != 0 && (updated > chat.updated || (!preview.isEmpty && preview != chat.preview))
-            let pinned = (item["pinned"] as? Bool) ?? false
-            if let naming = chat.naming {
-                title = naming
-            }
-            if chat.channel != 0 && chat.title != title {
-                retitled.append(chat)
-            }
-            if chat.channel != 0 && chat.pinned != pinned {
-                repinned.append(chat)
-            }
-            chat.title = title
-            chat.preview = preview
-            chat.updated = chat.live != nil ? max(chat.updated, updated) : updated
-            chat.created = created
-            chat.pinned = pinned
-            chat.unread = (item["unread"] as? Bool) ?? false
-            if chat.channel != 0 && chat.agent != ((item["agent_id"] as? String) ?? "") {
-                TelegramServerLog.write("agent of \(id.suffix(6)): \(chat.agent) -> \((item["agent_id"] as? String) ?? "")")
-            }
-            chat.agent = (item["agent_id"] as? String) ?? ""
-            if let harness = item["harness"] as? String {
-                chat.settings.harness = harness
-            }
-            chat.project = project
-            chat.machineID = owner
-            chat.channel = channel
-            if !self.isCatalogue {
-                self.assignTopicIDs(chat)
-            }
-            if grew && chat.total != nil && chat.live == nil {
-                toRefresh.append(chat)
-            }
-            chat.listing = nil
-            chats[id] = chat
         }
         let before = self.chats
         for (id, chat) in before where (chat.local || chat.listing != nil) && chats[id] == nil {
+            if let channel = owners.channels[chat.project], channel != chat.channel {
+                // Its project is in another row now.
+                self.catalogue.gone?(chat)
+                self.place(begun: chat, in: channel, isLocal: chat.local)
+                news.changed.append(chat)
+            }
             chats[id] = chat
         }
-        let held = self.projects
-        self.projects = projects
-        self.chats = chats
-        if self.built || self.arriving {
-            self.arriving = false
-            for project in held where !projects.contains(where: { $0.channel == project.channel }) {
-                self.left?(project)
-            }
-            for project in projects where held.first(where: { $0.channel == project.channel })?.name != project.name {
-                self.joined?(project)
-            }
-        }
-        if self.built {
-            for (id, chat) in before where chats[id] == nil {
-                TelegramServerLog.write("gone \(id)")
-                self.removed?(chat)
-            }
-            for chat in retitled {
-                self.retitled?(chat)
-            }
-            for chat in repinned {
-                self.repinned?(chat)
-            }
-            for chat in chats.values {
-                self.touched?(chat)
-            }
-            for chat in toRefresh {
-                self.refresh(chat)
-            }
-        } else {
-            // What the lists say as the app opens is what Telegram is given
-            // when it asks: none of it is news.
-            self.built = true
-            for chat in chats.values where !self.isCatalogue {
-                _ = self.last(of: chat)
-                if self.place(chat, .agent) != nil {
-                    _ = self.last(of: chat, .agent)
+        if !self.built {
+            for begun in self.kept.begun {
+                if let chat = chats[begun.id] {
+                    // The computer has it, and Telegram may have no answer yet.
+                    chat.begunBy = begun.message
+                } else if let channel = owners.channels[begun.project] {
+                    let chat = Chat(world: self, id: begun.id, title: begun.title, preview: "", updated: begun.created, created: begun.created, pinned: false, unread: false, agent: begun.agent, project: begun.project)
+                    chat.untitled = begun.untitled
+                    self.restore(begun.choices ?? [], in: chat)
+                    chat.begunBy = begun.message
+                    chat.written = begun.message != 0
+                    self.place(begun: chat, in: channel)
+                    chats[chat.id] = chat
                 }
             }
         }
-        self.catalogueChanged?()
-        self.becomeReady()
+        self.chats = chats
+        self.catalogue.projectsChanged()
+        if self.built {
+            news.gone = before.filter { chats[$0.key] == nil }.map(\.value)
+            self.tell(news)
+        } else {
+            self.opened()
+        }
+        self.catalogue.becomeReady()
+        if self.projectsRead && self.sessionsRead && !self.goneTaken {
+            self.catalogue.listed?()
+        }
         if self.connected {
             self.drainAllQueuedSends()
         }
     }
 
-    func becomeReady() {
-        if !self.isCatalogue && self.computer != nil && !self.formatterAsked {
-            // The first answers wait for Telegram's Markdown converter, so a
-            // reply is never sent once plain and once formatted.
-            self.formatterAsked = true
-            TelegramRich.whenAvailable(on: self.queue) { [weak self] in
-                self?.becomeReady()
-            }
+    /// A chat begun on the phone has its place before the computer has it.
+    private func place(begun chat: Chat, in channel: Int64, isLocal: Bool = true) {
+        let name = TelegramIdentity.name(self.computer.id, chat.id)
+        chat.channel = channel
+        chat.topic = self.identity.topic(in: channel, of: name, begun: chat.created)
+        chat.direct = self.identity.topic(in: TelegramIdentity.account, of: name, begun: chat.created)
+        TelegramGlance.say(chat)
+        chat.shown = [.forum, .agent]
+        chat.total = chat.total ?? 0
+        chat.local = isLocal
+    }
+
+    /// The person has seen a chat up to now. The computer is told at once,
+    /// or with its next lists, and it is kept until those say so too: a
+    /// reply written after it stays unread.
+    func markRead(_ chat: Chat) {
+        chat.unread = false
+        guard !self.isDemo, !chat.local else {
             return
         }
-        self.ready = true
-        let waiting = self.waiting
-        self.waiting = []
-        for block in waiting {
-            block()
+        self.kept.read(chat.id, upTo: chat.updated, seen: chat.unreadAt)
+        if self.connected {
+            self.toldRead.insert(chat.id)
+            self.onScreen = true
+            var frame: [String: Any] = ["action": "mark_session_read", "session_id": chat.id]
+            if self.capabilities?.contains("read_up_to") == true, let time = chat.unreadAt {
+                // A reply written since then stays unread.
+                frame["read_up_to"] = time
+            }
+            self.connection.send(frame)
         }
+        chat.unreadAt = nil
+    }
+
+    /// No chat of this computer is on the screen any more: replies from now
+    /// on are unread.
+    func leftChat() {
+        if self.onScreen, self.connected, self.capabilities?.contains("read_up_to") == true {
+            self.connection.send(["action": "mark_session_read"])
+        }
+        self.onScreen = false
     }
 
     // MARK: A chat's turns
@@ -1172,13 +1647,18 @@ final class TelegramWorld {
                 return
             }
             TelegramServerLog.write("load timeout \(session) req \(request.prefix(8))")
-            self.failLoad(request: request, permanent: false)
+            self.failLoad(request: request)
         }
     }
 
-    private func failLoad(request: String, permanent: Bool = false) {
+    /// `code` is the computer's reason; nil: it did not answer.
+    private func failLoad(request: String, code: String? = nil) {
         let session = self.pendingLoads.removeValue(forKey: request)
         self.asked.removeValue(forKey: request)
+        if session != nil {
+            // One that waited for a connection is not wanted any more.
+            self.connection.withdraw(request)
+        }
         let wasRefresh = self.refreshes.remove(request) != nil
         let page = self.pages.removeValue(forKey: request)
         if wasRefresh {
@@ -1197,21 +1677,33 @@ final class TelegramWorld {
             page(false)
             return
         }
-        if let session {
-            self.finishReading(session, found: false, permanent: permanent)
+        if let chat = session.flatMap({ self.chats[$0] }) {
+            self.finishReading(chat, self.failure(code))
         }
     }
 
+    /// Why a chat of this computer cannot be read.
+    private func failure(_ code: String?) -> TelegramLoadFailure {
+        if code == nil, let absence = self.catalogue.absence(of: self, seen: false) {
+            return TelegramLoadFailure(absence: absence)
+        }
+        return TelegramLoadFailure(code: code, by: self.catalogue.name(of: self))
+    }
+
+    /// The connection is over, and with it what was asked on it. A chat being
+    /// read is asked for again on the next one, unless there is none.
     private func failAllLoads() {
-        for request in Array(self.pendingLoads.keys) {
-            self.failLoad(request: request, permanent: false)
+        for (request, session) in self.pendingLoads {
+            if let chat = self.chats[session], !chat.reading.isEmpty, self.pages[request] == nil, !self.refreshes.contains(request) {
+                self.pendingLoads[request] = nil
+                self.waitForConnection(chat)
+            } else {
+                self.failLoad(request: request)
+            }
         }
         for chat in self.chats.values {
             chat.refreshing = false
             chat.refreshAgain = false
-            if !chat.reading.isEmpty {
-                self.finishReading(chat.id, found: false, permanent: false)
-            }
         }
         let leftoverPages = Array(self.pages.values)
         self.pages.removeAll()
@@ -1223,215 +1715,699 @@ final class TelegramWorld {
         self.pendingLoads.removeAll()
     }
 
-    private func assignTopicIDs(_ chat: Chat) {
-        guard let computer = self.computer else { return }
-        let begun = chat.created != 0 ? chat.created : chat.updated
-        chat.topic = self.identity.topic(in: chat.channel, of: chat.id, begun: begun)
-        chat.direct = self.identity.topic(in: TelegramIdentity.account, of: computer.id + "/" + chat.id, begun: begun)
-    }
-
-    /// Reads a chat's newest turns from the computer, once. `side` is where
-    /// Telegram asks for them.
+    /// Gives a chat's newest turns once they are held: read from the computer,
+    /// or those of before. `side` is where Telegram asks for them.
     func read(_ chat: Chat, _ side: Side = .forum, completion: @escaping (Bool) -> Void) {
-        if chat.topic == 0 { self.assignTopicIDs(chat) }
         let asked = chat.shown.insert(side).inserted
-        if chat.total != nil {
+        chat.opened = true
+        self.connection.wanted()
+        if chat.total != nil && chat.released == nil {
             if asked {
                 // Read for the other place already: here they are in the answer.
                 _ = self.last(of: chat, side)
             }
             completion(true)
+            self.follow(chat)
+            return
+        }
+        if !self.connected, chat.reading.isEmpty, self.showKept(chat) {
+            completion(true)
             return
         }
         chat.reading.append(completion)
-        if chat.reading.count > 1 {
+        guard chat.reading.count == 1 else {
             return
         }
+        if self.connected {
+            self.ask(chat)
+        } else {
+            self.waitForConnection(chat)
+        }
+    }
+
+    /// The next connection asks for the chat (`connectionChanged`). Where none
+    /// comes about, `absent` ends the wait, and otherwise the time does.
+    private func waitForConnection(_ chat: Chat) {
+        self.waits += 1
+        let wait = self.waits
+        chat.wait = wait
+        self.queue.asyncAfter(deadline: .now() + 20) { [weak self, weak chat] in
+            guard let self, let chat, chat.wait == wait, !self.connected, !chat.reading.isEmpty else {
+                return
+            }
+            self.finishReading(chat, self.failure(nil))
+        }
+    }
+
+    /// Reads a chat again that could not be read. Telegram has been answered
+    /// for it: it does not ask for the turns, so it is given all of them.
+    func readAgain(_ chat: Chat, completion: @escaping () -> Void = {}) {
+        guard chat.failure != nil || chat.isOwed else {
+            completion()
+            return
+        }
+        self.read(chat, chat.shown.first ?? .forum) { [weak self, weak chat] found in
+            guard let self, let chat, found, chat.total != nil else {
+                completion()
+                return
+            }
+            self.read(chat, backTo: 0) { [weak self, weak chat] found in
+                if let self, let chat {
+                    self.touch(chat)
+                    if found, chat.released == nil, !chat.refreshing || !chat.transcript.turns.isEmpty {
+                        chat.isOwed = chat.filing != 0
+                    }
+                }
+                completion()
+            }
+        }
+    }
+
+    /// The fields of a read beside the turns that are read here; the computer
+    /// sends these.
+    private static let headFields = ["active_branch_id", "settings", "provider_info", "run_active", "run_task", "run_seq", "restart_undecided"]
+    /// How many of a chat's newest turns are kept for the next run of the app.
+    private static let pageTurns = 20
+
+    /// Asks for a chat's newest turns: those that changed, when it can be said
+    /// what is held.
+    private func ask(_ chat: Chat, whole: Bool = false, _ more: [String: Any] = [:]) {
         let request = UUID().uuidString.lowercased()
         self.pendingLoads[request] = chat.id
         self.asked[request] = Date()
+        if chat.total != nil && chat.reading.isEmpty {
+            chat.refreshing = true
+            self.refreshes.insert(request)
+        }
         self.scheduleLoadTimeout(request, session: chat.id)
-        self.connection.send(["action": "load_session", "session_id": chat.id, "request_id": request, "history_version": 3])
+        var frame: [String: Any] = ["action": "load_session", "session_id": chat.id, "request_id": request, "history_version": 3, "fields": Self.headFields]
+        frame["since"] = whole ? nil : chat.transcript.position
+        self.send(frame.merging(more) { $1 })
+    }
+
+    /// Has the computer send what changes in a chat that is open.
+    private func follow(_ chat: Chat) {
+        if self.connected, chat.total != nil, !chat.local, !chat.refreshing, chat.transcript.revision == nil {
+            self.refresh(chat, external: false)
+        }
+    }
+
+    /// How many of the chats that were left keep their turns in memory.
+    private static let held = 10
+    /// The chats that were left, the last one at the end.
+    private var left: [String] = []
+
+    /// Lets the turns of the chats go that were left before the last `count`.
+    /// Telegram has their messages and shows them; what changed in one since
+    /// is read when it is opened (`follow`, `readBack`).
+    private func release(beyond count: Int = TelegramWorld.held) {
+        for id in self.left.dropLast(count) {
+            guard let chat = self.chats[id], !chat.opened else {
+                self.left.removeAll(where: { $0 == id })
+                continue
+            }
+            if !chat.local, !chat.runActive, !chat.refreshing, !chat.changedPending, chat.live == nil, chat.filing == 0, chat.reading.isEmpty,
+               chat.queuedSends.isEmpty, chat.waits.isEmpty, !self.hasInFlightSend(for: chat) {
+                self.left.removeAll(where: { $0 == id })
+                self.release(chat)
+            }
+        }
+    }
+
+    private func release(_ chat: Chat) {
+        // Telegram is told all there is first.
+        self.catalogue.touched?(chat)
+        var last: [Side: [Entry]] = [:]
+        for side in chat.shown where self.place(chat, side) != nil {
+            let entries = self.messages(of: chat, side).dropFirst()
+            let ids = [entries.last(where: \.out)?.id, entries.last?.id]
+            last[side] = entries.filter { ids.contains($0.id) }.map(\.made)
+        }
+        chat.released = Chat.Released(last: last)
+        chat.isCut = true
+        chat.transcript.clear()
+        chat.turns = [:]
+        chat.changed = []
+        chat.results = [:]
+    }
+
+    /// The phone is short of memory: only what is on the screen stays.
+    func free() {
+        self.release(beyond: 0)
+    }
+
+    /// Whether a message Telegram has is of a turn before those held here:
+    /// that it is not among them says nothing.
+    func isBefore(_ chat: Chat, _ side: Side, _ id: Int32) -> Bool {
+        return self.turn(of: id, in: chat, side).map { $0 < chat.transcript.first } ?? false
+    }
+
+    /// The turn of a message Telegram has from before the chat's turns were let go.
+    private func turn(of id: Int32, in chat: Chat, _ side: Side) -> Int? {
+        guard chat.isCut, let sequence = self.place(chat, side)?.sequence else {
+            return nil
+        }
+        switch self.identity.spot(in: sequence, id: id)?.spot {
+        case let .row(turn, _), let .part(turn, _, _):
+            return turn
+        default:
+            return nil
+        }
+    }
+
+    /// The newest turns of a chat are here, and not all before them back to
+    /// those Telegram has messages of. It asks for none of these, so they are
+    /// read too while the person looks at it.
+    private func readBack(_ chat: Chat) {
+        guard chat.isCut, chat.released == nil, chat.onScreen else {
+            return
+        }
+        let oldest = chat.shown.flatMap { side in chat[keyPath: side.told].keys.compactMap { self.turn(of: $0, in: chat, side) } }.min()
+        self.read(chat, backTo: oldest ?? chat.transcript.first) { [weak self, weak chat] found in
+            if let self, let chat, found, chat.released == nil {
+                chat.isCut = chat.filing != 0
+                self.touch(chat)
+            }
+        }
+    }
+
+    /// Nothing of the chat is shown any more: what changes in it is read when
+    /// the list says so, or when its run ends.
+    private func leave(_ chat: Chat) {
+        chat.opened = false
+        self.left.removeAll(where: { $0 == chat.id })
+        if chat.total != nil, chat.released == nil {
+            self.left.append(chat.id)
+            self.release()
+        }
+        guard chat.transcript.revision != nil else {
+            return
+        }
+        chat.transcript.leave()
+        self.endDraft(chat)
+        self.send(["action": "close_view", "session_id": chat.id, "view": chat.id])
+    }
+
+    /// A chat came on the screen or left it. Those Telegram read before and
+    /// does not show are not followed any more.
+    func onScreen(_ chat: Chat, _ visible: Bool) {
+        chat.onScreen = visible
+        if visible {
+            chat.opened = true
+            self.follow(chat)
+            if !chat.refreshing {
+                self.readBack(chat)
+            }
+            self.readAgain(chat)
+        }
+    }
+
+    func leaveOthers() {
+        for chat in self.chats.values where chat.opened && !chat.onScreen && !self.hasInFlightSend(for: chat) {
+            self.leave(chat)
+        }
+    }
+
+    /// Sends a frame, saying which chats are open when that has changed: the
+    /// computer sends the text of these as it is written, and of no other.
+    private func send(_ frame: [String: Any]) {
+        let shown = Set(self.chats.values.lazy.filter { $0.opened && !$0.local }.map(\.id))
+        var frame = frame
+        if self.connected, shown != self.toldShown {
+            self.toldShown = shown
+            frame["shown"] = shown.sorted()
+        }
+        self.connection.send(frame)
+    }
+
+    /// Shows the page the phone kept of a chat. The computer's own takes its
+    /// place on the next connection (`stale`).
+    private func showKept(_ chat: Chat) -> Bool {
+        guard !chat.local, let page = self.kept.page(of: chat.id) else {
+            return false
+        }
+        chat.stale = true
+        chat.head = page.filter { Self.headFields.contains($0.key) }
+        self.take(head: page, of: chat)
+        let released = chat.released
+        chat.released = nil
+        self.show(chat, chat.transcript.take(read: page) ?? [])
+        self.noteHanded(chat, but: released)
+        self.learn(chat) { [weak self, weak chat] in
+            if let chat {
+                self?.catalogue.touched?(chat)
+            }
+        }
+        return true
+    }
+
+    /// A row of the page the phone kept of a chat, which is not shown for it.
+    func keptRow(of chat: Chat, turn: Int, index: Int) -> Row? {
+        if self.isDemo {
+            let rows = chat.turns[turn] ?? []
+            return rows.indices.contains(index) ? rows[index] : nil
+        }
+        guard let page = self.kept.page(of: chat.id) else {
+            return nil
+        }
+        let transcript = TelegramTranscript()
+        _ = transcript.take(read: page)
+        let rows = transcript.turn(at: turn)?.rows.compactMap { self.row($0, Row.Source(version: $0.version, isStale: false, isStopped: false), of: chat) } ?? []
+        return rows.indices.contains(index) ? rows[index] : nil
+    }
+
+    private func take(head data: [String: Any], of chat: Chat) {
+        chat.branch = data["active_branch_id"] as? String
+        self.applySettings(data["settings"] as? [String: Any], to: chat)
+        self.applyProviderInfo(data["provider_info"] as? [String: Any], to: chat)
+        if let harness = (data["settings"] as? [String: Any])?["harness"] as? String {
+            chat.settings.harness = harness
+        }
+        self.showChoosing(in: chat)
+    }
+
+    /// Keeps the chat as it is now for the next run of the app.
+    private func keepPage(_ chat: Chat) {
+        self.kept.keep(page: chat.head.merging(chat.transcript.page(Self.pageTurns)) { $1 }, of: chat.id)
     }
 
     /// Reads the turns before the oldest one held, down to `turn`.
     func read(_ chat: Chat, backTo turn: Int, completion: @escaping (Bool) -> Void) {
-        guard let oldest = chat.turns.keys.min(), oldest > max(0, turn), let cursor = chat.turnIds[oldest] else {
+        let oldest = chat.transcript.first
+        guard oldest > max(0, turn), let cursor = chat.transcript.turns.first?.id else {
             completion(true)
             return
         }
         let request = UUID().uuidString.lowercased()
         self.pendingLoads[request] = chat.id
         self.pages[request] = { [weak self, weak chat] found in
-            guard let self, let chat, found, let now = chat.turns.keys.min(), now < oldest else {
+            guard let self, let chat, found, chat.transcript.first < oldest else {
                 completion(found)
                 return
             }
             self.read(chat, backTo: turn, completion: completion)
         }
         self.scheduleLoadTimeout(request, session: chat.id)
-        self.connection.send(["action": "load_session", "session_id": chat.id, "request_id": request, "history_version": 3, "history_before": cursor])
+        self.send(["action": "load_session", "session_id": chat.id, "request_id": request, "history_version": 3, "history_before": cursor])
     }
 
     private func loaded(_ data: [String: Any]) {
         let request = data["request_id"] as? String
         guard let id = data["id"] as? String, let chat = self.chats[id] else {
             if let request {
-                self.failLoad(request: request, permanent: false)
+                self.failLoad(request: request)
             }
             return
         }
-        if let request {
-            // Late replies to a timed-out or superseded page cannot bind
-            // to the new branch.
-            guard self.pendingLoads.removeValue(forKey: request) == id else { return }
-            if let asked = self.asked.removeValue(forKey: request) {
-                TelegramServerLog.write("read \(id) in \(Int(Date().timeIntervalSince(asked) * 1000)) ms")
-            }
+        // Late replies to a timed-out or superseded page cannot bind
+        // to the new branch.
+        guard let request, self.pendingLoads.removeValue(forKey: request) == id else {
+            return
         }
-        let previousBranch = chat.branch
-        if (data["action"] as? String) == "load_session" {
-            chat.branch = data["active_branch_id"] as? String
-            self.applySettings(data["settings"] as? [String: Any], to: chat)
-            self.applyProviderInfo(data["provider_info"] as? [String: Any], to: chat)
-            if let harness = data["harness"] as? String {
-                chat.settings.harness = harness
-            }
-            if let attended = data["attended"] as? Bool {
-                chat.settings.unattended = !attended
-            }
-            if data["restart_undecided"] as? Bool == true {
-                self.holdForRestart(chat)
-            } else {
-                chat.restartHold = nil
-            }
-            if let runActive = data["run_active"] as? Bool {
-                if runActive {
-                    self.runs(chat, data["run_task"] as? [String: Any])
-                } else if !self.hasInFlightSend(for: chat) {
-                    chat.runActive = false
-                    chat.runActiveFallbackGeneration &+= 1
-                    chat.execution = nil
-                }
-            }
-            if !self.isDemo && !self.isCatalogue {
-                self.connection.http("/api/questions?session_id=\(chat.id)") { [weak self, weak chat] value in
-                    guard let self, chat != nil, let list = (value as? [String: Any])?["questions"] as? [[String: Any]] else {
-                        return
+        if let asked = self.asked.removeValue(forKey: request) {
+            TelegramServerLog.write("read \(id) in \(Int(Date().timeIntervalSince(asked) * 1000)) ms")
+        }
+        if let page = self.pages.removeValue(forKey: request) {
+            self.show(chat, chat.transcript.take(page: data))
+            self.learning(chat) { [weak self, weak chat] in
+                if let self, let chat {
+                    // Turns read because Telegram asked for them are given in the answer, and it is told the others.
+                    self.handed(chat)
+                    if chat.isCut {
+                        self.touch(chat)
                     }
-                    for item in list {
-                        self.handleWaitAsked(item)
-                    }
+                    page(true)
+                }
+            }
+            return
+        }
+        let refresh = self.refreshes.remove(request) != nil
+        let released = chat.released
+        chat.head = data.filter { Self.headFields.contains($0.key) && !$0.key.hasPrefix("r") }
+        self.take(head: data, of: chat)
+        guard self.taken(chat, read: data) else {
+            // It names what is not held any more.
+            chat.refreshing = false
+            self.ask(chat, whole: true)
+            return
+        }
+        if data["restart_undecided"] as? Bool == true {
+            self.holdForRestart(chat)
+        } else {
+            chat.restartHold = nil
+        }
+        if self.isNews(data, of: chat), let active = data["run_active"] as? Bool {
+            if active {
+                self.runs(chat, data["run_task"] as? [String: Any])
+            } else if !self.hasInFlightSend(for: chat) {
+                chat.runActive = false
+                chat.execution = nil
+                chat.stopWanted = false
+                self.catalogue.working?(chat, false)
+                if let live = chat.live {
+                    // The computer took it and runs nothing: this read has all there is of it.
+                    chat.live = nil
+                    self.show(chat, [live])
                 }
             }
         }
-        let window = data["window"] as? [String: Any]
-        let turns = (data["turns"] as? [[String: Any]]) ?? []
-        let refresh = request.map { self.refreshes.remove($0) != nil } ?? false
-        let start = (window?["start"] as? Int) ?? 0
-        if refresh && chat.live == nil {
-            let replaced = turns.enumerated().contains { offset, turn in
-                guard let previous = chat.turnIds[start + offset], let next = turn["id"] as? String else { return false }
-                return previous != next
-            }
-            if replaced || previousBranch != chat.branch || start > (chat.total ?? 0) {
-                chat.turns.removeAll()
-                chat.turnIds.removeAll()
-                let stale = self.pendingLoads.filter { $0.value == id && self.pages[$0.key] != nil }
-                for key in stale.keys { self.failLoad(request: key) }
-            }
+        if !chat.opened {
+            // It was read once, for what changed meanwhile.
+            self.leave(chat)
         }
-        if let total = window?["total"] as? Int {
-            if refresh && chat.live == nil {
-                // The computer's turns as they are now: a turn held past them was never kept.
-                chat.total = total
-                for index in chat.turns.keys where index >= total {
-                    chat.turns[index] = nil
-                    chat.turnIds[index] = nil
-                }
-            } else {
-                chat.total = max(total, chat.total ?? 0)
-            }
-        } else if chat.total == nil {
-            chat.total = turns.count
-        }
-        for (offset, turn) in turns.enumerated() {
-            let index = start + offset
-            if refresh, let live = chat.live, index >= live {
-                // The turn being streamed is ahead of what the computer has saved of it.
-                continue
-            }
-            chat.turnIds[index] = turn["id"] as? String
-            let rows = self.withResults(((turn["rows"] as? [[String: Any]]) ?? []).compactMap(TelegramWorld.row), of: chat)
-            chat.turns[index] = rows
-            if let maxRowDate = rows.map(\.date).max(), maxRowDate > chat.updated {
-                chat.updated = maxRowDate
-            }
-        }
-        if let err = chat.lastError {
-            let rows = chat.turns[err.turn] ?? []
-            if rows.contains(where: { $0.role == "assistant" }) {
-                chat.lastError = nil
-            } else {
-                var updatedRows = rows
-                updatedRows.append(Row(id: "err_" + UUID().uuidString.lowercased(), role: "assistant", kind: "assistant", content: "⚠️ " + err.text, date: err.date, blocks: [], running: false))
-                chat.turns[err.turn] = updatedRows
-                chat.total = max(chat.total ?? 0, err.turn + 1)
-            }
-        }
-        var completed = false
-        let finishLoaded = { [weak self, weak chat] in
-            guard let self, let chat, !completed else {
+        self.learning(chat) { [weak self, weak chat] in
+            guard let self, let chat else {
                 return
             }
-            completed = true
             if refresh {
                 chat.refreshing = false
-                self.touched?(chat)
-                if chat.live == nil {
-                    self.endDraft(chat)
-                }
-                if chat.refreshAgain {
-                    chat.refreshAgain = false
-                    self.refresh(chat)
-                } else if chat.runActive && !chat.queuedSends.isEmpty {
-                    self.scheduleRunActiveProbe(for: chat)
-                } else {
-                    self.drainQueuedSend(for: chat)
-                }
+                self.touch(chat)
+            } else {
+                self.handed(chat, but: released)
+                self.finishReading(chat, nil)
+            }
+            self.readBack(chat)
+            if chat.refreshAgain {
+                chat.refreshAgain = false
+                self.refresh(chat)
+            } else {
+                self.drainQueuedSend(for: chat)
+            }
+        }
+    }
+
+    /// Takes a read of the newest turns; false when it goes on from something
+    /// that is not held.
+    private func taken(_ chat: Chat, read data: [String: Any]) -> Bool {
+        let (first, end) = (chat.transcript.first, chat.transcript.end)
+        guard let changed = chat.transcript.take(read: data) else {
+            return false
+        }
+        if chat.transcript.first != first {
+            // Another branch, or turns further on: a page asked for before is of neither.
+            for (key, _) in self.pendingLoads where self.pendingLoads[key] == chat.id && self.pages[key] != nil {
+                self.failLoad(request: key)
+            }
+            if first < end, first < chat.transcript.first {
+                chat.isCut = true
+            }
+        }
+        chat.stale = false
+        chat.released = nil
+        // What a command answered stands until the chat is read again.
+        let local = chat.turns.keys.filter { $0 >= chat.transcript.end && $0 != chat.live }
+        self.show(chat, changed.union(local))
+        self.keepPage(chat)
+        return true
+    }
+
+    /// A message is given with its files, so what Telegram is told of them is
+    /// learned before the turns are; the wait is bounded, so slow attachment
+    /// probes never stall opening a topic.
+    private func learning(_ chat: Chat, _ finish: @escaping () -> Void) {
+        var completed = false
+        let once = {
+            if !completed {
+                completed = true
+                finish()
+            }
+        }
+        self.queue.asyncAfter(deadline: .now() + 1.5, execute: once)
+        self.learn(chat) { [weak self, weak chat] in
+            if completed, let chat {
+                self?.touch(chat)
+            }
+            once()
+        }
+    }
+
+    /// Telegram has the chat's turns from the answer it waits for. Of one
+    /// that was let go it has the messages, and is told what is another.
+    private func handed(_ chat: Chat, but released: Chat.Released? = nil) {
+        self.noteHanded(chat, but: released)
+        if released == nil {
+            self.write(chat)
+        } else {
+            self.touch(chat)
+        }
+    }
+
+    private func noteHanded(_ chat: Chat, but released: Chat.Released?) {
+        for side in chat.shown where self.place(chat, side) != nil && released?.last[side] == nil {
+            _ = self.last(of: chat, side)
+        }
+    }
+
+    // MARK: What changed in a chat's turns
+
+    /// Shows what a frame did to a chat's turns: a step at once, a passage or
+    /// a thought as often as an eye follows, not once a token.
+    private func show(_ chat: Chat, _ change: TelegramTranscript.Change) {
+        switch change {
+        case .none:
+            break
+        case .missed:
+            chat.transcript.leave()
+            self.refresh(chat)
+        case let .rows(places):
+            self.show(chat, places)
+            self.learnNew(chat, places)
+            if places.contains(chat.transcript.end - 1), chat.transcript.turns.last?.rows.contains(where: \.isOpen) == false {
+                self.keepPage(chat)
+            }
+        case .text(_, thinking: false):
+            guard !chat.draftPending else {
                 return
             }
-            // Turns read because Telegram asked for them are given in the answer.
-            for side in chat.shown where self.place(chat, side) != nil {
-                _ = self.last(of: chat, side)
+            chat.draftPending = true
+            self.queue.asyncAfter(deadline: .now() + 0.1) { [weak self, weak chat] in
+                if let self, let chat {
+                    chat.draftPending = false
+                    self.write(chat)
+                }
             }
-            if let request, let page = self.pages.removeValue(forKey: request) {
-                page(true)
-            } else {
-                self.finishReading(chat.id, found: true)
-                if chat.refreshAgain {
-                    chat.refreshAgain = false
-                    self.refresh(chat)
+        case let .text(turn, thinking: true):
+            chat.changed.insert(turn)
+            guard !chat.changedPending else {
+                return
+            }
+            chat.changedPending = true
+            self.queue.asyncAfter(deadline: .now() + 0.35) { [weak self, weak chat] in
+                if let self, let chat {
+                    chat.changedPending = false
+                    if !chat.changed.isEmpty {
+                        self.show(chat, chat.changed)
+                        self.touch(chat)
+                    }
                 }
             }
         }
-        // The combined list only renders text. It needs no attachment probes.
-        if self.isCatalogue {
-            finishLoaded()
+    }
+
+    /// Learns the files of turns that are new before Telegram is given them.
+    private func learnNew(_ chat: Chat, _ places: Set<Int>) {
+        let files = places.flatMap { chat.turns[$0] ?? [] }.flatMap(\.files)
+        if files.isEmpty {
+            self.touch(chat)
+        } else {
+            self.files.learn(files, session: chat.id, connection: self.connection) { [weak self, weak chat] in
+                if let self, let chat {
+                    self.touch(chat)
+                }
+            }
+        }
+    }
+
+    /// Tells Telegram what changed in a chat's messages, and then what is
+    /// being written: a passage that ended is in its message before its draft goes.
+    private func touch(_ chat: Chat) {
+        guard chat.filing == 0 else {
             return
         }
-        // A message is given with its files, so what Telegram is told of
-        // them is learned before the turns are; bound the wait so slow
-        // attachment probes never stall opening a topic.
-        self.queue.asyncAfter(deadline: .now() + 1.5, execute: finishLoaded)
-        self.learn(chat) { [weak self, weak chat] in
-            if completed {
-                if let chat {
-                    self?.touched?(chat)
+        self.catalogue.touched?(chat)
+        self.write(chat)
+    }
+
+    /// Makes what is shown of the turns at these places.
+    private func show(_ chat: Chat, _ places: Set<Int>) {
+        self.placeLive(chat)
+        for place in places.union(chat.changed) {
+            guard let turn = chat.transcript.turn(at: place) else {
+                if place != chat.live {
+                    chat.turns[place] = nil
                 }
-                return
+                continue
             }
-            finishLoaded()
+            let rows = self.rows(of: turn, at: place, in: chat)
+            chat.turns[place] = self.withError(rows, at: place, of: chat)
+            if let written = rows.map(\.date).max(), written > chat.updated {
+                chat.updated = written
+            }
+        }
+        chat.changed = []
+        chat.total = max(chat.transcript.end, (chat.turns.keys.max() ?? -1) + 1)
+    }
+
+    /// The rows of a turn; those that are as they were stay.
+    private func rows(of turn: TelegramTranscript.Turn, at place: Int, in chat: Chat) -> [Row] {
+        let held = Dictionary((chat.turns[place] ?? []).map { ($0.id, $0) }, uniquingKeysWith: { $1 })
+        return self.withResults(turn.rows.compactMap { row in
+            let source = Row.Source(version: row.version, isStale: chat.stale, isStopped: chat.stopped == row.id)
+            return held[row.id].flatMap { $0.source == source ? $0 : nil } ?? self.row(row, source, of: chat)
+        }, of: chat)
+    }
+
+    /// The turn a message of this phone began has the place behind those of
+    /// the computer until it is one of them.
+    private func placeLive(_ chat: Chat) {
+        guard let live = chat.live else {
+            return
+        }
+        let words = chat.turns[live]?.first?.content
+        let own = chat.transcript.turns.suffix(Self.pageTurns).lastIndex { turn in
+            let isSame = turn.request == nil && turn.rows.first?.role == "user" && turn.rows.first?.content.value == words
+            return turn.request == chat.liveRequest && turn.request != nil || isSame && chat.transcript.first + (chat.transcript.turns.firstIndex { $0.id == turn.id } ?? 0) >= live
+        }
+        if own != nil {
+            chat.live = nil
+            chat.changed.insert(live)
+            return
+        }
+        let next = chat.transcript.end
+        guard live < next else {
+            return
+        }
+        guard let id = self.sends.first(where: { $0.value.chat === chat })?.key, let send = self.sends[id] else {
+            // The computer took it, and names it in a turn that is still to come.
+            chat.live = nil
+            chat.changed.insert(live)
+            return
+        }
+        // Somebody else's message came first.
+        let rows = chat.turns[live]
+        chat.live = next
+        chat.turns[live] = nil
+        chat.changed.insert(live)
+        for number in send.messages {
+            chat[keyPath: send.side.told][number] = nil
+        }
+        // Those turns have their numbers before the message that comes after them.
+        for place in chat.transcript.first ..< next where chat.turns[place] == nil {
+            chat.turns[place] = chat.transcript.turn(at: place).map { self.rows(of: $0, at: place, in: chat) }
+        }
+        var before = self.top(of: chat, send.side)
+        chat.turns[next] = rows
+        self.sends[id]?.turn = next
+        self.sends[id]?.messages = send.messages.indices.map { part in
+            before = self.number(chat, send.side, part == 0 ? .row(turn: next, row: 0) : .part(turn: next, row: 0, part: part), at: send.date, after: before)
+            return before
+        }
+        if send.files.isEmpty, let number = self.sends[id]?.messages.first {
+            chat[keyPath: send.side.told][number] = TelegramRich.mark(send.text)
+        }
+    }
+
+    /// Why a turn failed stands where its reply would, until there is one.
+    private func withError(_ rows: [Row], at place: Int, of chat: Chat) -> [Row] {
+        guard let error = chat.lastError, error.turn == place, !rows.contains(where: { $0.role == "assistant" && !($0.content.isEmpty && $0.blocks.isEmpty) }) else {
+            return rows
+        }
+        return rows + [Row(id: "error", role: "assistant", kind: "assistant", content: Self.failure(error.text), date: error.date, blocks: [], running: false)]
+    }
+
+    /// Why a turn failed, as a reply says it.
+    private static func failure(_ detail: String) -> String {
+        let mark = "[error] "
+        return "⚠️ " + (detail.hasPrefix(mark) ? String(detail.dropFirst(mark.count)) : detail)
+    }
+
+    /// A row as Telegram is given it. The passage a reply is at is in its draft
+    /// and not in its message, unless the person stopped the reply.
+    private func row(_ row: TelegramTranscript.Row, _ source: Row.Source, of chat: Chat) -> Row? {
+        let kind = (row.fields["rowKind"] as? String) ?? row.role
+        guard row.role == "user" || row.role == "assistant", kind == "user" || kind == "assistant" else {
+            return nil
+        }
+        // Of a page kept, or read last before the connection was lost, it is
+        // not known whether it still runs.
+        let runs = row.isOpen && !source.isStale
+        var blocks = row.blocks
+        var words = row.content.value
+        if runs, !source.isStopped, row.writing != nil, let last = blocks.popLast()?.text {
+            words = row.content.prefix(max(0, row.content.length - last.length)).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        let written = TelegramMarkers.split(words)
+        var shown = blocks.map { block -> [String: Any] in
+            var item = block.json
+            if runs, block.type == "tool", item["result"] == nil || item["result"] is NSNull {
+                item["running"] = true
+            } else if !written.files.isEmpty, block.type == "text", let text = block.text {
+                // A reply's words are in its blocks as well.
+                item["text"] = TelegramMarkers.split(text.value).text
+            }
+            return item
+        }
+        var text = written.text
+        // The computer keeps why a reply failed beside what it says.
+        if row.role == "assistant", row.fields["status"] as? String == "error", let detail = row.fields["errorDetail"] as? String, !detail.isEmpty {
+            let failure = Self.failure(detail)
+            text = text.isEmpty ? failure : text + "\n\n" + failure
+            if shown.contains(where: { $0["type"] as? String == "text" }) {
+                shown.append(["type": "text", "text": failure])
+            }
+        }
+        return Row(id: row.id, role: row.role, kind: kind, content: text, date: Int32((row.fields["timestamp"] as? Double) ?? 0), blocks: shown, running: runs && row.fields["status"] as? String != "paused", files: written.files, source: source)
+    }
+
+    /// Keeps Telegram's draft at the passage being written; a passage that
+    /// ended, or whose reply the person stopped, has none.
+    private func write(_ chat: Chat) {
+        guard !self.isDemo, chat.filing == 0 else {
+            return
+        }
+        let row = chat.transcript.revision == nil ? nil : chat.transcript.turns.suffix(2).flatMap(\.rows).last { $0.writing != nil }
+        guard let row, let writing = row.writing, chat.stopped != row.id else {
+            if chat.transcript.revision != nil || !chat.runActive {
+                self.endDraft(chat)
+            }
+            return
+        }
+        let passage = "\(row.id)|\(writing.block)"
+        if chat.passage != passage {
+            self.endDraft(chat)
+            chat.passage = passage
+            chat.draft = Int64.random(in: 1 ... Int64.max)
+        }
+        if chat.draftText != writing.text {
+            chat.draftText = writing.text
+            self.sayDraft(chat)
+        }
+    }
+
+    /// Whether the reply whose passage is being written has a message already.
+    func hasMessage(ofDraftIn chat: Chat) -> Bool {
+        guard let reply = chat.passage?.split(separator: "|").first else {
+            return false
+        }
+        return chat.turns.values.contains { rows in
+            rows.contains { $0.id == reply && !($0.content.isEmpty && $0.files.isEmpty && TelegramRich.steps($0.blocks, running: $0.running, thinkingOverrides: [:]) == nil) }
+        }
+    }
+
+    /// Telegram drops a draft that it hears nothing of for 20 seconds.
+    private static let draftLasts = 15.0
+
+    private func sayDraft(_ chat: Chat) {
+        guard let id = chat.draft else {
+            return
+        }
+        chat.draftSaid += 1
+        let said = chat.draftSaid
+        self.catalogue.streamed?(chat, id)
+        self.queue.asyncAfter(deadline: .now() + Self.draftLasts) { [weak self, weak chat] in
+            if let self, let chat, chat.draftSaid == said, self.connected {
+                self.sayDraft(chat)
+            }
         }
     }
 
@@ -1450,17 +2426,21 @@ final class TelegramWorld {
         }
     }
 
-    private func finishReading(_ session: String, found: Bool, permanent: Bool = false) {
-        guard let chat = self.chats[session] else {
-            return
-        }
-        if !found && permanent && chat.total == nil {
-            chat.total = 0
+    /// The chat's turns are read, or cannot be: `failure`. Then it is shown as it was, if the phone has that.
+    private func finishReading(_ chat: Chat, _ failure: TelegramLoadFailure?) {
+        let found = failure == nil || ((chat.total == nil || chat.released != nil) && !chat.reading.isEmpty && self.showKept(chat))
+        let before = chat.failure
+        chat.failure = found || chat.total != nil ? nil : failure
+        if chat.failure != nil {
+            chat.isOwed = true
         }
         let reading = chat.reading
         chat.reading = []
         for completion in reading {
             completion(found)
+        }
+        if let before, chat.failure != nil, chat.failure != before {
+            self.catalogue.touched?(chat)
         }
     }
 
@@ -1470,96 +2450,87 @@ final class TelegramWorld {
         return Int32(Date().timeIntervalSince1970)
     }
 
-    /// Takes one chat's changed fields into the list held; a chat it does not know and the
-    /// frame tells only in part is listed again.
-    private func mergeSessionRows(_ rows: [[String: Any]]) {
-        guard var list = self.rawSessions else { return }
-        var indexByID: [String: Int] = [:]
-        for (index, row) in list.enumerated() {
-            if let id = row["id"] as? String { indexByID[id] = index }
-        }
-        for row in rows {
-            guard let id = row["id"] as? String else { continue }
-            if let index = indexByID[id] {
-                list[index].merge(row) { _, next in next }
-            } else {
-                indexByID[id] = list.count
-                list.append(row)
-            }
-        }
-        self.rawSessions = list
-    }
-
-    private var rebuildScheduled = false
-
-    private func patch(_ row: [String: Any]) {
-        guard let id = row["id"] as? String, var list = self.rawSessions else {
-            self.relist()
+    /// Asks for what changed in the computer's list of chats, or for all of it
+    /// when none is held. It has every chat it took by now, so an answer
+    /// without one of them means that it is gone.
+    private func listSessions() {
+        guard self.listRequest == nil else {
+            self.listsAgain = true
             return
         }
-        if let index = list.firstIndex(where: { $0["id"] as? String == id }) {
-            list[index].merge(row) { _, new in new }
-        } else if row["updated_at"] is Double {
-            list.append(row)
-        } else {
-            self.relist()
-            return
-        }
-        self.rawSessions = list
-        // A background import announces a batch one row at a time.
-        // Group the catalogue rebuilds rather than sorting every list per row.
-        guard self.isCatalogue else { self.rebuild(); return }
-        guard !self.rebuildScheduled else { return }
-        self.rebuildScheduled = true
-        self.queue.asyncAfter(deadline: .now() + 0.1) { [weak self] in
-            self?.rebuildScheduled = false
-            self?.rebuild()
-        }
-    }
-
-    /// Reads the lists again, a moment after the frame that says they changed.
-    func relist() {
-        if self.relisting {
-            return
-        }
-        self.relisting = true
-        self.queue.asyncAfter(deadline: .now() + 0.4) { [weak self] in
-            guard let self else {
-                return
-            }
-            self.relisting = false
-            self.listSessions()
-        }
-    }
-
-    /// Asks for the computer's chats. `taken` are chats it has by now, so an
-    /// answer without one of them means that it is gone.
-    private func listSessions(having taken: [Chat] = []) {
         let request = UUID().uuidString.lowercased()
-        for chat in taken {
+        self.listRequest = request
+        for chat in self.chats.values where chat.listing != nil {
             chat.listing = request
         }
-        self.connection.send(["action": "list_sessions", "history_version": 3, "local_only": self.onlyLocalSessions, "request_id": request])
+        self.send(["action": "list_sessions", "history_version": 3, "request_id": request, "local_only": true, "include_archived": false,
+                   "fields": Self.rowFields, "since": self.rawSessions == nil ? "" : self.listStamp ?? ""])
     }
 
-    /// Reads a chat's newest turns again and tells Telegram what changed.
-    func refresh(_ chat: Chat, checkSource: Bool = false) {
+    /// The computer's own only: the phone has the others' from themselves.
+    private func listProjects() {
+        var frame: [String: Any] = ["action": "list_projects", "session_id": "", "local_only": true, "fields": Self.projectFields]
+        frame["known"] = self.rawProjects == nil ? nil : self.projectsDigest
+        self.send(frame)
+    }
+
+    /// Whether what a frame tells is of another computer linked to this one.
+    /// A Worker that leads to those tells of them as well.
+    private func isForeign(_ row: [String: Any], _ envelope: [String: Any] = [:]) -> Bool {
+        guard self.abilities?.contains("machine_passage") == true, let machine = (row["machine_id"] ?? envelope["machine_id"]) as? String else {
+            return false
+        }
+        return !machine.isEmpty && machine != "local"
+    }
+
+    /// The computers linked to this one, from its list of machines.
+    private func take(machines items: [[String: Any]]) {
+        var found: [(name: String, host: String?)] = []
+        let linked = items.compactMap { item -> ComputerList.Machine? in
+            guard let id = item["id"] as? String, item["enabled"] as? Bool != false,
+                  (item["connection"] as? [String: Any])?["kind"] as? String == "openprogram" else {
+                return nil
+            }
+            if item["discovered"] as? Bool == true {
+                found.append((name: (item["name"] as? String) ?? id, host: item["host_id"] as? String))
+                return nil
+            }
+            return ComputerList.Machine(id: id, name: (item["name"] as? String) ?? id, host: item["host_id"] as? String, system: item["system"] as? String)
+        }
+        let leads = self.abilities?.contains("machine_passage") == true
+        self.hidesLinked = !leads && !linked.isEmpty
+        self.found = found
+        if self.connection.target?.through == nil {
+            self.catalogue.linked?(self, leads ? linked : [])
+        }
+    }
+
+    /// Keeps on the computer which projects of others its project is the same
+    /// as. `completion` gets the reason when it did not.
+    func decide(_ project: String, sameAs choice: String, completion: @escaping (String?) -> Void) {
         if self.isDemo {
             return
         }
-        guard chat.total != nil else {
+        self.requestByType(["action": "update_project", "project_id": project, "patch": ["same_as_choice": choice]], expecting: "project_updated") { data in
+            let answer = data as? [String: Any]
+            completion(answer?["ok"] as? Bool == true ? nil : (answer?["error"] as? String) ?? "")
+        }
+    }
+
+    /// Reads what changed in a chat's newest turns and tells Telegram.
+    ///
+    /// `external`: the computer said that they changed. Otherwise the person
+    /// opened the chat, and the computer looks whether its own app, as of an
+    /// imported chat, has more.
+    func refresh(_ chat: Chat, external: Bool = true) {
+        if self.isDemo || chat.total == nil {
             return
         }
         if chat.refreshing {
             chat.refreshAgain = true
             return
         }
-        chat.refreshing = true
-        let request = UUID().uuidString.lowercased()
-        self.pendingLoads[request] = chat.id
-        self.refreshes.insert(request)
-        self.scheduleLoadTimeout(request, session: chat.id)
-        self.connection.send(["action": "load_session", "session_id": chat.id, "request_id": request, "history_version": 3, "external_refresh": !checkSource])
+        self.ask(chat, external ? ["external_refresh": true] : [:])
     }
 
     /// A turn begins with what the person wrote.
@@ -1570,6 +2541,8 @@ final class TelegramWorld {
         chat.turns[turn] = [Row(id: "", role: "user", kind: "user", content: written.text, date: date, blocks: [], running: false, files: written.files)]
         chat.total = turn + 1
         chat.live = turn
+        chat.liveRequest = nil
+        chat.stopWanted = false
         chat.updated = max(chat.updated, date)
         return turn
     }
@@ -1593,8 +2566,13 @@ final class TelegramWorld {
     /// message is queued per chat and dispatched once the active run clears.
     /// `random` is Telegram's own number of the message, 0 for one without.
     func send(_ chat: Chat, _ side: Side = .forum, text: String, files: [TelegramUpload] = [], random: Int64 = 0, completion: @escaping ((ids: [Int32], date: Int32)?) -> Void) {
-        if self.isBusy(chat) || !chat.queuedSends.isEmpty || (!self.isDemo && self.capabilities == nil) {
-            chat.queuedSends.append(QueuedSend(side: side, text: text, files: files, random: random, completion: completion))
+        chat.written = true
+        self.keepBegun(chat)
+        if self.isBusy(chat) || !chat.queuedSends.isEmpty || self.mustWait {
+            let since = random == 0 ? TelegramWorld.now : self.kept.waits(random, since: TelegramWorld.now)
+            chat.queuedSends.append(QueuedSend(side: side, text: text, files: files, random: random, since: since, completion: completion))
+            self.endWaiting(in: chat, at: since)
+            self.catalogue.remark()
             TelegramServerLog.write("queued send \(chat.id.suffix(6)) queue=\(chat.queuedSends.count) busy=\(self.isBusy(chat)) connected=\(self.connected)")
             if self.isBusy(chat) && !chat.refreshing && !self.hasInFlightSend(for: chat) && (self.isDemo || self.connected) {
                 self.scheduleRunActiveProbe(for: chat)
@@ -1604,37 +2582,78 @@ final class TelegramWorld {
         self.dispatchSend(chat, side, text: text, files: files, random: random, completion: completion)
     }
 
+    /// Nothing can be sent to the computer now.
+    private var mustWait: Bool {
+        return self.isDemo ? self.isAsleep : self.capabilities == nil
+    }
+
+    /// A message that has waited for as long as it may is marked as not sent,
+    /// also while the computer stays away.
+    private func endWaiting(in chat: Chat, at since: Int32) {
+        let end = Date(timeIntervalSince1970: Double(since) + Self.waitLimit)
+        self.queue.asyncAfter(wallDeadline: .now() + max(0, end.timeIntervalSinceNow)) { [weak self, weak chat] in
+            if let self, let chat {
+                self.failOverdue(in: chat)
+            }
+        }
+    }
+
+    private func isOverdue(_ item: QueuedSend) -> Bool {
+        return item.since != 0 && Date().timeIntervalSince1970 >= Double(item.since) + Self.waitLimit
+    }
+
+    private func failOverdue(in chat: Chat) {
+        let overdue = chat.queuedSends.filter(self.isOverdue)
+        guard !overdue.isEmpty else {
+            return
+        }
+        chat.queuedSends.removeAll(where: self.isOverdue)
+        self.catalogue.remark()
+        for item in overdue {
+            self.kept.waited(item.random)
+            item.completion(nil)
+        }
+        self.tellNotSent(code: "waited_too_long", detail: "")
+    }
+
+    /// The person deleted a message that Telegram knows by `random`, while it
+    /// waits. One that is on its way is the computer's to answer.
+    func withdraw(_ random: Int64) {
+        for chat in self.chats.values {
+            guard let at = chat.queuedSends.firstIndex(where: { $0.random == random }) else {
+                continue
+            }
+            chat.queuedSends.remove(at: at)
+            self.catalogue.remark()
+            self.kept.waited(random)
+            if chat.local, chat.queuedSends.isEmpty, chat.begunBy == random {
+                // It was all there was of the chat it began.
+                self.delete(chat)
+            }
+            return
+        }
+    }
+
+    /// How many messages wait for the computer.
+    var waitingMessages: Int {
+        return self.chats.values.reduce(0) { $0 + $1.queuedSends.count }
+    }
+
     private func dispatchSend(_ chat: Chat, _ side: Side, text: String, files: [TelegramUpload], random: Int64, completion: @escaping ((ids: [Int32], date: Int32)?) -> Void) {
         let now = TelegramWorld.now
-        let maxKnown = self.chats.values.map(\.updated).max() ?? 0
+        let maxKnown = self.catalogue.newest
         let date = (maxKnown > now && maxKnown <= now + 120) ? maxKnown + 1 : max(now, chat.updated)
         let before = self.top(of: chat, side)
-        let channelHighest: Int32 = {
-            switch side {
-            case .forum:
-                return self.chats.values
-                    .filter { $0.channel == chat.channel }
-                    .compactMap { $0.told.keys.max() ?? ($0.total != nil ? self.top(of: $0, .forum) : nil) }
-                    .max() ?? 0
-            case .agent:
-                let agentUser = self.agent(chat.agent)?.user
-                return self.chats.values
-                    .filter { $0.direct != 0 && (agentUser == nil || self.agent($0.agent)?.user == agentUser) }
-                    .compactMap { $0.toldDirect.keys.max() ?? ($0.total != nil ? self.top(of: $0, .agent) : nil) }
-                    .max() ?? 0
-            }
-        }()
-        let previousLive = chat.live
+        let channelHighest = self.catalogue.highest(beside: chat, side)
         let hadTotal = chat.total != nil
         let turn = self.begin(chat, text: files.isEmpty ? text : "", date: date)
         chat.runActive = true
-        chat.runActiveFallbackGeneration &+= 1
         var ids = [self.number(chat, side, .row(turn: turn, row: 0), at: date, after: max(before, channelHighest))]
         for part in 1 ..< max(1, files.count) {
             ids.append(self.number(chat, side, .part(turn: turn, row: 0, part: part), at: date, after: ids[ids.count - 1]))
         }
         if files.isEmpty {
-            chat[keyPath: side.told][ids[0]] = text
+            chat[keyPath: side.told][ids[0]] = TelegramRich.mark(text)
         }
         // The same message again after it was marked as not sent keeps its id,
         // and so does one Telegram sends again because the app was ended first.
@@ -1655,6 +2674,7 @@ final class TelegramWorld {
             if !chat.agent.isEmpty {
                 frame.agentId = chat.agent
             }
+            Self.add(chat.choices, to: &frame)
         }
         for file in files {
             self.files.expect(file.facts, session: chat.id)
@@ -1664,9 +2684,9 @@ final class TelegramWorld {
             return
         }
         let id = SendID(chat: chat.id, request: request)
-        self.sends[id] = Send(chat: chat, turn: turn, previousLive: previousLive, hadTotal: hadTotal, side: side, text: text, messages: ids, files: files, random: random, frame: frame, completion: completion, repeated: request == failed?.request && failed?.mayRun == true, done: { taken in
-            completion(taken ? (ids, date) : nil)
-        })
+        chat.liveRequest = request
+        chat.filing += files.isEmpty ? 0 : 1
+        self.sends[id] = Send(chat: chat, turn: turn, hadTotal: hadTotal, side: side, text: text, messages: ids, date: date, files: files, random: random, frame: frame, completion: completion, repeated: request == failed?.request && failed?.mayRun == true)
         // The computer answers a message it has with what it took or why
         // not, in its own time: a chat's first file is one it sets a folder
         // up for. Until then the message is on its way, as Telegram shows
@@ -1691,7 +2711,7 @@ final class TelegramWorld {
                 return Wire.Attachment(data: file.data.base64EncodedString(), type: shown ? "image" : "document", mediaType: file.facts.type, filename: file.name)
             }
         }
-        self.connection.send(frame.json)
+        self.send(frame.json)
     }
 
     /// Unless the computer answers it, or the connection ends, before then.
@@ -1765,26 +2785,31 @@ final class TelegramWorld {
     }
 
     /// The computer has the message, in the chat it calls `session`. `stored`
-    /// is its text as kept there; nil when the answer does not give it.
-    private func take(_ request: SendID, session: String, stored: String?) {
+    /// is its text as kept there; nil when the answer does not give it. `read`
+    /// is the first read of a chat the computer sends the changes of from now on.
+    private func take(_ request: SendID, session: String, stored: String?, read: [String: Any]? = nil) {
         guard let send = self.sends.removeValue(forKey: request) else {
             return
         }
         let chat = send.chat
-        // Turns not read yet, or missed while the connection was gone.
-        let readAgain = (!send.hadTotal && !chat.local) || send.interrupted || stored == nil
+        let wasLocal = chat.local
         self.adopt(chat, as: session)
         let finish = { [weak self] in
-            send.done(true)
-            guard let self, readAgain else {
+            send.completion((send.messages, send.date))
+            guard let self else {
                 return
             }
-            // Clear `live` before refreshing so loaded() doesn't skip real turns
-            // behind `index >= live`; a later turn's is not this message's.
-            if chat.live == send.turn {
-                chat.live = nil
+            chat.filing -= send.files.isEmpty ? 0 : 1
+            self.touch(chat)
+            if wasLocal || chat.transcript.revision == nil {
+                // Its settings are not in the answer, or its turns are not.
+                self.refresh(chat)
+            } else if !chat.opened {
+                self.leave(chat)
             }
-            self.refresh(chat)
+        }
+        if let read {
+            _ = self.taken(chat, read: read)
         }
         if send.files.isEmpty {
             finish()
@@ -1798,13 +2823,14 @@ final class TelegramWorld {
     /// Reads where the computer keeps the files of a message it took earlier:
     /// the answer to a repeated send says only that it has it.
     private func readStored(_ send: Send, completion: @escaping () -> Void) {
-        self.request(["action": "load_session", "session_id": send.chat.id, "history_version": 3]) { [weak self] _, data in
-            let turns = (data["turns"] as? [[String: Any]]) ?? []
-            let rows = turns.flatMap { ($0["rows"] as? [[String: Any]]) ?? [] }.compactMap(TelegramWorld.row)
+        self.request(["action": "load_session", "session_id": send.chat.id, "history_version": 3, "fields": [String]()]) { [weak self] _, data in
+            let read = TelegramTranscript()
+            _ = read.take(read: data)
             let words = send.text.trimmingCharacters(in: .whitespacesAndNewlines)
-            let row = rows.last(where: { $0.role == "user" && $0.files.count == send.files.count && $0.content == words })
+            let found = read.turns.flatMap(\.rows).filter { $0.role == "user" }.map { TelegramMarkers.split($0.content.value) }
+                .last(where: { $0.files.count == send.files.count && $0.text == words })
             // With no such row the files are given by name until the chat is read.
-            self?.keep(send, written: (row?.content ?? send.text, row?.files ?? send.files.map { TelegramFile(name: $0.name, path: "") }), completion: completion)
+            self?.keep(send, written: found ?? (send.text, send.files.map { TelegramFile(name: $0.name, path: "") }), completion: completion)
         }
     }
 
@@ -1836,12 +2862,12 @@ final class TelegramWorld {
         }
         self.sends[request] = nil
         let chat = send.chat
-        send.done(true)
+        send.completion((send.messages, send.date))
+        chat.filing -= send.files.isEmpty ? 0 : 1
         chat.live = nil
         chat.runActive = false
-        chat.runActiveFallbackGeneration &+= 1
         chat.turns[send.turn]?.append(Row(id: "command_" + request.request, role: "assistant", kind: "assistant", content: answer, date: TelegramWorld.now, blocks: [], running: false))
-        self.touched?(chat)
+        self.catalogue.touched?(chat)
         self.drainQueuedSend(for: chat)
     }
 
@@ -1867,17 +2893,18 @@ final class TelegramWorld {
 
     private func rollbackSend(_ send: Send) {
         let chat = send.chat
+        chat.filing -= send.files.isEmpty ? 0 : 1
         if chat.live == send.turn {
-            chat.live = send.previousLive
-        }
-        chat.turns[send.turn] = nil
-        if !send.hadTotal {
-            chat.total = nil
-        } else if chat.total == send.turn + 1 {
-            chat.total = send.turn
-        }
-        for id in send.messages {
-            chat[keyPath: send.side.told][id] = nil
+            chat.live = nil
+            chat.turns[send.turn] = nil
+            if !send.hadTotal && chat.transcript.turns.isEmpty {
+                chat.total = nil
+            } else if chat.total == send.turn + 1 {
+                chat.total = send.turn
+            }
+            for id in send.messages {
+                chat[keyPath: send.side.told][id] = nil
+            }
         }
         for sent in send.files {
             self.files.settle(sent.facts, session: chat.id)
@@ -1901,11 +2928,8 @@ final class TelegramWorld {
             }
         }
         self.rollbackSend(send)
-        if send.previousLive == nil && !self.hasInFlightSend(for: chat) {
-            chat.runActive = false
-            chat.runActiveFallbackGeneration &+= 1
-        }
-        send.done(false)
+        chat.runActive = false
+        send.completion(nil)
         if let code {
             self.tellNotSent(code: code, detail: detail)
         }
@@ -1919,8 +2943,8 @@ final class TelegramWorld {
     /// Telegram marks a message as not sent without a reason: the reason is
     /// shown as the alert a datacenter can have it show.
     private func tellNotSent(code: String, detail: String) {
-        let text = Self.reasonNotSent(code: code, detail: detail)
-        self.changed?(.updates(.init(updates: [.updateServiceNotification(.init(flags: bits(0), inboxDate: nil, type: "MESSAGE_NOT_SENT", message: text, media: .messageMediaEmpty, entities: []))], users: [], chats: [], date: TelegramWorld.now, seq: 0)))
+        let text = self.reasonNotSent(code: code, detail: detail)
+        self.catalogue.changed?(.updates(.init(updates: [.updateServiceNotification(.init(flags: bits(0), inboxDate: nil, type: "MESSAGE_NOT_SENT", message: text, media: .messageMediaEmpty, entities: []))], users: [], chats: [], date: TelegramWorld.now, seq: 0)))
     }
 
     /// `Wire.sendRefusals`, which is English.
@@ -1933,8 +2957,8 @@ final class TelegramWorld {
         "worker_stopping": "消息未发送：OpenProgram 正在重启，重新连接后请再次发送。",
     ]
 
-    static func reasonNotSent(code: String, detail: String) -> String {
-        let zh = Locale.preferredLanguages.first?.hasPrefix("zh") == true
+    func reasonNotSent(code: String, detail: String) -> String {
+        let zh = AppLanguage.isChinese
         if let refusal = Wire.sendRefusals[code] {
             return (zh ? Self.sendRefusalsInChinese[code] : nil) ?? refusal.message
         }
@@ -1945,9 +2969,15 @@ final class TelegramWorld {
         case "connection_lost":
             reason = zh ? "电脑确认收到之前连接断开了，电脑可能已经收到这条消息。" : "The connection was lost before the computer confirmed it. The computer may have received it."
         case "computer_changed":
-            reason = zh ? "电脑确认收到之前，手机已不再连接这台电脑。" : "The phone stopped using that computer before it confirmed the message."
+            reason = zh ? "电脑确认收到之前，它已从这台手机中移除。" : "The computer was removed from this phone before it confirmed the message."
+        case "waited_too_long":
+            reason = zh ? "\(self.computer.displayName) 已有 24 小时没有连接。可以重新发送。" : "\(self.computer.displayName) was not connected for 24 hours. You can send it again."
+        case "attachment_refused" where zh:
+            reason = "电脑没有收下附件（\(detail)）。"
         case "send_not_saved":
             reason = zh ? "电脑没有保存它，请重新发送。" : "The computer did not save it. Send it again."
+        case "chat_gone":
+            reason = zh ? "这个对话已在别处归档或删除。" : "The conversation was archived or deleted elsewhere."
         case "session_deleted":
             reason = zh ? "这个对话已被删除。" : "The conversation was deleted."
         default:
@@ -1969,37 +2999,40 @@ final class TelegramWorld {
         self.scheduleRunActiveProbe(for: chat)
     }
 
+    /// Messages wait for a run whose end the computer tells. Whether there is
+    /// one is asked a moment later, once: the computer may have been busy with
+    /// something it tells no end of.
     private func scheduleRunActiveProbe(for chat: Chat) {
-        chat.runActiveFallbackGeneration &+= 1
-        let gen = chat.runActiveFallbackGeneration
+        guard !chat.asksRunState else {
+            return
+        }
+        chat.asksRunState = true
         self.queue.asyncAfter(deadline: .now() + 2.0) { [weak self, weak chat] in
-            guard let self, let chat,
-                  self.connected,
-                  chat.runActiveFallbackGeneration == gen,
-                  chat.runActive,
-                  !chat.queuedSends.isEmpty,
-                  !self.hasInFlightSend(for: chat),
-                  !chat.refreshing else {
+            guard let self, let chat, chat.asksRunState else {
                 return
             }
-            if chat.total != nil {
-                self.refresh(chat)
-            } else {
-                chat.runActive = false
-                self.drainQueuedSend(for: chat)
+            chat.asksRunState = false
+            if self.connected, chat.runActive, !chat.queuedSends.isEmpty, !self.hasInFlightSend(for: chat) {
+                self.askRunState(chat)
             }
         }
     }
 
     func drainQueuedSend(for chat: Chat) {
-        guard (self.isDemo || self.capabilities != nil),
+        guard !self.mustWait,
               self.chats[chat.id] === chat,
               !chat.queuedSends.isEmpty,
               chat.restartHold == nil,
               !self.isBusy(chat) else {
             return
         }
+        self.failOverdue(in: chat)
+        guard !chat.queuedSends.isEmpty else {
+            return
+        }
         let next = chat.queuedSends.removeFirst()
+        self.catalogue.remark()
+        self.kept.waited(next.random)
         self.dispatchSend(chat, next.side, text: next.text, files: next.files, random: next.random, completion: next.completion)
     }
 
@@ -2016,6 +3049,7 @@ final class TelegramWorld {
         let pending = chat.queuedSends
         chat.queuedSends = []
         for item in pending {
+            self.kept.waited(item.random)
             item.completion(nil)
         }
         if let code {
@@ -2024,20 +3058,26 @@ final class TelegramWorld {
     }
 
     /// A chat begun on the phone: the computer has it once its first message is sent.
-    func create(in project: Project, title: String, agent: Agent? = nil, untitled: Bool = false) -> Chat {
+    /// `message` is Telegram's number of the message it is begun by, if any.
+    func create(in project: Project, title: String, agent: Agent? = nil, untitled: Bool = false, message: Int64 = 0) -> Chat {
         let now = TelegramWorld.now
-        let chat = Chat(id: "local_" + UUID().uuidString.lowercased(), title: title, preview: "", updated: now, created: now, pinned: false, unread: false, agent: agent?.id ?? "", project: project.id)
-        chat.channel = project.channel
-        chat.topic = self.identity.topic(in: project.channel, of: chat.id, begun: now)
-        if let computer = self.computer {
-            chat.direct = self.identity.topic(in: TelegramIdentity.account, of: computer.id + "/" + chat.id, begun: now)
-        }
-        chat.shown = [.forum, .agent]
+        let chat = Chat(world: self, id: "local_" + UUID().uuidString.lowercased(), title: title, preview: "", updated: now, created: now, pinned: false, unread: false, agent: agent?.id ?? "", project: project.id)
         chat.untitled = untitled
-        chat.total = 0
-        chat.local = true
+        chat.begunBy = message
+        self.place(begun: chat, in: project.channel)
         self.chats[chat.id] = chat
+        self.keepBegun(chat)
+        self.catalogue.remark()
         return chat
+    }
+
+    /// A chat the computer does not have yet is there after the app was
+    /// closed, once something is in it, or the person named it or chose how it runs.
+    func keepBegun(_ chat: Chat) {
+        guard chat.local, chat.written || !chat.untitled || !chat.choices.isEmpty else {
+            return
+        }
+        self.kept.begin(TelegramKept.Begun(id: chat.id, title: chat.title, project: chat.project, agent: chat.agent, created: chat.created, untitled: chat.untitled, message: chat.begunBy, choices: chat.choices))
     }
 
     /// The computer took a chat begun on the phone: it goes by the computer's
@@ -2048,110 +3088,227 @@ final class TelegramWorld {
         }
         chat.local = false
         chat.projectBindPending = true
+        self.kept.took(chat.id)
         if session != chat.id {
             self.chats[chat.id] = nil
-            self.identity.rename(in: chat.channel, chat: chat.id, to: session)
-            if let computer = self.computer {
-                self.identity.rename(in: TelegramIdentity.account, chat: computer.id + "/" + chat.id, to: computer.id + "/" + session)
+            for space in [chat.channel, TelegramIdentity.account] {
+                self.identity.rename(in: space, chat: TelegramIdentity.name(self.computer.id, chat.id), to: TelegramIdentity.name(self.computer.id, session))
             }
             chat.id = session
             self.chats[session] = chat
         }
-        self.connection.send(["action": "set_session_project", "session_id": session, "project_id": chat.project])
-        self.connection.send(["action": "list_projects", "session_id": "", "local_only": self.onlyLocalSessions])
-        // The projects may be here before a list of chats that has this one.
-        self.listSessions(having: [chat])
+        // Its row comes when the computer lists it.
+        chat.listing = ""
+        self.send(["action": "set_session_project", "session_id": session, "project_id": chat.project])
         if !chat.title.isEmpty && !chat.untitled {
-            chat.naming = chat.title
-            self.connection.send(["action": "rename_session", "session_id": session, "title": chat.title])
+            self.change(chat, .title, title: chat.title)
         }
-        // The branch the computer made for the chat, for the next message.
-        self.refresh(chat)
+        self.chooseRest(of: chat)
     }
 
     func rename(_ chat: Chat, title: String) {
-        chat.title = title
-        if !chat.local {
-            chat.naming = title
-            self.connection.send(["action": "rename_session", "session_id": chat.id, "title": title])
-        }
+        // As the computer keeps it.
+        chat.title = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.keepBegun(chat)
+        self.change(chat, .title, title: chat.title)
     }
 
     func pin(_ chat: Chat, _ pinned: Bool) {
         chat.pinned = pinned
-        if !chat.local {
-            self.connection.send(["action": "update_session_flags", "session_id": chat.id, "pinned": pinned])
-        }
+        self.change(chat, .pinned, pinned: pinned)
     }
 
     func delete(_ chat: Chat) {
         self.failQueuedSends(for: chat)
         chat.runActive = false
-        chat.runActiveFallbackGeneration &+= 1
         // Sent again on the next connection, it would begin the chat anew.
         for request in self.sends.filter({ $0.value.chat === chat }).keys {
             self.refuse(request, code: nil)
         }
         self.chats[chat.id] = nil
-        self.removed?(chat)
-        if !chat.local {
-            self.connection.send(["action": "delete_session", "session_id": chat.id])
+        self.kept.forget(chat.id)
+        self.catalogue.gone?(chat)
+        self.change(chat, .deleted)
+    }
+
+    // MARK: Changes the computer has not confirmed
+
+    /// Keeps what the person changed until the computer answers. It is sent
+    /// now, or once the computer is connected and has said what it holds.
+    private func change(_ chat: Chat, _ kind: TelegramKept.Change.Kind, title: String? = nil, pinned: Bool? = nil) {
+        guard !self.isDemo, !chat.local else {
+            return
+        }
+        let change = TelegramKept.Change(id: UUID().uuidString.lowercased(), chat: chat.id, kind: kind, title: title, pinned: pinned)
+        self.kept.keep(change)
+        if self.takesChanges {
+            self.send(change)
         }
     }
 
-    /// A turn is over: what the computer saved of it is the chat.
-    private func settle(_ chat: Chat, slotCleared: Bool = false) {
-        // A message not answered yet is not the turn that is over.
-        chat.live = self.sends.values.first(where: { $0.chat === chat })?.turn
-        chat.liveBlocksPending = false
-        chat.execution = nil
-        if slotCleared {
-            chat.runActive = false
-            chat.runActiveFallbackGeneration &+= 1
-        } else if chat.runActive {
-            // `result` / `error` arrives slightly before `running_task_clear`.
-            // Keep `runActive` until `running_task_clear` lands (or fallback fires).
-            chat.runActiveFallbackGeneration &+= 1
-            let gen = chat.runActiveFallbackGeneration
-            self.queue.asyncAfter(deadline: .now() + 1.0) { [weak self, weak chat] in
-                guard let self, let chat, chat.runActiveFallbackGeneration == gen, chat.runActive else {
-                    return
-                }
-                chat.runActive = false
-                self.drainQueuedSend(for: chat)
+    private var takesChanges: Bool {
+        return self.connected && self.sessionsRead && self.capabilities != nil
+    }
+
+    /// Sends what an earlier connection left without an answer, but not what
+    /// the computer's list shows as made already.
+    private func sendChanges() {
+        guard self.takesChanges, let rows = self.rawSessions else {
+            return
+        }
+        for change in self.kept.changes where !self.sentChanges.contains(change.id) {
+            let row = rows[change.chat]
+            let isMade: Bool
+            switch change.kind {
+            case .title:
+                isMade = row?["title"] as? String == change.title
+            case .pinned:
+                isMade = (row?["pinned"] as? Bool ?? false) == change.pinned
+            case .deleted:
+                isMade = row == nil
+            }
+            if isMade || row == nil && self.chats[change.chat]?.listing == nil {
+                self.kept.settled(change)
+            } else {
+                self.send(change)
             }
         }
-        if chat.total != nil {
-            // The reply's message takes the draft's place; the draft ends after it.
-            self.refresh(chat)
-        } else {
-            self.endDraft(chat)
-            if slotCleared {
-                self.drainQueuedSend(for: chat)
-            }
+    }
+
+    private func send(_ change: TelegramKept.Change) {
+        self.sentChanges.insert(change.id)
+        var frame: [String: Any] = ["session_id": change.chat, "request_id": change.id]
+        switch change.kind {
+        case .title:
+            frame["action"] = "rename_session"
+            frame["title"] = change.title ?? ""
+        case .pinned:
+            frame["action"] = "update_session_flags"
+            frame["pinned"] = change.pinned ?? false
+        case .deleted:
+            frame["action"] = "delete_session"
         }
-        self.relist()
+        self.send(frame)
+    }
+
+    /// A change that still stands over what the computer's row says. A row
+    /// that says the same after it was sent is the computer's answer, the
+    /// only one an older Worker gives for a flag.
+    private func pending(_ kind: TelegramKept.Change.Kind, of chat: String, isMade: (TelegramKept.Change) -> Bool) -> TelegramKept.Change? {
+        guard let change = self.kept.change(kind, of: chat) else {
+            return nil
+        }
+        if self.sentChanges.contains(change.id), isMade(change) {
+            self.kept.settled(change)
+            return nil
+        }
+        return change
+    }
+
+    private func settle(_ kind: TelegramKept.Change.Kind, of chat: String) {
+        if let change = self.kept.change(kind, of: chat) {
+            self.kept.settled(change)
+        }
+    }
+
+    /// The computer's answer to a change.
+    private func answered(_ data: [String: Any]) {
+        guard let chat = data["session_id"] as? String, let request = data["request_id"] as? String else {
+            return
+        }
+        if data["status"] as? String == "failed" {
+            self.notChanged(data, code: data["code"] as? String)
+            return
+        }
+        guard let change = self.kept.changes.first(where: { $0.id == request }) else {
+            // It was changed again since: that one is on its way.
+            return
+        }
+        self.kept.settled(change)
+        switch change.kind {
+        case .title:
+            if let title = data["title"] as? String {
+                self.rawSessions?[chat]?["title"] = title
+            }
+            self.apply([chat])
+        case .pinned:
+            if let pinned = (data["flags"] as? [String: Any])?["pinned"] as? Bool {
+                self.rawSessions?[chat]?["pinned"] = pinned
+            }
+            self.apply([chat])
+        case .deleted:
+            self.rawSessions?[chat] = nil
+        }
+        self.keepLists()
+    }
+
+    /// The computer refused a change: what it holds is shown again, and why.
+    private func notChanged(_ data: [String: Any]?, code: String?) {
+        guard let request = data?["request_id"] as? String, let change = self.kept.changes.first(where: { $0.id == request }) else {
+            return
+        }
+        if code == "worker_stopping" {
+            // It restarts: the change is sent again on the next connection.
+            return
+        }
+        let title = change.kind == .deleted ? self.rawSessions?[change.chat]?["title"] as? String : self.chats[change.chat]?.title
+        self.kept.settled(change)
+        self.apply([change.chat])
+        self.catalogue.tell(Self.refusal(of: change, title: title ?? "", code: code, by: self.catalogue.name(of: self)))
+    }
+
+    private static func refusal(of change: TelegramKept.Change, title: String, code: String?, by computer: String) -> String {
+        let zh = AppLanguage.isChinese
+        let what: String
+        switch change.kind {
+        case .title:
+            what = zh ? "没有改名为“\(title)”" : "The chat was not renamed to “\(title)”"
+        case .pinned:
+            what = change.pinned == true ? (zh ? "“\(title)”没有置顶" : "“\(title)” was not pinned") : (zh ? "“\(title)”没有取消置顶" : "“\(title)” was not unpinned")
+        case .deleted:
+            what = zh ? "“\(title)”没有删除" : "“\(title)” was not deleted"
+        }
+        let why: String
+        switch code {
+        case "session_not_found":
+            why = zh ? "\(computer) 上已没有这个对话" : "\(computer) does not have this chat any more"
+        case "forbidden":
+            why = zh ? "\(computer) 不允许这台手机这样做" : "\(computer) does not allow this phone to do that"
+        default:
+            why = zh ? "\(computer) 没能保存" : "\(computer) could not save it"
+        }
+        return zh ? "\(what)：\(why)。" : "\(what): \(why)."
     }
 
     func endDraft(_ chat: Chat) {
+        chat.passage = nil
         guard let id = chat.draft else {
             return
         }
         chat.draft = nil
         chat.draftText = ""
-        self.streamEnded?(chat, id)
+        self.catalogue.streamEnded?(chat, id)
     }
 
-    /// Stops the run answering in a chat.
+    /// Stops the run answering in a chat. Before the computer has said which
+    /// one it is, as after a lost connection, it is stopped as soon as it has.
     func stop(_ chat: Chat) {
         if self.isDemo {
             self.demoStop(chat)
             return
         }
-        guard let execution = chat.execution else {
+        // The draft whose Stop was pressed is gone: its text goes on in the message.
+        if let row = chat.transcript.turns.suffix(2).flatMap(\.rows).last(where: \.isOpen) {
+            chat.stopped = row.id
+            self.show(chat, [chat.transcript.end - 1])
+            self.touch(chat)
+        }
+        guard self.connected, let execution = chat.execution else {
+            chat.stopWanted = chat.runActive || !self.runsRead
             return
         }
-        self.connection.send(Wire.CancelCommand(commandId: UUID().uuidString.lowercased(), executionId: execution.id, expectedVersion: execution.version, payload: Wire.NoPayload()).json)
+        chat.stopWanted = false
+        self.send(Wire.CancelCommand(commandId: UUID().uuidString.lowercased(), executionId: execution.id, expectedVersion: execution.version, payload: Wire.NoPayload()).json)
     }
 
     // MARK: Request / Response & Waits
@@ -2172,30 +3329,39 @@ final class TelegramWorld {
             guard !done else { return }
             done = true
             self?.pendingRequests.removeValue(forKey: requestId)
+            // Told that there is no answer, the person does not expect it to be sent later.
+            self?.connection.withdraw(requestId)
             completion("timeout", [:])
         }
         self.connection.send(payload)
     }
 
     /// Sends a WS frame and invokes `completion` on the next frame of `type`
-    /// (for actions whose response frame does not echo `request_id`).
-    func requestByType(_ frame: [String: Any], expecting type: String, completion: @escaping (Any?) -> Void) {
-        var done = false
-        self.pendingTypeCallbacks[type, default: []].append { data in
-            guard !done else { return }
-            done = true
-            completion(data)
+    /// that is its answer (for actions whose response frame does not echo
+    /// `request_id`). With nil when the computer is not connected, goes away
+    /// before it answers, or says nothing for 15s: nothing is sent later.
+    func requestByType(_ frame: [String: Any], expecting type: String, where isAnswer: @escaping (Any) -> Bool = { _ in true }, completion: @escaping (Any?) -> Void) {
+        guard self.connected else {
+            completion(nil)
+            return
         }
+        let id = UUID()
+        self.awaited[type, default: []].append(Awaited(id: id, isAnswer: isAnswer, completion: completion))
         self.queue.asyncAfter(deadline: .now() + 15.0) { [weak self] in
-            guard !done else { return }
-            done = true
-            if var list = self?.pendingTypeCallbacks[type], !list.isEmpty {
-                list.removeFirst()
-                self?.pendingTypeCallbacks[type] = list.isEmpty ? nil : list
+            guard let self, let index = self.awaited[type]?.firstIndex(where: { $0.id == id }) else {
+                return
             }
+            self.awaited[type]?.remove(at: index)
             completion(nil)
         }
         self.connection.send(frame)
+    }
+
+    /// What was asked of a connection that ended gets no answer.
+    private func endAwaited() {
+        let awaited = self.awaited.values.flatMap { $0 }
+        self.awaited = [:]
+        awaited.forEach { $0.completion(nil) }
     }
 
     static func harnessFromProvider(_ provider: String) -> String {
@@ -2260,6 +3426,8 @@ final class TelegramWorld {
         }
         if let model = dict["model"] as? String {
             chat.settings.model = model
+        } else if dict["model"] is NSNull {
+            chat.settings.model = ""
         }
         if let harness = dict["harness"] as? String {
             chat.settings.harness = harness
@@ -2275,8 +3443,9 @@ final class TelegramWorld {
         return nil
     }
 
+    /// The question a typed message answers: the only open one that takes one.
     func openCustomQuestion(in chat: Chat) -> TelegramWaitItem? {
-        let open = chat.waits.filter { $0.acceptsAnswer && $0.kind != "approval" && $0.allowCustom }
+        let open = chat.waits.filter { $0.step?.allowCustom == true }
         return open.count == 1 ? open.first : nil
     }
 
@@ -2299,14 +3468,14 @@ final class TelegramWorld {
         }
         chat.waits.append(item)
         chat.updated = max(chat.updated, item.createdAt)
-        self.touched?(chat)
+        self.catalogue.touched?(chat)
     }
 
     func handleWaitEnded(id: String, summary: String) {
         for chat in self.chats.values {
             if let item = chat.waits.first(where: { $0.id == id }), item.isOpen {
                 item.resolvedSummary = summary
-                self.touched?(chat)
+                self.catalogue.touched?(chat)
                 return
             }
         }
@@ -2356,7 +3525,7 @@ final class TelegramWorld {
     /// a reconnect the same command, with its id, is answered with the result
     /// it already has, or carried out if it never arrived.
     private func resendWaitCommands() {
-        // Not a command whose buttons are back, nor one of another computer's chat.
+        // Not a command whose buttons are back, nor one of a chat that is gone.
         self.waitCommands = self.waitCommands.filter { commandId, sent in
             sent.wait.sendingCommand == commandId && sent.wait.isOpen && self.chats[sent.chat.id] === sent.chat
         }
@@ -2375,7 +3544,7 @@ final class TelegramWorld {
             // and drawing one that is gone would hand Telegram its messages anew.
             if let (chat, wait) = self.wait(id: sent.wait.id) {
                 wait.resolvedSummary = sent.summary
-                self.touched?(chat)
+                self.catalogue.touched?(chat)
             }
         default:
             if let version = command.latestSnapshot?["status_version"] as? Int {
@@ -2396,7 +3565,7 @@ final class TelegramWorld {
         }
         wait.sendingCommand = nil
         wait.refusal = TelegramWaitItem.refusal(of: sent.summary, code: code)
-        self.touched?(chat)
+        self.catalogue.touched?(chat)
         self.connection.http("/api/questions?session_id=\(chat.id)") { [weak self] value in
             guard let self, let list = (value as? [String: Any])?["questions"] as? [[String: Any]],
                   wait.acceptsAnswer, self.chats[chat.id] === chat else {
@@ -2406,7 +3575,7 @@ final class TelegramWorld {
                 wait.refresh(from: current)
             } else {
                 wait.closed = true
-                self.touched?(chat)
+                self.catalogue.touched?(chat)
             }
         }
     }
@@ -2448,198 +3617,31 @@ final class TelegramWorld {
             return
         }
         guard let chat = self.chats[session] else {
-            if kind == "user_message" {
-                self.relist()
-            }
             return
         }
         switch kind {
-        case "user_message":
-            // Written on the computer, or on another phone.
-            guard chat.total != nil, chat.live == nil, let text = data["content"] as? String else {
-                return
-            }
-            chat.runActive = true
-            chat.runActiveFallbackGeneration &+= 1
-            _ = self.begin(chat, text: text, date: Int32((data["timestamp"] as? Double) ?? Double(TelegramWorld.now)))
-            self.learn(chat) { [weak self] in
-                self?.touched?(chat)
-            }
         case "stream_event":
-            guard let event = data["event"] as? [String: Any], let eventType = event["type"] as? String else {
+            self.show(chat, chat.transcript.take(text: data))
+        case "error":
+            // The end of the run is told on its own, and a message the computer
+            // refuses is named: this is a turn that failed.
+            guard !self.hasInFlightSend(for: chat), data["code"] as? String != "run_active" else {
                 return
             }
-            if ["thinking", "tool_use", "tool_result"].contains(eventType) {
-                self.appendLiveStreamEvent(event, to: chat)
+            let detail = ((data["content"] as? String) ?? (data["error"] as? String) ?? (data["message"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !detail.isEmpty, chat.total != nil else {
                 return
             }
-            guard eventType == "text", let delta = event["text"] as? String, !delta.isEmpty else {
-                return
+            let turn = chat.live ?? max(0, chat.transcript.end - 1)
+            chat.lastError = (turn: turn, text: detail, date: TelegramWorld.now)
+            if let rows = chat.turns[turn], turn >= chat.transcript.end {
+                chat.turns[turn] = self.withError(rows, at: turn, of: chat)
+            } else {
+                self.show(chat, [turn])
             }
-            if chat.draft == nil {
-                chat.draft = Int64.random(in: 1 ... Int64.max)
-                chat.draftText = ""
-            }
-            chat.draftText += delta
-            // As often as an eye follows: not once a token.
-            if !chat.draftPending {
-                chat.draftPending = true
-                self.queue.asyncAfter(deadline: .now() + 0.1) { [weak self, weak chat] in
-                    guard let self, let chat else {
-                        return
-                    }
-                    chat.draftPending = false
-                    if let id = chat.draft {
-                        self.streamed?(chat, id)
-                    }
-                }
-            }
-        case "result", "error", "cancelled":
-            if kind == "error" {
-                if self.hasInFlightSend(for: chat) {
-                    // The computer names the message it refuses: another turn failed.
-                    self.settle(chat)
-                    return
-                }
-                if data["code"] as? String == "run_active" {
-                    return
-                }
-                let detail = ((data["content"] as? String) ?? (data["error"] as? String) ?? (data["message"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                if !detail.isEmpty {
-                    let turn = chat.live ?? max(0, (chat.total ?? 1) - 1)
-                    let now = TelegramWorld.now
-                    chat.lastError = (turn: turn, text: detail, date: now)
-                    var rows = chat.turns[turn] ?? []
-                    if !rows.contains(where: { $0.role == "assistant" && $0.content.contains(detail) }) {
-                        rows.append(Row(id: "err_" + UUID().uuidString.lowercased(), role: "assistant", kind: "assistant", content: "⚠️ " + detail, date: now, blocks: [], running: false))
-                        chat.turns[turn] = rows
-                        chat.total = max(chat.total ?? 0, turn + 1)
-                    }
-                    self.touched?(chat)
-                }
-                self.endDraft(chat)
-                self.working?(chat, false)
-            }
-            self.settle(chat, slotCleared: false)
+            self.touch(chat)
         default:
             break
         }
-    }
-
-    private func appendLiveStreamEvent(_ event: [String: Any], to chat: Chat) {
-        guard chat.total != nil, let live = chat.live, let eventType = event["type"] as? String else {
-            return
-        }
-        let now = TelegramWorld.now
-        var rows = chat.turns[live] ?? []
-        var row: Row
-        var replaceLast = false
-        if let last = rows.last, last.role == "assistant" {
-            row = last
-            row.running = true
-            replaceLast = true
-        } else {
-            row = Row(id: "live_\(live)", role: "assistant", kind: "assistant", content: "", date: now, blocks: [], running: true)
-        }
-
-        switch eventType {
-        case "thinking":
-            guard let delta = event["text"] as? String, !delta.isEmpty else {
-                return
-            }
-            if var lastBlock = row.blocks.last, (lastBlock["type"] as? String) == "thinking" {
-                let existing = (lastBlock["text"] as? String) ?? ""
-                if existing.count < 4000 {
-                    lastBlock["text"] = existing + delta
-                    row.blocks[row.blocks.count - 1] = lastBlock
-                }
-            } else {
-                row.blocks.append(["type": "thinking", "text": delta])
-            }
-        case "tool_use":
-            let name = (event["tool"] as? String) ?? "tool"
-            let callId = (event["tool_call_id"] as? String) ?? ""
-            if !callId.isEmpty,
-               let idx = row.blocks.lastIndex(where: { ($0["type"] as? String) == "tool" && ($0["tool_call_id"] as? String) == callId }) {
-                var existing = row.blocks[idx]
-                existing["tool"] = name
-                existing["input"] = event["input"] ?? existing["input"] ?? ""
-                existing["running"] = true
-                row.blocks[idx] = existing
-            } else {
-                row.blocks.append([
-                    "type": "tool",
-                    "tool": name,
-                    "input": event["input"] ?? "",
-                    "tool_call_id": callId,
-                    "running": true,
-                ])
-            }
-        case "tool_result":
-            let name = (event["tool"] as? String) ?? "tool"
-            let callId = (event["tool_call_id"] as? String) ?? ""
-            let isError = (event["is_error"] as? Bool) ?? false
-            let matchIndex: Int?
-            if !callId.isEmpty {
-                matchIndex = row.blocks.lastIndex(where: { ($0["type"] as? String) == "tool" && ($0["tool_call_id"] as? String) == callId })
-            } else {
-                matchIndex = row.blocks.lastIndex(where: { ($0["type"] as? String) == "tool" && ($0["tool"] as? String) == name && ($0["running"] as? Bool) == true })
-                    ?? row.blocks.lastIndex(where: { ($0["type"] as? String) == "tool" && ($0["tool"] as? String) == name })
-            }
-            if let idx = matchIndex {
-                var existing = row.blocks[idx]
-                existing["result"] = event["result"] ?? ""
-                existing["is_error"] = isError
-                existing["running"] = false
-                row.blocks[idx] = existing
-            }
-        default:
-            return
-        }
-
-        if replaceLast {
-            rows[rows.count - 1] = row
-        } else {
-            rows.append(row)
-        }
-        chat.turns[live] = rows
-        chat.updated = max(chat.updated, now)
-
-        if !chat.liveBlocksPending {
-            chat.liveBlocksPending = true
-            self.queue.asyncAfter(deadline: .now() + 0.35) { [weak self, weak chat] in
-                guard let self, let chat else {
-                    return
-                }
-                chat.liveBlocksPending = false
-                if chat.live == live {
-                    self.touched?(chat)
-                }
-            }
-        }
-    }
-
-    private static func row(_ item: [String: Any]) -> Row? {
-        guard let id = item["id"] as? String, let role = item["role"] as? String, role == "user" || role == "assistant" else {
-            return nil
-        }
-        let kind = (item["rowKind"] as? String) ?? role
-        guard kind == "user" || kind == "assistant" else {
-            return nil
-        }
-        let written = TelegramMarkers.split((item["content"] as? String) ?? "")
-        var blocks = (item["blocks"] as? [[String: Any]]) ?? []
-        if !written.files.isEmpty {
-            // A reply's words are in its blocks as well.
-            blocks = blocks.map { block in
-                guard (block["type"] as? String) == "text", let text = block["text"] as? String else {
-                    return block
-                }
-                var block = block
-                block["text"] = TelegramMarkers.split(text).text
-                return block
-            }
-        }
-        return Row(id: id, role: role, kind: kind, content: written.text, date: Int32((item["timestamp"] as? Double) ?? 0), blocks: blocks, running: (item["status"] as? String) == "running", files: written.files)
     }
 }

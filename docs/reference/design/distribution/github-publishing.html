@@ -64,7 +64,7 @@
 <thead class="sr"><tr><th scope="col">Step</th><th scope="col">What happens</th></tr></thead>
 <tbody>
 <tr><th scope="row">Sync<span class="arg"><code translate="no">publish-github.sh -m "summary"</code></span></th><td>About once a day, when <code translate="no">dev</code> has new commits. GitHub gets the day's source and <code translate="no">latest.json</code> points at it, for development and testing installs. Nobody is notified; no workflow runs. When the runtime inputs changed, it is refused until the Release workflow uploaded every platform's runtime layer (<code translate="no">gh workflow run release.yml -R Fzkuji/OpenProgram --ref main -f runtime_layers_only=true</code>), and a rerun then goes through</td></tr>
-<tr><th scope="row">Installer release<span class="arg"><code translate="no">--tag vX.Y.0</code>, or <code translate="no">vX.Y.Z</code> with <code translate="no">--full</code></span></th><td><code translate="no">main</code> and the tag are pushed and the Release workflow builds installers, runtime layers, shell layers and the GitHub Release. Use <code translate="no">vX.Y.0</code> for milestones, or <code translate="no">--full</code> when a patch changes dependencies or shell. <code translate="no">announce-when-built.sh</code> runs <code translate="no">publish-updates.py announce vX.Y.Z</code> once finished; a re-run adds any missing files</td></tr>
+<tr><th scope="row">Installer release<span class="arg"><code translate="no">--tag vX.Y.0</code>, or <code translate="no">vX.Y.Z</code> with <code translate="no">--full</code></span></th><td><code translate="no">main</code> and the tag are pushed and the Release workflow builds installers, runtime layers, shell layers and the GitHub Release, while this Mac makes the <a href="#mac-package">Apple silicon command-line package</a>. Use <code translate="no">vX.Y.0</code> for milestones, or <code translate="no">--full</code> when a patch changes dependencies or shell. <code translate="no">announce-when-built.sh</code> runs <code translate="no">publish-updates.py announce vX.Y.Z</code> once finished; a re-run adds any missing files</td></tr>
 <tr><th scope="row">Code-only release<span class="arg"><code translate="no">--tag vX.Y.Z</code>, <code translate="no">vX.Y.Z.W</code></span></th><td>The same, without a workflow: <code translate="no">publish-updates.py release-page</code> creates the GitHub Release with the notes in one call. It is not marked latest, so the Latest badge stays on the latest installer release, which its notes link. Refused before anything moves when the runtime or shell inputs changed: that needs <code translate="no">release-version.py set X.Y.Z --full</code> or <code translate="no">vX.(Y+1).0</code></td></tr>
 </tbody>
 </table>
@@ -72,7 +72,7 @@
 <table class="stack fixed">
 <thead><tr><th scope="col">Workflow</th><th scope="col">Starts on</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">release.yml</code></th><td>Only by hand with <code translate="no">tag</code>, which <code translate="no">publish-github.sh --tag vX.Y.Z</code> does for installer releases (<code translate="no">vX.Y.0</code> or <code translate="no">--full</code>); <code translate="no">rehearse</code> builds and checks everything without publishing</td></tr>
+<tr><th scope="row"><code translate="no">release.yml</code></th><td>Only by hand with <code translate="no">tag</code>, which <code translate="no">publish-github.sh --tag vX.Y.Z</code> does for installer releases (<code translate="no">vX.Y.0</code> or <code translate="no">--full</code>); <code translate="no">rehearse</code> builds and checks everything but the <a href="#mac-package">package made on this Mac</a>, without publishing</td></tr>
 <tr><th scope="row"><code translate="no">release-runner-retry.yml</code></th><td>After a Release run or rehearsal in which GitHub found no machine for a job; it asks again for every job that did not succeed. A run a person cancelled, or whose jobs all had a machine, stays as it ended</td></tr>
 <tr><th scope="row"><code translate="no">docs-pages.yml</code></th><td>Dispatched by <code translate="no">publish-github.sh --tag</code> for every release, so the site shows the released tree, and once more by <code translate="no">announce-when-built.sh</code> when an installer release has its files, so the site links to them; otherwise by hand</td></tr>
 <tr><th scope="row"><code translate="no">ci.yml</code>, <code translate="no">contributors-readme.yml</code>, <code translate="no">linux-release-smoke.yml</code>, <code translate="no">windows-install-smoke.yml</code></th><td>Only by hand (<code translate="no">workflow_dispatch</code>)</td></tr>
@@ -210,7 +210,7 @@ scripts/publishing/publish-github.sh -m "Sidebar fixes" --tag v1.6.1</code></pre
 <thead class="sr"><tr><th scope="col">Point</th><th scope="col">Behaviour</th></tr></thead>
 <tbody>
 <tr><th scope="row">Failed leg</th><td>Its files are left out; the publish job uploads what succeeded</td></tr>
-<tr><th scope="row">Windows checks</th><td>App leg: the platform contract tests in <code translate="no">scripts/release/windows-contracts.txt</code>, then the installer installs, launches to a healthy worker, makes one tool call and uninstalls keeping the data. A failed contract does not stop the build and the install check; a step before the upload keeps that App out. Runtime leg: the installed command makes one tool call. A failure leaves out only that package. A failed Windows leg keeps its logs as a <code translate="no">diagnostics-windows-*</code> artifact, never published</td></tr>
+<tr><th scope="row">Windows checks</th><td>The platform contract tests in <code translate="no">scripts/release/windows-contracts.txt</code> run beside the builds, in three parts. App leg: the installer installs, launches to a healthy worker, makes one tool call and uninstalls keeping the data. A failed contract does not stop the build and the install check; a step before the upload keeps that App out. Runtime leg: the installed command makes one tool call. A failure leaves out only that package. A failed Windows leg keeps its logs as a <code translate="no">diagnostics-windows-*</code> artifact, never published</td></tr>
 <tr><th scope="row"><code translate="no">release-manifest.json</code></th><td>Lists only what exists</td></tr>
 <tr><th scope="row">Release notes</th><td>Gain a "Not in this release" section naming what is missing and why</td></tr>
 <tr><th scope="row">Planned package missing</th><td>After the release is public, the publish job fails and names each one, so the run cannot look complete</td></tr>
@@ -243,9 +243,32 @@ scripts/publishing/publish-github.sh -m "Sidebar fixes" --tag v1.6.1</code></pre
 <tr><th scope="row"><code translate="no">OPENPROGRAM_RELEASE_WINDOWS_ARM64</code></th><td>Off; <code translate="no">true</code> switches on</td><td>Windows on Arm, App and runtime</td></tr>
 <tr><th scope="row"><code translate="no">OPENPROGRAM_RELEASE_MAC_THIN</code></th><td>On; <code translate="no">false</code> forces the full App</td><td>The thin macOS App, whenever signing and the update key exist</td></tr>
 <tr><th scope="row"><code translate="no">OPENPROGRAM_RELEASE_CLI_SEEDS</code></th><td>Off; <code translate="no">true</code> switches on</td><td><code translate="no">-seed-</code> assets for the command-line installers, once the key exists</td></tr>
+<tr><th scope="row"><code translate="no">OPENPROGRAM_RELEASE_MAC_ARM64_ON_GITHUB</code></th><td>Off; <code translate="no">true</code> switches on</td><td>GitHub builds the Apple silicon command-line package, and <a href="#mac-package">this Mac</a> does not</td></tr>
 </tbody>
 </table>
 <p>macOS stays on the full App, and command-line installs on the complete runtime, until those two switches are turned on: Apps and command lines from v1.0.0 need the existing DMG names, runtime archives and <code translate="no">release-manifest.json</code>, and a seed install needs a released network fetcher.</p>
+
+<h3 id="mac-package">The Apple silicon command-line package</h3>
+<p><code translate="no">OpenProgram-X.Y.Z-runtime-macos-arm64.tar.gz</code> is made on the maintainer's Mac, because GitHub often has no Apple silicon machine free. The packages for Linux, Windows and Intel Macs, every App and every layer are built on GitHub. <code translate="no">publish-github.sh --tag</code> starts <code translate="no">scripts/release/build-mac-package.sh</code> in the background beside the workflow; nothing is run by hand.</p>
+<ol>
+<li>The script creates the tag's draft release if there is none, then builds the tag's own code in a temporary folder with the pinned uv and a temporary home.</li>
+<li>It checks the commit recorded in the package, installs the package and runs one tool call through it.</li>
+<li>It uploads the archive, then its <code translate="no">.sha256</code>, to the release.</li>
+<li>The publish job takes both (<code translate="no">take-mac-package.py</code>) when the checksum fits and the package is of the tagged commit. A package that is not there yet is waited for, for 15 minutes.</li>
+</ol>
+<table class="stack fixed">
+<thead><tr><th scope="col">Case</th><th scope="col">Result</th></tr></thead>
+<tbody>
+<tr><th scope="row">Disk</th><td>The script needs 8 GB free, uses about 5 GB while it works and removes its folder and worktree however it ends. The next run removes what a killed one left. Only the caches of npm, uv and Go stay, as for any build</td></tr>
+<tr><th scope="row">The build fails</th><td>A macOS notification names the log, <code translate="no">mac-package-vX.Y.Z.log</code> in <code translate="no">~/.openprogram-release</code>. The release ships the other packages and its publish job fails, as for any <a href="#what-a-release-builds">missing package</a>. Run <code translate="no">scripts/release/build-mac-package.sh vX.Y.Z</code> again</td></tr>
+<tr><th scope="row">The package comes after the release is public</th><td>For example because the Mac was asleep. The script adds it, also in place of half an upload, and <code translate="no">announce-when-built.sh</code> runs the publish job once more, which lists it in the manifest and the notes. The update is announced after that</td></tr>
+<tr><th scope="row">The package is already public</th><td>The script refuses; a published file never changes</td></tr>
+<tr><th scope="row">Package of another commit, or half an upload, on the draft</th><td>It is not taken, and it is removed from the draft before the release becomes public</td></tr>
+<tr><th scope="row">The macOS App is the full one</th><td>It embeds this runtime, so GitHub builds the runtime as well. The release carries the Mac's package, or GitHub's when the Mac's does not arrive in time</td></tr>
+<tr><th scope="row"><code translate="no">OPENPROGRAM_RELEASE_MAC_ARM64_ON_GITHUB</code> cannot be read</th><td><code translate="no">publish-github.sh --tag</code> stops before it pushes anything. The same name set in its environment answers instead</td></tr>
+<tr><th scope="row">Rehearsal</th><td>The package is left out of the plan, since the tag does not exist yet. <code translate="no">build-mac-package.sh vX.Y.Z --no-upload</code> tries an existing tag without contacting the release</td></tr>
+</tbody>
+</table>
 
 <h2 id="office-archive">The Office archive</h2>
 <p>The optional Office editor installs from one zip, about 699 MiB, whose name, size and SHA-256 are pinned in <code translate="no">openprogram/programs/applications/office_editor/install.py</code>; the download limit for <code translate="no">office.assets</code> in <code translate="no">safe_http.py</code> is the same size. Every installer release from 1.3.0 uploads it once; 1.0.0 to 1.2.0 and code-only releases carry none.</p>

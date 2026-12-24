@@ -108,6 +108,9 @@ class Machine:
     discovered: bool = False
     # The system it runs (``windows``, ``macos``, ``linux``), kept from when it last said so; "" unknown.
     system: str = ""
+    # The permanent id of the OpenProgram it is (``handshake.host_identity``), kept from when it last said so;
+    # "" unknown. It tells that a machine found at another address is this one.
+    host_id: str = ""
 
     @property
     def method(self) -> str:
@@ -185,6 +188,8 @@ class Machine:
                                   "where": self.where(), "known": kind is not None}
         if self.system:
             data["system"] = self.system
+        if self.host_id:
+            data["host_id"] = self.host_id
         if self.discovered:
             data["discovered"] = True
         return data
@@ -227,7 +232,8 @@ def _from_item(raw: Any) -> Optional[Machine]:
     if connection is None:
         return None
     return Machine(machine_id, str(raw.get("name") or machine_id).strip() or machine_id, connection,
-                   enabled=raw.get("enabled") is not False, system=here.system_name(raw.get("system")))
+                   enabled=raw.get("enabled") is not False, system=here.system_name(raw.get("system")),
+                   host_id=str(raw.get("host_id") or ""))
 
 
 def list_machines(cfg: Optional[dict[str, Any]] = None) -> list[Machine]:
@@ -399,8 +405,8 @@ def _normalize_payload(payload: dict[str, Any], held: dict[str, str],
     if not isinstance(raw, dict):
         raise MachineError("connection must be an object with a kind")
     item["connection"], secrets = _normalize_connection(raw, stored.get("connection"), held)
-    if stored.get("system") and item["connection"].get("kind") == (stored.get("connection") or {}).get("kind"):
-        item["system"] = stored["system"]
+    if item["connection"].get("kind") == (stored.get("connection") or {}).get("kind"):
+        item.update({key: stored[key] for key in ("system", "host_id") if stored.get(key)})
     return item, secrets
 
 
@@ -522,12 +528,13 @@ def save_machine(payload: dict[str, Any]) -> Machine:
     return machine
 
 
-def note_host(machine_id: str, *, name: str = "", system: str = "") -> bool:
+def note_host(machine_id: str, *, name: str = "", system: str = "", host_id: str = "") -> bool:
     """Keep what a machine said about itself, so it shows while it is away too. Its name replaces the stored
     one only where the caller found that nobody chose it. True when something changed."""
     system = here.system_name(system)
     stored = _stored_item(machine_id)
-    fresh = {key: value for key, value in (("name", name.strip()), ("system", system)) if value}
+    fresh = {key: value for key, value in (("name", name.strip()), ("system", system),
+                                               ("host_id", host_id.strip())) if value}
     if not stored or all(stored.get(key) == value for key, value in fresh.items()):
         return False
 

@@ -13,10 +13,14 @@ import types
 import pytest
 
 
+AT = 1_800_000_000.5
+
+
 class _DB:
     def __init__(self):
         self.updates: list[tuple[str, dict]] = []
         self.rows: dict[str, dict] = {}
+        self.replies: dict[str, str] = {}
 
     def update_session(self, session_id, **fields):
         self.updates.append((session_id, fields))
@@ -25,22 +29,31 @@ class _DB:
     def get_session(self, session_id):
         return self.rows.get(session_id)
 
+    def get_node(self, _session_id, node_id):
+        status = self.replies.get(node_id)
+        return status and types.SimpleNamespace(metadata={"status": status})
+
 
 class _Turns:
     """Root chat executions of one conversation, each with its own user message."""
 
     def __init__(self, *running):
         self.running = {execution_id: status for execution_id, status in running}
-        self.ended: set[str] = set()
+        self.ended: list[str] = []
 
     def end(self, execution_id):
         self.running.pop(execution_id)
-        self.ended.add(execution_id)
+        self.ended.append(execution_id)
 
     def list_nonterminal(self, *, session_id):
         return [types.SimpleNamespace(execution_id=execution_id, session_id=session_id, status=status,
                                       parent_execution_id=None)
                 for execution_id, status in self.running.items()]
+
+    def list_for_session(self, session_id):
+        return [types.SimpleNamespace(execution_id=execution_id, session_id=session_id, terminal_at=order,
+                                      parent_execution_id=None)
+                for order, execution_id in enumerate(self.ended)]
 
     def get_execution(self, execution_id):
         from openprogram.runtime.execution.model import ExecutionStatus
@@ -51,7 +64,8 @@ class _Turns:
         return {"kind": "chat", "request": {"source": "web"}}
 
     def get_execution_input(self, execution_id):
-        return types.SimpleNamespace(user_message_id=execution_id + "_user")
+        return types.SimpleNamespace(user_message_id=execution_id + "_user",
+                                     assistant_message_id=execution_id + "_reply")
 
 
 class _WS:
@@ -61,6 +75,16 @@ class _WS:
 
     async def send_text(self, text):
         self.sent.append(json.loads(text))
+
+
+@pytest.fixture(autouse=True)
+def moment(monkeypatch):
+    """Every mark of a test is made at one moment, ``AT``."""
+    from openprogram.state.store.session import read_marks
+
+    monkeypatch.setattr(read_marks.time, "time", lambda: AT)
+    monkeypatch.setattr(read_marks.math, "nextafter", lambda value, _towards: value)
+    monkeypatch.setattr(read_marks, "_last", 0.0)
 
 
 @pytest.fixture
@@ -83,9 +107,9 @@ def test_turn_end_marks_unread_when_nobody_looks(connections, failed, status):
 
     mark_session_finished(db, "s1", failed=failed)
 
-    assert db.updates == [("s1", {"status": status, "unread": True})]
+    assert db.updates == [("s1", {"status": status, "unread": True, "unread_at": AT})]
     assert frames == [{"type": "session_updated",
-                       "data": {"id": "s1", "status": status, "unread": True}}]
+                       "data": {"id": "s1", "status": status, "unread": True, "unread_at": AT}}]
 
 
 def test_a_turn_that_ends_while_another_runs_leaves_the_conversation_running(connections, monkeypatch):
@@ -119,7 +143,7 @@ def test_a_quiet_turn_end_leaves_the_dot_alone(connections):
     mark_session_finished(db, "s1", quiet=True)
     mark_session_finished(db, "s1", quiet=True, failed=True)
 
-    assert db.updates == [("s1", {"status": "done"}), ("s1", {"status": "failed", "unread": True})]
+    assert db.updates == [("s1", {"status": "done"}), ("s1", {"status": "failed", "unread": True, "unread_at": AT})]
     assert frames[0] == {"type": "session_updated", "data": {"id": "s1", "status": "done"}}
 
 
@@ -162,7 +186,7 @@ def test_turn_end_in_a_hidden_window_is_unread(connections):
     mark_session_finished(db, "s1")
 
     assert ws._focused_session_id == "s1"
-    assert db.updates == [("s1", {"status": "done", "unread": True})]
+    assert db.updates == [("s1", {"status": "done", "unread": True, "unread_at": AT})]
 
     asyncio.run(handle_set_window_hidden(ws, {"hidden": False}))
     mark_session_finished(db, "s1")
@@ -246,7 +270,7 @@ def test_failed_turn_records_failure_with_unread(connections):
 
     # The status waits for the turn's close, after its end is recorded.
     writer.mark_failed()
-    assert db.updates[1:] == [("s1", {"status": "failed", "unread": True})]
+    assert db.updates[1:] == [("s1", {"status": "failed", "unread": True, "unread_at": AT})]
 
 
 def test_loading_a_session_does_not_mark_it_viewed(monkeypatch):
@@ -307,10 +331,14 @@ def test_two_turns_ending_together_leave_the_conversation_done(connections, monk
     assert frames[-1] == {"type": "session_updated", "data": {"id": "s1", "status": "done"}}
 
 
-def test_a_queued_turn_stopped_before_it_ran_does_not_leave_the_conversation_running(connections, monkeypatch):
+@pytest.mark.parametrize("last_reply, status", [("completed", "done"), ("cancelled", "idle")])
+def test_a_queued_turn_stopped_before_it_ran_does_not_leave_the_conversation_running(
+    connections, monkeypatch, last_reply, status,
+):
     """A notice turn ends while a Goal continuation waits in the queue, so
     the conversation stays running; the queued turn is then stopped before
-    it ever starts and writes no ending of its own."""
+    it ever starts and writes no ending of its own. The conversation then
+    stands as its last reply does."""
     from openprogram.runtime import execution as execution_package
     from openprogram.runtime.context import session_database
     from openprogram.runtime.conversation.turn_runtime import turn_writer
@@ -319,20 +347,21 @@ def test_a_queued_turn_stopped_before_it_ran_does_not_leave_the_conversation_run
 
     _sockets, _frames = connections
     db = _DB()
+    db.replies["notice_reply"] = last_reply
     store = _Turns(("notice", ExecutionStatus.RUNNING), ("goal", ExecutionStatus.QUEUED))
     monkeypatch.setattr(execution_package, "default_store", lambda: store)
     monkeypatch.setattr(session_database, "default_db", lambda: db)
     effects = ExecutionEventEffects.__new__(ExecutionEventEffects)
     effects.store = store
 
-    turn_writer.mark_session_finished(db, "s1", own_msg_id="notice_user")
+    turn_writer.mark_session_finished(db, "s1", own_msg_id="notice_user", stopped=last_reply == "cancelled")
     store.end("notice")
     effects._settle_session_status(_ended("notice"))
     assert db.rows["s1"]["status"] == "running"
 
     store.end("goal")
     effects._settle_session_status(_ended("goal", "CANCELLED"))
-    assert db.rows["s1"]["status"] == "done"
+    assert db.rows["s1"]["status"] == status
 
 
 def test_a_failed_conversation_is_not_settled_as_done(monkeypatch):

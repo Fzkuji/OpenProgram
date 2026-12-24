@@ -11,8 +11,8 @@ Usage (from the repository root):
     python -m scripts.testing.affected_tests --run --report FILE  # results as JSON
 
 ``--run`` begins with the counted work and then runs all other commands side by side,
-within one limit of processors (``OPENPROGRAM_TEST_PROCESSES``). It prints each output
-whole, in a fixed order.
+within one limit of processors (``OPENPROGRAM_TEST_PROCESSES``: a number, or ``3-8`` for as
+many as there is room for, see processors.py). It prints each output whole, in a fixed order.
 
 The gate adds ``--progress FILE``, to be told of every result as it comes in, and
 ``--earlier FILE``, to leave out what earlier runs prove for this tree. ``--stage first``
@@ -95,7 +95,7 @@ from threading import Thread
 import time
 from typing import Iterable, Iterator
 
-from scripts.testing import executed_code
+from scripts.testing import executed_code, processors
 from scripts.testing.record_executed import FOLDER_VARIABLE
 from scripts.testing.source_facts import TOP_FOLDERS, Facts, facts_of, module_name
 
@@ -150,6 +150,7 @@ WEB_TYPECHECK = ["node", CLI_TSC, "--noEmit", "-p", "."]
 REQUIRED_NODE_TREE = "node_modules"
 EXIT_UNAVAILABLE = 2
 PROCESSES_VARIABLE = "OPENPROGRAM_TEST_PROCESSES"
+XDIST_PROCESSES = "PYTEST_XDIST_AUTO_NUM_WORKERS"  # what `-n auto` means
 # A test over its time limit ends its process, which pytest-xdist replaces and
 # names the test. After this many pytest-xdist stops, and what is left has not run.
 WORKER_RESTARTS = 50
@@ -784,7 +785,7 @@ _DECIDE_EVERY_NAME = {"conftest.py", "pyproject.toml", "setup.py", "uv.lock",
                       "package.json", "package-lock.json", ".npmrc"}
 _DECIDE_EVERY_PATH = {f"scripts/testing/{name}.py" for name in (
     "affected_tests", "run_order", "source_facts", "source_units", "executed_code", "record", "record_executed",
-    "in_child/sitecustomize", "gate", "memory_disk")}
+    "in_child/sitecustomize", "gate", "memory_disk", "processors")}
 
 
 def decides_every_result(path: str, graph: PythonGraph) -> bool:
@@ -918,6 +919,11 @@ def without_slow(command: list[str]) -> frozenset[str] | None:
     return None
 
 
+def _processes_asked() -> str:
+    """How many test processes may run: a number, or the least and the most (``3-8``)."""
+    return os.environ.get(PROCESSES_VARIABLE, "3")
+
+
 def commands(
     selection: Selection, root: Path = ROOT, *, slow: bool = False, base: str | None = None,
 ) -> list[tuple[str, list[str]]]:
@@ -939,7 +945,7 @@ def commands(
         changed = sorted(path for path, reason in selection.python_tests.items() if reason == CHANGED_TEST)
         planned.append((".", [
             python_executable(root), "-m", "pytest", "-q", "-p", "no:cacheprovider", "-p", RUN_ORDER,
-            "-n", "auto", f"--maxprocesses={os.environ.get(PROCESSES_VARIABLE, '3')}", "--dist", "worksteal",
+            "-n", "auto", f"--maxprocesses={processors.spread(_processes_asked())[1]}", "--dist", "worksteal",
             f"--max-worker-restart={WORKER_RESTARTS}", "--continue-on-collection-errors",
             "-m", "not live and not browser", *([] if slow else [f"{SLOW_ONLY_IN}{','.join(changed)}"]),
             *sorted(selection.python_tests)]))
@@ -1149,19 +1155,24 @@ def _test_environment() -> dict[str, str]:
 
 
 def _run_recorded(label: str, command: list[str], directory: Path, *, progress: Path | None,
-                  order: dict | None) -> tuple[int, list[str], dict]:
+                  order: dict | None, processes: processors.Processes) -> tuple[int, list[str], dict]:
     """Run one check; a measured pytest names failures as they happen, times each file and records what
     it executes. Returns what it wrote of each test file that ended."""
     command = _with_kept_state(label, command)
-    if label != "pytest" or progress is None:
+    if label != "pytest":
         return *_stream(command, directory), {}
-    with TemporaryDirectory(prefix="openprogram-test-record-", ignore_cleanup_errors=True) as folder:
+    environment = _test_environment()
+    if processes.follows:
+        environment[XDIST_PROCESSES] = str(processes.number)
+    if progress is None:
+        return *_stream(command, directory, env=environment), {}
+    with processes.in_use(), TemporaryDirectory(prefix="openprogram-test-record-", ignore_cleanup_errors=True) as folder:
         executed, sequence = Path(folder) / "executed", Path(folder) / "order.json"
         executed.mkdir()
-        sequence.write_text(json.dumps(order or {}), encoding="utf-8")
+        sequence.write_text(json.dumps({**(order or {}), "processes": str(processes.note)}), encoding="utf-8")
         status, lines = _stream([*command[:3], "-p", "scripts.testing.record", "-p", "scripts.testing.record_executed",
                                  *command[3:], f"--run-order={sequence}"], directory,
-                                env={**_test_environment(), "OPENPROGRAM_TEST_RECORD": str(progress),
+                                env={**environment, "OPENPROGRAM_TEST_RECORD": str(progress),
                                      FOLDER_VARIABLE: str(executed)})
         ended = {line["file"]: line for line in read_progress(progress) if "file" in line}
         _keep_executed(executed, directory, ended)
@@ -1469,14 +1480,14 @@ class _Job:
     ended: dict[str, dict] = field(default_factory=dict)  # what a pytest wrote of each test file
     error: BaseException | None = None
 
-    def run(self, root: Path, progress: Path | None, order: dict | None) -> None:
+    def run(self, root: Path, progress: Path | None, order: dict | None, processes: processors.Processes) -> None:
         self.began = time.monotonic()
         try:
             if self.directory == CLI_ROOT:
                 self.status, self.lines = _stream_cli(self.command, root / self.directory)
             else:
                 self.status, self.lines, self.ended = _run_recorded(
-                    self.label, self.command, root / self.directory, progress=progress, order=order)
+                    self.label, self.command, root / self.directory, progress=progress, order=order, processes=processes)
         except BaseException as error:  # noqa: BLE001 - raised again in the thread that waits
             self.error = error
         self.seconds = round(time.monotonic() - self.began, 1)
@@ -1502,21 +1513,27 @@ def _may_start(job: _Job, running: list[_Job], processes: int) -> bool:
 
 def _side_by_side(jobs: list[_Job], root: Path, progress: Path | None, order: dict | None) -> Iterator[_Job]:
     """Run the commands, several at a time; each is handed back when it has ended."""
-    processes = int(os.environ.get(PROCESSES_VARIABLE, "3"))
-    done: SimpleQueue[_Job] = SimpleQueue()
+    done: SimpleQueue[_Job | None] = SimpleQueue()  # None: there is room for another number of them
+    with TemporaryDirectory(prefix="openprogram-test-processes-") as folder, processors.Processes(
+            _processes_asked(), Path(folder) / "processes", lambda: done.put(None)) as processes:
+        yield from _within(processes, jobs, done, root, progress, order)
+
+
+def _within(processes: processors.Processes, jobs: list[_Job], done: SimpleQueue[_Job | None], root: Path,
+            progress: Path | None, order: dict | None) -> Iterator[_Job]:
     threads: list[Thread] = []
     waiting = sorted(jobs, key=lambda job: (job.label not in COUNTED_WORK, job.label != "pytest", not job.first,
                                             _LONGEST.index(job.label) if job.label in _LONGEST else len(_LONGEST)))
     running: list[_Job] = []
 
     def work(job: _Job) -> None:
-        job.run(root, progress, order)
+        job.run(root, progress, order, processes)
         done.put(job)
 
     try:
         while waiting or running:
             for job in [*waiting]:
-                if _may_start(job, running, processes):
+                if _may_start(job, running, processes.number):
                     waiting.remove(job)
                     running.append(job)
                     threads.append(Thread(target=work, args=(job,), daemon=True))
@@ -1526,6 +1543,8 @@ def _side_by_side(jobs: list[_Job], root: Path, progress: Path | None, order: di
             except Empty:
                 print("still running: " + ", ".join(f"{one.label} for {time.monotonic() - one.began:.0f} s" for one in running)
                       + _tests_done(), flush=True)
+                continue
+            if job is None:
                 continue
             running.remove(job)
             if job.error is not None:

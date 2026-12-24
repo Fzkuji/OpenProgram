@@ -87,7 +87,16 @@ if (Test-Path -LiteralPath $Dest) { throw "base staging already exists: $Dest" }
 
 $PythonPin = [string]$Product.python
 $UvPin = [string]$Product.uv
-if ((& $Uv --version).Split(" ")[1] -ne $UvPin) { throw "uv version mismatch: expected $UvPin" }
+$UvDir = $null
+if ((& $Uv --version).Split(" ")[1] -ne $UvPin) {
+    # The uv at hand is the running base's, so a new pin is always another
+    # version: that uv fetches the pinned one.
+    $UvDir = Join-Path ([IO.Path]::GetTempPath()) ("openprogram-uv-" + [Guid]::NewGuid().ToString("N"))
+    $UvPython = if ($env:OPENPROGRAM_BUILD_PYTHON) { $env:OPENPROGRAM_BUILD_PYTHON } else { "python" }
+    Invoke-Native $Uv pip install --quiet --python $UvPython --target $UvDir --no-deps --only-binary ":all:" "uv==$UvPin"
+    $Uv = (Get-ChildItem -LiteralPath $UvDir -Filter uv.exe -File -Recurse | Select-Object -First 1).FullName
+    if (-not $Uv -or (& $Uv --version).Split(" ")[1] -ne $UvPin) { throw "uv version mismatch: expected $UvPin" }
+}
 $Node = (Get-Command node.exe -ErrorAction SilentlyContinue).Source
 if (-not $Node) { throw "missing build command: node.exe" }
 $NodePin = (& $Node --version)
@@ -170,4 +179,5 @@ Copy-Item -LiteralPath (Join-Path $PSScriptRoot "verify-product-runtime.py") -De
 
 @{ schema = "1"; python = $PythonPin; uv = $UvPin; node = $NodePin; npm = $NpmPin; git = $GitPin; gitBash = $GitBash } |
     ConvertTo-Json | Set-Content -LiteralPath (Join-Path $Dest "base.json") -Encoding ascii
+if ($UvDir) { Remove-Item -LiteralPath $UvDir -Recurse -Force }
 Write-Host "Prepared base at $Dest"

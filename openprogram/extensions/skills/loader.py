@@ -36,7 +36,6 @@ the listing is for discovery, the ``skill`` tool loads the full body.
 """
 from __future__ import annotations
 
-import hashlib
 import json
 import logging
 import os
@@ -51,6 +50,7 @@ from openprogram.host._platform.filesystem import (
 from openprogram.host._platform.locking import advisory_lock
 from openprogram.state.files import frontmatter as _h
 from openprogram.state.files.text_encoding import read_text, text_or_none
+from openprogram.state.safeguards.project_files import text_sha256
 
 _log = logging.getLogger(__name__)
 
@@ -224,11 +224,6 @@ def _parse_skill_md(path: Path, source: str, root: Path) -> Skill | None:
         aliases=aliases,
         sha256=text_sha256(text),
     )
-
-
-def text_sha256(text: str) -> str:
-    """What a pin of a SKILL.md holds."""
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
 #: Directories that hold no skill of their own: a project's ``skills`` folder

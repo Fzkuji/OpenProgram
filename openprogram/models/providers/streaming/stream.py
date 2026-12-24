@@ -24,6 +24,7 @@ from ..streams.stream_retry import check_dispatch
 from ..streams.stream_idle import bounds_own_stream_idle, event_idle_timeout_s, idle_bounded
 from ..usage_port import begin_request, check_request, settle_check
 from ..recording.capture import RequestSlot, bind_slot
+from ..shared.refused_images import without_refused_images
 from ..types import (
     AssistantMessage,
     AssistantMessageEvent,
@@ -130,6 +131,7 @@ async def _prepare_and_deliver(
 
     check_dispatch(opts.signal)
     await ensure_running(model)
+    context = await without_refused_images(context, model)
     check_dispatch(opts.signal)
 
     # Reserve budget BEFORE credentials or network: a denied call must never

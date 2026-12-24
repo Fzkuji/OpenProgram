@@ -12,6 +12,11 @@ the state directory. Another device cannot, so it pairs once instead:
   credential** ``opd1.<id>.<secret>``. A browser receives it as an HttpOnly
   cookie, a native client in the response body for ``Authorization:
   Bearer``. Only ``sha256(secret)`` is stored, in ``<state>/web/devices.json``.
+* Before a native client sends its credential it can have the server prove
+  that it is the one that issued it (:meth:`DeviceRegistry.prove`): both
+  ends hold ``sha256(secret)``, and the server answers the client's nonce
+  with an HMAC under it. The proof also says whether the device is still
+  paired, so the server keeps the hashes of devices that no longer are.
 * The credential survives Web restarts. A device unused for thirty days is
   forgotten; the owner revokes one at any time, which also closes its open
   WebSockets.
@@ -39,6 +44,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
+from openprogram.host.security.backend_endpoint import create_device_challenge_proof
+
 _CLUSTER_PAIRINGS_NS = "cluster_device_pairings"
 
 
@@ -62,11 +69,14 @@ IDLE_LIMIT_SECONDS = 30 * 24 * 60 * 60
 _TOUCH_INTERVAL_SECONDS = 60 * 60
 _MAX_PENDING_PAIRINGS = 16
 _MAX_LABEL = 64
+# How many devices that are no longer paired can still be told so.
+_MAX_FORMER = 64
 
 DEVICE_TOKEN_PREFIX = "opd1."
 _DEVICE_TOKEN_RE = re.compile(r"^opd1\.([0-9a-f]{16})\.([A-Za-z0-9_-]{43})$")
 _PAIRING_CODE_RE = re.compile(r"^[A-Za-z0-9_-]{43}$")
 _DEVICE_ID_RE = re.compile(r"^[0-9a-f]{16}$")
+_SECRET_HASH_RE = re.compile(r"^[0-9a-f]{64}$")
 _CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
 
 
@@ -152,6 +162,8 @@ class DeviceRegistry:
         self._pairings: dict[str, _Pairing] = {}
         self._watchers: dict[str, set[Callable[[], None]]] = {}
         self._persisted_use: dict[str, float] = {}
+        # Revoked and expired devices, the latest last: id to secret_hash.
+        self._former: dict[str, str] = {}
         self._loaded_stat: tuple[int, int] | None = None
         self._load()
 
@@ -187,6 +199,7 @@ class DeviceRegistry:
             removed_ids = list(self._devices)
             self._devices.clear()
             self._persisted_use.clear()
+            self._former.clear()
             return [
                 (rid, notify)
                 for rid in removed_ids
@@ -239,12 +252,18 @@ class DeviceRegistry:
                 )
             except (KeyError, TypeError, ValueError):
                 continue
-            if _DEVICE_ID_RE.match(device.id) and re.fullmatch(r"[0-9a-f]{64}", device.secret_hash):
+            if _DEVICE_ID_RE.match(device.id) and _SECRET_HASH_RE.match(device.secret_hash):
                 loaded_devices[device.id] = device
                 loaded_use[device.id] = device.last_used_at
         prev_ids = set(self._devices)
         self._devices = loaded_devices
         self._persisted_use = loaded_use
+        former = payload.get("former")
+        self._former = {
+            str(device_id): str(secret_hash)
+            for device_id, secret_hash in (former.items() if isinstance(former, dict) else ())
+            if _DEVICE_ID_RE.match(str(device_id)) and _SECRET_HASH_RE.match(str(secret_hash))
+        }
         removed_ids = prev_ids - set(loaded_devices)
         return [
             (rid, notify)
@@ -269,9 +288,10 @@ class DeviceRegistry:
                     }
                     for d in sorted(self._devices.values(), key=lambda d: d.created_at)
                 ],
+                # In the order they were dropped: the oldest go first.
+                "former": self._former,
             },
             separators=(",", ":"),
-            sort_keys=True,
         ).encode("utf-8")
         from openprogram.host._platform.filesystem import restrict_to_user
         from openprogram.state.files.private import _private_atomic_write
@@ -297,11 +317,20 @@ class DeviceRegistry:
         idle = [d.id for d in self._devices.values() if now - d.last_used_at > IDLE_LIMIT_SECONDS]
         watchers: list[tuple[str, Callable[[], None]]] = []
         for device_id in idle:
-            del self._devices[device_id]
-            self._persisted_use.pop(device_id, None)
+            self._drop(device_id)
             for notify in self._watchers.pop(device_id, ()):
                 watchers.append((device_id, notify))
         return bool(idle), watchers
+
+    def _drop(self, device_id: str) -> bool:
+        device = self._devices.pop(device_id, None)
+        if device is None:
+            return False
+        self._persisted_use.pop(device_id, None)
+        self._former[device_id] = device.secret_hash
+        while len(self._former) > _MAX_FORMER:
+            del self._former[next(iter(self._former))]
+        return True
 
     # ── pairing ──────────────────────────────────────────────────────────
     def create_pairing(self, label: str | None = None) -> tuple[str, float]:
@@ -392,7 +421,7 @@ class DeviceRegistry:
                 result = None
             else:
                 device_id = secrets.token_hex(8)
-                while device_id in self._devices:
+                while device_id in self._devices or device_id in self._former:
                     device_id = secrets.token_hex(8)
                 secret = _b64(secrets.token_bytes(32))
                 device = Device(
@@ -449,6 +478,27 @@ class DeviceRegistry:
         self._notify_watchers(watchers_to_notify)
         return result
 
+    def prove(self, device_id: str, nonce: str) -> tuple[str, str] | None:
+        """Prove to a device that this server issued its credential.
+
+        Returns the device's state, ``paired`` or ``revoked``, and the proof
+        over the nonce and that state; None for a device never paired here.
+        Asking is no use of the credential: it does not postpone its expiry.
+        """
+        watchers_to_notify: list[tuple[str, Callable[[], None]]] = []
+        with self._lock:
+            watchers_to_notify.extend(self._reload_if_changed_locked())
+            device = self._devices.get(device_id)
+            if device is None:
+                state, secret_hash = "revoked", self._former.get(device_id)
+            else:
+                idle = self._clock() - device.last_used_at > IDLE_LIMIT_SECONDS
+                state, secret_hash = "revoked" if idle else "paired", device.secret_hash
+        self._notify_watchers(watchers_to_notify)
+        if secret_hash is None:
+            return None
+        return state, create_device_challenge_proof(secret_hash=secret_hash, nonce=nonce, state=state)
+
     # ── management ───────────────────────────────────────────────────────
     def list(self) -> list[dict]:
         watchers_to_notify: list[tuple[str, Callable[[], None]]] = []
@@ -491,9 +541,8 @@ class DeviceRegistry:
             watchers_to_notify.extend(self._reload_if_changed_locked())
             changed, expired_watchers = self._expire(self._clock())
             watchers_to_notify.extend(expired_watchers)
-            popped = self._devices.pop(device_id, None) is not None
+            popped = self._drop(device_id)
             if popped:
-                self._persisted_use.pop(device_id, None)
                 for notify in self._watchers.pop(device_id, ()):
                     watchers_to_notify.append((device_id, notify))
             if popped or changed:

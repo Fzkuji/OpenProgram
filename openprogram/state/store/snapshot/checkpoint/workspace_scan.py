@@ -20,18 +20,21 @@ from __future__ import annotations
 
 from bisect import bisect_left
 from collections import OrderedDict, deque
+from collections.abc import Collection, Container
+import hashlib
 import logging
 import os
 from pathlib import Path
 import re
 import stat
 import subprocess
+import sys
 import tempfile
 import threading
 import time
 from typing import NamedTuple
 
-from openprogram.host._platform.filesystem import filesystem_path, is_link_metadata, remove_file, resolved_path, under
+from openprogram.host._platform.filesystem import filesystem_path, is_link_metadata, made_ns, remove_file, resolved_path, under
 from openprogram.state.files.git_long_paths import LONG_PATH_OPTIONS
 
 from .paths import recorded_path
@@ -50,6 +53,8 @@ MAX_FILES = 4096
 #: take about a third of a second.
 MAX_TRACKED_FILES = 100_000
 MAX_CONTENT_BYTES = 4 * 1024 * 1024
+#: Files read before a command only for their digest, together; about 10 ms.
+MAX_DIGEST_BYTES = 16 * 1024 * 1024
 
 #: What the Worker keeps of all workspaces together, least recently used
 #: dropped first, and for how long after the last command in one.
@@ -62,6 +67,10 @@ _ENTRY_BYTES = 600
 #: stat. What was read is taken again only if it was read this much later.
 _TICK_NS = 20_000_000
 _COARSE_TICK_NS = 2_000_000_000
+#: On macOS a program that sets a file's last change to an earlier time also sets when it was made.
+_MADE_FOLLOWS_CHANGE = sys.platform == "darwin"
+#: Windows remembers for so long which name a file had when it goes, and when that file was made.
+_NAME_REMEMBERED_NS = 15 * 10**9
 _GIT_SECONDS = 20
 
 #: Windows' attributes ``OFFLINE`` and ``RECALL_ON_DATA_ACCESS``: the content is
@@ -70,13 +79,15 @@ _NOT_HERE = 0x1000 | 0x400000
 
 
 class SeenFile(NamedTuple):
-    #: mtime_ns, size, ctime_ns, inode
+    #: mtime_ns, size, ctime_ns (on Windows the time the file was made), inode
     signature: tuple[int, int, int, int]
     mode_bits: int
     device: int
     content: bytes | None = None
     #: The content is not on this computer (:data:`_NOT_HERE`), so it is not read.
     away: bool = False
+    #: The digest of content that is not kept (:meth:`Workspace.name_contents`).
+    digest: str | None = None
 
     @property
     def size(self) -> int:
@@ -132,7 +143,9 @@ def _native(path: str) -> str:
     return path if os.name != "nt" or len(path) < 248 else filesystem_path(path)
 
 
-def read_regular_nofollow(path: str | Path, *, inode: int, device: int) -> bytes | None:
+def read_regular_nofollow(
+    path: str | Path, *, inode: int, device: int,
+) -> bytes | None:
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
     try:
         fd = os.open(_native(os.fspath(path)), flags)
@@ -186,30 +199,60 @@ def seen_now(path: str) -> SeenFile | None:
     return _seen(info) if stat.S_ISREG(info.st_mode) else None
 
 
-def older_than(path: str, item: SeenFile, moment_ns: int, *, took_a_place: bool = False) -> bool:
-    """Whether the file now at ``path`` was made before ``moment_ns``, so that it was somewhere else then.
+def older_than(
+    path: str, item: SeenFile, moment_ns: int, *, took_a_place: bool = False, names_made: Collection[int] = (),
+) -> bool:
+    """Whether the file now at ``path`` was there before ``moment_ns``, so that it was somewhere else then.
 
-    Where the time a file was made is not known, its last change counts. A copy
-    that keeps the times of its original then passes for older; with ``took_a_place``
-    such a file, whose times a program set, does not. Never on Windows: it can give
-    a new file the times of one that had the name shortly before.
+    It was when it had been made by then. A last change before ``moment_ns`` counts
+    too, but a copy that keeps the times of its original has one: with ``took_a_place``
+    it counts only where the time the file was made is not known.
+
+    Two systems give another time than the one a file was made at. macOS sets it to
+    the last change when a program sets that to an earlier time. Windows gives a file
+    that takes a name the time of the one that had the name shortly before;
+    ``names_made`` are those of the files known to have had this one.
     """
-    if os.name == "nt":
-        return False
     try:
         info = os.lstat(path)
     except OSError:
         return False
     if (info.st_dev, info.st_ino) != (item.device, item.signature[3]):
         return False
-    made = getattr(info, "st_birthtime", None)
-    if took_a_place and (made is None or abs(made - info.st_mtime) < 1e-6):
-        return False
-    return _settled(info.st_mtime_ns if made is None else int(made * 1e9), moment_ns)
+    made = made_ns(path, info)
+    if made in names_made:
+        made = None
+    # Python has the time only to a part of a microsecond on macOS.
+    was_set = _MADE_FOLLOWS_CHANGE and made is not None and abs(made - info.st_mtime_ns) < 1000
+    if made is not None and _settled(made, moment_ns) and not (took_a_place and was_set):
+        return True
+    return (made is None or not took_a_place) and _settled(info.st_mtime_ns, moment_ns)
+
+
+def digest_of(content: bytes) -> str:
+    return f"sha256:{hashlib.sha256(content).hexdigest()}"
 
 
 def read_seen(path: str, item: SeenFile) -> bytes | None:
     return None if item.away else read_regular_nofollow(path, inode=item.signature[3], device=item.device)
+
+
+def digest_seen(path: str, item: SeenFile) -> str | None:
+    """The digest of a file's content, read in parts. The file may have a second name: nothing is written through this one."""
+    if item.away:
+        return None
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+    try:
+        with open(os.open(_native(path), flags), "rb") as stream:
+            info = os.fstat(stream.fileno())
+            if not stat.S_ISREG(info.st_mode) or (info.st_dev, info.st_ino, info.st_size) != (
+                    item.device, item.signature[3], item.size):
+                return None
+            digest = hashlib.file_digest(stream, "sha256").hexdigest()
+            after = os.fstat(stream.fileno())
+            return f"sha256:{digest}" if (after.st_mtime_ns, after.st_size) == (info.st_mtime_ns, info.st_size) else None
+    except OSError:
+        return None
 
 
 # --- Git -------------------------------------------------------------------
@@ -360,6 +403,8 @@ class Scan(NamedTuple):
     index: Index | None = None
     #: The folders of which every file was looked at.
     listings: dict[str, _Listing] = {}
+    #: On Windows, when the files were made that lately went from these paths.
+    gone_made: dict[str, int] = {}
 
     def changed_since(self, before: Scan) -> list[str]:
         """The files that are not as ``before``, in order; an entry taken
@@ -382,6 +427,11 @@ class Scan(NamedTuple):
                 return False
         return path not in listing.folders and path not in listing.skipped
 
+    def names_made(self, path: str) -> set[int]:
+        """On Windows, when the files were made that have or lately had this name."""
+        here = {self.files[path].signature[2]} if os.name == "nt" and path in self.files else set()
+        return here | ({self.gone_made[path]} if path in self.gone_made else set())
+
     def held_other(self, path: str) -> bool:
         """Whether ``path`` was there as something else than an ordinary file."""
         listing = self.listings.get(os.path.dirname(path))
@@ -403,6 +453,8 @@ class Workspace:
         self._home = ""
         self._files: dict[str, SeenFile] = {}
         self._listings: dict[str, _Listing] = {}
+        #: On Windows, by path: when a file that went was made, and when that was noticed.
+        self._gone: dict[str, tuple[int, int]] = {}
         #: Files whose content was read in the clock tick they were written.
         self._unsettled: set[str] = set()
         self._content_bytes = 0
@@ -486,13 +538,16 @@ class Workspace:
             for path in self._unsettled:
                 item = seen.get(path)
                 if item is not None and item is self._files.get(path):
-                    seen[path] = item._replace(content=None)
+                    seen[path] = item._replace(content=None, digest=None)
                     self._kept_for = None
             self._unsettled = set()
             if len(seen) != len(self._files):
                 self._kept_for = None
+            if os.name == "nt":
+                self._gone = {path: held for path, held in self._gone.items() if now - held[1] < _NAME_REMEMBERED_NS} | {
+                    path: (item.signature[2], now) for path, item in self._files.items() if path not in seen}
             self._files, self._listings = seen, listings
-            return Scan(seen, truncated, self._index, listings)
+            return Scan(seen, truncated, self._index, listings, {path: made for path, (made, _) in self._gone.items()})
 
     def _look(self, paths, seen: dict[str, SeenFile], limit: int) -> bool:
         """The stat of each file; false once ``limit`` files are seen and another is left."""
@@ -652,11 +707,37 @@ class Workspace:
             if scan.files is self._files:
                 self._kept_for, self._content_bytes = max_total_bytes, kept
 
+    def name_contents(self, scan: Scan, sizes: Container[int], max_total_bytes: int) -> None:
+        """Note the digest of files whose content is not kept and that have one of these ``sizes``, up to the budget.
+
+        The conversation wrote contents of these sizes. If one of them is the
+        file's, and a command then changes the file, the digest tells that
+        what the conversation wrote is the last copy. Files that are probably
+        in Git's index as they are come last: after the command their content
+        can be had from there. Then the last modified come first.
+        """
+        with self.lock:
+            stored = self._index.signature[0] if self._index else 0
+            left = max_total_bytes
+            for path, item in sorted(
+                ((path, item) for path, item in scan.files.items() if item.content is None and item.size in sizes),
+                key=lambda row: (row[1].signature[0] < stored and row[0] in self._tracked_files, -row[1].signature[0]),
+            ):
+                if item.size > left:
+                    continue
+                left -= item.size
+                if item.digest is None and (digest := digest_seen(path, item)):
+                    scan.files[path] = item._replace(digest=digest)
+                    self._note_unsettled(path, item)
+
     def _read(self, path: str, item: SeenFile) -> bytes | None:
         content = read_seen(path, item)
+        self._note_unsettled(path, item)
+        return content
+
+    def _note_unsettled(self, path: str, item: SeenFile) -> None:
         if not _settled(max(item.signature[0], item.signature[2]), time.time_ns()):
             self._unsettled.add(path)
-        return content
 
     def learn(self, path: str, item: SeenFile, content: bytes) -> None:
         """Keep what was read of a changed file for the next command.
@@ -670,8 +751,7 @@ class Workspace:
                 self._files[path] = item._replace(content=content)
                 self._content_bytes += len(content) - len(item.content or b"")
                 self._kept_for = None
-                if not _settled(max(item.signature[0], item.signature[2]), time.time_ns()):
-                    self._unsettled.add(path)
+                self._note_unsettled(path, item)
 
 
 _workspaces: OrderedDict[str, Workspace] = OrderedDict()
@@ -719,6 +799,6 @@ def bound_kept() -> None:
 
 
 __all__ = [
-    "Index", "MAX_CONTENT_BYTES", "MAX_FILES", "MAX_FILE_BYTES", "MAX_TRACKED_FILES", "SKIP_DIRS", "Scan",
-    "SeenFile", "Workspace", "bound_kept", "contents_from_git", "older_than", "read_seen", "seen_now", "workspace",
+    "Index", "MAX_CONTENT_BYTES", "MAX_DIGEST_BYTES", "MAX_FILES", "MAX_FILE_BYTES", "MAX_TRACKED_FILES", "SKIP_DIRS", "Scan",
+    "SeenFile", "Workspace", "bound_kept", "contents_from_git", "digest_of", "digest_seen", "older_than", "read_seen", "seen_now", "workspace",
 ]

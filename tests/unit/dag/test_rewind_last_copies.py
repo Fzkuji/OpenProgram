@@ -1,6 +1,7 @@
 """A rewind never takes the last copy of a file off the disk, whatever moved, copied or renamed it before."""
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import stat
@@ -10,14 +11,15 @@ import pytest
 
 from openprogram.runtime.conversation.rewinds.revert import revert_turn
 from openprogram.runtime.conversation.rewinds.rewind import plan_rewind
-from openprogram.state.store.snapshot.checkpoint import helpers
+from openprogram.state.store.snapshot.checkpoint import helpers, workspace_scan
+from openprogram.state.store.snapshot.checkpoint.paths import turn_manifest_path
 from tests.unit.dag.test_rewind_deleted_folders import (  # noqa: F401
     _command, _files, _offers, _put, _run, one_name_in_any_case, store, work,
 )
 from tests.unit.dag.test_rewind_modes import Session
 from tests.unit.dag.test_rewind_observed import _edit, _rewind, _turn
 
-posix = pytest.mark.skipif(os.name == "nt", reason="Windows keeps its own rule for this")
+posix = pytest.mark.skipif(os.name == "nt", reason="a folder has access bits on POSIX only")
 
 
 def _delete(path):
@@ -225,7 +227,6 @@ def old_download(tmp_path):
     return path
 
 
-@posix
 @pytest.mark.parametrize("then_moved", [False, True])
 def test_a_file_moved_in_from_outside_is_not_offered(store, work, old_download, then_moved):
     Session(store, "s")
@@ -236,7 +237,6 @@ def test_a_file_moved_in_from_outside_is_not_offered(store, work, old_download, 
     assert _offers(plan_rewind("s", "u1"), work) == {"in.csv" if then_moved else "dl.csv": "only_copy"}
 
 
-@posix
 @pytest.mark.parametrize("then", ["moved by an edit tool", "copied and written to"])
 def test_a_file_moved_in_is_still_known_under_its_next_name(store, work, old_download, then):
     """Also when both steps are in one turn, whose record of a file holds only its first and last state."""
@@ -256,7 +256,6 @@ def test_a_file_moved_in_is_still_known_under_its_next_name(store, work, old_dow
         assert _offers(plan, work) == {"dl.csv": "only_copy", "in.csv": "only_copy"}
 
 
-@posix
 def test_a_file_moved_in_and_copied_over_another_in_one_command_is_not_offered(store, work, old_download):
     Session(store, "s")
     _put(work, {"there": "t\n"})
@@ -264,7 +263,6 @@ def test_a_file_moved_in_and_copied_over_another_in_one_command_is_not_offered(s
     assert _offers(plan_rewind("s", "u1"), work)["dl.csv"] == "only_copy"
 
 
-@posix
 def test_a_file_moved_out_of_a_folder_that_is_not_scanned_is_not_offered(store, work):
     Session(store, "s")
     _put(work, {"build/art": "art\n"})
@@ -273,16 +271,69 @@ def test_a_file_moved_out_of_a_folder_that_is_not_scanned_is_not_offered(store, 
     assert _offers(plan_rewind("s", "u1"), work) == {"art": "only_copy"}
 
 
-@pytest.mark.skipif(sys.platform != "darwin", reason="needs the time a file was made")
+def _command_later(work, change):
+    """A command that starts a minute from now, so that every file is an old one."""
+    before = helpers.prepare_bash_checkpoint(str(work))
+    before["started_ns"] += 60 * 10**9
+    change()
+    helpers.record_bash_mutations(str(work), before)
+
+
 def test_a_file_moved_in_over_another_is_not_overwritten(store, work, tmp_path):
     outside = tmp_path / "dl.csv"
     outside.write_text("downloaded\n")
-    os.utime(outside, (1_600_000_000, 1_600_000_000))  # An earlier time also becomes the time it was made.
-    os.utime(outside, (1_600_000_005, 1_600_000_005))
     Session(store, "s")
     _put(work, {"data.csv": "data\n"})
-    _run(store, work, lambda: os.replace(outside, work / "data.csv"))
+    with _turn(store, "u1", "a1", "ROOT"):
+        _command_later(work, lambda: os.replace(outside, work / "data.csv"))
     assert _offers(plan_rewind("s", "u1"), work) == {"data.csv": "only_copy"}
+
+
+NOW, DAY = 1_700_000_000_123_456_789, 86_400 * 10**9
+OLD = NOW - DAY
+
+
+@pytest.mark.parametrize("system,made,changed,took_a_place,older", [
+    # Moved in, to a new name or over another file.
+    ("linux", OLD, OLD, False, True), ("linux", OLD, OLD, True, True), ("windows", OLD, OLD, True, True),
+    ("macos", OLD, OLD + DAY // 2, True, True),
+    # And written to by the same command.
+    ("linux", OLD, NOW + DAY, True, True), ("windows", OLD, NOW + DAY, False, True),
+    # Made by the command.
+    ("linux", NOW + 1, NOW + 1, False, False), ("windows", NOW + 1, NOW + 1, True, False),
+    # A copy with the times of its original; from another disk a moved file is one too.
+    ("linux", NOW + 1, OLD, False, True), ("linux", NOW + 1, OLD, True, False),
+    ("windows", NOW + 1, OLD, False, True), ("macos", OLD, OLD, True, False),
+    # The file system does not say when a file was made.
+    ("linux", None, OLD, True, True), ("linux", None, NOW + 1, True, False),
+    # Windows gives a new file the time of the one that had the name before.
+    ("windows", "of the name", NOW + 1, False, False), ("windows", "of the name", NOW + 1, True, False),
+    ("windows", "of the name", OLD, True, True),
+])
+def test_when_a_file_was_somewhere_else_before_the_command(
+    tmp_path, monkeypatch, system, made, changed, took_a_place, older,
+):
+    path = tmp_path / "file"
+    path.write_text("text\n")
+    os.utime(path, ns=(changed, changed))
+    of_the_name = OLD - DAY
+    monkeypatch.setattr(workspace_scan, "made_ns", lambda _path, _info: of_the_name if made == "of the name" else made)
+    monkeypatch.setattr(workspace_scan, "_MADE_FOLLOWS_CHANGE", system == "macos")
+    assert workspace_scan.older_than(
+        str(path), workspace_scan.seen_now(str(path)), NOW, took_a_place=took_a_place,
+        names_made={of_the_name} if system == "windows" else ()) is older
+
+
+@pytest.mark.skipif(os.name != "nt", reason="only Windows gives a new file the time of the one that had its name")
+def test_a_scan_remembers_when_the_file_that_had_a_name_was_made(work):
+    _put(work, {"a": "one\n"})
+    path = str(work / "a")
+    made = os.stat(path).st_birthtime_ns
+    space = workspace_scan.workspace(work)
+    assert space.scan().names_made(path) == {made}
+    os.unlink(path)
+    assert space.scan().names_made(path) == {made}
+    assert space.scan().names_made(path) == {made}
 
 
 def test_a_file_a_command_made_or_copied_anew_is_still_offered(store, work, old_download):
@@ -362,6 +413,257 @@ def test_an_edit_tools_copies_in_a_row_go_back_together(store, work):
         _command(work, lambda: (work / "a").write_text("new\n"))
     _rewind("u1", restore_observed=[str(work / "a")])
     assert _files(work) == before
+
+
+@pytest.fixture(params=["data.csv", "large.bin"])
+def unkept(work, request):
+    """A file whose content a scan does not keep: one over the budget of all files, or one that is too large."""
+    _too_much_to_keep(work)
+    _put(work, {"large.bin": "L" * 700_000})
+    return work / request.param
+
+
+CHANGES = {
+    "overwritten": lambda path: path.write_text("x\n"),
+    "overwritten by a large file": lambda path: path.write_text("x" * 600_000),
+    "deleted": lambda path: path.unlink(),
+}
+
+
+@pytest.mark.parametrize("how", CHANGES)
+@pytest.mark.parametrize("turns", [1, 2])
+def test_an_edit_tools_copy_of_an_unsaved_file_stays(store, work, unkept, how, turns):
+    """The original cannot come back, so the copy is named and the rest of the turn goes back."""
+    Session(store, "s")
+    text = unkept.read_text()
+    with _turn(store, "u1", "a1", "ROOT"):
+        _edit(work / "copy", text)
+        _edit(work / "new", "new\n")
+        if turns == 1:
+            _command(work, lambda: CHANGES[how](unkept))
+    if turns == 2:
+        _run(store, work, lambda: CHANGES[how](unkept), "u2", "a2", "a1")
+    plan = plan_rewind("s", "u1")
+    assert _offers(plan, work) == {unkept.name: "no_backup", "copy": "only_copy"}
+    assert [row["path"] for row in plan["files"]] == [str(work / "new")]
+    assert revert_turn("s", "a1")["status"] == "unavailable"
+    _rewind("u1")
+    assert (work / "copy").read_text() == text and not (work / "new").exists()
+
+
+def test_a_commands_copy_of_an_unsaved_file_is_not_offered(store, work):
+    Session(store, "s")
+    _too_much_to_keep(work)
+    with _turn(store, "u1", "a1", "ROOT"):
+        _command(work, lambda: shutil.copyfile(work / "data.csv", work / "copy"))
+        _command(work, (work / "data.csv").unlink)
+    assert _offers(plan_rewind("s", "u1"), work) == {"data.csv": "no_backup", "copy": "only_copy"}
+
+
+def test_an_unsaved_file_an_edit_tool_wrote_again_stays(store, work):
+    """The model had read the file, and puts back what its command had overwritten."""
+    Session(store, "s")
+    _too_much_to_keep(work)
+    text = (work / "data.csv").read_text()
+    with _turn(store, "u1", "a1", "ROOT"):
+        _command(work, lambda: (work / "data.csv").write_text("x\n"))
+        _edit(work / "data.csv", text)
+    _rewind("u1")
+    assert (work / "data.csv").read_text() == text
+
+
+@pytest.mark.parametrize("why", ["another content of that size", "the original is there again"])
+def test_an_edit_tools_file_beside_an_unsaved_one_goes_back(store, work, why):
+    Session(store, "s")
+    _too_much_to_keep(work)
+    text = (work / "data.csv").read_text()
+    with _turn(store, "u1", "a1", "ROOT"):
+        _edit(work / "made", text if why == "the original is there again" else "m" * len(text))
+        _command(work, lambda: (work / "data.csv").write_text("x\n"))
+    if why == "the original is there again":
+        (work / "data.csv").write_text(text)
+    _rewind("u1")
+    assert not (work / "made").exists()
+
+
+# --- when a loss counts, and for which file -----------------------------------
+
+LENGTH = 300_000
+
+
+@pytest.fixture(params=["in Git", "over the budget"])
+def unread(work, request):
+    """A file whose content nobody reads before a command: no file of its size was written."""
+    if request.param == "in Git":
+        from tests.component.store.file_history.test_shell_scan import _checkout
+
+        _checkout(work, {"data.csv": "1" * 700_000})
+    else:
+        _too_much_to_keep(work)
+        (work / "data.csv").write_text("1" * LENGTH)
+        os.utime(work / "data.csv", (1_600_000_000, 1_600_000_000))
+    return work / "data.csv"
+
+
+@pytest.mark.parametrize("by", ["edit tool", "command"])
+@pytest.mark.parametrize("before", ["kept", "rewound"])
+def test_a_loss_before_a_prompt_holds_back_no_later_change(store, work, unread, by, before):
+    """A command changed the file without changing its size; the next turn starts from what it left."""
+    Session(store, "s")
+    text = lambda digit: digit * unread.stat().st_size
+    _run(store, work, lambda: unread.write_text(text("2")))
+    if before == "rewound":
+        _rewind("u1")
+    with _turn(store, "u2", "a2", "a1" if before == "kept" else "ROOT"):
+        if by == "edit tool":
+            _edit(unread, text("3"))
+        else:
+            os.utime(unread, None)  # Now it is the last modified, and its content is kept.
+            _command(work, lambda: unread.write_text(text("3")))
+    if by == "edit tool":
+        assert revert_turn("s", "a2")["status"] == "committed"
+        assert unread.read_text() == text("2")
+        unread.write_text(text("3"))
+        _rewind("u2")
+        assert unread.read_text() == text("2")
+    else:
+        reason = "no_backup" if unread.stat().st_size > workspace_scan.MAX_FILE_BYTES else "restore"
+        assert _offers(plan_rewind("s", "u2"), work) == {"data.csv": reason}
+
+
+@pytest.mark.parametrize("unread", ["in Git"], indirect=True)
+def test_git_tells_that_another_content_of_the_same_size_was_written(store, work, unread):
+    Session(store, "s")
+    text = lambda digit: digit * unread.stat().st_size
+    with _turn(store, "u1", "a1", "ROOT"):
+        _command(work, lambda: unread.write_text(text("2")))
+        _edit(unread, text("3"))
+        _edit(work / "new", text("4"))
+    _rewind("u1")
+    assert unread.read_text() == text("2") and not (work / "new").exists()
+
+
+@pytest.mark.parametrize("original", ["saved", "not saved"])
+@pytest.mark.parametrize("then", ["changed", "changed twice", "changed before", "changed in the next turn", "moved and changed"])
+def test_an_edit_tools_copy_stays_when_it_was_changed(store, work, original, then):
+    """The copy is still all that is left of a file a command deleted."""
+    Session(store, "s")
+    _too_much_to_keep(work)
+    source = work / "data.csv"
+    if original == "saved":
+        os.utime(source, None)
+    text = source.read_text()
+    copy = work / "copy"
+    with _turn(store, "u1", "a1", "ROOT"):
+        _edit(copy, text)
+        if then == "changed before":
+            _edit(copy, text + "more\n")
+        _command(work, source.unlink)
+        if then == "moved and changed":
+            _move(copy, work / "moved")
+            copy = work / "moved"
+        if then not in {"changed before", "changed in the next turn"}:
+            _edit(copy, text + "more\n")
+        if then == "changed twice":
+            _edit(copy, text + "more\nand more\n")
+    if then == "changed in the next turn":
+        with _turn(store, "u2", "a2", "a1"):
+            _edit(copy, text + "more\n")
+    after = copy.read_text()
+    assert revert_turn("s", "a1")["status"] == "unavailable"
+    assert copy.read_text() == after
+    plan = _rewind("u1")
+    if original == "saved":  # The original comes back in its place.
+        assert [row["restores"] for row in plan["files"] if row["path"] == str(copy)] == [str(source)]
+        assert source.read_text() == text and not copy.exists()
+    else:
+        assert _offers(plan, work) == {"data.csv": "no_backup", copy.name: "only_copy"}
+        assert copy.read_text() == after
+
+
+def test_a_record_from_before_every_content_was_listed_is_read(store, work):
+    Session(store, "s")
+    _too_much_to_keep(work)
+    copy = work / "copy"
+    text = (work / "data.csv").read_text()
+    with _turn(store, "u1", "a1", "ROOT") as session_dir:
+        _edit(copy, text)
+        _command(work, (work / "data.csv").unlink)
+        _edit(copy, text + "more\n")
+    path = turn_manifest_path(session_dir, "a1")
+    record = json.loads(path.read_text())
+    entry, = record["files"].values()
+    entry["found"] = {key: value for key, value in entry.pop("between")[-1].items() if key != "sequence"}
+    path.write_text(json.dumps(record))
+    assert _offers(_rewind("u1"), work)["copy"] == "only_copy"
+
+
+@pytest.mark.parametrize("how", ["a second name", "written meanwhile", "written after", "too much to read"])
+def test_an_edit_tools_copy_of_a_file_nobody_read_stays(store, work, monkeypatch, how):
+    Session(store, "s")
+    _too_much_to_keep(work)
+    source, copy = work / "data.csv", work / "copy"
+    text = source.read_text()
+    if how == "a second name":
+        os.link(source, work / "other name")
+    if how == "too much to read":
+        monkeypatch.setattr(workspace_scan, "MAX_DIGEST_BYTES", 1000)
+
+    def change():
+        if how == "written meanwhile":
+            _edit(copy, text)
+        source.write_text("x\n")
+
+    with _turn(store, "u1", "a1", "ROOT"):
+        if how in {"a second name", "too much to read"}:
+            _edit(copy, text)
+        _command(work, change)
+        if how == "written after":
+            _edit(copy, text)
+        _edit(work / "new", "new\n")
+    assert revert_turn("s", "a1")["status"] == "unavailable"
+    assert _offers(_rewind("u1"), work)["copy"] == "only_copy"
+    assert copy.read_text() == text and not (work / "new").exists()
+
+
+def test_the_size_alone_tells_nothing_of_a_file_that_was_there(store, work):
+    """An edit that happens to leave a file with the size of one a command changed goes back."""
+    Session(store, "s")
+    _too_much_to_keep(work)
+    _put(work, {"notes": "n\n"})
+    with _turn(store, "u1", "a1", "ROOT"):
+        _command(work, lambda: (work / "data.csv").write_text("x\n"))
+        _edit(work / "notes", "m" * LENGTH)
+        _edit(work / "new", "n")
+        _edit(work / "new", "m" * LENGTH)
+    _rewind("u1")
+    assert (work / "notes").read_text() == "n\n" and not (work / "new").exists()
+
+
+def test_an_edit_beside_a_command_goes_back(store, work):
+    """What the file held is in the record of the edit, so nothing was lost although the scan did not keep it."""
+    Session(store, "s")
+    _too_much_to_keep(work)
+    path = work / "data.csv"
+    text = path.read_text()
+    with _turn(store, "u1", "a1", "ROOT"):
+        _command(work, lambda: _edit(path, "x" * LENGTH * 2))
+        _edit(path, "y" * LENGTH)
+    _rewind("u1")
+    assert path.read_text() == text
+
+
+def test_losses_that_the_conversation_may_have_copied_are_kept_first(store, work):
+    Session(store, "s")
+    row = lambda name, **known: {"path": str(work / name), "size": 5, "sequence": 1, **known}
+    with _turn(store, "u1", "a1", "ROOT") as session_dir:
+        checkpoints = helpers.PromptCheckpoints(session_dir)
+        checkpoints.note_shell_gaps("a1", set(), [], [row("copied", digest="sha256:c"), row("same size")], {"sha256:c": 5})
+        checkpoints.note_shell_gaps("a1", set(), [], [
+            {**row(str(number)), "size": 7, "digest": f"sha256:{number}"} for number in range(500)], {"sha256:c": 5})
+        lost = checkpoints.lost_contents(0)
+    assert [os.path.basename(each["path"]) for each in lost[:2]] == ["copied", "same size"]
+    assert len(lost) == 200 and checkpoints.lost_contents(1) == []
 
 
 # --- the user's own edit ------------------------------------------------------

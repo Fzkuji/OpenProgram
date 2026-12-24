@@ -7,6 +7,9 @@ import AccountContext
 // converter, which that code uses for an agent's reply, takes the account's
 // context. The app delegate keeps it to this module.
 
+/// What the app does before Telegram's app delegate does anything.
+public var openProgramLaunch: (() -> Void)?
+
 /// The context of the account on screen; nil before its screens are made.
 /// Main thread.
 public func currentAccountContext() -> AccountContext? {

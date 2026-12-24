@@ -19,6 +19,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from enum import Enum
+from functools import lru_cache
 from http import HTTPStatus
 from pathlib import Path
 from time import monotonic
@@ -1099,6 +1100,26 @@ class _Lookups:
         return self.answers[hostname, port]
 
 
+def _tls_context(ca_bundle: str | os.PathLike[str] | None, *, http2: bool) -> ssl.SSLContext:
+    """The TLS context of every transport that trusts the same certificates.
+
+    One holds the whole certificate bundle (0.6 MB) and takes 10 ms of processor
+    time to make, and channels make a client for each request. A bundle whose
+    file changed is read again. ``http2`` keeps those that offer it apart: a
+    connection pool writes the protocols it offers into the context.
+    """
+    if ca_bundle is None:
+        return _shared_tls_context(None, None, http2)
+    found = os.stat(ca_bundle)
+    return _shared_tls_context(os.fspath(ca_bundle), (found.st_ino, found.st_size, found.st_mtime_ns), http2)
+
+
+@lru_cache(maxsize=8)
+def _shared_tls_context(ca_bundle: str | None, file: tuple[int, int, int] | None, http2: bool) -> ssl.SSLContext:
+    verify = True if ca_bundle is None else ssl.create_default_context(cafile=ca_bundle)
+    return httpx.create_ssl_context(verify=verify, trust_env=False)
+
+
 class _ManagedTransportBase:
     def __init__(
         self,
@@ -1115,12 +1136,9 @@ class _ManagedTransportBase:
         self._callback_origin = callback_origin
         self._security = security or OutboundSecurityConfig()
         self._audit_events: deque[AuditEvent] = deque(maxlen=AUDIT_EVENT_CAPACITY)
-        verify = self._security.ca_bundle
-        if verify is not None:
-            verify = ssl.create_default_context(cafile=verify)
-        else:
-            verify = True
-        self._ssl_context = httpx.create_ssl_context(verify=verify, trust_env=False)
+        #: For HTTP/1.1, and for the direct connections that offer HTTP/2 where it is installed.
+        self._ssl_context = _tls_context(self._security.ca_bundle, http2=False)
+        self._direct_ssl_context = _tls_context(self._security.ca_bundle, http2=_HTTP2_AVAILABLE)
 
     @property
     def audit_events(self) -> tuple[AuditEvent, ...]:
@@ -1379,7 +1397,7 @@ class ManagedHTTPTransport(_ManagedTransportBase, httpx.BaseTransport):
             if (cached := self._checkout_cached(cache_key)) is not None:
                 return cached
             pool = httpcore.ConnectionPool(
-                ssl_context=self._ssl_context,
+                ssl_context=self._direct_ssl_context,
                 retries=self._security.retries,
                 network_backend=DecisionNetworkBackend(decision),
                 local_address=self._security.local_address,
@@ -1636,11 +1654,11 @@ class AsyncManagedHTTPTransport(_ManagedTransportBase, httpx.AsyncBaseTransport)
             self._require_proxy_route(decision)
         if self._security.policy_proxy is None:
             return self._pool_cache_key(decision, "direct"), decision, lambda **pool: httpcore.AsyncConnectionPool(
-                ssl_context=self._ssl_context,
                 retries=self._security.retries,
                 local_address=self._security.local_address,
                 socket_options=self._security.socket_options or None,
                 http1=True,
+                ssl_context=self._ssl_context if pool.get("http2") is False else self._direct_ssl_context,
                 **{"http2": _HTTP2_AVAILABLE, **pool},
             )
         policy_proxy = self._evaluate_proxy(resolver)

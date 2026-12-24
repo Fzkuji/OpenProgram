@@ -18,6 +18,7 @@ import urllib.request
 from pathlib import Path
 
 import pytest
+import yaml
 
 ROOT = Path(__file__).resolve().parents[4]
 RELEASE = ROOT / ".github" / "workflows" / "release.yml"
@@ -58,12 +59,20 @@ def test_the_windows_app_is_verified_before_its_checksums():
     assert "desktop-verified" not in workflow
 
 
-def test_windows_contracts_run_in_the_windows_leg_only():
-    workflow = RELEASE.read_text(encoding="utf-8")
-    step = _step(workflow, "Windows platform contracts")
-    assert "if: matrix.platform == 'win'" in step
-    assert "scripts/release/windows-contracts.txt" in step
-    assert workflow.index("- name: Windows platform contracts") < workflow.index("- name: Build Windows installer")
+def test_windows_contracts_run_beside_the_builds_and_gate_the_windows_app():
+    workflow = yaml.safe_load(RELEASE.read_text(encoding="utf-8"))
+    contracts, desktop = workflow["jobs"]["windows-contracts"], workflow["jobs"]["desktop"]
+    assert contracts["needs"] == "platforms"
+    step = next(step for step in contracts["steps"] if step.get("name") == "Windows platform contracts")
+    assert "scripts/release/windows-contracts.txt" in step["run"]
+    # Together the parts run every line once.
+    parts = contracts["strategy"]["matrix"]["part"]
+    assert parts == list(range(len(parts))) and f"$Index += {len(parts)}" in step["run"]
+    assert "windows-contracts" in desktop["needs"]
+    names = [step.get("name") for step in desktop["steps"]]
+    gate = names.index("Keep the Windows App out when its contracts failed")
+    assert "needs.windows-contracts.result != 'success'" in desktop["steps"][gate]["if"]
+    assert gate < names.index("Upload the App's shell layer")
 
 
 def test_the_contract_list_covers_ci_and_names_real_tests():

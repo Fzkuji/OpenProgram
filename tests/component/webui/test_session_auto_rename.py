@@ -142,3 +142,53 @@ def test_same_connection_manual_rename_during_generation(state, monkeypatch):
     asyncio.run(scenario())
     assert [f['data']['status'] for f in ws.frames] == ['ok', 'superseded']
     assert len(frames) == 1
+
+
+def flags(ws, **command):
+    asyncio.run(actions.handle_update_session_flags(ws, {'session_id': 'rename-test', **command}))
+    return ws.frames[-1]['data'] if ws.frames else None
+
+
+def test_a_change_sent_again_after_a_lost_answer_is_not_applied_again(state):
+    """Somebody else has renamed and unpinned the conversation in between."""
+    db, ws, frames = state
+    run(ws, title='From the phone')
+    assert flags(ws, request_id='p1', pinned=True) == {
+        'action': 'update_session_flags', 'request_id': 'p1', 'session_id': 'rename-test', 'status': 'ok', 'flags': {'pinned': True}}
+    run(ws, title='From the desk', request_id='r2')
+    flags(ws, request_id='p2', pinned=False)
+    told = len(frames)
+
+    run(ws, title='From the phone')
+    assert (ws.frames[-1]['data']['status'], ws.frames[-1]['data']['title']) == ('ok', 'From the desk')
+    again = flags(ws, request_id='p1', pinned=True)
+    assert (again['status'], again['flags']) == ('ok', {'pinned': False})
+    row = db.get_session('rename-test')
+    assert (row['title'], row['pinned']) == ('From the desk', False)
+    assert server._sessions['rename-test']['title'] == 'From the desk'
+    assert len(frames) == told
+
+
+def test_a_change_that_is_not_made_says_why_and_leaves_what_there_was(state, monkeypatch):
+    db, ws, frames = state
+    assert flags(ws, pinned=True) is None, 'a client that names no request is not answered'
+    frames.clear()
+
+    def refuse(*args, **fields):
+        raise OSError('disk full')
+
+    monkeypatch.setattr(db, 'update_session', refuse)
+    run(ws, title='Another')
+    assert (ws.frames[-1]['data']['status'], ws.frames[-1]['data']['code']) == ('failed', 'not_saved')
+    assert not frames
+    failed = flags(ws, request_id='p1', pinned=False)
+    assert (failed['status'], failed['code'], failed['flags']) == ('failed', 'not_saved', {'pinned': True})
+    # Every other client is told what holds, not what was asked for.
+    assert frames == [{'type': 'session_updated', 'data': {'id': 'rename-test', 'pinned': True}}]
+    assert server._sessions['rename-test']['pinned'] is True
+
+    db.delete_session('rename-test')
+    assert flags(ws, request_id='p2', pinned=True)['code'] == 'session_not_found'
+    run(ws, title='Gone')
+    assert ws.frames[-1]['data']['code'] == 'session_not_found'
+    assert db.get_session('rename-test') is None

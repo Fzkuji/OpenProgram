@@ -26,6 +26,7 @@ from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import Any, Optional
 
+from openprogram.state.store.record import old_form, old_imports
 from openprogram.state.store.record.database import Damaged, Deleted, NeedsNewer
 from openprogram.state.store.record.record import conversations_root, open_record
 
@@ -73,7 +74,7 @@ class Followed:
         return _entry(self.catalog.source(key(agent, source_id)))
 
     def entry(self, agent: str, source_id: str) -> dict[str, Any]:
-        """The entry as the record of the conversation has it."""
+        """The entry as the record of the conversation has it. :class:`old_form.StillOld` while that has none."""
         name = key(agent, source_id)
         if (session_id := self._found.pop(name, None)) is not None:
             with suppress(FileNotFoundError, Deleted, Damaged, NeedsNewer):
@@ -83,6 +84,8 @@ class Followed:
         entry = self.listed(agent, source_id)
         if entry.get("deleted"):
             return entry
+        if not entry and (follower := old_imports.follower_of(Path(self.catalog.root), name)) is not None:
+            raise old_form.StillOld(follower, "this conversation of another app goes on in it")
         # A catalog that was lost knows it again only after a comparison; its conversation can still be named.
         session_id = entry.get("session_id") or (session_id_for(agent, source_id) if not entry else None)
         if not session_id:

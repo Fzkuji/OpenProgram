@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import NaturalLanguage
 import TelegramApi
 
 extension TelegramRich {
@@ -9,31 +10,56 @@ extension TelegramRich {
         case en = "en"
     }
 
-    struct ThinkingDisplay: Equatable {
+    /// The app's language, for a thought that is written in another one.
+    static func translation(of thought: String) -> ThinkingLang? {
+        var han = 0
+        var latin = 0
+        for scalar in thought.unicodeScalars.prefix(4000) {
+            switch scalar.value {
+            case 0x4e00 ... 0x9fff: han += 1
+            case 0x41 ... 0x5a, 0x61 ... 0x7a: latin += 1
+            default: break
+            }
+        }
+        // A character says about as much as a few letters, and Chinese about
+        // a program has names of files and commands in it.
+        let isChinese = han * 4 > latin
+        if AppLanguage.isChinese {
+            return isChinese || han + latin == 0 ? nil : .zh
+        }
+        if han > 0, isChinese {
+            return .en
+        }
+        let recognizer = NLLanguageRecognizer()
+        recognizer.processString(String(thought.prefix(1000)))
+        guard let (language, share) = recognizer.languageHypotheses(withMaximum: 1).first else {
+            return nil
+        }
+        return language != .english && language != .undetermined && share > 0.8 ? .en : nil
+    }
+
+    struct ThinkingDisplay: Hashable {
         let mode: ThinkingLang
         let translatedText: String?
         let keepExpanded: Bool
     }
 
-    struct ThinkingContext {
+    struct ThinkingContext: Equatable {
         let turn: Int
         let rowIndex: Int
         let overrides: [Int: ThinkingDisplay]
     }
 }
 
-/// Manages per-status-card EN/ZH/Original selection and bounded translation
-/// cache for assistant thinking blocks on iOS.
+/// Which thoughts are read translated, and a bounded cache of their translations.
 final class TelegramThinkingTranslationStore {
     private static let maxCacheEntries = 128
 
     private var states: [String: (mode: TelegramRich.ThinkingLang, keepExpanded: Bool)] = [:]
+    /// The replies the person chose a language in.
+    private var rows: Set<String> = []
     private var cache: [String: String] = [:]
     private var cacheOrder: [String] = []
-
-    func resetModes() {
-        self.states.removeAll()
-    }
 
     func cachedTranslation(for source: String, lang: TelegramRich.ThinkingLang) -> String? {
         guard lang == .zh || lang == .en else {
@@ -61,7 +87,12 @@ final class TelegramThinkingTranslationStore {
         return self.states[Self.stateKey(chatId: chatId, turn: turn, rowIndex: rowIndex, groupIndex: groupIndex)]
     }
 
+    func hasState(chatId: String, turn: Int, rowIndex: Int) -> Bool {
+        return !self.rows.isEmpty && self.rows.contains("\(chatId)|\(turn)|\(rowIndex)")
+    }
+
     func setState(chatId: String, turn: Int, rowIndex: Int, groupIndex: Int, mode: TelegramRich.ThinkingLang, keepExpanded: Bool) {
+        self.rows.insert("\(chatId)|\(turn)|\(rowIndex)")
         let key = Self.stateKey(chatId: chatId, turn: turn, rowIndex: rowIndex, groupIndex: groupIndex)
         self.states[key] = (mode: mode, keepExpanded: keepExpanded)
     }
@@ -82,10 +113,10 @@ final class TelegramThinkingTranslationStore {
 
 extension TelegramWorld {
     func thinkingOverrides(for chat: Chat, turn: Int, rowIndex: Int, blocks: [[String: Any]]) -> [Int: TelegramRich.ThinkingDisplay] {
-        let sources = TelegramRich.thinkingSourcesByGroup(in: blocks)
-        guard !sources.isEmpty else {
+        guard self.thinkingTranslations.hasState(chatId: chat.id, turn: turn, rowIndex: rowIndex) else {
             return [:]
         }
+        let sources = TelegramRich.thinkingSourcesByGroup(in: blocks)
         var result: [Int: TelegramRich.ThinkingDisplay] = [:]
         for (groupIndex, source) in sources {
             guard let state = self.thinkingTranslations.state(chatId: chat.id, turn: turn, rowIndex: rowIndex, groupIndex: groupIndex) else {
@@ -124,12 +155,7 @@ extension TelegramWorld {
 extension TelegramServer {
     func handleThinkingTranslationCallback(request: TelegramRequest, payload: String, reply: @escaping Reply) {
         func sendAnswer(_ message: String? = nil) {
-            reply(.value(TelegramResponse.data(Api.messages.BotCallbackAnswer.botCallbackAnswer(.init(
-                flags: message == nil ? 0 : bits(0),
-                message: message,
-                url: nil,
-                cacheTime: 0
-            )))))
+            reply(self.pressed(message))
         }
 
         let parts = payload.split(separator: ":", omittingEmptySubsequences: false).map(String.init)
@@ -143,13 +169,13 @@ extension TelegramServer {
             return
         }
 
-        let named = self.world.named(request["peer"])
+        let named = self.catalogue.named(request["peer"])
         let msgId = request.int32("msg_id")
-        guard let chat = self.world.chat(named, message: msgId),
+        guard let chat = self.catalogue.chat(named, message: msgId),
               let rows = chat.turns[turn],
               rowIndex >= 0,
               rowIndex < rows.count else {
-            sendAnswer("Expired")
+            sendAnswer(TelegramWaitItem.expired)
             return
         }
 
@@ -161,7 +187,7 @@ extension TelegramServer {
         }
 
         if mode == .original {
-            self.world.thinkingTranslations.setState(
+            chat.world.thinkingTranslations.setState(
                 chatId: chat.id,
                 turn: turn,
                 rowIndex: rowIndex,
@@ -174,8 +200,8 @@ extension TelegramServer {
             return
         }
 
-        if self.world.thinkingTranslations.cachedTranslation(for: source, lang: mode) != nil {
-            self.world.thinkingTranslations.setState(
+        if chat.world.thinkingTranslations.cachedTranslation(for: source, lang: mode) != nil {
+            chat.world.thinkingTranslations.setState(
                 chatId: chat.id,
                 turn: turn,
                 rowIndex: rowIndex,
@@ -188,10 +214,10 @@ extension TelegramServer {
             return
         }
 
-        if self.world.isDemo {
-            let translated = self.world.demoTranslateThinking(source, to: mode)
-            self.world.thinkingTranslations.storeTranslation(translated, for: source, lang: mode)
-            self.world.thinkingTranslations.setState(
+        if chat.world.isDemo {
+            let translated = chat.world.demoTranslateThinking(source, to: mode)
+            chat.world.thinkingTranslations.storeTranslation(translated, for: source, lang: mode)
+            chat.world.thinkingTranslations.setState(
                 chatId: chat.id,
                 turn: turn,
                 rowIndex: rowIndex,
@@ -204,7 +230,7 @@ extension TelegramServer {
             return
         }
 
-        self.world.connection.http(
+        chat.world.connection.http(
             "/api/chat/translate-thinking",
             body: ["text": source, "target_lang": mode.rawValue],
             timeout: 45
@@ -217,8 +243,8 @@ extension TelegramServer {
                let rawTranslated = dict["translated"] as? String {
                 let translated = rawTranslated.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !translated.isEmpty {
-                    self.world.thinkingTranslations.storeTranslation(translated, for: source, lang: mode)
-                    self.world.thinkingTranslations.setState(
+                    chat.world.thinkingTranslations.storeTranslation(translated, for: source, lang: mode)
+                    chat.world.thinkingTranslations.setState(
                         chatId: chat.id,
                         turn: turn,
                         rowIndex: rowIndex,
@@ -235,7 +261,7 @@ extension TelegramServer {
             let dict = response as? [String: Any]
             let code = dict?["code"] as? String
             let errMsg = (dict?["error"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-            let zh = Locale.preferredLanguages.first?.hasPrefix("zh") == true
+            let zh = AppLanguage.isChinese
             let userMessage: String
             if code == "no_background_model" {
                 userMessage = zh ? "未配置后台翻译模型" : "No background model configured"

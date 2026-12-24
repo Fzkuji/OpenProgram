@@ -8,9 +8,12 @@ cannot answer for is not taken to be this computer.
 """
 from __future__ import annotations
 
+import functools
+import hashlib
 import ipaddress
 import socket
 import sys
+from pathlib import Path
 
 
 def _address(text: str):
@@ -41,6 +44,46 @@ def own_name() -> str:
         return socket.gethostname().split(".", 1)[0].strip()
     except OSError:
         return ""
+
+
+def _system_id() -> str:
+    """The identifier the operating system keeps for this computer; "" when it gives none.
+
+    Read from the system itself: no process is started and no password store is asked.
+    """
+    try:
+        if sys.platform == "darwin":
+            import ctypes
+
+            class Wait(ctypes.Structure):
+                _fields_ = [("seconds", ctypes.c_long), ("nanoseconds", ctypes.c_long)]
+
+            found = (ctypes.c_ubyte * 16)()
+            if ctypes.CDLL(None).gethostuuid(found, ctypes.byref(Wait(1, 0))) != 0:
+                return ""
+            return bytes(found).hex() if any(found) else ""
+        if sys.platform == "win32":
+            import winreg
+
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Cryptography", 0,
+                                winreg.KEY_READ | winreg.KEY_WOW64_64KEY) as key:
+                return str(winreg.QueryValueEx(key, "MachineGuid")[0]).strip().lower()
+        for path in ("/etc/machine-id", "/var/lib/dbus/machine-id"):
+            if Path(path).is_file():
+                return Path(path).read_text(encoding="ascii").strip().lower()
+    except (OSError, AttributeError, UnicodeError):
+        return ""
+    return ""
+
+
+@functools.cache
+def hardware_id() -> str:
+    """This computer's permanent id, equal for every user and profile on it; "" when the system gives none.
+
+    A hash, so that the system's own identifier is told to nobody.
+    """
+    found = _system_id()
+    return hashlib.sha256(f"openprogram/computer/{found}".encode()).hexdigest()[:32] if found else ""
 
 
 def is_loopback(host: str | None) -> bool:
@@ -99,4 +142,4 @@ def is_this_computer(host: str | None) -> bool:
     return any(is_loopback(address) for address in addresses) or bool(addresses & own_addresses())
 
 
-__all__ = ["is_loopback", "is_this_computer", "own_addresses", "own_names"]
+__all__ = ["hardware_id", "is_loopback", "is_this_computer", "own_addresses", "own_names"]

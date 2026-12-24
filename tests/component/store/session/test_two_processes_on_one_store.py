@@ -285,17 +285,18 @@ def test_the_clients_are_told(root, ours, other, monkeypatch):
     monkeypatch.setattr(server, "_broadcast", lambda frame: frames.append(json.loads(frame)))
     monkeypatch.setattr(session_database, "default_db", lambda: ours)
     monkeypatch.setattr(listing, "_project_names", lambda: lambda _sid: "Home")
-    stop = changes.subscribe(ROWS_TOPIC, listing._registry_rows_changed)
-    try:
-        other.update_session("shared", title="second title")
-        assert _soon(lambda: (ours.list_sessions(), [frame["data"]["title"] for frame in frames])[1] == ["second title"])
-        assert frames[0]["type"] == "session_updated"
-        frames.clear()
-        other.delete_session("shared")
-        assert _soon(lambda: (ours.list_sessions(), frames)[1])
-        assert frames == [{"type": "session_deleted", "session_id": "shared"}]
-    finally:
-        stop()
+    # A test that served a list before, in this process, left its subscription: every frame would come twice.
+    monkeypatch.setattr(changes, "_callbacks", {})
+    monkeypatch.setattr(listing, "_registry_followed", False)
+    for _list in range(2):  # each list asks for it, and the first one subscribes
+        listing._follow_registry()
+    other.update_session("shared", title="second title")
+    assert _soon(lambda: (ours.list_sessions(), frames)[1])
+    assert [(frame["type"], frame["data"]["title"]) for frame in frames] == [("session_updated", "second title")]
+    frames.clear()
+    other.delete_session("shared")
+    assert _soon(lambda: (ours.list_sessions(), frames)[1])
+    assert frames == [{"type": "session_deleted", "session_id": "shared"}]
 
 
 def test_the_sweep_waits_for_the_first_list_and_runs_once_a_minute(monkeypatch):

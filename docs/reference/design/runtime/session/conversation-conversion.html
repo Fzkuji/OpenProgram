@@ -1,5 +1,5 @@
 <title>Conversion of old conversations</title>
-<meta name="covers" content="openprogram/operations/convert_records/ openprogram/operations/utility_host/conversations.py openprogram/state/store/record/old_form.py openprogram/state/store/project/former_list.py">
+<meta name="covers" content="openprogram/operations/convert_records/ openprogram/operations/utility_host/conversations.py openprogram/state/store/record/old_form.py openprogram/state/store/record/old_ids.py openprogram/state/store/record/old_imports.py openprogram/state/store/project/former_list.py">
 <meta name="description" content="How conversations of older versions are listed, opened and brought into the form of a record.">
 <h1 id="conversation-conversion">Conversion of old conversations</h1>
 <p>Older versions kept a conversation as append-only logs in <code translate="no">projects/&lt;project&gt;/chats/&lt;id&gt;/</code>. The present one keeps a <a href="conversation-record.html">record</a>. Only <code translate="no">openprogram/operations/convert_records/</code> reads the logs.</p>
@@ -9,10 +9,11 @@
 <thead class="sr"><tr><th scope="col">Subject</th><th scope="col">Rule</th></tr></thead>
 <tbody>
 <tr><th scope="row">Lists</th><td>A waiting conversation is in every list like any other. Its <a href="conversation-catalog.html#old">row in the catalog</a> comes from the index of the older version, with title, project, times, pinned, archived and unread. One that index does not have is a draft and is listed once it is converted; without an index, or when it is refused, its row shows its id and the time of its logs</td></tr>
-<tr><th scope="row">Background</th><td>The <a href="../operations/worker-processes.html#conversations">utility host</a> converts from the start of the Worker, newest first, until none waits. The start waits for none of it. Until then nothing is imported from other apps. A refused or failed one holds back only the sources it follows, which <code translate="no">list.json</code> names; one that could not be read holds back all of them until its third failure</td></tr>
+<tr><th scope="row">Background</th><td>The <a href="../operations/worker-processes.html#conversations">utility host</a> converts from the start of the Worker, newest first, until none waits. The start waits for none of it. Until then nothing is imported from other apps. A refused or failed one holds back only the sources it follows, which <code translate="no">list.json</code> names; one whose content could not be read holds back all of them until its third failure</td></tr>
 <tr><th scope="row">Opening</th><td>Renaming, moving, exporting, deleting and answering open it too. <code translate="no">open_record()</code> converts it first, and only this one. In the Worker a process that does nothing else does it (<code translate="no">convert_now()</code>), and up to three are opened at once; without a Worker or without that process, the program does it itself</td></tr>
 <tr><th scope="row">Refused</th><td>It stays in the lists. Opening it gives the reason (<code translate="no">conversation_not_converted</code>), and it can be deleted: on the page, over HTTP and with <code translate="no">openprogram sessions delete</code>. A deletion converts nothing</td></tr>
-<tr><th scope="row">Out of sight</th><td>What cannot be looked at does not count as gone. When the folder of its project is missing, the conversation stays in the lists with that reason and can be deleted. While a folder of the old form cannot be listed, conversations in it can neither be opened nor created anew, nothing is imported, and nothing counts as deleted that only the import list calls so</td></tr>
+<tr><th scope="row">Out of sight</th><td>What cannot be looked at does not count as gone. When the folder of its project is missing, the conversation stays in the lists with that reason and can be deleted. While a folder of the old form cannot be listed, the conversations that may be in it can neither be opened nor created anew: those the index of the older version has and that were not found, or any without that index. Nothing counts as deleted that only the import list calls so. Other conversations are created meanwhile</td></tr>
+<tr><th scope="row">Imports meanwhile</th><td>A source of <a href="external-import.html">another app</a> waits when the import list gives it to a conversation that is out of sight, or when it began before the index was written last (<code translate="no">out_of_sight()</code>). The same holds until its third failure for a conversation that was found and whose logs cannot be listed. One whose record cannot be read holds back only what the import list gives it. Every other source is imported</td></tr>
 </tbody>
 </table>
 
@@ -21,14 +22,27 @@
 <li>The record is made in <code translate="no">conversations/.converting/&lt;name&gt;/</code>, under the lock <code translate="no">.converting/&lt;name&gt;.lock</code>. Nothing of it has to survive a power failure yet, so no write waits for the disk. A turn that was running or waited for a person becomes <code translate="no">interrupted</code> (<code translate="no">settle.py</code>).</li>
 <li>It is compared with the logs, twice. <strong>Fields:</strong> nodes, branches, what was withdrawn, the range of each summary, run rows, documents, turn journals, files. <strong>Views:</strong> for each branch the messages, the last screen and the next request, rendered from both sides by the product's own code.</li>
 <li>It gets a note of the logs it was made from, is closed, brought to the disk with one flush and renamed to <code translate="no">conversations/&lt;name&gt;/</code>.</li>
-<li>Forks and the catalog are brought up to date. The old folder moves to <code translate="no">conversations-before/&lt;name&gt;/</code> last, unchanged. A folder inside the owner's project stays where it is.</li>
+<li>Forks and the catalog are brought up to date. The old folder moves to <code translate="no">conversations-before/&lt;name&gt;/</code> last, unchanged. A folder inside the owner's project stays where it is, and the note says <code translate="no">done</code> instead.</li>
+<li>Records that name a conversation which got <a href="#new-id">a new id</a> are told that id at the end of the step.</li>
 </ol>
 
 <h2 id="processes">Several processes</h2>
 <ul>
 <li>Each conversation is converted in the process that holds its lock. The background passes over one that another process has; an opening waits for it.</li>
 <li>What is not about one conversation (deletions, projects, removing abandoned work) is done once at the beginning of a step, under <code translate="no">.converting/lock</code>.</li>
-<li>Forks are noted under <code translate="no">.forks.lock</code>. In the background only one log over 100 MB is converted at a time (<code translate="no">.large.lock</code>); a process that finds this lock held goes on with the next conversation, and the one that holds it comes to the other large ones.</li>
+<li>Forks and new ids are noted under <code translate="no">.forks.lock</code>. In the background only one log over 100 MB is converted at a time (<code translate="no">.large.lock</code>); a process that finds this lock held goes on with the next conversation, and the one that holds it comes to the other large ones.</li>
+</ul>
+
+<h2 id="new-id">When another conversation has its id</h2>
+<p>The old conversation then comes in under a new id, and the other one is not touched. An empty record gives way instead.</p>
+<ul>
+<li><strong>Once.</strong> The new id follows from the old one (<code translate="no">old_ids.next_id()</code>; when that is taken too, the next one from it), and the note names the logs. A conversion that was killed at any place finds the record it made, and does not make another. When the new conversation is deleted, its old folder does not bring it back.</li>
+<li><strong>Its own links.</strong> It has the new id wherever it names itself: runs, documents, turn journals, cards of its helpers.</li>
+<li><strong>Links to it.</strong> <code translate="no">.converting/ids.json</code> keeps old and new id. Converted records that name the old one there, or as what they were copied from, are changed before the step ends or by the next one. Those converted later read the list. When the other conversation came from the old form too, links stay with that one.</li>
+<li><strong>What is left as it is.</strong> What a record got since its conversion means the conversation of today. What people, models and tools said is never changed.</li>
+<li><strong>Sources.</strong> A conversation of another app that the other record follows stays with it.</li>
+<li><strong>Not a new one.</strong> When an older version went on writing in the logs of a conversation that has its record, it stays refused with that reason: a second copy would hold everything twice.</li>
+<li><strong>Not what a killed move left.</strong> A move to another project that was killed can leave a part of the conversation in the old place. A folder with the id of a converted conversation stays refused when it shares a message with it, or holds none.</li>
 </ul>
 
 <h2 id="cases">Special cases</h2>
@@ -42,8 +56,10 @@
 <tr><th scope="row">Killed</th><td>Work without a name is begun anew. With both folders present, the note says that the comparison passed and only the end is missing</td></tr>
 <tr><th scope="row">Projects</th><td>The old <code translate="no">projects.json</code> becomes one <code translate="no">project.json</code> for each project in the first step. Until then projects are read from the old list, and a change to one finishes this first. The project that listed a conversation is written into its record; the list counts more than what the conversation said itself</td></tr>
 <tr><th scope="row">Files beside the logs</th><td><code translate="no">file-undo/</code> and what is not in the record, such as the working folder, <code translate="no">events.jsonl</code>, <code translate="no">always_on_reports.jsonl</code> and <code translate="no">topics.json</code>, go into the new folder. Checkpoints and lock files do not. A socket, a pipe, a device, or a file or folder without permission to read it is left out and named in the note (<code translate="no">left_out</code>); the old folder keeps it</td></tr>
-<tr><th scope="row">An empty record in its place</th><td>A record under the same id without messages, runs or files gives way. One that was used stays, and the conversation is refused</td></tr>
-<tr><th scope="row">Deleted</th><td>An id in <code translate="no">.deleted/</code> is not converted, and its old folder is removed. The first purge in a conversation, or its deletion, removes its folder in <code translate="no">conversations-before/</code>. What a killed process or another program kept from going is removed by the hourly upkeep. A mark made from the import list alone is <code translate="no">presumed</code>: it removes nothing, and goes when the conversation is found</td></tr>
+<tr><th scope="row">An empty record in its place</th><td>A record under the same id without messages, runs or files gives way. One that was used stays, and the old conversation gets <a href="#new-id">a new id</a></td></tr>
+<tr><th scope="row">The old search index</th><td><code translate="no">projects/search_index.sqlite</code> was made from the old logs and holds text of messages deleted since. The hourly upkeep removes it once no conversation waits for its conversion; an earlier version makes it again</td></tr>
+<tr><th scope="row">Deleted</th><td>An id in <code translate="no">.deleted/</code> is not converted, and its old folder is removed, unless the mark says that the deleted conversation was never one of the old form (<code translate="no">converted</code>). The first purge in a conversation, or its deletion, removes its folder in <code translate="no">conversations-before/</code>. What a killed process or another program kept from going is removed by the hourly upkeep. A mark made from the import list alone is <code translate="no">presumed</code>: it removes nothing, and goes when the conversation is found</td></tr>
+<tr><th scope="row">Deleted, and its id taken</th><td>A conversation that the older version deleted stays deleted when another one has its id. It is marked under the <a href="#new-id">new id</a> it would have got</td></tr>
 </tbody>
 </table>
 

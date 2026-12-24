@@ -84,6 +84,64 @@
 </tbody>
 </table>
 
+<h2 id="identity">Which computer it is</h2>
+<p>An address is not an identity: the network gives it to another computer, and one computer has several. A Worker therefore says in its handshake (<code translate="no">server.host</code>) and in the answer to a native pairing (<code translate="no">host</code>) which OpenProgram it is (<code translate="no">handshake.py</code>, <code translate="no">host/machines/here.py</code>).</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Field</th><th scope="col">Means</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">id</code></th><td>This OpenProgram: one profile on one computer. Made from the profile's installation id and <code translate="no">machine</code>, so it is the same after a restart, an update, a new address and a new pairing. A data folder copied to another computer gives another id there</td></tr>
+<tr><th scope="row"><code translate="no">machine</code></th><td>The computer: a SHA-256 of the identifier its operating system gives it. The stable and the development OpenProgram on one Mac have one <code translate="no">machine</code> and two ids. Empty when the system gives none</td></tr>
+<tr><th scope="row"><code translate="no">name</code>, <code translate="no">system</code></th><td>What a list shows; the profile's name follows the computer's when it is not the default profile</td></tr>
+</tbody>
+</table>
+<p>Reading it starts no process and never opens the operating system's credential store, so it does not use the mesh identity. The system's own identifier never leaves the computer.</p>
+<p>B keeps A's id as <code translate="no">host_id</code> in the machine's entry. Pairing again finds the entry by it at whatever address, and an entry known to be another OpenProgram is not taken because its old address matches. Without an id, an older Worker's, the address decides.</p>
+
+<h2 id="passage">The address of A through B</h2>
+<p>A client that shows several computers itself, the phone app, keeps one connection to each. A, when only B reaches it, has the address <code translate="no">&lt;B&gt;/via/&lt;machine&gt;</code>, <code translate="no">&lt;machine&gt;</code> being A's id in B's machine list. What follows goes to A as if the client had asked there: <code translate="no">/via/&lt;machine&gt;/ws</code> is A's WebSocket, <code translate="no">/via/&lt;machine&gt;/files/raw</code> its files (<code translate="no">remote_machines/passage.py</code>).</p>
+<p>A Worker that serves this names <code translate="no">machine_passage</code> in its handshake. The merged lists are for a page that names no computer; the passage merges nothing and changes nothing.</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Rule</th><th scope="col">Detail</th></tr></thead>
+<tbody>
+<tr><th scope="row">Owner only</th><td>The owner's token or a paired device's, in <code translate="no">Authorization</code>. Anything less gets 403 <code translate="no">passage_owner_only</code> before A is looked up, so the answer does not tell which computers are paired. A browser's cookie is refused too: what A answers must not run as a page of B</td></tr>
+<tr><th scope="row">One step</th><td>Everything sent on carries <code translate="no">X-OpenProgram-Remote-Hop</code>. A request that has it, or that names a passage again, gets 403 <code translate="no">passage_one_step</code>. A connection that came from another computer is answered by A itself: A forwards none of its actions to a third computer</td></tr>
+<tr><th scope="row">Credentials</th><td>B removes the client's sign-in and every header that repeats it, refuses a path or query that contains it, and signs in with B's own credential for A. The routes under which A signs devices in and lets them go, and its ways in, get 403 <code translate="no">passage_not_served</code>: they would be used in B's name</td></tr>
+<tr><th scope="row">Bytes</th><td>Path, query, body, ranges, compression and frames pass as they are, in parts as they arrive; B holds no whole file and writes nothing to disk</td></tr>
+<tr><th scope="row">Addresses</th><td>The one B's own connection uses first, then the others. A request moves to the next address only when no connection was made, so A never receives it twice</td></tr>
+<tr><th scope="row">Ending</th><td>One connection to A for each WebSocket through it. Whichever side closes, the other is closed, with the same code. Revoking the client on B, or B on A, ends its WebSockets and the requests still being answered; so does removing or switching off A on B, in the App or on the command line</td></tr>
+<tr><th scope="row">Errors</th><td>404 <code translate="no">machine_unknown</code>; 424 <code translate="no">machine_revoked</code>: A no longer accepts B (a WebSocket closes with 4424), said apart from 401 and 4401, which mean the client's own sign-in; 503 <code translate="no">machine_unreachable</code>; 502 <code translate="no">machine_connection_lost</code></td></tr>
+</tbody>
+</table>
+
+<h2 id="same-project">The same project on several computers</h2>
+<p>Every row of <code translate="no">list_projects</code> carries <code translate="no">same_as</code>, a short text. Two computers have the same project when both texts are equal and not empty. Each computer computes it for its own projects; phone and web compare and never guess, and a name never counts. The first rule that applies decides:</p>
+<table class="stack fixed">
+<thead><tr><th scope="col">Rule</th><th scope="col">Value</th><th scope="col">Notes</th></tr></thead>
+<tbody>
+<tr><th scope="row">The person's choice</th><td>None for “Show separately”, otherwise the chosen value</td><td>Stored with the project on its computer, so every phone and page follows it</td></tr>
+<tr><th scope="row">The home project</th><td><code translate="no">home</code></td><td>One of each computer</td></tr>
+<tr><th scope="row">Git <code translate="no">origin</code></th><td><code translate="no">git:host/owner/name</code>, <code translate="no">#folder</code> for a project below the repository's root</td><td>SSH and HTTPS forms are equal. User, password, port, query and upper case are left out. A fork has another owner</td></tr>
+<tr><th scope="row">The id in <code translate="no">.openprogram/project.json</code></th><td><code translate="no">folder:&lt;id&gt;</code></td><td>Equal only when the folder was copied to the other computer or is synced</td></tr>
+<tr><th scope="row">None of these</th><td>Empty</td><td>A row of its own</td></tr>
+</tbody>
+</table>
+<ul>
+<li><strong>An origin that does not count:</strong> a local path, <code translate="no">localhost</code>, a path below a personal account's home folder on a server, and a repository at the user's home folder, which holds settings and not the projects below it.</li>
+<li><strong>One per computer:</strong> of several projects with one value only the first keeps it: shown before removed, the main checkout before its worktrees, then the one registered first. The others follow the next rule.</li>
+<li><strong>A folder on an SSH host</strong> has only the value a person chose.</li>
+<li><strong>Older OpenProgram:</strong> its rows have no <code translate="no">same_as</code> and stay separate.</li>
+</ul>
+<p>The choice is stored by <code translate="no">update_project</code> with <code translate="no">patch.same_as_choice</code>, sent to the computer that has the project; the row gives it back as <code translate="no">same_as_choice</code>.</p>
+<table class="stack fixed">
+<thead><tr><th scope="col">The person chooses</th><th scope="col">Sent</th></tr></thead>
+<tbody>
+<tr><th scope="row">Show separately</th><td><code translate="no">separate</code></td></tr>
+<tr><th scope="row">Same project as another</th><td>The other project's <code translate="no">same_as</code>. When that is empty, one new <code translate="no">chosen:&lt;uuid&gt;</code> to both projects</td></tr>
+<tr><th scope="row">Back to the rules</th><td>An empty text</td></tr>
+</tbody>
+</table>
+<p>The origin is read from the repository's files, without a Git process: when the project is registered, and in the <a href="../ui/workspace/project-location.html">check behind the project list</a>. A changed value broadcasts <code translate="no">projects_changed</code>. A folder that cannot be read keeps its last value. The mesh's <code translate="no">repo_fingerprint</code> of a project registered here is this same value.</p>
+
 <h2 id="computer-use">Operating A from B</h2>
 <p>A conversation on B can operate A's windows, screen and browsers with <code translate="no">computer_use</code> and <code translate="no">device="&lt;A&gt;"</code> (<a href="computer-use/machines-and-targets.html#paired">Machines and targets</a>).</p>
 <table class="stack fixed">
@@ -151,6 +209,7 @@
 <thead class="sr"><tr><th scope="col">Status</th><th scope="col">Items</th></tr></thead>
 <tbody>
 <tr><th scope="row">Implemented</th><td>Pairing and device credentials, the pairing and device routes, <code translate="no">openprogram web pair</code> and <code translate="no">openprogram web devices</code>. The <code translate="no">openprogram</code> connection method (<code translate="no">host/machines/peer.py</code>), B's connection to A, merged lists, forwarding by conversation and new conversations on A (<code translate="no">interfaces/server/remote_machines/</code>). Operating A with <code translate="no">computer_use</code>, both sides and the switch (<code translate="no">computer_use/providers/paired.py</code>). Settings → Devices with Add device, the paired phones in the list and both ways in (<code translate="no">/api/auth/remote-access</code>), the embedded Tailscale sidecar built for macOS, Linux and Windows, the WeChat QR code</td></tr>
+<tr><th scope="row">Implemented: for a client with several computers</th><td>The permanent identity (<code translate="no">host.id</code>, <code translate="no">host.machine</code>) and the address of A through B. The <a href="../distribution/mobile-app.html#connected">phone app</a> shows all its computers this way. Tests: <code translate="no">test_computer_identity.py</code> and <code translate="no">test_passage.py</code> in <code translate="no">tests/component/webui/remote_machines/</code></td></tr>
 <tr><th scope="row">Implemented: phone</th><td>The Home Screen web app with Web Push from this computer (<code translate="no">interfaces/server/web_push.py</code>, <code translate="no">public/sw.js</code>, Settings → General → Notifications)</td></tr>
 <tr><th scope="row">Not started</th><td>Files, @ search and terminal: their WebSocket requests that name the conversation are forwarded like any other, but the HTTP routes still read B's own disk. A native phone shell</td></tr>
 </tbody>

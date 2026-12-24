@@ -24,13 +24,16 @@ import logging
 import time
 from typing import Any, Optional
 
+from openprogram.state.store.session.read_marks import unread_fields
+
 _log = logging.getLogger("openprogram.dispatcher")
 
 
-def mark_session_finished(db, session_id: str, *, failed: bool = False,
+def mark_session_finished(db, session_id: str, *, failed: bool = False, stopped: bool = False,
                           quiet: bool = False, own_msg_id: str | None = None,
                           **fields: Any) -> None:
-    """Record that a turn ended: ``done`` or ``failed``, unread unless on screen.
+    """Record that a turn ended: ``done``, ``failed``, or ``idle`` when its reply
+    was ``stopped``; unread unless on screen.
 
     The sidebar shows an unread dot (red for a failure) for a conversation
     whose turn ended while nobody was looking at it. Every client gets the
@@ -39,23 +42,35 @@ def mark_session_finished(db, session_id: str, *, failed: bool = False,
 
     ``own_msg_id`` names the turn that ended. While another turn of the
     conversation still runs (one on another branch, or one queued behind
-    this one), a turn that succeeded leaves the status ``running``: the
+    this one), a turn that did not fail leaves the status ``running``: the
     conversation is done when its last turn is.
     """
     from openprogram.runtime import interface_link
 
-    status = "failed" if failed else "done"
+    status = "failed" if failed else "idle" if stopped else "done"
     if not failed and own_msg_id and _another_turn_runs(session_id, own_msg_id):
         status = "running"
     data: dict[str, Any] = {"id": session_id, "status": status}
     if failed or not quiet:
-        data["unread"] = not interface_link.session_on_screen(session_id)
-        fields["unread"] = data["unread"]
+        mark = unread_fields(not interface_link.session_on_screen(session_id))
+        data.update(mark)
+        fields.update(mark)
     db.update_session(session_id, status=status, **fields)
+    data.update(_last_words(db, session_id))
     try:
         interface_link.broadcast({"type": "session_updated", "data": data})
     except Exception:
         _log.warning("failed to broadcast finished status for %s", session_id, exc_info=True)
+
+
+def _last_words(db, session_id: str) -> dict[str, Any]:
+    """How the row now ends: a list that shows who spoke last has the reply's words with the dot."""
+    try:
+        row = db.listed_session(session_id) or {}
+    except Exception:
+        _log.debug("the row of %s not read", session_id, exc_info=True)
+        return {}
+    return {key: row[key] for key in ("last", "updated_at") if row.get(key)}
 
 
 def _another_turn_runs(session_id: str, own_msg_id: str) -> bool:
@@ -75,9 +90,10 @@ def mark_session_unread(db, session_id: str) -> bool:
 
     if interface_link.session_on_screen(session_id):
         return False
-    db.update_session(session_id, unread=True)
+    mark = unread_fields()
+    db.update_session(session_id, **mark)
     try:
-        interface_link.broadcast({"type": "session_updated", "data": {"id": session_id, "unread": True}})
+        interface_link.broadcast({"type": "session_updated", "data": {"id": session_id, **mark}})
     except Exception:
         _log.warning("failed to broadcast unread for %s", session_id, exc_info=True)
     return True

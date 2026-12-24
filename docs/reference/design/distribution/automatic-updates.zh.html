@@ -169,6 +169,8 @@
 <tbody>
 <tr><th scope="row"><code translate="no">publish-updates.py plan</code></th><td>说明发布某个提交会做什么；被拒绝时退出码为 3。<code translate="no">publish-github.sh</code> 在推送前运行它</td></tr>
 <tr><th scope="row"><code translate="no">update-gate.py run</code></th><td>用 <code translate="no">scripts/testing/update_drill.py</code> 把真实的安装更新到某个提交：从最近两个发行版出发、只换页面、改外层代码，以及演练能制造的每一种故障，例如更新程序损坏、Python 或版本库损坏、下载或切换被强行终止。两个旧版本还要各自带着已排空的消息队列和其他组件的数据升级。演练检查这些数据是否保留，并用新安装的更新程序确认没有未完成的更新。没通过的代码，<code translate="no">publish-github.sh --tag</code> 拒绝发布，除非用 <code translate="no">--skip-update-drill</code> 写明理由</td></tr>
+<tr><th scope="row">演练留下的内容</th><td>通过时什么都不留。未通过的运行只保留日志，保留一天：每次演练的日志，以及演练收集在 <code translate="no">failed-&lt;fault&gt;/</code> 中的 Worker 和恢复日志；被强制结束的运行留下的内容由下一次运行删除</td></tr>
+<tr><th scope="row">演练从什么更新到什么</th><td>开始前先在演练自己的文件夹里构建这个提交的 base 和前端：从本机安装的最新版本复制一份，用提交固定的 uv 版本构建。因此改了依赖的提交，在任何安装有对应的 base 之前就能演练。每个旧版本使用它发布时的 base，本机没有时用同样的方法构建。更新前安装里没有新的 base，更新必须从已发布的运行时层取得它</td></tr>
 <tr><th scope="row"><code translate="no">publish-updates.py run</code></th><td>发布 <code translate="no">latest.json</code>；带 <code translate="no">--release vX.Y.Z</code> 时同时发布 <code translate="no">channel.json</code></td></tr>
 <tr><th scope="row"><code translate="no">publish-updates.py announce vX.Y.Z</code></th><td>在 <code translate="no">channel.json</code> 中宣布带安装包发布。若 Release 为草稿、含失败标记或带标签的 <code translate="no">release.yml</code> 运行未达到 <code translate="no">completed</code>/<code translate="no">success</code>，会被 <code translate="no">installer_release_problem</code> 拒绝（<code translate="no">--allow-partial</code> 可覆盖）；在所有运行时层与每个可自替换 App（<code translate="no">release-manifest.json</code>）的外壳层就绪并兼容新旧已宣布代码前也一律拒绝。缺少层的平台继续用安装包</td></tr>
 <tr><th scope="row"><code translate="no">publish-updates.py upload-runtime-layer</code></th><td>Release 工作流按平台执行的步骤：从 base 构建运行时层，上传它的包和 <code translate="no">runtime-&lt;platform&gt;-&lt;base&gt;.json</code>。不移动指针，不需要密钥</td></tr>
@@ -176,6 +178,7 @@
 <tr><th scope="row"><code translate="no">publish-updates.py build-runtime-layer</code></th><td>在本机把现有的 base 目录做成运行时层，随下一次 run 发布</td></tr>
 <tr><th scope="row"><code translate="no">publish-updates.py release-page</code></th><td>用一次 API 调用创建只含代码的发行版的 GitHub Release 页面</td></tr>
 <tr><th scope="row"><code translate="no">publish-updates.py gc</code></th><td>删除已不可能被读取的包，并清理发布端 512 MiB <code translate="no">span-cache</code>（<code translate="no">CachedTransport</code>）里失效、损坏或超限的分片；线上的包大部分已失效时重新打包。读不了的指针从历史补回，但只有 404 算缺失：其他连不上发行版的情况一律中止</td></tr>
+<tr><th scope="row">发布端的文件夹</th><td><code translate="no">run</code>、<code translate="no">announce</code> 和 <code translate="no">gc</code> 持有发布端存储目录的锁，第二个发布端等第一个结束后才开始。每条命令结束时删除自己在 <code translate="no">out/</code> 中写包的文件夹。中断的发布留在那里的内容一天没有写入后，由之后的命令删除，闲置的工具链也由它们删除。旧检出中的发布端不使用锁，它工作期间文件夹不会被删除</td></tr>
 </tbody>
 </table>
 <p class="note">一次每日发布约调用 GitHub 5 次：读一次发行版及其资产，上传一个包，<code translate="no">latest.json</code> 删一次传一次，再删除失效的包。</p>
@@ -185,7 +188,7 @@
 <thead class="sr"><tr><th scope="col">发布</th><th scope="col">效果</th></tr></thead>
 <tbody>
 <tr><th scope="row">每日同步<span class="arg">不带 <code translate="no">--tag</code></span></th><td>只移动 <code translate="no">latest.json</code>。只有选了 Preview 的 App 看得到</td></tr>
-<tr><th scope="row">带安装包发布<span class="arg"><code translate="no">--tag vX.Y.0</code>，或带 <code translate="no">--full</code> 的 <code translate="no">vX.Y.Z</code></span></th><td><code translate="no">publish-github.sh</code> 推送 <code translate="no">main</code> 和标签，只派发 Release 工作流。工作流构建安装包、全部运行时层和全部外壳层。然后由 <code translate="no">publish-github.sh</code> 留在后台的 <code translate="no">scripts/release/announce-when-built.sh</code> 等待对应标签的 <code translate="no">release.yml</code> 运行达到 <code translate="no">completed</code> 且 <code translate="no">conclusion == success</code>（失败、取消或部分成功的运行在重跑到 <code translate="no">success</code> 前绝不宣布）后，再运行 <code translate="no">publish-updates.py announce vX.Y.Z</code>，所以 <code translate="no">channel.json</code> 最后才动。只有这一种可以改变运行时或外壳</td></tr>
+<tr><th scope="row">带安装包发布<span class="arg"><code translate="no">--tag vX.Y.0</code>，或带 <code translate="no">--full</code> 的 <code translate="no">vX.Y.Z</code></span></th><td><code translate="no">publish-github.sh</code> 推送 <code translate="no">main</code> 和标签，只派发 Release 工作流；同时这台 Mac 制作 <a href="github-publishing.zh.html#mac-package">Apple 芯片的命令行安装包</a>。工作流构建安装包、全部运行时层和全部外壳层。然后由 <code translate="no">publish-github.sh</code> 留在后台的 <code translate="no">scripts/release/announce-when-built.sh</code> 等待对应标签的 <code translate="no">release.yml</code> 运行达到 <code translate="no">completed</code> 且 <code translate="no">conclusion == success</code>（失败、取消或部分成功的运行在重跑到 <code translate="no">success</code> 前绝不宣布）后，再运行 <code translate="no">publish-updates.py announce vX.Y.Z</code>，所以 <code translate="no">channel.json</code> 最后才动。只有这一种可以改变运行时或外壳</td></tr>
 <tr><th scope="row">只含代码的版本<span class="arg"><code translate="no">--tag vX.Y.Z</code>、<code translate="no">vX.Y.Z.W</code></span></th><td>不跑工作流。发布端更新 <code translate="no">channel.json</code>，推送标签（不触发任何东西），并创建带说明的 Release 页面，不标为 latest，链接最近一次带安装包的发行版。运行时或外壳输入变了就拒绝：<code translate="no">this needs an installer release (--full) or vX.(Y+1).0</code></td></tr>
 </tbody>
 </table>
@@ -293,6 +296,7 @@
 <tr><th scope="row">macOS，其他情况</th><td>没有版本库的 App、本地构建（没有团队）、被转移或只读的 App：<code translate="no">-mac-&lt;arch&gt;.dmg</code>，再回退到 <code translate="no">-unsigned.dmg</code>，保存到用户选择的位置</td></tr>
 <tr><th scope="row">Windows，其他情况</th><td>不能替换自己的 App：<code translate="no">OpenProgram-&lt;version&gt;-win-&lt;arch&gt;.exe</code>，未签名构建的 App 用 <code translate="no">-unsigned.exe</code>，下载、校验后打开给用户</td></tr>
 <tr><th scope="row">Linux deb</th><td>只在发行版需要更新的外壳时。App 装在 <code translate="no">/opt</code> 下，自己写不了。它下载并校验 <code translate="no">.deb</code>；<strong>重启以更新</strong>用 <code translate="no">pkexec</code> 安装，由系统弹出密码框（<code translate="no">main/self-update/package-install.js</code>）。没有 <code translate="no">pkexec</code> 时，文件保存到用户选择的位置并打开</td></tr>
+<tr><th scope="row">旧安装包</th><td>App 启动时清空设置旁的 <code translate="no">updates/</code>，早先的版本把安装包放在那里。在由 App 自己安装 <code translate="no">.deb</code> 的系统上，有可用的发行版时不动这个文件夹</td></tr>
 <tr><th scope="row">Linux AppImage，其他情况</th><td>所在文件夹不可写时：<code translate="no">.AppImage</code> 保存到用户选择的位置</td></tr>
 </tbody>
 </table>

@@ -105,15 +105,18 @@ def _which_agy(search_path: Optional[str] = None) -> Optional[str]:
 def binary_path(*, quick: bool = False) -> Optional[str]:
     """The ``agy`` to run, or None when this computer has none; a miss is looked for again
     after a while. ``quick`` leaves out the login shell, for callers that must not wait."""
+    from openprogram.runtime.harnesses.claude_code import client as cc_client
     global _found
     configured = os.environ.get("AGY_BINARY")
     if configured:
         return configured if Path(configured).is_file() else None
     path, at = _found
-    if path and Path(path).is_file():
+    current = cc_client.login_path_unchanged_since(at)
+    if path and (current or quick) and Path(path).is_file():
         return path
-    if at and path is None and time.monotonic() - at < _MISSING_SECONDS:
+    if path is None and current and time.monotonic() - at < _MISSING_SECONDS:
         return None
+    looked = time.monotonic()
     path = _which_agy()
     if path is None:
         names = ("agy.exe", "agy.cmd") if sys.platform == "win32" else ("agy",)
@@ -123,7 +126,6 @@ def binary_path(*, quick: bool = False) -> Optional[str]:
                 path = str(local)
                 break
     if path is None and sys.platform == "win32":
-        from openprogram.runtime.harnesses.claude_code import client as cc_client
         extra_dirs = list(cc_client._tool_dirs())
         if not quick:
             extra_dirs = [*cc_client._login_dirs(), *extra_dirs]
@@ -133,7 +135,7 @@ def binary_path(*, quick: bool = False) -> Optional[str]:
         login = _login_path()
         path = _which_agy(login) if login else None
     if path is not None or not quick:
-        _found = (path, time.monotonic())
+        _found = (path, looked)
     return path
 
 
@@ -143,12 +145,18 @@ def installed(*, quick: bool = False) -> bool:
 
 def binary_version(binary: str) -> str:
     """``agy --version`` (``1.5.20``), which needs no sign-in."""
+    return launch.ask_version(binary, _ask_version)
+
+
+def _ask_version(binary: str) -> str:
     from openprogram.host._platform.process_ownership import run_with_deadline
     try:
         out = run_with_deadline([*launch.command(binary), "--version"], text=True, errors="replace", timeout=20,
                                 stdin=subprocess.DEVNULL, env=child_env(binary))
     except (OSError, subprocess.SubprocessError):
         return ""
+    if out.returncode != 0:
+        return ""  # what it printed says why it did not run
     match = re.search(r"\d+\.\d+\.\d+", f"{out.stdout or ''} {out.stderr or ''}")
     return match.group(0) if match else ""
 

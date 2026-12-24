@@ -468,7 +468,8 @@ def _print_oneshot_in_process(session_id: str, text: str, *, response_format=Non
     A slash command is taken as the Worker takes it
     (``runtime/conversation/turn_admission/local_commands.py``): a registered command
     answers here and no model turn runs; one that hands back text goes on
-    with it; ``/task`` and ``/merge`` mark the turn; any other text, an
+    with it; one of the project that is not trusted fails; ``/task`` and
+    ``/merge`` mark the turn; any other text, an
     unknown ``/name`` included, goes to the model as written.
 
     Success prints the reply (or the structured output as one JSON line) on
@@ -483,10 +484,16 @@ def _print_oneshot_in_process(session_id: str, text: str, *, response_format=Non
     from openprogram.runtime.conversation.turn_admission import local_commands
 
     agent = ensure_default_agent()
-    command = local_commands.resolve(text, session_id)
+    new = target is not None and target.new
+    command = local_commands.resolve(
+        text, session_id, project=_print_turn.folder_to_bind() if new and project_binding else None)
     starts_goal = False
     if command is not None:
         outcome = local_commands.run(command, session_id)
+        if outcome.refused:
+            run.ended, run.error, run.error_kind = _print_turn.ENDED_FAILED, outcome.text, "command_untrusted"
+            _failed(run, run.error)
+            sys.exit(1)
         if outcome.invoke is not None:
             run.ended, run.error = _print_turn.ENDED_FAILED, (
                 f"/{outcome.command} runs on the App's Worker; start the App, or run it there")

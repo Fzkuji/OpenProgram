@@ -172,6 +172,10 @@ async def _run_local_command(ws, req: _ChatRequest) -> bool:
     _outcome = await run_admission(
         session_id, local_commands.run, _local_res, session_id, branch_id=req.side_branch_id,
     )
+    if _outcome.refused:
+        # ``--print`` reports the kind of a failure, as its own process does.
+        await _send_chat_error(ws, session_id, "command_untrusted", _outcome.text, kind="command_untrusted")
+        return False
     _out = {"text": _outcome.text, "invoke": _outcome.invoke, "send_text": _outcome.send_text}
     _reply_text = str(_out.get("text") or "")
     if _outcome.starts_goal:

@@ -39,10 +39,13 @@ def test_no_operation_costs_more_in_a_longer_conversation(tmp_path: Path) -> Non
 def test_the_work_at_50_300_and_2000_megabytes(tmp_path: Path) -> None:
     costs = []
     for megabytes in (50, 300, 2000):
-        root = long_conversation(tmp_path / str(megabytes), megabytes)
-        with pytest.MonkeyPatch.context() as patch:
-            costs.append(costs_of(root, patch))
-        shutil.rmtree(root)
+        folder = tmp_path / str(megabytes)
+        try:
+            root = long_conversation(folder, megabytes)
+            with pytest.MonkeyPatch.context() as patch:
+                costs.append(costs_of(root, patch))
+        finally:
+            shutil.rmtree(folder, ignore_errors=True)
     _within(costs)
 
 

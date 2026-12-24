@@ -194,6 +194,12 @@ def manifest_models() -> list[dict]:
             if isinstance(m, dict) and m.get("slug") and m.get("name")]
 
 
+def latest_for(binary: str) -> Optional[str]:
+    """The newest Codex that ``binary``'s own installer can reach."""
+    method = install_method(binary)
+    return latest_version(method["kind"] if method else None)
+
+
 def update_info(binary: str, version: str, listed: list[dict]) -> dict:
     """What an update would bring: ``latest``, ``updatable`` and the ``newModels`` it unlocks."""
     method = install_method(binary)
@@ -233,9 +239,9 @@ def run_update(binary: str) -> dict:
 def prompt_versions() -> list[str]:
     """The installed Codex's version, then the newest release: where the
     Codex app's model catalog takes Codex's base instructions from."""
-    from openprogram.runtime.harnesses.codex.client import binary_path, binary_version
+    from openprogram.runtime.harnesses.codex.client import binary_path, known_version
     binary = binary_path()
-    versions = [binary_version(binary)] if binary else []
+    versions = [known_version(binary)] if binary else []
     method = install_method(binary) if binary else None
     latest = latest_version(method["kind"] if method else None)
     if latest and latest not in versions:

@@ -42,7 +42,8 @@ def test_a_row_says_what_a_list_shows(root: Path, catalog: Catalog) -> None:
     assert (row.title, row.preview, row.project, row.agent, row.status, row.messages) == (
         "Build", "Fix the build", "p", "main", "running", 2)
     assert row.pinned and not row.archived and not row.unread
-    assert row.more == {"channel": "telegram", "group": "work", "origin": "claude-code"}
+    assert row.more == {"channel": "telegram", "group": "work", "origin": "claude-code",
+                        "last": {"role": "user", "text": "Fix the build"}}
     assert row.created == 1000 and row.updated == record.node("c").created and row.size > 0
     assert catalog.conversation_of("e1") == "Chat 1"
     source = catalog.source("claude-code:abc")
@@ -87,6 +88,28 @@ def test_the_preview_is_what_a_person_asked_last_on_the_branch_in_use(root: Path
         w.set(w.find("o"), hidden=True)
     catalog.update(record)
     assert catalog.conversation("c").preview == "first"
+
+
+def test_a_row_says_who_spoke_last_and_how_it_begins(root: Path, catalog: Catalog) -> None:
+    record = conversation(root, "c", "What did it cost?")
+    node = reply(record, "a")
+    with record.write() as w:
+        w.part(node, "text", "## Cost\n\nIt was **3 dollars**, see [the list](x).")
+    catalog.update(record)
+    asked = {"role": "user", "text": "What did it cost?"}
+    row = catalog.conversation("c")
+    assert row is not None and row.more["last"] == asked        # what is still written is no last word
+    with record.write() as w:
+        w.set(node, status="done")
+    assert catalog.update(record)
+    row = catalog.conversation("c")
+    assert row is not None and row.preview == "What did it cost?"
+    assert row.more["last"] == {"role": "assistant", "text": "Cost It was 3 dollars, see the list."}
+    reply(record, "silent", status="done")
+    user(record, "n", "And now?")
+    catalog.update(record)
+    row = catalog.conversation("c")
+    assert row is not None and row.more["last"] == {"role": "user", "text": "And now?"}
 
 
 def test_a_message_with_long_attributes_is_judged_like_any_other(root: Path, catalog: Catalog) -> None:

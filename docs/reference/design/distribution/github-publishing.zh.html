@@ -64,7 +64,7 @@
 <thead class="sr"><tr><th scope="col">步骤</th><th scope="col">发生什么</th></tr></thead>
 <tbody>
 <tr><th scope="row">同步<span class="arg"><code translate="no">publish-github.sh -m "summary"</code></span></th><td>大约每天一次，<code translate="no">dev</code> 有新提交时。GitHub 拿到当天的源码，<code translate="no">latest.json</code> 指向它，供开发和测试安装使用。不通知任何人，不运行工作流。运行时输入变了时，在 Release 工作流上传每个平台的运行时层之前一律拒绝（<code translate="no">gh workflow run release.yml -R Fzkuji/OpenProgram --ref main -f runtime_layers_only=true</code>）；之后重新运行就能通过</td></tr>
-<tr><th scope="row">带安装包发布<span class="arg"><code translate="no">--tag vX.Y.0</code>，或带 <code translate="no">--full</code> 的 <code translate="no">vX.Y.Z</code></span></th><td>推送 <code translate="no">main</code> 和标签并启动 Release 工作流，构建安装包、运行时层、外壳层与 GitHub Release。大里程碑用 <code translate="no">vX.Y.0</code>，小版本改了依赖或外壳时用 <code translate="no">--full</code>。<code translate="no">announce-when-built.sh</code> 在结束后运行 <code translate="no">publish-updates.py announce vX.Y.Z</code>；重跑只补缺的文件</td></tr>
+<tr><th scope="row">带安装包发布<span class="arg"><code translate="no">--tag vX.Y.0</code>，或带 <code translate="no">--full</code> 的 <code translate="no">vX.Y.Z</code></span></th><td>推送 <code translate="no">main</code> 和标签并启动 Release 工作流，构建安装包、运行时层、外壳层与 GitHub Release，同时这台 Mac 制作 <a href="#mac-package">Apple 芯片的命令行安装包</a>。大里程碑用 <code translate="no">vX.Y.0</code>，小版本改了依赖或外壳时用 <code translate="no">--full</code>。<code translate="no">announce-when-built.sh</code> 在结束后运行 <code translate="no">publish-updates.py announce vX.Y.Z</code>；重跑只补缺的文件</td></tr>
 <tr><th scope="row">纯代码发布<span class="arg"><code translate="no">--tag vX.Y.Z</code>、<code translate="no">vX.Y.Z.W</code></span></th><td>同上，但不跑工作流：<code translate="no">publish-updates.py release-page</code> 一次调用创建带发布说明的 GitHub Release。它不标为 latest，Latest 标记留在最近一次带安装包的发布上，说明里链接那些安装包。运行时或外壳的输入变了就在移动任何东西之前拒绝：那需要 <code translate="no">release-version.py set X.Y.Z --full</code> 或 <code translate="no">vX.(Y+1).0</code></td></tr>
 </tbody>
 </table>
@@ -72,7 +72,7 @@
 <table class="stack fixed">
 <thead><tr><th scope="col">工作流</th><th scope="col">何时启动</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">release.yml</code></th><td>只能手动给出 <code translate="no">tag</code>，带安装包发布（<code translate="no">vX.Y.0</code> 或 <code translate="no">--full</code>）时 <code translate="no">publish-github.sh --tag vX.Y.Z</code> 就是这样启动它；<code translate="no">rehearse</code> 构建并检查全部内容但不发布</td></tr>
+<tr><th scope="row"><code translate="no">release.yml</code></th><td>只能手动给出 <code translate="no">tag</code>，带安装包发布（<code translate="no">vX.Y.0</code> 或 <code translate="no">--full</code>）时 <code translate="no">publish-github.sh --tag vX.Y.Z</code> 就是这样启动它；<code translate="no">rehearse</code> 构建并检查<a href="#mac-package">这台 Mac 制作的包</a>以外的全部内容，但不发布</td></tr>
 <tr><th scope="row"><code translate="no">release-runner-retry.yml</code></th><td>Release 运行或演练中有任务没等到 GitHub 的机器时，重新运行其中所有未成功的任务。人取消的运行，以及每个任务都分到了机器的运行，保持原样</td></tr>
 <tr><th scope="row"><code translate="no">docs-pages.yml</code></th><td>每次发版由 <code translate="no">publish-github.sh --tag</code> 启动，让网站显示发布的代码；带安装包的发布在文件齐全后再由 <code translate="no">announce-when-built.sh</code> 启动一次，让网站直接链接到这些文件；其他时候手动</td></tr>
 <tr><th scope="row"><code translate="no">ci.yml</code>、<code translate="no">contributors-readme.yml</code>、<code translate="no">linux-release-smoke.yml</code>、<code translate="no">windows-install-smoke.yml</code></th><td>只能手动（<code translate="no">workflow_dispatch</code>）</td></tr>
@@ -210,7 +210,7 @@ scripts/publishing/publish-github.sh -m "Sidebar fixes" --tag v1.6.1</code></pre
 <thead class="sr"><tr><th scope="col">项目</th><th scope="col">行为</th></tr></thead>
 <tbody>
 <tr><th scope="row">失败的分支</th><td>只缺自己的文件；发布任务上传成功的部分</td></tr>
-<tr><th scope="row">Windows 检查</th><td>App 分支：先跑 <code translate="no">scripts/release/windows-contracts.txt</code> 里的平台契约测试，再用安装包安装、启动到 worker 健康、做一次工具调用、卸载并保留数据。契约测试失败不会拦住构建和安装检查，由上传前的一步把这个 App 去掉。运行时分支：安装好的命令做一次工具调用。失败只缺这一个包。Windows 分支失败时把日志存为 <code translate="no">diagnostics-windows-*</code> 工件，不会发布</td></tr>
+<tr><th scope="row">Windows 检查</th><td><code translate="no">scripts/release/windows-contracts.txt</code> 里的平台契约测试分三份与构建同时跑。App 分支：用安装包安装、启动到 worker 健康、做一次工具调用、卸载并保留数据。契约测试失败不会拦住构建和安装检查，由上传前的一步把这个 App 去掉。运行时分支：安装好的命令做一次工具调用。失败只缺这一个包。Windows 分支失败时把日志存为 <code translate="no">diagnostics-windows-*</code> 工件，不会发布</td></tr>
 <tr><th scope="row"><code translate="no">release-manifest.json</code></th><td>只列实际存在的文件</td></tr>
 <tr><th scope="row">发布说明</th><td>多出 “Not in this release” 一节，写明缺什么、为什么缺</td></tr>
 <tr><th scope="row">计划内的包缺失</th><td>发行版公开之后，发布任务失败并逐个列出，运行结果不会看起来完整</td></tr>
@@ -243,9 +243,32 @@ scripts/publishing/publish-github.sh -m "Sidebar fixes" --tag v1.6.1</code></pre
 <tr><th scope="row"><code translate="no">OPENPROGRAM_RELEASE_WINDOWS_ARM64</code></th><td>关；<code translate="no">true</code> 打开</td><td>Windows on Arm 的 App 和运行时</td></tr>
 <tr><th scope="row"><code translate="no">OPENPROGRAM_RELEASE_MAC_THIN</code></th><td>开；<code translate="no">false</code> 强制完整 App</td><td>轻量版 macOS App，有签名和更新密钥时就用</td></tr>
 <tr><th scope="row"><code translate="no">OPENPROGRAM_RELEASE_CLI_SEEDS</code></th><td>关；<code translate="no">true</code> 打开</td><td>给命令行安装器的 <code translate="no">-seed-</code> 资产，需要更新密钥</td></tr>
+<tr><th scope="row"><code translate="no">OPENPROGRAM_RELEASE_MAC_ARM64_ON_GITHUB</code></th><td>关；<code translate="no">true</code> 打开</td><td>由 GitHub 构建 Apple 芯片的命令行安装包，<a href="#mac-package">这台 Mac</a> 不再制作</td></tr>
 </tbody>
 </table>
 <p>在这两个开关打开之前，macOS 继续发完整 App，命令行继续用完整运行时：v1.0.0 的 App 和命令行依赖现有的 DMG 名字、运行时压缩包和 <code translate="no">release-manifest.json</code>，种子安装也需要已发布的网络更新程序。</p>
+
+<h3 id="mac-package">Apple 芯片的命令行安装包</h3>
+<p><code translate="no">OpenProgram-X.Y.Z-runtime-macos-arm64.tar.gz</code> 在维护者的 Mac 上制作，因为 GitHub 经常没有空闲的 Apple 芯片机器。Linux、Windows 和 Intel Mac 的包、所有 App 和所有层都在 GitHub 上构建。<code translate="no">publish-github.sh --tag</code> 在启动工作流的同时在后台启动 <code translate="no">scripts/release/build-mac-package.sh</code>，不需要手动运行任何命令。</p>
+<ol>
+<li>标签还没有草稿发行版时，脚本先创建一个，然后在临时文件夹里用固定版本的 uv 和临时主目录构建该标签的代码。</li>
+<li>检查包里记录的提交，安装这个包，并通过它执行一次工具调用。</li>
+<li>先上传归档，再上传它的 <code translate="no">.sha256</code>。</li>
+<li>校验值相符、并且包属于标签指向的提交时，发布任务取用这两个文件（<code translate="no">take-mac-package.py</code>）。包还没到时，最多等 15 分钟。</li>
+</ol>
+<table class="stack fixed">
+<thead><tr><th scope="col">情况</th><th scope="col">结果</th></tr></thead>
+<tbody>
+<tr><th scope="row">磁盘</th><td>脚本要求 8 GB 可用空间，运行时约占用 5 GB；无论怎样结束，都会删除自己的文件夹和 worktree。被强行终止的运行留下的内容由下一次运行删除。只有 npm、uv 和 Go 的缓存保留，与平常的构建一样</td></tr>
+<tr><th scope="row">构建失败</th><td>macOS 通知给出日志位置：<code translate="no">~/.openprogram-release</code> 里的 <code translate="no">mac-package-vX.Y.Z.log</code>。发行版照常带上其他包，发布任务失败，与其他<a href="#what-a-release-builds">缺失的包</a>一样。再次运行 <code translate="no">scripts/release/build-mac-package.sh vX.Y.Z</code> 即可</td></tr>
+<tr><th scope="row">发行版公开之后包才到</th><td>例如 Mac 当时处于睡眠状态。脚本补传这个包，只上传了一半的文件也由它替换，<code translate="no">announce-when-built.sh</code> 再运行一次发布任务，把它写入清单和发布说明，之后才宣布更新</td></tr>
+<tr><th scope="row">包已经公开</th><td>脚本拒绝执行；已发布的文件不会改变</td></tr>
+<tr><th scope="row">草稿里的包属于另一个提交，或只上传了一半</th><td>不取用，并在发行版公开之前从草稿里删除</td></tr>
+<tr><th scope="row">macOS App 是完整 App</th><td>它内嵌这个运行时，所以 GitHub 也构建一份。发行版使用 Mac 上制作的包；它没有及时到达时，使用 GitHub 构建的那一份</td></tr>
+<tr><th scope="row">读不到 <code translate="no">OPENPROGRAM_RELEASE_MAC_ARM64_ON_GITHUB</code></th><td><code translate="no">publish-github.sh --tag</code> 在推送任何内容之前停止。也可以在它的环境变量里用同一个名字直接给出取值</td></tr>
+<tr><th scope="row">演练</th><td>这时标签还不存在，所以计划里没有这个包。<code translate="no">build-mac-package.sh vX.Y.Z --no-upload</code> 可以对已有标签试做一次，不访问发行版</td></tr>
+</tbody>
+</table>
 
 <h2 id="office-archive">Office 归档</h2>
 <p>可选的 Office 编辑器从一个 zip 安装，约 699 MiB，文件名、大小和 SHA-256 固定在 <code translate="no">openprogram/programs/applications/office_editor/install.py</code>；<code translate="no">safe_http.py</code> 里 <code translate="no">office.assets</code> 的下载上限就是这个大小。从 1.3.0 起每个带安装包发布上传一份；1.0.0 到 1.2.0 和纯代码发布都没有。</p>

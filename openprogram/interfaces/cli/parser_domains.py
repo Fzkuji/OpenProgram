@@ -57,6 +57,12 @@ def add_core_domain_commands(sub) -> tuple[argparse.ArgumentParser, ...]:
     p_proj_settings.add_argument("--set", dest="set_pairs", action="append", default=[], metavar="KEY=VALUE", help="Set a project setting as KEY=VALUE (repeatable)")
     p_proj_settings.add_argument("--json", action="store_true", help="Emit JSON")
 
+    p_proj_trust = proj_sub.add_parser("trust",
+        help="Show a file of a project that gives instructions (skill, command, Agent, output style) and trust it")
+    p_proj_trust.add_argument("file", nargs="?", default=None,
+        help="The file; without one, list those of the project in this folder")
+    p_proj_trust.add_argument("--withdraw", action="store_true", help="Take the trust in the file back")
+
     # ---- harnesses ---------------------------------------------------------
     p_harnesses = sub.add_parser(
         "harnesses",

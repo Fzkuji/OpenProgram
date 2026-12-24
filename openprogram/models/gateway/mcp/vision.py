@@ -28,9 +28,10 @@ import base64
 import os
 import time
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 from openprogram.host._platform.filesystem import file_uri_path, written_file_uri_path
+from openprogram.models.providers.shared.image_scaling import mime_of
 
 from . import serve as mcp_serve
 from .serve import Call, ToolFailed
@@ -41,6 +42,9 @@ TOOL = "analyze_image"
 BODY = 32 << 20
 #: The largest image file the tool reads from a path, or downloads.
 FILE_MOST = 20 << 20
+#: The images that can be looked at. One no model takes is converted where the
+#: request is sent (``providers/shared/refused_images.py``).
+_KINDS = "PNG, JPEG, GIF, WebP, BMP, TIFF, AVIF, or on macOS HEIC"
 
 #: What the model is told when the agent asks nothing (magpie ``visionSystem``).
 SYSTEM = """You describe images for an AI model that cannot see them. It will answer the user from your description alone, so leave nothing out that it may need.
@@ -61,7 +65,7 @@ SCHEMA = {
     "type": "object",
     "properties": {
         "image": {"type": "string", "description": (
-            "The image: an absolute path to an image file on this computer (PNG, JPEG, GIF or WebP), an http(s) "
+            "The image: an absolute path to an image file on this computer (" + _KINDS + "), an http(s) "
             "URL, or a data URL (data:image/png;base64,...).")},
         "prompt": {"type": "string", "description": (
             "What to find out about the image. Without it the image is described in full: its text transcribed, "
@@ -86,10 +90,12 @@ def sniff(raw: bytes) -> str:
     return ""
 
 
-def image_source(call: Call, image: str, tool: str) -> str:
+def image_source(call: Call, image: str, tool: str, kind: Callable[[bytes], str | None] = sniff,
+                 kinds: str = "PNG, JPEG, GIF or WebP") -> str:
     """An image an MCP tool (``tool``, which names it in what it says) was
     given, as the gateway's own APIs take it: a URL or data URL as it is, a
-    file read into a data URL (magpie ``mcpImageSrc``). Raises
+    file read into a data URL (magpie ``mcpImageSrc``). ``kind`` tells the types
+    the tool reads by their first bytes, and ``kinds`` names them. Raises
     :class:`ToolFailed` saying why it can't be taken."""
     low = image.lower()
     if low.startswith("data:"):
@@ -125,9 +131,9 @@ def image_source(call: Call, image: str, tool: str) -> str:
         raise ToolFailed(f"{tool} couldn't read {path}: {exc.strerror or exc}") from None
     if len(raw) > FILE_MOST:
         raise ToolFailed(f"{path} is over {FILE_MOST >> 20} MB: {tool} reads images up to {FILE_MOST >> 20} MB")
-    mime = sniff(raw)
+    mime = kind(raw)
     if not mime:
-        raise ToolFailed(f"{path} isn't an image {tool} can read (PNG, JPEG, GIF or WebP)")
+        raise ToolFailed(f"{path} isn't an image {tool} can read ({kinds})")
     return f"data:{mime};base64,{base64.b64encode(raw).decode('ascii')}"
 
 
@@ -140,7 +146,7 @@ async def image_bytes(src: str) -> tuple[bytes, str]:
             raw = base64.b64decode(data, validate=False)
         except ValueError:
             raise ToolFailed("the data URL's base64 can't be read") from None
-        return raw, sniff(raw) or head[5:].split(";", 1)[0] or "image/png"
+        return raw, mime_of(raw) or head[5:].split(";", 1)[0] or "image/png"
     import httpx
 
     from openprogram.host.security.safe_http import safe_async_client
@@ -155,7 +161,7 @@ async def image_bytes(src: str) -> tuple[bytes, str]:
     raw = reply.content
     if len(raw) > FILE_MOST:
         raise ToolFailed(f"the image at {src} is over {FILE_MOST >> 20} MB")
-    mime = sniff(raw) or (reply.headers.get("content-type") or "").split(";", 1)[0].strip()
+    mime = mime_of(raw) or (reply.headers.get("content-type") or "").split(";", 1)[0].strip()
     if not mime.startswith("image/"):
         raise ToolFailed(f"{src} isn't an image (it reads as {mime or 'nothing known'})")
     return raw, mime
@@ -193,7 +199,7 @@ async def look(call: Call, image: str, prompt: str) -> str:
     """The image looked at, as :data:`TOOL` answers (magpie ``visionMCPRun``)."""
     if not image:
         raise ToolFailed(f"{TOOL} needs an image: a file path, an http(s) URL or a data URL")
-    src = image_source(call, image, TOOL)
+    src = image_source(call, image, TOOL, mime_of, _KINDS)
     model_ref = seer()
     if not model_ref:
         raise ToolFailed("OpenProgram has no model that sees images: enable one that takes images "

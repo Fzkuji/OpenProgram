@@ -29,6 +29,7 @@ The body is free-form markdown: procedures, rule checklists, examples...</code><
 <h3 id="project-skills">Skills that come with a project</h3>
 <p>A project's skill is written by whoever wrote the repository, so the agent is not offered it until you trust it. Open <strong>Skills</strong> from the project's conversation, choose <strong>Read and trust</strong>, read the text and choose <strong>Trust this skill</strong>.</p>
 <p>In a terminal, run <code translate="no">openprogram skills trust &lt;name&gt;</code> in the project's folder. When the file changes, for example after a pull, the skill waits for your trust again. Files beside <code translate="no">SKILL.md</code> are not checked.</p>
+<p>A project's commands (<code translate="no">.openprogram/commands/</code>), Agents (<code translate="no">.claude/agents/</code>, <code translate="no">.agents/agents/</code>) and <a href="../reference/output-styles.html">output styles</a> wait for your trust in the same way. In the project's folder, <code translate="no">openprogram projects trust</code> lists them and <code translate="no">openprogram projects trust &lt;file&gt;</code> shows one and asks.</p>
 <p class="note">OpenProgram ships no default skills; product workflows are Programs.</p>
 <h2 id="use-a-skill-in-chat">Use in chat</h2>
 <table class="stack fixed">

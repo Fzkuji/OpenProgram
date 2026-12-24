@@ -8,7 +8,7 @@ import sys
 
 import pytest
 
-from scripts.testing import affected_tests
+from scripts.testing import affected_tests, processors
 
 from scripts.testing.affected_tests import (
     Selection,
@@ -440,7 +440,7 @@ def test_node_tests_are_left_out_and_counted_when_node_is_unavailable(tmp_path, 
     (tmp_path / "tests/test_c.py").write_text("assert True\n")
     monkeypatch.setattr(affected_tests, "prepare_web", lambda root: "node is not on PATH")
     ran = []
-    monkeypatch.setattr(affected_tests, "_stream", lambda command, directory: (ran.append(command), (0, []))[1])
+    monkeypatch.setattr(affected_tests, "_stream", lambda command, directory, env: (ran.append(command), (0, []))[1])
     planned = [(".", ["python", "-m", "pytest", "tests/test_a.py", "tests/test_c.py"])]
     assert affected_tests.run_planned(planned, tmp_path) == affected_tests.EXIT_UNAVAILABLE
     assert ran == [["python", "-m", "pytest", "tests/test_c.py"]]
@@ -967,14 +967,53 @@ def test_the_two_parts_of_a_run_hold_the_whole_selection_once() -> None:
 
 
 @gate_runs_here
-def test_the_gate_takes_more_processes_only_from_an_idle_machine(monkeypatch) -> None:
-    from scripts.testing import gate
+def test_a_run_takes_more_processes_only_from_an_idle_machine(monkeypatch) -> None:
+    assert [processors.fitting(0, idle, (3, 8)) for idle in (13.5, 7, 5, 0)] == [8, 5, 3, 3]
+    before = processors.ticks()
+    while (after := processors.ticks()) == before:
+        pass
+    assert 0 <= processors.idle_between(before, after) <= (os.cpu_count() or 1)
+    for asked, most in (("6", 6), ("3-8", 8)):
+        monkeypatch.setenv("OPENPROGRAM_TEST_PROCESSES", asked)
+        ((_directory, command),) = commands(Selection(python_tests={PLANNER: "imports x"}), Path("/nowhere"))
+        assert f"--maxprocesses={most}" in command
 
-    assert [gate.idle_workers(idle) for idle in (13.5, 7, 5, 0)] == [8, 5, 3, 3]
-    assert 0 <= gate.idle_processors(1) <= (os.cpu_count() or 1)
-    monkeypatch.setenv("OPENPROGRAM_TEST_PROCESSES", "6")
-    ((_directory, command),) = commands(Selection(python_tests={PLANNER: "imports x"}), Path("/nowhere"))
-    assert "--maxprocesses=6" in command
+
+def test_the_number_of_processes_follows_what_is_idle_while_they_run(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(processors.os, "cpu_count", lambda: 14)
+    changes: list[int] = []
+    room = processors.Processes("3-8", tmp_path / "processes", lambda: changes.append(int((tmp_path / "processes").read_text())))
+    clock = [0.0, 2 ** 32 - 1000, 2 ** 32 - 500]  # seconds, and two counters about to begin at nothing again
+
+    def seconds_pass(seconds: int, idle: float) -> int:
+        for _look in range(seconds // 3):
+            clock[:] = clock[0] + 3, clock[1] + idle * 300, clock[2] + 14 * 300
+            room.look(clock[0], (int(clock[1]) % 2 ** 32, int(clock[2]) % 2 ** 32))
+        return room.number
+
+    with room.in_use():
+        assert seconds_pass(12, 7) == 3, "a moment says nothing"
+        assert seconds_pass(6, 7) == 8
+        assert seconds_pass(12, 0) == 8 and seconds_pass(6, 0) == 6, "what changed the number is not counted twice"
+        assert seconds_pass(60, 2) == 6, "two processors stay idle for the owner"
+        assert seconds_pass(60, 0) == 3
+    assert changes == [8, 6, 5, 3]
+    assert seconds_pass(60, 7) == 5, "beside the counted work no test process runs: the start takes what is idle now"
+
+
+def test_a_run_begins_with_the_processes_there_is_room_for(tmp_path: Path, monkeypatch, capsys) -> None:
+    monkeypatch.setenv("OPENPROGRAM_TEST_PROCESSES", "3-8")
+    monkeypatch.setattr(processors, "FIRST", 0.0)
+    monkeypatch.setattr(processors, "idle_between", lambda *_: 7.0)
+    seen: list[str] = []
+
+    def stream(command, directory, env=None):
+        seen.append(env["PYTEST_XDIST_AUTO_NUM_WORKERS"])
+        return 0, ["1 passed\n"]
+
+    monkeypatch.setattr(affected_tests, "_stream", stream)
+    assert affected_tests.run_planned(commands(Selection(python_tests={ENGINE: "x"}), tmp_path), tmp_path) == 0
+    assert seen == ["5"] and "test processes: 5, 7.0 processors were idle" in capsys.readouterr().out
 
 
 def test_only_the_last_run_of_the_same_change_says_what_failed(tmp_path: Path) -> None:

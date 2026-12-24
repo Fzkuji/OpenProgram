@@ -451,7 +451,7 @@ from openprogram.runtime.harnesses.thinking_effort import (  # noqa: E402, F401 
 )
 
 
-from openprogram.interfaces.server.chat_input import (  # noqa: F401 -- server namespace, read as server.<name>
+from openprogram.runtime.conversation.turn_admission.chat_input import (  # noqa: F401 -- server namespace, read as server.<name>
     parse_chat_input as _parse_chat_input,
 )
 
@@ -584,7 +584,14 @@ def register_server_reload_hooks(reloader=None) -> None:
             parsed[field_name] = raw
         get_default_rate_limiter().set_default_policy(TenantQuotaPolicy(**parsed))
 
+    def _follow_machines(_cfg: dict[str, Any], changed: tuple[str, ...]) -> None:
+        # The command line edits them in a process of its own: what is open to a computer removed there ends too.
+        if any(key.split(".", 1)[0] == "machines" for key in changed):
+            from openprogram.interfaces.server.websocket_actions.machines import _machines_changed
+            _machines_changed()
+
     target_reloader.register_hook("rate_limiter", _apply_rate_limit_to_limiter)
+    target_reloader.register_hook("machines", _follow_machines)
 
 
 def _wire_mesh_runtime_handlers(owner_auth: Any) -> None:
@@ -1542,7 +1549,10 @@ def create_app(*, owner_auth=None, port: int = 18100):
     # No HTML routes — frontend lives in web/ (Next.js on :18100).
 
     # WebSocket — use Starlette's raw WebSocketRoute to avoid FastAPI routing issues
-    from starlette.routing import WebSocketRoute
+    from starlette.routing import Mount, WebSocketRoute
+    from openprogram.interfaces.server.remote_machines.passage import PREFIX, passage
+    # A computer paired with this one, as an address of its own.
+    app.routes.insert(0, Mount(PREFIX, app=passage))
     app.routes.insert(0, WebSocketRoute("/ws", _websocket_handler))
 
     # GET /files/raw — raw project-file bytes (images / downloads) for the
@@ -1864,6 +1874,10 @@ def create_app(*, owner_auth=None, port: int = 18100):
     # /api/commands/* — Unified slash-command registry (Phase 1)
     from openprogram.interfaces.server.routes.catalog import commands as _routes_commands
     _routes_commands.register(app)
+
+    # /api/project-files — a project's files that give instructions, and the trust in them
+    from openprogram.interfaces.server.routes.catalog import project_files as _routes_project_files
+    _routes_project_files.register(app)
 
     # /docs — static design-documentation site (built into docs/_site/)
     from openprogram.interfaces.server.routes import docs as _routes_docs

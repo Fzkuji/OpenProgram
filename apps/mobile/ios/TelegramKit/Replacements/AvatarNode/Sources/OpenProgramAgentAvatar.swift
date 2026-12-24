@@ -1,9 +1,6 @@
 import Foundation
 import UIKit
-import QuartzCore
 import TelegramCore
-
-// Standard agent icons bundle Microsoft Fluent UI System Icons (`fluent-color`, MIT License).
 
 public struct OpenProgramAgentAvatarSnapshot: Equatable {
     public let id: String
@@ -33,19 +30,8 @@ public struct OpenProgramAgentAvatarSnapshot: Equatable {
     }
 }
 
-public enum OpenProgramBotAvatarContent: Equatable {
-    case character(shape: String, colorHex: String)
-    case fluentColor(assetName: String)
-    case upload(file: String)
-}
-
-public struct OpenProgramBotAvatarSpec: Equatable {
-    public let agentId: String
-    public let about: String
-    public let alwaysOn: Bool
-    public let content: OpenProgramBotAvatarContent
-}
-
+/// The pictures people gave their agents. An agent without one has what
+/// Telegram draws for anybody without a photo.
 public enum OpenProgramAgentAvatar {
     public static var lookup: ((Int64) -> OpenProgramAgentAvatarSnapshot?)?
 
@@ -61,45 +47,6 @@ public enum OpenProgramAgentAvatar {
         let eyes: EyeSpec
         let extent: (CGFloat, CGFloat, CGFloat, CGFloat)
     }
-
-    private static let shapeOrder: [String] = [
-        "chat", "controller", "mug", "lightbulb", "sprout", "watering-can", "barbell",
-        "book", "brain", "bull", "bunny", "camera", "cat", "cloud", "ghost",
-        "magnifier", "paint-brush", "palette", "rocket", "shield", "star", "witch-hat"
-    ]
-
-    private static let colorOrder: [String] = [
-        "blue", "orange", "green", "violet", "pink", "teal", "yellow", "red"
-    ]
-
-    fileprivate static let colors: [String: String] = [
-        "blue": "#1a7cff",
-        "orange": "#ff6a1a",
-        "green": "#1fbf68",
-        "violet": "#8b5cf6",
-        "pink": "#f0409c",
-        "teal": "#14b8a6",
-        "yellow": "#f6a117",
-        "red": "#f0384a",
-    ]
-
-    private static let builtIn: [String: (shape: String, color: String)] = [
-        "main": ("cloud", "blue"),
-        "butler": ("cat", "teal"),
-        "utility": ("lightbulb", "yellow"),
-        "planner": ("controller", "violet"),
-        "decision": ("star", "orange"),
-        "chief-of-staff": ("chat", "blue"),
-        "spec-writer": ("book", "violet"),
-        "bug-reproducer": ("magnifier", "orange"),
-        "pr-producer": ("rocket", "red"),
-        "pr-verifier": ("shield", "teal"),
-        "research-desk": ("brain", "pink"),
-        "inbox-triage": ("mug", "yellow"),
-        "career-scout": ("camera", "green"),
-        "knowledge-keeper": ("sprout", "green"),
-        "writer": ("paint-brush", "blue"),
-    ]
 
     private static let shapes: [String: ShapeDefinition] = [
         "chat": ShapeDefinition(
@@ -218,119 +165,13 @@ public enum OpenProgramAgentAvatar {
     private static var compiledPaths: [String: CGPath] = [:]
     private static let uploadImageCache = NSCache<NSString, UIImage>()
 
-    public static func fnv1a(_ text: String) -> UInt32 {
-        var h: UInt32 = 0x811c9dc5
-        for codeUnit in text.utf16 {
-            h ^= UInt32(codeUnit)
-            h = h &* 0x01000193
-        }
-        return h
-    }
-
-    private static let fluentColorPool: [String] = [
-        "fluent-color-bot-sparkle",
-        "fluent-color-apps",
-        "fluent-color-document",
-        "fluent-color-search-sparkle",
-        "fluent-color-clipboard-task",
-        "fluent-color-lightbulb",
-        "fluent-color-book",
-        "fluent-color-code-block",
-        "fluent-color-laptop",
-        "fluent-color-alert",
-        "fluent-color-chat",
-        "fluent-color-wrench-screwdriver",
-        "fluent-color-shield",
-        "fluent-color-mail",
-        "fluent-color-globe",
-        "fluent-color-calendar",
-    ]
-
-    private static let fluentColorBuiltIn: [String: String] = [
-        "main": "fluent-color-bot-sparkle",
-        "assistant": "fluent-color-bot-sparkle",
-        "session-manager": "fluent-color-apps",
-        "docs-researcher": "fluent-color-document",
-        "explorer": "fluent-color-search-sparkle",
-        "planner": "fluent-color-clipboard-task",
-        "decision": "fluent-color-lightbulb",
-        "utility": "fluent-color-lightbulb",
-        "deep-research": "fluent-color-book",
-        "researcher": "fluent-color-book",
-        "dependency-docs": "fluent-color-code-block",
-        "gui-operator": "fluent-color-laptop",
-        "watcher": "fluent-color-alert",
-        "chief-of-staff": "fluent-color-chat",
-        "bug-reproducer": "fluent-color-wrench-screwdriver",
-        "pr-producer": "fluent-color-code-block",
-        "pr-verifier": "fluent-color-shield",
-        "inbox-triage": "fluent-color-mail",
-        "career-scout": "fluent-color-globe",
-        "butler": "fluent-color-calendar",
-        "knowledge-keeper": "fluent-color-book",
-        "spec-writer": "fluent-color-document",
-        "research-desk": "fluent-color-search-sparkle",
-        "writer": "fluent-color-document",
-    ]
-
-    public static func fluentColorAsset(for id: String) -> String {
-        if let known = self.fluentColorBuiltIn[id] {
-            return known
-        }
-        let h = self.fnv1a(id)
-        return self.fluentColorPool[Int(h) % self.fluentColorPool.count]
-    }
-
-    public static func defaultLook(for id: String) -> (shape: String, color: String) {
-        if let known = self.builtIn[id] {
-            return known
-        }
-        let h = self.fnv1a(id)
-        let shape = self.shapeOrder[Int(h) % self.shapeOrder.count]
-        let color = self.colorOrder[Int(h >> 16) % self.colorOrder.count]
-        return (shape, color)
-    }
-
-    public static func resolve(peer: EnginePeer?) -> OpenProgramBotAvatarSpec? {
+    /// The agent a peer stands for.
+    public static func resolve(peer: EnginePeer?) -> OpenProgramAgentAvatarSnapshot? {
         guard case let .user(user) = peer, user.botInfo != nil else {
             return nil
         }
         let userId = user.id.id._internalGetInt64Value()
-        if let snapshot = self.lookup?(userId) {
-            if snapshot.avatarKind == "upload", let file = snapshot.avatarFile, !file.isEmpty {
-                return OpenProgramBotAvatarSpec(
-                    agentId: snapshot.id,
-                    about: snapshot.about,
-                    alwaysOn: snapshot.alwaysOn,
-                    content: .upload(file: file)
-                )
-            }
-            if !snapshot.alwaysOn {
-                return OpenProgramBotAvatarSpec(
-                    agentId: snapshot.id,
-                    about: snapshot.about,
-                    alwaysOn: false,
-                    content: .fluentColor(assetName: self.fluentColorAsset(for: snapshot.id))
-                )
-            }
-            let fallback = self.defaultLook(for: snapshot.id)
-            let shape = (snapshot.avatarShape.flatMap { self.shapes[$0] != nil ? $0 : nil }) ?? fallback.shape
-            let colorKey = (snapshot.avatarColor.flatMap { self.colors[$0] != nil ? $0 : nil }) ?? fallback.color
-            let colorHex = self.colors[colorKey] ?? self.colors["blue"]!
-            return OpenProgramBotAvatarSpec(
-                agentId: snapshot.id,
-                about: snapshot.about,
-                alwaysOn: true,
-                content: .character(shape: shape, colorHex: colorHex)
-            )
-        }
-        let fallbackId = user.firstName?.lowercased() ?? String(userId)
-        return OpenProgramBotAvatarSpec(
-            agentId: fallbackId,
-            about: "",
-            alwaysOn: false,
-            content: .fluentColor(assetName: self.fluentColorAsset(for: fallbackId))
-        )
+        return self.lookup?(userId) ?? OpenProgramAgentAvatarSnapshot(id: String(userId), alwaysOn: false, avatarKind: nil, avatarShape: nil, avatarColor: nil, avatarFile: nil)
     }
 
     fileprivate static func cachedUploadImage(for file: String) -> UIImage? {
@@ -351,30 +192,18 @@ public enum OpenProgramAgentAvatar {
         return image
     }
 
-    fileprivate static func shapeDefinition(named shape: String) -> (CGPath, EyeSpec, (CGFloat, CGFloat, CGFloat, CGFloat)) {
-        let resolvedName = self.shapes[shape] != nil ? shape : "chat"
-        let def = self.shapes[resolvedName]!
+    fileprivate static func shapeDefinition(named shape: String) -> (CGPath, EyeSpec, (CGFloat, CGFloat, CGFloat, CGFloat))? {
+        guard let def = self.shapes[shape] else {
+            return nil
+        }
         self.pathLock.lock()
-        let cached = self.compiledPaths[resolvedName]
-        self.pathLock.unlock()
-        if let cached {
+        defer { self.pathLock.unlock() }
+        if let cached = self.compiledPaths[shape] {
             return (cached, def.eyes, def.extent)
         }
         let compiled = self.parseSVGPath(def.path)
-        self.pathLock.lock()
-        self.compiledPaths[resolvedName] = compiled
-        self.pathLock.unlock()
+        self.compiledPaths[shape] = compiled
         return (compiled, def.eyes, def.extent)
-    }
-
-    fileprivate static func uiColor(hex: String) -> UIColor {
-        let cleaned = hex.trimmingCharacters(in: CharacterSet.alphanumerics.inverted)
-        var value: UInt64 = 0
-        Scanner(string: cleaned).scanHexInt64(&value)
-        let r = CGFloat((value >> 16) & 0xFF) / 255.0
-        let g = CGFloat((value >> 8) & 0xFF) / 255.0
-        let b = CGFloat(value & 0xFF) / 255.0
-        return UIColor(red: r, green: g, blue: b, alpha: 1.0)
     }
 
     fileprivate static func botFitTransform(extent: (CGFloat, CGFloat, CGFloat, CGFloat), in bounds: CGRect) -> (origin: CGPoint, unit: CGFloat) {
@@ -646,243 +475,63 @@ public enum OpenProgramAgentAvatar {
     }
 }
 
-public final class OpenProgramBotAvatarLayer: CALayer {
-    private let characterLayer = CALayer()
-    private let bodyLayer = CAShapeLayer()
-    private let leftEyeLayer = CALayer()
-    private let rightEyeLayer = CALayer()
-    private let fluentIconLayer = CALayer()
-    private let uploadLayer = CALayer()
-
-    private var spec: OpenProgramBotAvatarSpec?
-    private var renderedBounds: CGRect = .zero
-    private var animatingAgentId: String?
-
-    override public init() {
-        super.init()
-        self.masksToBounds = false
-        self.backgroundColor = nil
-
-        self.fluentIconLayer.masksToBounds = false
-        self.fluentIconLayer.contentsGravity = .resizeAspect
-        self.fluentIconLayer.isHidden = true
-        self.addSublayer(self.fluentIconLayer)
-
-        self.uploadLayer.masksToBounds = true
-        self.uploadLayer.contentsGravity = .resizeAspectFill
-        self.uploadLayer.isHidden = true
-        self.addSublayer(self.uploadLayer)
-
-        self.characterLayer.masksToBounds = false
-        self.addSublayer(self.characterLayer)
-
-        self.bodyLayer.fillRule = .nonZero
-        self.characterLayer.addSublayer(self.bodyLayer)
-
-        let eyeColor = UIColor.white.cgColor
-        self.leftEyeLayer.backgroundColor = eyeColor
-        self.rightEyeLayer.backgroundColor = eyeColor
-        self.characterLayer.addSublayer(self.leftEyeLayer)
-        self.characterLayer.addSublayer(self.rightEyeLayer)
-    }
-
-    override public init(layer: Any) {
-        super.init(layer: layer)
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
-    }
-
-    public func update(spec: OpenProgramBotAvatarSpec, bounds: CGRect) {
-        let sizeChanged = self.renderedBounds.size != bounds.size
-        let specChanged = self.spec != spec
-        self.spec = spec
-        self.renderedBounds = bounds
-        if self.frame != bounds {
-            self.frame = bounds
+/// The picture a person gave an agent, for its profile photo: the one they
+/// uploaded, or the character they chose, on the gradient Telegram has for
+/// the agent's own colour. Nil: they gave it none.
+public extension OpenProgramAgentAvatar {
+    static func picture(userId: Int64, side: CGFloat) -> Data? {
+        guard let snapshot = self.lookup?(userId) else {
+            return nil
         }
-        guard bounds.width > 0.0, bounds.height > 0.0 else {
-            return
-        }
-        if sizeChanged || specChanged {
-            self.renderLayout(spec: spec, bounds: CGRect(origin: .zero, size: bounds.size))
-        }
-        self.syncAnimations(spec: spec)
-    }
-
-    public func reset() {
-        self.spec = nil
-        self.animatingAgentId = nil
-        self.stopAnimations()
-        self.fluentIconLayer.contents = nil
-        self.fluentIconLayer.isHidden = true
-        self.uploadLayer.contents = nil
-        self.uploadLayer.isHidden = true
-        self.characterLayer.isHidden = true
-    }
-
-    private func renderLayout(spec: OpenProgramBotAvatarSpec, bounds: CGRect) {
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-
-        let scale = UIScreen.main.scale
-        self.contentsScale = scale
-        self.characterLayer.frame = bounds
-        self.characterLayer.contentsScale = scale
-
-        switch spec.content {
-        case let .upload(file):
-            self.fluentIconLayer.isHidden = true
-            self.fluentIconLayer.contents = nil
-            if let image = OpenProgramAgentAvatar.cachedUploadImage(for: file) {
-                let minSide = min(bounds.width, bounds.height)
-                let radius: CGFloat = minSide * 0.5
-                self.uploadLayer.frame = bounds
-                self.uploadLayer.cornerRadius = radius
-                self.uploadLayer.contents = image.cgImage
-                self.uploadLayer.contentsScale = image.scale
-                self.uploadLayer.isHidden = false
-                self.characterLayer.isHidden = true
-                CATransaction.commit()
-                return
+        let paint: (CGContext) -> Void
+        let bounds = CGRect(x: 0.0, y: 0.0, width: side, height: side)
+        switch snapshot.avatarKind {
+        case "upload":
+            guard let image = snapshot.avatarFile.flatMap(self.cachedUploadImage), image.size.width > 0.0, image.size.height > 0.0 else {
+                return nil
             }
-            let look = OpenProgramAgentAvatar.defaultLook(for: spec.agentId)
-            self.renderCharacter(shape: look.shape, colorHex: "#1a7cff", bounds: bounds, scale: scale)
-
-        case let .fluentColor(assetName):
-            self.uploadLayer.isHidden = true
-            self.uploadLayer.contents = nil
-            if let image = UIImage(named: assetName, in: Bundle.main, compatibleWith: nil) {
-                let slot = min(bounds.width, bounds.height)
-                let iconSide = floor(slot * 0.78)
-                self.fluentIconLayer.frame = CGRect(
-                    x: bounds.midX - iconSide * 0.5,
-                    y: bounds.midY - iconSide * 0.5,
-                    width: iconSide,
-                    height: iconSide
-                )
-                self.fluentIconLayer.contents = image.cgImage
-                self.fluentIconLayer.contentsScale = image.scale
-                self.fluentIconLayer.isHidden = false
-                self.characterLayer.isHidden = true
-            } else {
-                self.fluentIconLayer.isHidden = true
-                self.fluentIconLayer.contents = nil
-                let look = OpenProgramAgentAvatar.defaultLook(for: spec.agentId)
-                let colorHex = OpenProgramAgentAvatar.colors[look.color] ?? "#1a7cff"
-                self.renderCharacter(shape: look.shape, colorHex: colorHex, bounds: bounds, scale: scale)
+            paint = { context in
+                UIColor.white.setFill()
+                context.fill(bounds)
+                let scale = max(side / image.size.width, side / image.size.height)
+                let size = CGSize(width: image.size.width * scale, height: image.size.height * scale)
+                image.draw(in: CGRect(x: (side - size.width) * 0.5, y: (side - size.height) * 0.5, width: size.width, height: size.height))
             }
-
-        case let .character(shape, colorHex):
-            self.fluentIconLayer.isHidden = true
-            self.fluentIconLayer.contents = nil
-            self.renderCharacter(shape: shape, colorHex: colorHex, bounds: bounds, scale: scale)
-        }
-
-        CATransaction.commit()
-    }
-
-    private func renderCharacter(shape: String, colorHex: String, bounds: CGRect, scale: CGFloat) {
-        self.uploadLayer.isHidden = true
-        self.uploadLayer.contents = nil
-        self.characterLayer.isHidden = false
-
-        let (svgPath, eyeSpec, extent) = OpenProgramAgentAvatar.shapeDefinition(named: shape)
-        let (origin, unit) = OpenProgramAgentAvatar.botFitTransform(extent: extent, in: bounds)
-
-        var xform = CGAffineTransform(translationX: origin.x, y: origin.y).scaledBy(x: unit, y: unit)
-        self.bodyLayer.frame = bounds
-        self.bodyLayer.contentsScale = scale
-        self.bodyLayer.path = svgPath.copy(using: &xform)
-        self.bodyLayer.fillColor = OpenProgramAgentAvatar.uiColor(hex: colorHex).cgColor
-
-        let eyeW = max(1.0, 4.0 * eyeSpec.scale * unit)
-        let eyeH = max(1.5, 11.0 * eyeSpec.scale * unit)
-        let leftCenter = CGPoint(
-            x: origin.x + (eyeSpec.x - eyeSpec.spacing * 0.5) * unit,
-            y: origin.y + eyeSpec.y * unit
-        )
-        let rightCenter = CGPoint(
-            x: origin.x + (eyeSpec.x + eyeSpec.spacing * 0.5) * unit,
-            y: origin.y + eyeSpec.y * unit
-        )
-
-        for (eyeLayer, center) in [(self.leftEyeLayer, leftCenter), (self.rightEyeLayer, rightCenter)] {
-            eyeLayer.bounds = CGRect(x: 0.0, y: 0.0, width: eyeW, height: eyeH)
-            eyeLayer.position = center
-            eyeLayer.cornerRadius = eyeW * 0.5
-            eyeLayer.contentsScale = scale
-        }
-    }
-
-    private func syncAnimations(spec: OpenProgramBotAvatarSpec) {
-        guard spec.alwaysOn, case .character = spec.content else {
-            if self.animatingAgentId != nil {
-                self.animatingAgentId = nil
-                self.stopAnimations()
+        case "bot":
+            guard let shape = snapshot.avatarShape.flatMap(self.shapeDefinition) else {
+                return nil
             }
-            return
+            paint = { context in
+                let colors = AvatarNode.gradientColors[(snapshot.avatarColor.flatMap { Int($0) } ?? Int(clamping: userId.magnitude)) % AvatarNode.gradientColors.count]
+                if let gradient = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors.map(\.cgColor) as CFArray, locations: nil) {
+                    context.drawLinearGradient(gradient, start: CGPoint(x: 0.0, y: side), end: CGPoint(), options: [])
+                }
+                self.draw(shape, eyes: colors[0], in: bounds.insetBy(dx: side * 0.09, dy: side * 0.09), context: context)
+            }
+        default:
+            return nil
         }
-        if self.animatingAgentId == spec.agentId,
-           self.characterLayer.animation(forKey: "op.bob") != nil,
-           self.leftEyeLayer.animation(forKey: "op.blink") != nil {
-            return
-        }
-        self.animatingAgentId = spec.agentId
-        self.startAlwaysOnAnimations(seed: spec.agentId, bounds: self.renderedBounds)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1.0
+        format.opaque = true
+        return UIGraphicsImageRenderer(size: bounds.size, format: format).jpegData(withCompressionQuality: 0.9) { paint($0.cgContext) }
     }
 
-    private func stopAnimations() {
-        self.characterLayer.removeAllAnimations()
-        self.leftEyeLayer.removeAllAnimations()
-        self.rightEyeLayer.removeAllAnimations()
-    }
-
-    private func startAlwaysOnAnimations(seed: String, bounds: CGRect) {
-        let phase = Double(OpenProgramAgentAvatar.fnv1a(seed) % 1000) / 1000.0
-        let amplitudeY = max(0.7, min(bounds.height * 0.025, 2.2))
-
-        let bob = CAKeyframeAnimation(keyPath: "transform.translation.y")
-        bob.values = [0.0, -amplitudeY, 0.0, amplitudeY * 0.5, 0.0]
-        bob.keyTimes = [0.0, 0.25, 0.5, 0.75, 1.0]
-        bob.duration = 3.2
-        bob.repeatCount = .infinity
-        bob.calculationMode = .cubic
-        bob.isRemovedOnCompletion = false
-        bob.timeOffset = phase * bob.duration
-        self.characterLayer.add(bob, forKey: "op.bob")
-
-        let tilt = CAKeyframeAnimation(keyPath: "transform.rotation.z")
-        tilt.values = [0.0, -0.032, 0.0, 0.032, 0.0]
-        tilt.keyTimes = [0.0, 0.25, 0.5, 0.75, 1.0]
-        tilt.duration = 4.4
-        tilt.repeatCount = .infinity
-        tilt.calculationMode = .cubic
-        tilt.isRemovedOnCompletion = false
-        tilt.timeOffset = phase * tilt.duration
-        self.characterLayer.add(tilt, forKey: "op.tilt")
-
-        let blink = CAKeyframeAnimation(keyPath: "transform.scale.y")
-        blink.values = [1.0, 1.0, 0.12, 1.0, 1.0]
-        blink.keyTimes = [0.0, 0.88, 0.925, 0.97, 1.0]
-        blink.duration = 4.2
-        blink.repeatCount = .infinity
-        blink.isRemovedOnCompletion = false
-        blink.timeOffset = phase * blink.duration
-        self.leftEyeLayer.add(blink, forKey: "op.blink")
-        self.rightEyeLayer.add(blink, forKey: "op.blink")
-
-        let glanceDx = max(0.5, min(bounds.width * 0.024, 1.8))
-        let glance = CAKeyframeAnimation(keyPath: "transform.translation.x")
-        glance.values = [0.0, 0.0, glanceDx, glanceDx, 0.0, -glanceDx * 0.8, 0.0]
-        glance.keyTimes = [0.0, 0.35, 0.42, 0.58, 0.65, 0.76, 1.0]
-        glance.duration = 5.8
-        glance.repeatCount = .infinity
-        glance.isRemovedOnCompletion = false
-        glance.timeOffset = phase * glance.duration
-        self.leftEyeLayer.add(glance, forKey: "op.glance")
-        self.rightEyeLayer.add(glance, forKey: "op.glance")
+    private static func draw(_ shape: (CGPath, EyeSpec, (CGFloat, CGFloat, CGFloat, CGFloat)), eyes: UIColor, in bounds: CGRect, context: CGContext) {
+        let (path, eye, extent) = shape
+        let (origin, unit) = self.botFitTransform(extent: extent, in: bounds)
+        var transform = CGAffineTransform(translationX: origin.x, y: origin.y).scaledBy(x: unit, y: unit)
+        if let placed = path.copy(using: &transform) {
+            context.addPath(placed)
+            context.setFillColor(UIColor.white.cgColor)
+            context.fillPath(using: .winding)
+        }
+        let size = CGSize(width: 4.0 * eye.scale * unit, height: 11.0 * eye.scale * unit)
+        context.setFillColor(eyes.cgColor)
+        for side in [-0.5, 0.5] as [CGFloat] {
+            let center = CGPoint(x: origin.x + (eye.x + eye.spacing * side) * unit, y: origin.y + eye.y * unit)
+            context.addPath(UIBezierPath(roundedRect: CGRect(x: center.x - size.width * 0.5, y: center.y - size.height * 0.5, width: size.width, height: size.height), cornerRadius: size.width * 0.5).cgPath)
+        }
+        context.fillPath()
     }
 }

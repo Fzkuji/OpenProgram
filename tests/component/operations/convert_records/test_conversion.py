@@ -5,11 +5,10 @@ import errno
 import json
 import os
 import shutil
-import signal
 import sqlite3
 import subprocess
 import sys
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -19,7 +18,6 @@ from openprogram.host._platform import locking
 from openprogram.operations.convert_records import conversion, convert_some, waiting
 from openprogram.state.store.catalog import open_catalog
 from openprogram.state.store.record import Record, old_form, open_record
-from tests.support.conversation_record import user
 from tests.support.old_conversations import files, folder, old_files, unpack
 
 ROOT = Path(__file__).resolve().parents[4]
@@ -236,14 +234,6 @@ def test_a_deletion_that_was_killed_is_ended_also_for_a_conversation_that_waits(
         assert old_files(state, id) == {} and not (state / "conversations-before" / id).exists(), id
 
 
-def test_a_conversation_that_appeared_under_the_same_id_is_not_touched(state: Path) -> None:
-    root = state / "conversations"
-    user(Record(root / "helpers", create=True), "u1", "another one")
-    results = {result.id: result for result in convert_some(state).results}
-    assert results["helpers"].state == "refused" and "another conversation" in results["helpers"].reason
-    assert open_record("helpers", root=root).node("u1") and folder(state, "helpers").is_dir()
-
-
 def test_one_an_older_program_writes_waits(state: Path) -> None:
     lock = state / "projects/.locks/helpers.lock"
     lock.parent.mkdir()
@@ -294,23 +284,6 @@ def test_a_conversation_in_the_folder_of_its_project_is_found_and_that_folder_st
 
 
 # -- killed --------------------------------------------------------------------
-
-
-@pytest.fixture(scope="module")
-def killed_at() -> Iterator[Callable[[Path, int], bool]]:
-    """Converts in a process of its own that is killed at its ``at``-th change; whether it came that far."""
-    worker = [sys.executable, "-m", "tests.support.convert_worker"]
-    if not hasattr(os, "fork"):
-        yield lambda state, at: subprocess.run([*worker, str(state), str(at)], cwd=ROOT, capture_output=True, timeout=60).returncode != 0
-        return
-    with subprocess.Popen([*worker, "--serve"], cwd=ROOT, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as serving:
-        def killed(state: Path, at: int) -> bool:
-            assert serving.stdin is not None and serving.stdout is not None
-            print(json.dumps([str(state), at]), file=serving.stdin, flush=True)
-            ended = json.loads(serving.stdout.readline())["exit"]
-            assert ended in (0, -signal.SIGKILL), "the conversion failed by itself"
-            return ended != 0
-        yield killed
 
 
 def _survives(killed_at: Callable[[Path, int], bool], place: Path, at: int, whole: dict[str, dict[str, bytes]]) -> bool:

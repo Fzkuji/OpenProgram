@@ -85,12 +85,21 @@ def target(cmd: dict) -> tuple[str, dict] | None:
     return machine_id, sent
 
 
-def _limited(page: Any) -> bool:
-    """Whether ``page`` signed in with less than the owner's access (an API key, one conversation)."""
+def stays_here(page: Any) -> bool:
+    """Whether what ``page`` sends is never forwarded.
+
+    Such a page signed in with less than the owner's access (an API key, one
+    conversation), or it is itself a connection from another computer, whose
+    actions are for this one: a passage goes one step (``passage``).
+    """
     from openprogram.interfaces.server.rbac import limited_access
+    from openprogram.interfaces.server.ws_protocol import REMOTE_HOP_HEADER
 
     scope = getattr(page, "scope", None)
-    return isinstance(scope, dict) and limited_access(scope)
+    if not isinstance(scope, dict):
+        return False
+    hop = REMOTE_HOP_HEADER.encode("latin-1")
+    return limited_access(scope) or any(name.lower() == hop for name, _ in scope.get("headers") or ())
 
 
 def _on_another_computer(session_id: str) -> bool:
@@ -99,16 +108,16 @@ def _on_another_computer(session_id: str) -> bool:
 
 
 async def refusal(page: Any, cmd: dict) -> str | None:
-    """Why ``cmd`` of a connection with limited access may not run, or None.
+    """Why ``cmd`` of a connection whose commands stay here may not run, or None.
 
-    Such a connection's commands are answered here (``forward``). A read
+    They are answered here (``stays_here``). A read
     answers as for a conversation this computer does not have. A write would
     start a conversation here under the other one's id, which would then hide
     that one from the owner: it is refused as another workspace's is.
     """
     from openprogram.interfaces.server.rbac import WS_READ_ACTIONS, named_session_ids
 
-    if not _limited(page) or str(cmd.get("action") or "") in WS_READ_ACTIONS:
+    if not stays_here(page) or str(cmd.get("action") or "") in WS_READ_ACTIONS:
         return None
     ids = named_session_ids(cmd)
     if ids and await asyncio.to_thread(lambda: any(_on_another_computer(sid) for sid in ids)):
@@ -285,7 +294,7 @@ async def forward(page: Any, cmd: dict) -> bool:
     and projects belong to no workspace known here, so only a page with the
     owner's access has its commands sent there.
     """
-    if _limited(page):
+    if stays_here(page):
         return False
     session_id = cmd.get("session_id")
     ids = [session_id] if isinstance(session_id, str) and session_id else []
@@ -345,4 +354,4 @@ async def release(page: Any) -> None:
     upstreams.clear()
 
 
-__all__ = ["ANSWERED_HERE", "WORKER_FRAMES", "Upstream", "forward", "refusal", "release", "target"]
+__all__ = ["ANSWERED_HERE", "WORKER_FRAMES", "Upstream", "forward", "refusal", "release", "stays_here", "target"]

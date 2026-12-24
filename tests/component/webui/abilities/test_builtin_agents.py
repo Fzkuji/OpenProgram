@@ -52,6 +52,9 @@ def test_builtin_agents_are_saved_independent_and_preserve_owner_edits(tmp_path,
         manager.delete("decision")
         assert len(client.get("/api/agents").json()["agents"]) == len(BUILTIN_IDS) - 1
         assert manager.get("decision") is None
+        manager.create("mine", name="Mine")
+        assert {row["id"] for row in client.get("/api/agents").json()["agents"] if not row["builtin"]} == {"mine"}
+        manager.delete("mine")
     # A deleted built-in stays deleted: the index remembers it was installed.
     assert [row.id for row in create_builtin_agents()] == [agent_id for agent_id in BUILTIN_IDS if agent_id != "decision"]
     assert manager.get("decision") is None

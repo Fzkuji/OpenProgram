@@ -229,7 +229,7 @@ def _trust(request: Request, name: str, body: dict) -> JSONResponse:
     whose text differs from the version installed. ``sha256`` is of the
     text they were shown: when the file has changed since, nothing is
     trusted (409). ``{"trusted": false}`` takes the trust back."""
-    from openprogram.extensions.skills.trust import pinned, trust, withdraw
+    from openprogram.extensions.skills.trust import may_open, pinned, trust, withdraw
 
     project, error = requested_project(request, str(body.get("project_id") or ""), scope="projects:write")
     if error is not None:
@@ -250,7 +250,7 @@ def _trust(request: Request, name: str, body: dict) -> JSONResponse:
         )
     (trust if want else withdraw)(s)
     _emit("skills:changed", {"name": name})
-    return JSONResponse(content={"name": name, "trusted": want})
+    return JSONResponse(content={"name": name, "trusted": may_open(s)})
 
 
 def register(app):
@@ -494,7 +494,7 @@ def register(app):
     @app.delete("/api/skills/{name:path}")
     def delete_skill_endpoint(name: str, request: Request, project_id: str = "", source: str = ""):
         from openprogram.extensions.skills.loader import delete_files
-        from openprogram.extensions.skills.trust import withdraw
+        from openprogram.extensions.skills.trust import forget
         if (refused := refuse_limited(request)) is not None:
             return refused
         project, error = requested_project(request, project_id, scope="projects:write")
@@ -509,7 +509,7 @@ def register(app):
                 status_code=400,
             )
         delete_files(s)
-        withdraw(s)
+        forget(s)
         _emit("skills:changed", {"name": name})
         return JSONResponse(content={"ok": True})
 

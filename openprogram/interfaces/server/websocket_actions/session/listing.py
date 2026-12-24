@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import functools
 import json
+import time
 from typing import Callable, Iterable
 
 from openprogram.state.store.session.session_store.index import ROWS_TOPIC, first_list_served
@@ -97,14 +98,20 @@ def _format_session_row(
         "account_id": row.get("account_id"),
         "peer": row.get("peer_id"),
         "preview": preview or None,
+        # The last message or finished reply, whoever wrote it: its ``role`` and its first words.
+        "last": row.get("last"),
         "pinned": bool(row.get("pinned")),
         "archived": bool(row.get("archived")),
         "group": row.get("group") or "",
         "status": "needs_input" if sid in waiting_session_ids() else row.get("status") or "",
         "unread": bool(row.get("unread")),
+        # What a client answers with as ``read_up_to`` (``read_marks``).
+        **({"unread_at": row["unread_at"]} if row.get("unread") and row.get("unread_at") else {}),
         "sort_at": row.get("sort_at") or 0,
         "sort_since": row.get("sort_since") or 0,
         "project": project_name(sid),
+        # The project it names. One that names none, or one that is gone, is the home folder's.
+        "project_id": row.get("project_id") or None,
         # Being answered in its own app now (the Claude app, Codex): what it is doing.
         "app_activity": app_activity_fn(sid),
         # One of an earlier version that could not be brought into the present form: why.
@@ -395,6 +402,53 @@ def build_sessions_page(
     }
 
 
+def _list_stamp(catalog) -> str:
+    """Up to where a list says what this computer has: which list it is, and its last change."""
+    return f"{catalog.compared}:{catalog.latest()}"
+
+
+#: The catalog names a conversation that is gone for 30 days (``Catalog.changes``); a stamp is taken for less.
+_STAMP_LASTS_MS = 29 * 86_400_000
+
+
+def build_sessions_since(stamp: str, *, include_archived: bool = True) -> dict | None:
+    """What changed in this computer's list after ``stamp``, or ``None`` when that cannot be told.
+
+    ``rows`` as the list itself has them, ``removed`` the ids it has no longer
+    (deleted, or archived where those are left out), and the ``stamp`` to ask
+    with the next time. A change is one of the conversation itself: whether it
+    runs or waits for the person (``status``) and what its own app does with
+    it (``app_activity``) change without one, and ``get_running_sessions`` and
+    ``session_updated`` tell those.
+    """
+    from openprogram.interfaces.server.server_runtime.app_activity import current as app_activity
+    from openprogram.runtime.context.session_database import default_db
+
+    database = default_db()
+    catalog = database.catalog
+    made, _, last = stamp.partition(":")
+    if made != str(catalog.compared) or not last.isdigit() or int(last) < time.time() * 1000 - _STAMP_LASTS_MS:
+        return None
+    changed = catalog.changes(int(last))
+    rows: list[dict] = []
+    removed = list(changed.gone)
+    for found in changed.rows:
+        row = database.listed_session(found.id)
+        if row is None or not _row_visible(row) or (row.get("archived") and not include_archived):
+            removed.append(found.id)
+        elif (formatted := _format_session_row(row, _project_name_of, app_activity)) is not None:
+            rows.append(formatted)
+    return {"rows": rows, "removed": removed, "stamp": f"{made}:{changed.stamp}"}
+
+
+def _with_fields(rows: list[dict], fields: object) -> list[dict]:
+    """The rows with only these fields, for a client that names the ones it reads."""
+    if not isinstance(fields, list):
+        return rows
+    wanted = {"id", *(field for field in fields if isinstance(field, str))}
+    return [{name: value for name, value in row.items() if name in wanted} for row in rows]
+
+
 def build_sessions_list(*, local_only: bool = False) -> list[dict]:
     """Build the full sidebar session list payload from the registry.
 
@@ -424,8 +478,22 @@ def broadcast_sessions_list() -> None:
     }, default=str))
 
 
+def _whole_local_list(include_archived: bool) -> dict:
+    from openprogram.runtime.context.session_database import default_db
+
+    # Read first: a change while the list is made is told again, not left out.
+    stamp = _list_stamp(default_db().catalog)
+    return {**build_sessions_page(local_only=True, include_archived=include_archived), "stamp": stamp}
+
+
 async def handle_list_sessions(ws, cmd: dict):
-    """List sessions from the catalog."""
+    """List sessions from the catalog.
+
+    A client that keeps the list sends ``since``: the ``stamp`` of the list it
+    has, or an empty text for none. It gets a ``stamp`` with the whole list,
+    and from then on only what changed (``changes: true``). ``fields`` names
+    the fields of a row the client reads.
+    """
     _follow_registry()
     local_only = cmd.get("local_only") is True
     include_archived = cmd.get("include_archived")
@@ -445,6 +513,20 @@ async def handle_list_sessions(ws, cmd: dict):
     # The first call reads the open questions from the run tables, whose lock
     # the Job runner holds while it starts; later ones answer from memory.
     await asyncio.to_thread(waiting_session_ids)
+    since = cmd.get("since")
+    if isinstance(since, str) and local_only and limit is None and before_ts is None and project_id is None:
+        request = {"request_id": cmd["request_id"]} if cmd.get("request_id") is not None else {}
+        kept = {"type": "sessions_list", "include_archived": include_archived, "local_only": True, **request}
+        changes = await asyncio.to_thread(build_sessions_since, since, include_archived=include_archived) if since else None
+        if changes is not None:
+            await ws.send_text(json.dumps({**kept, "data": _with_fields(changes["rows"], cmd.get("fields")),
+                                           "changes": True, "removed": changes["removed"], "stamp": changes["stamp"]}, default=str))
+        else:
+            whole = await asyncio.to_thread(_whole_local_list, include_archived)
+            await ws.send_text(json.dumps({**kept, "data": _with_fields(whole["rows"], cmd.get("fields")), "append": False,
+                                           "has_more": False, "stamp": whole["stamp"]}, default=str))
+        first_list_served.set()
+        return
     page = await asyncio.to_thread(
         build_sessions_page,
         local_only=local_only,

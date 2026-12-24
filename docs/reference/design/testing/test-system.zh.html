@@ -113,6 +113,7 @@
 <tr><th scope="row">大小</th><td>空闲内存的一半，在 1 GB 到 4 GB 之间；macOS 提示内存紧张时为 1 GB。写入多少才占用多少内存</td></tr>
 <tr><th scope="row">存在多久</th><td>从第一个使用它的运行开始，到最后一个使用它的运行结束，因为删除文件不会归还内存。失败的测试留下的文件夹也随之消失，需要查看时单独运行该测试。运行被强行结束后留下的盘由下一次运行移除：没有进程持有它的锁，卷名和挂载点说明它是谁的。不会触碰其他磁盘</td></tr>
 <tr><th scope="row">空间不够时</th><td>测试写到普通临时文件夹，并用一行说明原因。运行中空闲不足 400 MB 时，先删除早已结束的测试的文件夹；仍不够时，之后的测试写到普通文件夹（<code translate="no">tests/support/disk_space.py</code>）</td></tr>
+<tr><th scope="row">留在普通磁盘上的内容</th><td>通过的测试，在同一进程又结束 20 个测试后或整次运行结束时删除它的文件夹；失败的测试的文件夹按 pytest 的规则保留三次运行。被强制结束的运行无法自己清理：<code translate="no">.lock</code> 中记录的进程已不存在时，由下一次运行删除它的文件夹</td></tr>
 <tr><th scope="row">不经过 gate</th><td><code translate="no">python -m scripts.testing.memory_disk pytest -q tests/unit/store</code> 可以带着它运行任何命令；<code translate="no">OPENPROGRAM_TEST_DISK=off</code> 关闭它。CI 和直接运行的 <code translate="no">pytest</code> 使用普通文件夹</td></tr>
 </tbody>
 </table>
@@ -138,8 +139,9 @@
 <tbody>
 <tr><th scope="row"><code translate="no">gate -- &lt;paths&gt;</code></th><td>测试 HEAD 加上这些路径在磁盘上的内容，然后打印提交命令。取的文件和 <code translate="no">git commit -- &lt;paths&gt;</code> 一样：指定文件夹时只取 Git 已知的文件；新文件要单独写出</td></tr>
 <tr><th scope="row"><code translate="no">gate --merge &lt;branch&gt;</code></th><td>构建合并提交，测试它，再把 <code translate="no">dev</code> 快进到它。遇到冲突、分支的 worktree 有未提交改动、或主检出里有未提交改动的文件会被这次合并修改时停止，并列出文件。无关的改动保持原样。<code translate="no">dev</code> 在此期间前进了就重新构建合并，最多三次；只有<a href="#record">记录</a>不再有效时才重新测试</td></tr>
+<tr><th scope="row">合入后的 worktree</th><td>该分支的 worktree 被删除，分支保留。worktree 中有构建不会重新生成的被忽略文件、期间又有新提交、或有进程使用它（在其中工作、打开了其中的文件、或启动时带有它的路径）时不删除，<code translate="no">lsof</code> 和 <code translate="no">ps</code> 没有给出完整结果时也不删除，并给出原因和命令</td></tr>
 <tr><th scope="row"><code translate="no">gate --unrecorded &lt;rev&gt;</code></th><td>列出某个版本以来没有记录的提交。<code translate="no">post-merge</code> 和 <code translate="no">refresh-dev-instance.sh</code> 会运行它；从不阻断</td></tr>
-<tr><th scope="row"><code translate="no">gate --status</code></th><td>列出最慢的十个测试文件和测量时的机器负载，以及在 <code translate="no">dev</code> 本身就失败的测试</td></tr>
+<tr><th scope="row"><code translate="no">gate --status</code></th><td>列出最慢的十个测试文件和测量时的机器负载，在 <code translate="no">dev</code> 本身就失败的测试，以及工作已在 <code translate="no">dev</code> 中、没有自己的内容且两天没有提交的 worktree</td></tr>
 </tbody>
 </table>
 <table class="stack fixed">
@@ -147,7 +149,8 @@
 <tbody>
 <tr><th scope="row">测试用的工作树</th><td>每个仓库一个 detached worktree，<code translate="no">~/.cache/openprogram-gate/&lt;hash&gt;/tree</code>。里面只有这次改动；<code translate="no">node_modules</code> 一直保留，直到 lockfile 或主检出安装的包变了</td></tr>
 <tr><th scope="row">同时只运行一个</th><td>整台机器一把锁；等待的运行会打印自己的位置。锁随进程结束而释放，下一次运行会先结束被杀掉的那次留下的测试。合并提交在拿到锁之后按当时的 <code translate="no">dev</code> 构建，并一直持有锁到合入为止</td></tr>
-<tr><th scope="row">处理器</th><td>优先级 10；三到八个测试进程：比空闲的处理器数少两个，开始前测两秒。不用平均负载：它把排队的、让出处理器的也算进去，在 14 个处理器有一半空闲的机器上是 27</td></tr>
+<tr><th scope="row">处理器</th><td>优先级 10；三到八个测试进程：比空闲的处理器数少两个。不用平均负载：它把排队的、让出处理器的也算进去，在 14 个处理器有一半空闲的机器上是 27</td></tr>
+<tr><th scope="row">跟随空闲的处理器</th><td>开始前测量两秒，运行期间继续测量（<code translate="no">scripts/testing/processors.py</code>）：连续十五秒空闲的处理器不到一个，或者达到三个，就结束或启动进程，直到重新空出两个。要结束的进程交回还没开始的测试；每个进程都留着正在运行的和下一个测试，其余的才能交出；新进程能分到的部分比启动它需要的时间还短时，不再启动。<code translate="no">OPENPROGRAM_TEST_PROCESSES</code> 写一个数字时固定用这个数</td></tr>
 <tr><th scope="row">分发测试文件</th><td>使用 <code translate="no">--dist worksteal</code> 且参数都是测试文件时，每个进程一次拿到一个文件，按参数顺序，拿到时才导入（<code translate="no">tests/support/files_on_demand.py</code>）。一个文件为自己准备的东西，在导入下一个文件之前结束；会话级 fixture 保留到最后。参数是目录或单个测试时，仍由 pytest-xdist 让每个进程先导入全部文件</td></tr>
 <tr><th scope="row">队列分完以后</th><td>空闲进程接过剩余测试最多的进程的一半测试。进程退出后由新进程替换：它正在运行的测试或正在导入的文件按名称记为失败，文件里其余的测试交给别的进程</td></tr>
 <tr><th scope="row">时间上限</th><td>所有运行只有一条规则：一个测试能够运行的时间满 120 秒还没有结束就算卡住（<code translate="no">pyproject.toml</code> 的 <code translate="no">timeout</code>，<a href="#time">按能够运行的时间计算</a>）；需要更久的测试自己写明。如果测试的所有进程在时限的一半、并且至少一分钟里都没有使用、也没有等待处理器，会提前结束。消息写明是哪个测试、属于哪一种情况，以及每个线程在做什么。这样的测试会结束它所在的进程，连同它留下的线程。pytest-xdist 把它记为失败，并在新进程里运行其余测试；第二次运行也一样，所以第二次用一个工作进程</td></tr>
@@ -155,7 +158,7 @@
 <tr><th scope="row">总是选中</th><td>契约测试、改动过的测试、写明被改文件路径的测试、以被改模块命名的测试，以及改动的 <code translate="no">conftest.py</code> 所在文件夹下的测试</td></tr>
 <tr><th scope="row">导入关系</th><td>测试文件的当前内容没有执行记录、其中有测试被跳过、它启动的任何一层 Python 进程没有记录，或运行时加了 <code translate="no">--slow</code>，仍按导入关系选择。导入关系没有到达、但执行过改动的测试文件只补到每处改动共 25 个，先选执行其他代码最少的；输出写明省去的数量。输出中有一行写明选中的数量，以及只按导入关系会选中的数量</td></tr>
 <tr><th scope="row">测试执行了什么</th><td>每次运行都用 <code translate="no">sys.monitoring</code> 记录，测试启动的 Python 进程和它们再启动的 Python 进程也记录；每个测试文件最近两次完整运行的结果保存在通过记录旁边的 <code translate="no">openprogram-gate/executed.sqlite</code>：每个函数的文本哈希和执行过的行。别处的改动不影响已有记录。一个进程里只执行一次的代码，例如导入时执行的代码，以及把结果保存在缓存、全局变量或模块表里的函数，计入每个使用其结果的测试。Windows 上不记录，由导入关系决定。<code translate="no">tests/conftest.py</code> 的 fixture 为每个测试执行的代码由契约测试负责</td></tr>
-<tr><th scope="row">同时运行</th><td>工作量计数最先单独运行。然后其他命令同时进行：一个 pytest 运行全部选中的 Python 测试，另有网页端和终端的测试、类型检查、代码规范、文档检查和阻塞调用检查。测试进程要等磁盘和它启动的程序，只占用 0.25 到 0.6 个处理器，所以其他命令合计使用的处理器数是测试进程数的一半。每个命令的输出完整打印，顺序固定；失败在发生时就打印名称</td></tr>
+<tr><th scope="row">同时运行</th><td>工作量计数最先单独运行。然后其他命令同时进行：一个 pytest 运行全部选中的 Python 测试，另有网页端和终端的测试、类型检查、代码规范、文档检查和阻塞调用检查。测试进程要等磁盘和它启动的程序，只占用 0.25 到 0.6 个处理器，所以其他命令合计使用的处理器数是当时测试进程数的一半。每个命令的输出完整打印，顺序固定；失败在发生时就打印名称</td></tr>
 <tr><th scope="row">顺序</th><td>先运行契约测试、改动过的测试、这次改动上一次运行时失败的测试和改动最直接触及的 30 个测试文件；然后运行其余部分。每个进程先得到总耗时（<code translate="no">durations.json</code>）大致相同的一组文件，按字母顺序运行；运行完后接手其他进程还在等待的测试，避免最后只剩一个很长的文件（<code translate="no">run_order.py</code>）</td></tr>
 <tr><th scope="row">提前结束</th><td>先运行的部分全部结束、并且有由这次改动引起的失败时，运行停止。类型、代码规范、文档、阻塞调用检查和工作量计数也属于这一部分</td></tr>
 <tr><th scope="row">失败</th><td>失败的测试单独在一个新进程里再运行一次，运行的其余部分同时继续；网页端和终端则重新运行所在的测试文件。代码规范、类型、文档和阻塞调用检查只读文件，所以不运行第二次。没有写明失败名称的命令会阻断，并附上输出的最后几行；终端测试里没有被任何测试等待的错误也算一个有名称的失败</td></tr>

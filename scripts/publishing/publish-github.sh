@@ -20,7 +20,9 @@
 #                    an installer patch release (builds installers + layers, same as vX.Y.0).
 #                    For any installer release, main and the tag are pushed and the
 #                    Release workflow is dispatched; it builds the installers,
-#                    the runtime layers and the release page. Once it
+#                    the runtime layers and the release page, while this Mac
+#                    makes the Apple silicon command-line package
+#                    (scripts/release/build-mac-package.sh). Once it
 #                    finished, scripts/release/announce-when-built.sh, left
 #                    running in the background, announces it in channel.json
 #                    and every install offers it; nothing is run by hand.
@@ -423,6 +425,18 @@ if test -n "$tag" && git ls-remote --exit-code --tags origin "refs/tags/$tag" >/
   printf 'GitHub already has the tag %s, and a released tag never moves; nothing was pushed.\n' "$tag" >&2
   exit 1
 fi
+# GitHub often has no Apple silicon machine free, so that command-line package
+# is made here, unless the repository variable gives it back to GitHub. The
+# whole list is asked for, so a variable that is not set differs from no answer.
+mac_on_github="${OPENPROGRAM_RELEASE_MAC_ARM64_ON_GITHUB:-}"
+if test "$builds_installers" -eq 1 && test -z "$mac_on_github"; then
+  mac_on_github="$(gh api --paginate repos/Fzkuji/OpenProgram/actions/variables \
+    --jq '.variables[] | select(.name == "OPENPROGRAM_RELEASE_MAC_ARM64_ON_GITHUB") | .value')" || {
+    printf 'cannot read the repository variables, so whether GitHub makes the Apple silicon package is not known; nothing was pushed.\n' >&2
+    printf 'try again, or say what the variable holds: OPENPROGRAM_RELEASE_MAC_ARM64_ON_GITHUB=false (this Mac makes it) or true\n' >&2
+    exit 1
+  }
+fi
 git log --format='%an %ae %cn %ce%n%B' "$uploading" | check_retired_accounts "the history being uploaded" --stdin
 # Refuse to upload a sync signed by anyone else. The history GitHub
 # already has (the years before 1.0.0, many authors) is not uploaded again.
@@ -453,6 +467,18 @@ if test "$builds_installers" -eq 1; then
   publish_site
   printf 'tagged %s as %s; the Release workflow builds its installers, runtime layers and release page from here.\n' \
     "$short_main" "$tag"
+  release_home="${OPENPROGRAM_RELEASE_HOME:-$HOME/.openprogram-release}"
+  mkdir -p "$release_home"
+  keep_awake=()
+  command -v caffeinate >/dev/null 2>&1 && keep_awake=(caffeinate -i)
+  # The workflow reads the variable in any case and with spaces around it (release-matrix.py).
+  if test "$(printf '%s' "$mac_on_github" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')" != true; then
+    mac_log="$release_home/mac-package-$tag.log"
+    nohup "${keep_awake[@]}" bash "$repo_root/scripts/release/build-mac-package.sh" "$tag" \
+      >>"$mac_log" 2>&1 </dev/null &
+    disown
+    printf 'this Mac makes the Apple silicon command-line package of %s (log: %s)\n' "$tag" "$mac_log"
+  fi
   run=""
   for _ in $(seq 1 30); do
     run="$(gh run list -R Fzkuji/OpenProgram -w release.yml -L 1 --json databaseId --jq '.[0].databaseId // 0')"
@@ -466,11 +492,7 @@ if test "$builds_installers" -eq 1; then
     exit 1
   fi
   # Announced by itself once the run finished; nothing to run afterwards.
-  release_home="${OPENPROGRAM_RELEASE_HOME:-$HOME/.openprogram-release}"
-  mkdir -p "$release_home"
   announce_log="$release_home/announce-$tag.log"
-  keep_awake=()
-  command -v caffeinate >/dev/null 2>&1 && keep_awake=(caffeinate -i)
   nohup "${keep_awake[@]}" bash "$repo_root/scripts/release/announce-when-built.sh" "$tag" "$run" \
     >>"$announce_log" 2>&1 </dev/null &
   disown

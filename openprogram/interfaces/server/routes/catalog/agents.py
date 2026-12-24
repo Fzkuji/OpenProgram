@@ -210,8 +210,11 @@ def register(app: FastAPI) -> None:
     @app.get("/api/agents")
     def list_agents():
         from openprogram.runtime.agent_registry import manager as _agents
+        from openprogram.runtime.agent_registry.builtin_agents import BUILTIN_IDS
 
-        rows = [agent.to_dict() for agent in _agents.list_all()]
+        # A phone with several computers shows a built-in Agent once.
+        rows = [{**agent.to_dict(), "builtin": agent.id in BUILTIN_IDS}
+                for agent in _agents.list_all()]
         return JSONResponse(content={"agents": rows})
 
     @app.post("/api/agents/builtin-language")

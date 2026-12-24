@@ -69,7 +69,7 @@
   "Answer one durable question or approval": "回答一个持久化问题或审批请求",
   "Anthropic conversation cache": "Anthropic 对话缓存",
   "Antigravity follows Antigravity CLI": "Antigravity 跟随 Antigravity CLI",
-  "Appends a block of guidance to the system prompt describing how replies should be written. `default` appends nothing. Drop a `<name>.md` file in `~/.openprogram/output-styles/` or `./output-styles/` to add your own.": "在系统提示词末尾添加回复方式说明。`default` 不添加任何内容。将 `<name>.md` 放入 `~/.openprogram/output-styles/` 或 `./output-styles/` 可添加自定义样式。",
+  "Appends a block of guidance to the system prompt describing how replies should be written. `default` appends nothing. Drop a `<name>.md` file in `~/.openprogram/output-styles/` to add your own; one in a project's `output-styles/` counts there once you trust it with `openprogram projects trust`.": "在系统提示中追加一段说明回复写法的指引。`default` 不追加任何内容。把 `<name>.md` 放进 `~/.openprogram/output-styles/` 可以添加自己的风格；项目 `output-styles/` 里的风格在你用 `openprogram projects trust` 信任之后，在该项目中有效。",
   "Application id": "应用 id",
   "Application id (built in or installed) or application folder": "应用 id（内置或已安装）或应用文件夹",
   "Application id or directory name": "应用 id 或目录名",
@@ -1274,5 +1274,8 @@
   "Another id than the one it had": "使用与原 ID 不同的 ID",
   "With what was deleted or rewound and is still kept": "包含已删除或已回退但仍保留的内容",
   "When on, other computers running OpenProgram on the same network always find this one to pair with. Off by default: this computer announces itself only while a computer is paired with it, or for a few minutes after you look for computers or begin pairing on it.": "打开后，同一网络中运行 OpenProgram 的其他电脑始终能找到这台电脑并与它配对。默认关闭：只有已配对电脑时，或在这台电脑上查找电脑、开始配对后的几分钟内，它才会在网络上声明自己。",
-  "Seconds for the start and for listings; a tool call may take at least as long (default: 30)": "启动和列出工具的时限（秒）；一次工具调用至少也有这么长时间（默认：30）"
+  "Seconds for the start and for listings; a tool call may take at least as long (default: 30)": "启动和列出工具的时限（秒）；一次工具调用至少也有这么长时间（默认：30）",
+  "Show a file of a project that gives instructions (skill, command, Agent, output style) and trust it": "显示项目中会给出指令的文件（技能、命令、Agent、输出风格）并信任它",
+  "The file; without one, list those of the project in this folder": "文件；不填时列出当前文件夹所属项目的这些文件",
+  "Take the trust in the file back": "撤回对该文件的信任"
 }

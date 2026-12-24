@@ -1,0 +1,14 @@
+As many files can be chosen as one message to an agent carries: twenty, where
+Telegram sends a hundred as ten messages.
+
+--- a/Sources/ChatMediaFilePicker.swift
++++ b/Sources/ChatMediaFilePicker.swift
+@@ -12,7 +12,7 @@
+     if isEditingMessage {
+         return 1
+     }
+-    return isSlowMode ? 10 : 100
++    return isSlowMode ? 10 : 20
+ }
+ 
+ public func chatMediaFilePickerSendOptions(isScheduledMessages: Bool, isSecretChat: Bool, isEditingMessage: Bool) -> (hasSchedule: Bool, hasSilentPosting: Bool) {

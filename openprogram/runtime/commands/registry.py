@@ -1,7 +1,7 @@
 """Process-wide merge of every command source.
 
 The registry reads the user and project command files itself. What a
-project adds (its command files, its skills) is no part of the shared
+project adds (its trusted command files, its trusted skills) is no part of the shared
 table: :func:`list_all`, :func:`get` and :func:`resolve` take the folder of
 the conversation's project and add it for that call. The sources above the
 runtime push their commands in: plugins and skills register a sync with

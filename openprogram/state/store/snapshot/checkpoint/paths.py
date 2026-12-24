@@ -201,6 +201,10 @@ def _joined(group: list[dict]) -> dict:
         joined["first_sequence"] = started(first)
     else:
         joined.pop("first_sequence", None)
+    between = [state for row in group for state in (*(row.get("between") or []), *(
+        () if row is last else ({**(row.get("after") or {}), "sequence": row.get("mutation_sequence")},)))]
+    if between:
+        joined["between"] = sorted(between, key=lambda state: int(state.get("sequence") or 0))
     if any(row.get("recorded_by") == "tool" for row in group):
         joined["recorded_by"] = "tool"
     # A write that only a shell scan saw makes the whole file's change such a one.

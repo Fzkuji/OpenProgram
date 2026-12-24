@@ -10,8 +10,8 @@ from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
 
-from . import workspace_scan
-from .paths import names_one_file, recorded_path
+from . import manifest, workspace_scan
+from .paths import names_one_file, recorded_path, turn_manifest_path
 from .prompt_checkpoints import PromptCheckpoints, current_mutation_sequence, writers_after
 from .store import CheckpointStore, folder_modes, pair_moves
 from .workspace_scan import SeenFile
@@ -242,6 +242,16 @@ def _scan_bash_workdir(
     return scan.files, scan.truncated
 
 
+def _written_contents(session_dir: Path, turn_id: str) -> dict[str, int]:
+    """The digest and size of each content files had since the conversation wrote them, up to this turn."""
+    prompt = PromptCheckpoints(session_dir).of_turn(turn_id) or {}
+    turns = dict.fromkeys([*(prompt.get("turn_ids") or []), turn_id])
+    states = [*(prompt.get("files") or {}).values(), *(
+        state for turn in turns for _name, entry in manifest.entries(turn_manifest_path(session_dir, turn))
+        for state in manifest.contents_after_first_write(entry))]
+    return {digest: int(state.get("size") or 0) for state in states if (digest := manifest.content_key(state))}
+
+
 def prepare_bash_checkpoint(
     workdir: str | Path | None,
     *,
@@ -254,13 +264,17 @@ def prepare_bash_checkpoint(
     try:
         from openprogram.state.store import _current_turn_id, _store
 
-        if _checkpoint_owner.get() is None and (_store.get() is None or not _current_turn_id.get()):
+        shim, turn_id = _checkpoint_owner.get() or (_store.get(), _current_turn_id.get())
+        if shim is None or not turn_id:
             return None
         # Read first: a write by another conversation from here on is later.
         sequence, started_ns = current_mutation_sequence(), time.time_ns()
         workspace = workspace_scan.workspace(workdir)
         scan = workspace.scan(max_files)
         workspace.keep_contents(scan, max_total_bytes)
+        if any(item.content is None for item in scan.files.values()):
+            written = _written_contents(shim.store._session_dir(shim.session_id), turn_id)
+            workspace.name_contents(scan, set(written.values()), workspace_scan.MAX_DIGEST_BYTES)
         return {"scan": scan, "sequence": sequence, "started_ns": started_ns, "max_files": max_files}
     except Exception:
         _log.debug("prepare_bash_checkpoint skipped", exc_info=True)
@@ -454,7 +468,10 @@ def _moved_in(
         item, earlier = after.files.get(path), before.files.get(path)
         if (new and item is not None and path not in moved
                 and (earlier is None or earlier.signature[3] != item.signature[3])
-                and workspace_scan.older_than(path, item, started_ns, took_a_place=earlier is not None)):
+                and workspace_scan.older_than(
+                    path, item, started_ns, took_a_place=earlier is not None,
+                    names_made=before.names_made(path),
+                )):
             found[path] = new
     if not found:
         return set()
@@ -472,6 +489,25 @@ def _moved_in(
 
     # A file that was written to and then moved keeps neither its time nor its content, but its inode.
     return {path for path, new in found.items() if identity(after.files[path]) not in seen_before and not is_copy(new)}
+
+
+def _lost(
+    before: workspace_scan.Scan, unsaved: list[str], from_git: Callable[[dict[str, SeenFile]], dict[str, bytes]],
+) -> list[dict]:
+    """What is known of the contents that changed files had and that were not recorded."""
+    had = {path: item for path in unsaved if (item := before.files.get(path)) is not None and item.size}
+    digests = {path: item.digest or workspace_scan.digest_of(item.content)
+               for path, item in had.items() if item.digest or item.content}
+    asked: dict[str, SeenFile] = {}
+    left = workspace_scan.MAX_DIGEST_BYTES
+    for path, item in had.items() if before.index is not None else ():
+        if path not in digests and item.size <= left and len(asked) < _BASH_MAX_RECORDED:
+            asked[path] = item
+            left -= item.size
+    if asked:
+        digests |= {path: workspace_scan.digest_of(content) for path, content in from_git(asked).items()}
+    return [{"path": path, "size": item.size, **({"digest": digests[path]} if path in digests else {})}
+            for path, item in had.items()]
 
 
 def _folder_modes(path: str, root: str, before: workspace_scan.Scan) -> dict[str, str]:
@@ -499,10 +535,8 @@ def record_bash_mutations(
         after = workspace.scan(pre_state["max_files"])
         before: workspace_scan.Scan = _paired_by_file(pre_state["scan"], after)
         truncated = before.truncated or after.truncated
-        changes, unsaved = _bash_differences(
-            before, after, learn=workspace.learn,
-            from_git=lambda files: workspace_scan.contents_from_git(workspace.root, before.index, files),
-        )
+        from_git = lambda files: workspace_scan.contents_from_git(workspace.root, before.index, files)
+        changes, unsaved = _bash_differences(before, after, learn=workspace.learn, from_git=from_git)
         moved = _moved_files(before, after, changes)
         # Without the earlier path a rewind could only delete the file at its new one.
         saved = {change[0] for change in changes}
@@ -510,6 +544,7 @@ def record_bash_mutations(
         unsaved += sorted(alone)
         changes = [change for change in changes if change[0] not in alone]
         moved_in = _moved_in(before, after, moved, changes, pre_state.get("started_ns"))
+        lost = _lost(before, unsaved, from_git) if unsaved else []
         workspace_scan.bound_kept()
         reasons = {name for name, holds in (
             ("scan_limit", truncated), ("background", still_running),
@@ -536,9 +571,16 @@ def record_bash_mutations(
                 ))
 
             if reasons or unsaved:
+                unsaved = [path for path in unsaved if not elsewhere(path)]
+                # An edit tool of this turn that wrote a file meanwhile saved what it had.
+                named = set(unsaved) - {row["path"] for row in store.list_file_history(turn_id)
+                                        if int(row.get("first_sequence") or 0) > since} if lost else ()
+                lost = [row for row in lost if row["path"] in named]
+                if lost:
+                    sequence = store._next_mutation_sequence()
+                    lost = [{**row, "sequence": sequence} for row in lost]
                 checkpoints.note_shell_gaps(
-                    turn_id, reasons, [path for path in unsaved if not elsewhere(path)],
-                )
+                    turn_id, reasons, unsaved, lost, _written_contents(store.session_dir, turn_id) if lost else {})
             for path, old, new, old_mode, new_mode in changes:
                 try:
                     # The write belongs to the record that edit tool made.

@@ -788,6 +788,37 @@ def open_append(path):
     return open(msvcrt.open_osfhandle(handle, os.O_APPEND | O_BINARY), "ab", buffering=0)
 
 
+def made_ns(path, info: os.stat_result) -> int | None:
+    """When the file at ``path``, whose stat is ``info``, was made, or None where nothing says so.
+
+    Python's stat has that time on macOS and Windows. On Linux only the call
+    ``statx`` has it, and a file system may not record it.
+    """
+    made = getattr(info, "st_birthtime_ns", None)
+    if made is None and (seconds := getattr(info, "st_birthtime", None)) is not None:
+        made = int(seconds * 1e9)
+    return _statx_made_ns(path, info.st_ino) if made is None and _sys.platform == "linux" else made
+
+
+def _statx_made_ns(path, inode: int) -> int | None:
+    import ctypes
+    import struct
+
+    try:
+        statx = ctypes.CDLL(None).statx
+    except (OSError, AttributeError):
+        return None  # A C library from before 2018.
+    at_fdcwd, no_follow, made = -100, 0x100, 0x800
+    answer = ctypes.create_string_buffer(256)
+    if statx(at_fdcwd, os.fsencode(path), no_follow, ctypes.c_uint(made), answer) != 0:
+        return None
+    # struct statx: the fields that were filled in, the inode, and the time as seconds and nanoseconds.
+    filled, = struct.unpack_from("=I", answer, 0)
+    found, = struct.unpack_from("=Q", answer, 32)
+    seconds, nanoseconds = struct.unpack_from("=qI", answer, 80)
+    return seconds * 10**9 + nanoseconds if filled & made and found == inode else None
+
+
 def is_link_metadata(info) -> bool:
     """Recognize POSIX links and Windows directory junction/reparse entries."""
     import stat

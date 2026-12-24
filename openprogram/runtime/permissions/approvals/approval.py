@@ -28,7 +28,7 @@ EventCallback = Callable[[dict], None]
 
 def _persist_always_allow_rule(session_id: str, tool_name: str, args: dict) -> bool:
     """把 "总是允许" 写成一条精确操作规则，落到**项目**层
-    （<project>/.openprogram/settings.json 的 permission_rules.allow）。
+    （<state>/projects/<id>/settings.json 的 permission_rules.allow）。
     规则跟项目走——切会话仍生效、长期记住。见 docs/reference/design/runtime/security/permission-decision.html。"""
     if not session_id:
         return False

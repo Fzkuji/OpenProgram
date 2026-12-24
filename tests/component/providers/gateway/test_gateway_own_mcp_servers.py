@@ -289,6 +289,33 @@ def test_an_image_is_taken_as_a_url_a_data_url_or_a_local_file(tmp_path) -> None
         image_source(_call_of(local=False), str(picture), "t")
 
 
+def test_an_image_no_model_takes_is_looked_at(tmp_path, monkeypatch) -> None:
+    """Its bytes say what it is, and the request converts it (``providers/shared/refused_images.py``)."""
+    from PIL import Image
+
+    from openprogram.models.gateway import conversion, stream
+    from openprogram.models.gateway.mcp import vision as mcp_vision
+    picture = tmp_path / "scan.tiff"
+    Image.new("RGB", (30, 20), "red").save(picture)
+    sent = {}
+
+    class Reply:
+        async def final(self):
+            from openprogram.models.providers.types import AssistantMessage, TextContent, Usage
+            return AssistantMessage(content=[TextContent(text="red")], api="a", provider="p", model="m",
+                                    usage=Usage(), stop_reason="stop", timestamp=0)
+
+    async def _open(model, context, options, **_kw):
+        sent["block"] = context.messages[0].content[0]
+        return Reply()
+
+    monkeypatch.setattr(mcp_vision, "seer", lambda: "p/m")
+    monkeypatch.setattr(conversion, "resolve_model", lambda ref: ref)
+    monkeypatch.setattr(stream.UpstreamCall, "open", _open)
+    assert asyncio.run(mcp_vision.look(_call_of(), str(picture), "")) == "red"
+    assert sent["block"].mime_type == "image/tiff"
+
+
 def test_the_cheapest_model_that_sees_looks(monkeypatch) -> None:
     from openprogram.models.gateway import conversion
     from openprogram.models.gateway.mcp import vision as mcp_vision

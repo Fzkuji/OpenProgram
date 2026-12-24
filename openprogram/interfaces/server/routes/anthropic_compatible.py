@@ -148,7 +148,7 @@ def _anthropic_block_parts(
                 media_type = str(src.get("media_type") or "").strip().lower()
                 if media_type == "image/jpg":
                     media_type = "image/jpeg"
-                if media_type not in {"image/png", "image/jpeg", "image/webp", "image/gif"}:
+                if media_type not in {"image/png", "image/jpeg", "image/webp", "image/gif", "image/heic", "image/heif"}:
                     raise AnthropicError(400, f"unsupported image media_type {media_type!r}")
                 raw_data = src.get("data")
                 if not isinstance(raw_data, str):

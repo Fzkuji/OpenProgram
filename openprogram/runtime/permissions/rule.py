@@ -618,7 +618,7 @@ def load_merged_rules(session_id: str, *, branch_id: str | None = None):
     见 docs/reference/design/runtime/security/permission-decision.html。
 
     落地三层真实载体——全局配置 < 项目（主要载体）< 会话（临时覆盖）。
-    权限规则跟着**项目**走（<project>/.openprogram/settings.json），所以切会话
+    权限规则跟着**项目**走（<state>/projects/<id>/settings.json），所以切会话
     规则还在、"总是允许"能长期记住。会话层保留作最高优先的一次性覆盖。
     合并只是拼接三 list：deny/ask/allow 的总序由 match_rule 保证（命中即返回），
     来源顺序只影响同一 behavior 内的先后。见 docs/reference/design/runtime/security/permission-decision.html。"""

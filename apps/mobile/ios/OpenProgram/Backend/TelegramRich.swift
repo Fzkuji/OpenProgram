@@ -22,7 +22,12 @@ enum TelegramRich {
     private static let lock = NSLock()
     private static var held: AccountContext?
     private static var waiting: [() -> Void] = []
-    private static var cache: [String: Formatted] = [:]
+    private static var passages: [String: [Api.PageBlock]] = [:]
+
+    /// What is formatted now is as it will be later.
+    static var isAvailable: Bool {
+        return self.context != nil
+    }
 
     private static var context: AccountContext? {
         self.lock.lock()
@@ -44,6 +49,7 @@ enum TelegramRich {
             let waiting = self.waiting
             self.waiting = []
             self.lock.unlock()
+            OpenProgramHooksSetup.follow(context)
             for block in waiting {
                 block()
             }
@@ -83,190 +89,51 @@ enum TelegramRich {
     /// A reply's Markdown read as Telegram reads a reply pasted into its
     /// composer (BrowserUI's `chatInputContentFromPastedMarkdown`, without
     /// its gate): a line break stays a line break and a blank line a blank
-    /// line, where CommonMark joins the lines of a paragraph.
-    private static func content(_ markdown: String, context: AccountContext) -> ChatInputContent? {
-        guard let attribute = inputRichTextAttributeFromText(context: context, text: markdown, lineBreaks: .keep) else {
-            return nil
-        }
-        let parsed = chatInputContentStrippingSelfReferentialLinks(chatInputContent(fromInstantPage: attribute.instantPage))
-        return pastedMarkdownContentResolvingBlankLines(parsed, entityExpressibleOptions: [])
+    /// line, where CommonMark joins the lines of a paragraph. An address
+    /// written out stays a link: no server finds it in the text afterwards.
+    private static func read(_ markdown: String, context: AccountContext) -> ChatInputContent? {
+        return inputRichTextAttributeFromText(context: context, text: markdown, lineBreaks: .keep).map { chatInputContent(fromInstantPage: $0.instantPage) }
     }
 
-    /// Markdown as the blocks of a rich message, whatever it holds.
+    private static func content(_ markdown: String, context: AccountContext) -> ChatInputContent? {
+        return self.read(markdown, context: context).map { pastedMarkdownContentResolvingBlankLines($0, entityExpressibleOptions: []) }
+    }
+
+    /// Markdown as the blocks of a rich message, whatever it holds. A reply
+    /// that goes on is formatted at each step: the passages before it are kept.
     private static func blocks(_ markdown: String, context: AccountContext) -> [Api.PageBlock] {
+        self.lock.lock()
+        let held = self.passages[markdown]
+        self.lock.unlock()
+        if let held {
+            return held
+        }
+        let made = self.made(markdown, context: context)
+        self.lock.lock()
+        if self.passages.count > 200 {
+            self.passages = [:]
+        }
+        self.passages[markdown] = made
+        self.lock.unlock()
+        return made
+    }
+
+    /// The phone is short of memory: what can be made again goes.
+    static func free() {
+        self.lock.lock()
+        self.passages = [:]
+        self.lock.unlock()
+    }
+
+    private static func made(_ markdown: String, context: AccountContext) -> [Api.PageBlock] {
         guard let content = self.content(markdown, context: context), let rich: Api.RichMessage = self.parse(serializedRichMessage(instantPage: instantPage(from: content), isPartial: false)), case let .richMessage(data) = rich else {
             return [.pageBlockParagraph(.init(text: .textPlain(.init(text: markdown))))]
         }
         return data.blocks
     }
 
-    private static let quietTools: Set<String> = ["update_focus", "update_steps"]
-
     private static var isChinese: Bool {
-        return Locale.preferredLanguages.first?.hasPrefix("zh") == true
-    }
-
-    private static func truncate(_ text: String, limit: Int) -> String {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmed.count > limit else {
-            return trimmed
-        }
-        let punctuation = CharacterSet(charactersIn: "….,、:; \t\n\r")
-        var prefix = String(trimmed.prefix(max(1, limit - 1)))
-        while let last = prefix.unicodeScalars.last, punctuation.contains(last) {
-            prefix.removeLast()
-        }
-        return (prefix.isEmpty ? String(trimmed.prefix(limit)) : prefix) + "…"
-    }
-
-    private static func plain(_ value: Any?, limit: Int = 4000) -> String {
-        var text = ""
-        if let value = value as? String {
-            text = value
-        } else if let value, !(value is NSNull), let data = try? JSONSerialization.data(withJSONObject: value, options: [.prettyPrinted, .sortedKeys, .fragmentsAllowed]), let string = String(data: data, encoding: .utf8) {
-            text = string
-        }
-        return self.truncate(text, limit: limit)
-    }
-
-    private static func inputDict(from value: Any?) -> [String: Any]? {
-        if let dict = value as? [String: Any] {
-            return dict
-        }
-        if let raw = value as? String {
-            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            if trimmed.hasPrefix("{"), let data = trimmed.data(using: .utf8),
-               let parsed = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-                return parsed
-            }
-        }
-        return nil
-    }
-
-    private static func firstNonEmptyLine(_ text: String) -> String {
-        for line in text.components(separatedBy: .newlines) {
-            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmed.isEmpty {
-                return trimmed
-            }
-        }
-        return ""
-    }
-
-    private static func cleanCommandLine(_ command: String) -> String {
-        let lines = command
-            .components(separatedBy: .newlines)
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty && !$0.hasPrefix("#") }
-        for line in lines {
-            // Skip simple shell variable assignments like `WT="..."`
-            if let eq = line.firstIndex(of: "="), !line[..<eq].contains(" "), !line.contains("&&"), !line.contains(";") {
-                continue
-            }
-            return line
-        }
-        return lines.first ?? command
-    }
-
-    private static func shortArg(for block: [String: Any]) -> String? {
-        guard let dict = self.inputDict(from: block["input"]) else {
-            return nil
-        }
-        for key in ["file_path", "path", "Path", "TargetFile"] {
-            if let value = dict[key] as? String {
-                let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !trimmed.isEmpty {
-                    let base = (trimmed as NSString).lastPathComponent
-                    if !base.isEmpty {
-                        return self.truncate(base, limit: 20)
-                    }
-                }
-            }
-        }
-        for key in ["command", "CommandLine", "cmd"] {
-            if let value = dict[key] as? String {
-                let first = self.cleanCommandLine(value)
-                if !first.isEmpty {
-                    return self.truncate(first, limit: 18)
-                }
-            }
-        }
-        for key in ["role", "Role", "description"] {
-            if let value = dict[key] as? String {
-                let first = self.firstNonEmptyLine(value)
-                if !first.isEmpty {
-                    return self.truncate(first, limit: 20)
-                }
-            }
-        }
-        for key in ["query", "Query", "pattern", "Pattern"] {
-            if let value = dict[key] as? String {
-                let first = self.firstNonEmptyLine(value)
-                if !first.isEmpty {
-                    return self.truncate(first, limit: 18)
-                }
-            }
-        }
-        for key in ["url", "Url"] {
-            if let value = dict[key] as? String {
-                let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !trimmed.isEmpty {
-                    if let host = URL(string: trimmed)?.host, !host.isEmpty {
-                        return self.truncate(host, limit: 20)
-                    }
-                    return self.truncate(trimmed, limit: 20)
-                }
-            }
-        }
-        return nil
-    }
-
-    private enum ToolKind {
-        case read
-        case edit
-        case shell
-        case search
-        case web
-        case subagent
-        case plan
-        case other
-    }
-
-    private static func classifyTool(_ name: String) -> (kind: ToolKind, verb: String) {
-        let lower = name.lowercased()
-        let zh = self.isChinese
-        if ["read", "read_file", "view_file", "view_file_outline", "view_code_item", "read_notebook"].contains(lower) {
-            return (.read, zh ? "读取" : "Reading")
-        }
-        if ["edit", "edit_file", "write", "write_file", "replace_file_content", "multi_replace_file_content", "notebookedit"].contains(lower) {
-            return (.edit, zh ? "修改" : "Editing")
-        }
-        if ["bash", "run_command", "shell", "terminal", "command_status"].contains(lower) {
-            return (.shell, zh ? "运行" : "Running")
-        }
-        if ["grep", "grep_search", "find", "find_by_name", "glob", "search", "list_dir"].contains(lower) {
-            return (.search, zh ? "检索" : "Searching")
-        }
-        if ["search_web", "web_search", "read_url_content", "fetch", "webfetch"].contains(lower) {
-            return (.web, zh ? "搜索网页" : "Web search")
-        }
-        if ["invoke_subagent", "subagent", "agent", "task"].contains(lower) {
-            return (.subagent, zh ? "委派子任务" : "Subagent")
-        }
-        if ["exit_plan_mode", "enter_plan_mode"].contains(lower) {
-            return (.plan, zh ? "整理方案" : "Planning")
-        }
-        let cleaned = name.replacingOccurrences(of: "_", with: " ")
-        return (.other, cleaned.isEmpty ? "tool" : cleaned)
-    }
-
-    private static func actionLine(for block: [String: Any]) -> String {
-        let rawName = (block["tool"] as? String).flatMap({ $0.isEmpty ? nil : $0 }) ?? "tool"
-        let (_, verb) = self.classifyTool(rawName)
-        if let arg = self.shortArg(for: block) {
-            return "\(verb) \(arg)"
-        }
-        return verb
+        return AppLanguage.isChinese
     }
 
     private static func cleanThinkingSnippet(_ texts: [String]) -> String? {
@@ -279,7 +146,7 @@ enum TelegramRich {
                 }
                 clean = clean.replacingOccurrences(of: "**", with: "").replacingOccurrences(of: "`", with: "")
                 if !clean.isEmpty {
-                    return self.truncate(clean, limit: 38)
+                    return TelegramToolWords.truncate(clean, limit: 38)
                 }
             }
         }
@@ -293,13 +160,13 @@ enum TelegramRich {
             guard (block["type"] as? String) == "tool",
                   let name = block["tool"] as? String,
                   self.quietTools.contains(name),
-                  let dict = self.inputDict(from: block["input"]) else {
+                  let dict = TelegramToolWords.inputDict(from: block["input"]) else {
                 continue
             }
             if name == "update_focus", let focus = dict["focus"] as? String {
-                let line = self.firstNonEmptyLine(focus)
+                let line = TelegramToolWords.firstNonEmptyLine(focus)
                 if !line.isEmpty {
-                    latestFocus = self.truncate(line, limit: 36)
+                    latestFocus = TelegramToolWords.truncate(line, limit: 36)
                 }
             } else if name == "update_steps", let steps = dict["steps"] as? [[String: Any]], !steps.isEmpty {
                 latestSteps = steps.compactMap { item in
@@ -307,29 +174,26 @@ enum TelegramRich {
                         return nil
                     }
                     let status = (item["status"] as? String) ?? "pending"
-                    return (self.truncate(title, limit: 32), status)
+                    return (TelegramToolWords.truncate(title, limit: 32), status)
                 }
             }
         }
         return (latestFocus, latestSteps)
     }
 
-    private static func stepPrefix(_ status: String) -> String {
-        switch status {
-        case "done": return "✓ "
-        case "in_progress": return "▸ "
-        case "failed": return "✗ "
-        case "skipped": return "– "
-        default: return "○ "
-        }
-    }
-
-    private static func makeStepParagraph(title: String, status: String) -> Api.PageBlock {
-        let prefix = self.stepPrefix(status)
-        if status == "in_progress" {
-            return .pageBlockParagraph(.init(text: .textBold(.init(text: .textPlain(.init(text: prefix + title))))))
-        }
-        return .pageBlockParagraph(.init(text: .textPlain(.init(text: prefix + title))))
+    /// The steps of a plan as Telegram's checklist, checked when done.
+    private static func checklist(_ steps: [(title: String, status: String)]) -> Api.PageBlock {
+        let zh = self.isChinese
+        return .pageBlockList(.init(items: steps.map { step in
+            let state: String
+            switch step.status {
+            case "in_progress": state = zh ? " · 进行中" : " · in progress"
+            case "failed": state = zh ? " · 失败" : " · failed"
+            case "skipped": state = zh ? " · 已跳过" : " · skipped"
+            default: state = ""
+            }
+            return .pageListItemText(.init(flags: 1 << 0 | (step.status == "done" ? 1 << 1 : 0), text: .textPlain(.init(text: step.title + state))))
+        }))
     }
 
     private static func appendUnique(_ item: String, to list: inout [String]) {
@@ -356,15 +220,15 @@ enum TelegramRich {
             } else {
                 line = zh ? "修改 \(editedFiles[0]) 等 \(editedFiles.count) 个文件" : "Edited \(editedFiles[0]) +\(editedFiles.count - 1)"
             }
-            return (self.truncate(line, limit: 34), false)
+            return (TelegramToolWords.truncate(line, limit: 34), false)
         }
         if let focus {
-            return (self.truncate(focus, limit: 34), false)
+            return (TelegramToolWords.truncate(focus, limit: 34), false)
         }
         if !steps.isEmpty {
             let doneCount = steps.filter { $0.status == "done" }.count
             let line = zh ? "已完成 \(doneCount)/\(steps.count) 步" : "Completed \(doneCount)/\(steps.count) \(steps.count == 1 ? "step" : "steps")"
-            return (self.truncate(line, limit: 34), true)
+            return (TelegramToolWords.truncate(line, limit: 34), true)
         }
         var parts: [String] = []
         if !readFiles.isEmpty {
@@ -381,14 +245,14 @@ enum TelegramRich {
             parts.append(zh ? "检索 \(searchCount) 次" : "\(searchCount) search\(searchCount > 1 ? "es" : "")")
         }
         if !parts.isEmpty {
-            return (self.truncate(parts.joined(separator: " · "), limit: 34), false)
+            return (TelegramToolWords.truncate(parts.joined(separator: " · "), limit: 34), false)
         }
         if toolCount > 0 {
             let line = zh ? "已执行 \(toolCount) 步" : (toolCount == 1 ? "Completed 1 step" : "Completed \(toolCount) steps")
-            return (self.truncate(line, limit: 34), true)
+            return (TelegramToolWords.truncate(line, limit: 34), true)
         }
         if let thinkingSnippet {
-            return (self.truncate(thinkingSnippet, limit: 34), false)
+            return (TelegramToolWords.truncate(thinkingSnippet, limit: 34), false)
         }
         return (zh ? "已完成思考" : "Thought", false)
     }
@@ -437,42 +301,38 @@ enum TelegramRich {
         return self.thinkingSourcesByGroup(in: blocks)[groupIndex]
     }
 
-    private static func makeThinkingTranslateBar(
-        turn: Int,
-        rowIndex: Int,
-        groupIndex: Int,
-        active: ThinkingLang,
-        zh: Bool
-    ) -> Api.PageBlock {
-        let options: [(lang: ThinkingLang, label: String)] = [
-            (.original, zh ? "原文" : "Original"),
-            (.zh, "中文"),
-            (.en, "EN"),
-        ]
-        let buttons: [Api.RichText] = options.map { option in
-            let isActive = option.lang == active
-            let payload = "opt:\(turn):\(rowIndex):\(groupIndex):\(option.lang.rawValue)"
-            let style: Api.RichButtonStyle? = isActive ? .richButtonStyle(.init(flags: 1 << 0)) : nil
-            return .textButton(.init(
-                flags: isActive ? (1 << 0) : 0,
-                text: .textPlain(.init(text: option.label)),
-                type: .inlineButtonTypeCallback(.init(flags: 0, data: Buffer(data: Data(payload.utf8)))),
-                style: style
-            ))
+    /// Telegram's button under a text in another language: to read it in the
+    /// app's, and then the original again. Nil for a thought one can read.
+    private static func makeTranslateButton(turn: Int, rowIndex: Int, groupIndex: Int, thought: String, isTranslated: Bool, zh: Bool) -> Api.PageBlock? {
+        let title: String
+        let language: ThinkingLang
+        if isTranslated {
+            title = zh ? "显示原文" : "Show Original"
+            language = .original
+        } else if let other = self.translation(of: thought) {
+            title = zh ? "翻译" : "Translate"
+            language = other
+        } else {
+            return nil
         }
-        return .pageBlockParagraph(.init(text: .textConcat(.init(texts: buttons))))
+        return self.button(title, "opt:\(turn):\(rowIndex):\(groupIndex):\(language.rawValue)")
     }
 
-    private static func makeShowMoreButton(turn: Int, rowIndex: Int, place: Int, zh: Bool) -> Api.PageBlock {
-        return .pageBlockParagraph(.init(text: .textButton(.init(
+    private static func makeShowMoreButton(turn: Int, rowIndex: Int, place: Int, part: TelegramToolResult.Part, zh: Bool) -> Api.PageBlock {
+        return self.button(zh ? "显示更多" : "Show more", "opr:\(turn):\(rowIndex):\(place):\(part.rawValue)")
+    }
+
+    /// Telegram's button as wide as the text, in the style it has by itself.
+    private static func button(_ title: String, _ payload: String) -> Api.PageBlock {
+        return .pageBlockButtonRow(.init(flags: 0, buttons: [.pageButton(.init(
             flags: 0,
-            text: .textPlain(.init(text: zh ? "显示更多" : "Show more")),
-            type: .inlineButtonTypeCallback(.init(flags: 0, data: Buffer(data: Data("opr:\(turn):\(rowIndex):\(place)".utf8)))),
+            text: .textPlain(.init(text: title)),
+            type: .inlineButtonTypeCallback(.init(flags: 0, data: Buffer(data: Data(payload.utf8)))),
             style: nil
-        ))))
+        ))]))
     }
 
-    private static func statusCardBlock(for group: [[String: Any]], running: Bool, groupIndex: Int = 0, thinkingContext: ThinkingContext? = nil) -> Api.PageBlock? {
+    private static func statusBlock(for group: [[String: Any]], running: Bool, groupIndex: Int = 0, thinkingContext: ThinkingContext? = nil) -> Api.PageBlock? {
         let zh = self.isChinese
         var thinkingTexts: [String] = []
         var toolBlocks: [[String: Any]] = []
@@ -492,8 +352,8 @@ enum TelegramRich {
                 let name = (block["tool"] as? String) ?? ""
                 if !self.quietTools.contains(name) {
                     toolBlocks.append(block)
-                    let (kind, _) = self.classifyTool(name)
-                    if let arg = self.shortArg(for: block) {
+                    let (kind, _) = TelegramToolWords.classify(name)
+                    if let arg = TelegramToolWords.shortArg(for: block) {
                         switch kind {
                         case .edit: self.appendUnique(arg, to: &editedFiles)
                         case .read: self.appendUnique(arg, to: &readFiles)
@@ -520,7 +380,7 @@ enum TelegramRich {
         }
 
         let thinkingSnippet = self.cleanThinkingSnippet(thinkingTexts)
-        var cardBlocks: [Api.PageBlock] = []
+        let errors: String? = errorCount == 0 ? nil : zh ? "\(errorCount) 步报错" : "\(errorCount) error\(errorCount > 1 ? "s" : "")"
 
         if running {
             let activeTool = toolBlocks.last(where: { ($0["running"] as? Bool) == true }) ?? toolBlocks.last
@@ -531,26 +391,24 @@ enum TelegramRich {
             } else if let inProgressStep {
                 headline = inProgressStep.title
             } else if let activeTool {
-                headline = self.actionLine(for: activeTool)
+                headline = TelegramToolWords.action(for: activeTool)
             } else if let thinkingSnippet {
                 headline = thinkingSnippet
             } else {
                 headline = zh ? "思考中…" : "Thinking…"
             }
-            cardBlocks.append(.pageBlockThinking(.init(text: .textBold(.init(text: .textPlain(.init(text: headline)))))))
-
             var subline: String?
             if !latestSteps.isEmpty {
                 let doneCount = latestSteps.filter { $0.status == "done" }.count
                 if let inProgressStep, inProgressStep.title != headline {
                     subline = "\(inProgressStep.title) · \(doneCount)/\(latestSteps.count)"
                 } else if let activeTool {
-                    subline = "\(self.actionLine(for: activeTool)) · \(doneCount)/\(latestSteps.count)"
+                    subline = "\(TelegramToolWords.action(for: activeTool)) · \(doneCount)/\(latestSteps.count)"
                 } else {
                     subline = zh ? "进度 \(doneCount)/\(latestSteps.count)" : "Progress \(doneCount)/\(latestSteps.count)"
                 }
             } else if latestFocus != nil, let activeTool {
-                let action = self.actionLine(for: activeTool)
+                let action = TelegramToolWords.action(for: activeTool)
                 if toolBlocks.count > 1 {
                     subline = zh ? "\(action) · 第 \(toolBlocks.count) 步" : "\(action) · step \(toolBlocks.count)"
                 } else {
@@ -560,18 +418,15 @@ enum TelegramRich {
                 subline = zh ? "第 \(toolBlocks.count) 步" : "Step \(toolBlocks.count)"
             }
 
-            if let subline {
-                cardBlocks.append(.pageBlockParagraph(.init(text: .textPlain(.init(text: subline)))))
-            }
-
-            let caption: Api.RichText = errorCount > 0
-                ? .textPlain(.init(text: zh ? "\(errorCount) 步报错" : "\(errorCount) error\(errorCount > 1 ? "s" : "")"))
-                : .textEmpty
-            return .pageBlockBlockquoteBlocks(.init(flags: 0, blocks: cardBlocks, caption: caption))
+            return .pageBlockThinking(.init(text: .textPlain(.init(text: [headline, subline, errors].compactMap { $0 }.joined(separator: " · ")))))
         }
 
-        // Completed card: single compact expandable row (no duplicate headline or blank gap)
-        let summaryResult = self.completedSummaryLine(
+        // Done: one line that unfolds.
+        // A call without a result in a reply that does not go on waits for the person.
+        let waiting = toolBlocks.last { ($0["running"] as? Bool) == true }.map {
+            (text: TelegramToolWords.truncate(TelegramToolWords.action(for: $0), limit: 34) + (zh ? " · 等待中" : " · waiting"), includesStepCount: true)
+        }
+        let summaryResult = waiting ?? self.completedSummaryLine(
             zh: zh,
             focus: latestFocus,
             steps: latestSteps,
@@ -585,21 +440,13 @@ enum TelegramRich {
 
         var inside: [Api.PageBlock] = []
         if !latestSteps.isEmpty {
-            for step in latestSteps {
-                inside.append(self.makeStepParagraph(title: step.title, status: step.status))
-            }
+            inside.append(self.checklist(latestSteps))
         }
         if !thinkingTexts.isEmpty {
             let display = thinkingContext?.overrides[groupIndex]
             let activeMode = display?.mode ?? .original
-            if let ctx = thinkingContext {
-                inside.append(self.makeThinkingTranslateBar(
-                    turn: ctx.turn,
-                    rowIndex: ctx.rowIndex,
-                    groupIndex: groupIndex,
-                    active: activeMode,
-                    zh: zh
-                ))
+            if let ctx = thinkingContext, let button = self.makeTranslateButton(turn: ctx.turn, rowIndex: ctx.rowIndex, groupIndex: groupIndex, thought: thinkingTexts.joined(separator: "\n\n"), isTranslated: activeMode != .original, zh: zh) {
+                inside.append(button)
             }
             if activeMode != .original, let translated = display?.translatedText, !translated.isEmpty {
                 let rawParagraphs = translated
@@ -616,105 +463,79 @@ enum TelegramRich {
                 }
             }
         }
+        var call: [Api.PageBlock] = []
+        func showMore(_ part: TelegramToolResult.Part, of block: [String: Any]) {
+            if let ctx = thinkingContext, let place = block["place"] as? Int {
+                call.append(self.makeShowMoreButton(turn: ctx.turn, rowIndex: ctx.rowIndex, place: place, part: part, zh: zh))
+            }
+        }
+        func showInput(_ input: String, language: String, of block: [String: Any]) {
+            let shown = TelegramToolResult.shown(block, .input)
+            call.append(.pageBlockPreformatted(.init(text: .textPlain(.init(text: TelegramToolWords.truncate(input, limit: shown))), language: language)))
+            if input.count > shown {
+                showMore(.input, of: block)
+            }
+        }
         for block in toolBlocks {
-            let line = self.actionLine(for: block)
-            let isErr = (block["is_error"] as? Bool) == true
-            let header = (isErr ? "✗ " : "• ") + line
-            inside.append(.pageBlockParagraph(.init(text: .textBold(.init(text: .textPlain(.init(text: header)))))))
+            call = []
+            let failed = (block["is_error"] as? Bool) == true ? (zh ? " · 报错" : " · error") : ""
+            let title = TelegramToolWords.action(for: block) + failed
 
-            if let dict = self.inputDict(from: block["input"]),
+            if let dict = TelegramToolWords.inputDict(from: block["input"]),
                let cmd = (dict["command"] as? String) ?? (dict["CommandLine"] as? String) ?? (dict["cmd"] as? String),
                !cmd.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                inside.append(.pageBlockPreformatted(.init(text: .textPlain(.init(text: self.truncate(cmd, limit: 1200))), language: "bash")))
+                showInput(cmd, language: "bash", of: block)
             } else {
-                let rawInput = self.plain(block["input"], limit: 1200).trimmingCharacters(in: .whitespacesAndNewlines)
+                var rawInput = TelegramToolResult.text(of: block["input"]).trimmingCharacters(in: .whitespacesAndNewlines)
+                // A model may write each Chinese character as its number.
+                if rawInput.contains("\\u"), let dict = TelegramToolWords.inputDict(from: block["input"]) {
+                    rawInput = TelegramToolResult.text(of: dict)
+                }
                 if !rawInput.isEmpty && rawInput != "{}" {
-                    inside.append(.pageBlockPreformatted(.init(text: .textPlain(.init(text: rawInput)), language: "json")))
+                    showInput(rawInput, language: "json", of: block)
                 }
             }
 
             let result = TelegramToolResult.text(of: block["result"]).trimmingCharacters(in: .whitespacesAndNewlines)
-            var rawResult = self.truncate(result, limit: TelegramToolResult.shown(block))
+            var rawResult = TelegramToolWords.truncate(result, limit: TelegramToolResult.shown(block))
             // The server sends only the start of an older result in a long turn.
             if TelegramToolResult.isPartial(block), !rawResult.isEmpty, !rawResult.hasSuffix("…") {
                 rawResult += "…"
             }
             if !rawResult.isEmpty {
-                inside.append(.pageBlockPreformatted(.init(text: .textPlain(.init(text: rawResult)), language: "")))
-                let more = TelegramToolResult.isPartial(block) || result.count > TelegramToolResult.shown(block)
-                if more, let ctx = thinkingContext, let place = block["place"] as? Int {
-                    inside.append(self.makeShowMoreButton(turn: ctx.turn, rowIndex: ctx.rowIndex, place: place, zh: zh))
+                call.append(.pageBlockPreformatted(.init(text: .textPlain(.init(text: rawResult)), language: "")))
+                if TelegramToolResult.isPartial(block) || result.count > TelegramToolResult.shown(block) {
+                    showMore(.result, of: block)
                 }
+            }
+            if call.isEmpty {
+                inside.append(.pageBlockParagraph(.init(text: .textPlain(.init(text: title)))))
+            } else {
+                inside.append(.pageBlockDetails(.init(flags: TelegramToolResult.isOpened(block) ? 1 << 0 : 0, blocks: call, title: .textPlain(.init(text: title)))))
             }
         }
 
+        var toggleTitle = summaryResult.text
         if !inside.isEmpty {
-            var toggleTitle = summaryResult.text
             if toolBlocks.count > 0 && !summaryResult.includesStepCount {
                 let countSuffix = zh ? " · \(toolBlocks.count) 步" : (toolBlocks.count == 1 ? " · 1 step" : " · \(toolBlocks.count) steps")
                 toggleTitle += countSuffix
             }
+        }
+        toggleTitle = [toggleTitle, errors].compactMap { $0 }.joined(separator: " · ")
+        if !inside.isEmpty {
             let display = thinkingContext?.overrides[groupIndex]
             let activeMode = display?.mode ?? .original
-            let keepOpen = (display?.keepExpanded == true) || activeMode != .original || toolBlocks.contains { $0["shown"] != nil }
+            let keepOpen = (display?.keepExpanded == true) || activeMode != .original || toolBlocks.contains(where: TelegramToolResult.isOpened)
             let detailsFlags: Int32 = keepOpen ? (1 << 0) : 0
-            cardBlocks.append(.pageBlockDetails(.init(flags: detailsFlags, blocks: inside, title: .textPlain(.init(text: toggleTitle)))))
-        } else {
-            cardBlocks.append(.pageBlockParagraph(.init(text: .textPlain(.init(text: summaryResult.text)))))
+            return .pageBlockDetails(.init(flags: detailsFlags, blocks: inside, title: .textPlain(.init(text: toggleTitle))))
         }
-
-        let caption: Api.RichText = errorCount > 0
-            ? .textPlain(.init(text: zh ? "\(errorCount) 步报错" : "\(errorCount) error\(errorCount > 1 ? "s" : "")"))
-            : .textEmpty
-        return .pageBlockBlockquoteBlocks(.init(flags: 0, blocks: cardBlocks, caption: caption))
-    }
-
-    /// What marks a reply's thinking and tool calls in the text Telegram is
-    /// compared by, so a change of theirs is a change of the message.
-    static func digest(_ blocks: [[String: Any]], running: Bool = false, thinkingOverrides: [Int: ThinkingDisplay] = [:]) -> String {
-        var result = running ? "\u{1}r1" : "\u{1}r0"
-        var hasContent = false
-        for block in blocks {
-            switch block["type"] as? String {
-            case "thinking":
-                let count = (block["text"] as? String)?.count ?? 0
-                if count > 0 {
-                    hasContent = true
-                    result += "\u{1}t\(count)"
-                }
-            case "tool":
-                let name = (block["tool"] as? String) ?? ""
-                let inputCount = self.plain(block["input"]).count
-                let resultCount = self.plain(block["result"]).count
-                let isRun = (block["running"] as? Bool) == true ? 1 : 0
-                let isErr = (block["is_error"] as? Bool) == true ? 1 : 0
-                hasContent = true
-                if self.quietTools.contains(name) {
-                    result += "\u{1}q\(name)\(inputCount)"
-                } else {
-                    result += "\u{1}f\(name)\(inputCount):\(resultCount):\(isRun):\(isErr)"
-                    if let shown = block["shown"] as? Int {
-                        result += ":\(shown)"
-                    }
-                }
-            default:
-                break
-            }
-        }
-        if !thinkingOverrides.isEmpty {
-            for idx in thinkingOverrides.keys.sorted() {
-                if let d = thinkingOverrides[idx] {
-                    hasContent = true
-                    result += "\u{1}tr\(idx):\(d.mode.rawValue):\(d.translatedText?.count ?? 0):\(d.keepExpanded ? 1 : 0)"
-                }
-            }
-        }
-        return hasContent ? result : ""
+        return .pageBlockParagraph(.init(text: .textPlain(.init(text: toggleTitle))))
     }
 
     /// A reply with its thinking and its tool calls, in the order they came:
-    /// consecutive thinking and tool blocks render in a compact status card
-    /// showing what is happening right now and a clean summary once finished.
+    /// what stands together is Telegram's line of thinking while it goes on,
+    /// and one line that unfolds once it is done.
     static func format(_ markdown: String, blocks: [[String: Any]], running: Bool = false, thinkingContext: ThinkingContext? = nil) -> Formatted {
         guard blocks.contains(where: { ["thinking", "tool"].contains(($0["type"] as? String) ?? "") }), let context = self.context else {
             return self.format(markdown)
@@ -738,8 +559,8 @@ enum TelegramRich {
             guard !pendingGroup.isEmpty else {
                 return
             }
-            if let card = self.statusCardBlock(for: pendingGroup, running: activeAtEnd && pendingHasLastNonText, groupIndex: groupIndex, thinkingContext: thinkingContext) {
-                page.append(card)
+            if let status = self.statusBlock(for: pendingGroup, running: activeAtEnd && pendingHasLastNonText, groupIndex: groupIndex, thinkingContext: thinkingContext) {
+                page.append(status)
             }
             groupIndex += 1
             pendingGroup.removeAll(keepingCapacity: true)
@@ -782,33 +603,94 @@ enum TelegramRich {
         guard let context = self.context else {
             return Formatted(text: markdown, entities: [], rich: nil)
         }
-        self.lock.lock()
-        let cached = self.cache[markdown]
-        self.lock.unlock()
-        if let cached {
-            return cached
+        return self.content(markdown, context: context).flatMap { self.format($0) } ?? Formatted(text: markdown, entities: [], rich: nil)
+    }
+
+    /// As the composer sends what it holds (`ChatInterfaceState`): a text with
+    /// entities when they say it all, a rich message when not. Nil: a plain text.
+    private static func format(_ content: ChatInputContent) -> Formatted? {
+        guard pastedMarkdownContentIsRicherThanPlain(content) else {
+            return nil
         }
-        // As the composer sends what it holds (`ChatInterfaceState`): a text
-        // with entities when they say it all, a rich message when not.
-        var result: Formatted?
-        if let content = self.content(markdown, context: context), pastedMarkdownContentIsRicherThanPlain(content) {
-            if content.isEntityExpressible() {
-                let source = expandedInputStateAttributedString(attributedString(from: content))
-                let entities: [Api.MessageEntity] = serializedMessageEntities(generateChatInputTextEntities(source)).compactMap { self.parse($0) }
-                result = Formatted(text: source.string, entities: entities, rich: nil)
-            } else if let rich: Api.RichMessage = self.parse(serializedRichMessage(instantPage: instantPage(from: content), isPartial: false)) {
-                result = Formatted(text: "", entities: [], rich: rich)
+        if content.isEntityExpressible() {
+            let source = expandedInputStateAttributedString(attributedString(from: content))
+            return Formatted(text: source.string, entities: self.entities(generateChatInputTextEntities(source)), rich: nil)
+        }
+        let rich: Api.RichMessage? = self.parse(serializedRichMessage(instantPage: instantPage(from: content), isPartial: false))
+        return rich.map { Formatted(text: "", entities: [], rich: $0) }
+    }
+
+    private static func entities(_ entities: [MessageTextEntity]) -> [Api.MessageEntity] {
+        return serializedMessageEntities(entities).compactMap { self.parse($0) }
+    }
+
+    /// A reply that is being written, with the format its message will have.
+    /// `Draft` keeps its finished beginning from one part to the next.
+    final class Draft {
+        fileprivate var finished = ""
+        fileprivate var content = ChatInputContent()
+
+        func format(_ markdown: String) -> Formatted {
+            let plain = Formatted(text: markdown, entities: [], rich: nil)
+            guard let context = TelegramRich.context else {
+                return plain
+            }
+            let finished = String(decoding: markdown.utf8.prefix(TelegramPassage.finished(markdown)), as: UTF8.self)
+            if finished != self.finished {
+                // The next passage begins with nothing finished, which reads as nil.
+                guard let content = finished.isEmpty ? ChatInputContent() : TelegramRich.read(finished, context: context) else {
+                    return plain
+                }
+                self.finished = finished
+                self.content = content
+            }
+            var content = self.content
+            if let rest = TelegramRich.read(String(decoding: markdown.utf8.dropFirst(finished.utf8.count), as: UTF8.self), context: context) {
+                if !content.blocks.isEmpty {
+                    // The blank line the beginning ended with.
+                    content.blocks.append(.paragraph(ChatInputParagraph()))
+                }
+                content.blocks += rest.blocks
+            }
+            return TelegramRich.format(pastedMarkdownContentResolvingBlankLines(content, entityExpressibleOptions: [])) ?? plain
+        }
+    }
+
+    /// The parts of a wait's message as a page, or as text until Telegram's converter can be used.
+    static func format(_ parts: [TelegramWaitItem.Content.Part]) -> Formatted {
+        guard let context = self.context else {
+            return Formatted(text: parts.map(\.words).joined(separator: "\n\n"), entities: [], rich: nil)
+        }
+        let blocks = parts.flatMap { part -> [Api.PageBlock] in
+            let words = Api.RichText.textPlain(.init(text: part.words))
+            switch part {
+            case .title:
+                return [.pageBlockParagraph(.init(text: .textBold(.init(text: words))))]
+            case .text:
+                return [.pageBlockParagraph(.init(text: words))]
+            case let .markdown(markdown):
+                return self.blocks(markdown, context: context)
+            case .code:
+                return [.pageBlockPreformatted(.init(text: words, language: ""))]
+            case .hint:
+                return [.pageBlockParagraph(.init(text: .textItalic(.init(text: words))))]
             }
         }
-        if result == nil {
-            result = Formatted(text: markdown, entities: [], rich: nil)
+        return Formatted(text: "", entities: [], rich: .richMessage(.init(flags: 0, blocks: blocks, photos: [], documents: [])))
+    }
+
+    /// What the person wrote, as it is, with its quotes, and the addresses in
+    /// it as links. A name like `main.py` is not one.
+    static func written(_ markdown: String) -> Formatted {
+        let (text, quotes) = TelegramQuotes.read(markdown)
+        var entities = quotes.map { MessageTextEntity(range: $0.lowerBound ..< $0.upperBound, type: .BlockQuote(isCollapsed: false)) }
+        if text.contains("://") || text.contains("www.") {
+            let words = text as NSString
+            entities += generateTextEntities(text, enabledTypes: .allUrl).filter { entity in
+                let link = words.substring(with: NSRange(entity.range))
+                return link.contains("://") || link.hasPrefix("www.")
+            }
         }
-        self.lock.lock()
-        if self.cache.count > 4000 {
-            self.cache = [:]
-        }
-        self.cache[markdown] = result
-        self.lock.unlock()
-        return result!
+        return Formatted(text: text, entities: entities.isEmpty ? [] : self.entities(entities), rich: nil)
     }
 }

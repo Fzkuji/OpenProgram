@@ -15,7 +15,12 @@ not change the bytes. A screenshot whose pixels are pointed at has a size of
 its own, :func:`screenshot_scale`.
 
 Pillow scales the image. It is imported by the first image that needs it: one
-that fits is told from its header alone.
+that fits is told from its header alone. A HEIC picture, which Pillow does not
+read, is decoded by macOS (``heic_images``).
+
+Whatever does not come in by a door that calls :func:`fit` (a request through
+the gateway, history kept before this rule) is looked at once more where every
+request to a provider passes (``refused_images``).
 """
 from __future__ import annotations
 
@@ -30,6 +35,8 @@ import warnings
 from contextvars import ContextVar, Token
 from dataclasses import dataclass
 from typing import Any, Callable
+
+from . import heic_images
 
 PATCH = 28
 MAX_SIDE = 2576
@@ -112,8 +119,8 @@ def mime_of(head: bytes) -> str | None:
         return "image/tiff"
     if head[:4] == b"\0\0\1\0" and len(head) >= 6 and head[4] and not head[5]:
         return "image/x-icon"
-    if head[4:12] in (b"ftypavif", b"ftypavis"):
-        return "image/avif"
+    if (heif := heic_images.container_mime(head)) is not None:
+        return heif
     # Two letters alone are the start of many a text.
     if head[:2] == b"BM" and head[6:10] == b"\0\0\0\0" and int.from_bytes(head[14:18], "little") in _BMP_HEADERS:
         return "image/bmp"
@@ -230,6 +237,8 @@ def fit(raw: bytes, region: tuple[int, int, int, int] | None = None) -> Fitted:
         raise Unreadable(f"{len(raw)} bytes, more than the {MAX_SOURCE_BYTES} that are read")
     if mime == "image/jpeg" and _scans(raw) > MAX_JPEG_SCANS:
         raise Unreadable(f"it has more than {MAX_JPEG_SCANS} scans")
+    if mime == "image/heic" and not heic_images.readable():
+        raise Unreadable("it is a HEIC picture, which only macOS can read; save it as a JPEG or PNG")
     with _one_at_a_time:
         return _render(raw, mime, region)
 
@@ -260,6 +269,8 @@ def _pillow(mime: str) -> tuple[Any, str]:
     otherwise tries every format it knows, some of which start other programs."""
     from PIL import Image
 
+    if mime == "image/heic":
+        return Image, ""
     name, module = _READERS[mime]
     if mime == "image/avif":
         from PIL import features
@@ -279,8 +290,10 @@ def _render(raw: bytes, mime: str, region: tuple[int, int, int, int] | None) -> 
         raise Unreadable("this installation has no image library; reinstall the complete "
                          "OpenProgram release") from exc
     try:
+        if mime == "image/heic":
+            return _finished(Image, *_heic(Image, raw, region), mime, region)
         with _opened(Image, raw, reader) as image:
-            return _rendered(Image, image, mime, region)
+            return _finished(Image, *_decoded(image, mime, region), mime, region)
     except Unreadable:
         raise
     except Image.DecompressionBombError as exc:
@@ -299,26 +312,48 @@ def _opened(Image: Any, raw: bytes, reader: str) -> Any:
     return IcoFile(io.BytesIO(raw)).frame(0)
 
 
-def _rendered(Image: Any, image: Any, mime: str, region: tuple[int, int, int, int] | None) -> Fitted:
+def _heic(Image: Any, raw: bytes, region: tuple[int, int, int, int] | None) -> tuple[Any, tuple[int, int], None]:
+    """What :func:`_decoded` returns, of a HEIC picture: in sRGB, so without a profile."""
+    original = heic_images.size(raw)
+    if original is None:
+        raise Unreadable("the image data is damaged or incomplete")
+    _check_pixels(original, original)
+    side = max(original) if region is not None else max(fitting_size(*original)) * 3 // 2
+    image = heic_images.decoded(Image, raw, side)
+    if image is None:
+        raise Unreadable("the image data is damaged or incomplete")
+    return image, original, None
+
+
+def _decoded(image: Any, mime: str, region: tuple[int, int, int, int] | None) -> tuple[Any, tuple[int, int], Any]:
+    """The pixels of an opened image, turned as it is shown, then the size of the
+    whole image and its colour profile. Without ``region`` a JPEG may come out
+    smaller than it is, though larger than it is sent."""
     if mime != "image/jpeg" or image.info.get("progressive"):
         # Before the tags: a PNG is decoded to find them. A progressive JPEG
         # is held whole, also where it is decoded at a fraction of its size.
-        _check_pixels(image, image.size)
+        _check_pixels(image.size, image.size)
     turned = _turned(image)
     original = image.size[::-1] if turned in (5, 6, 7, 8) else image.size
-    box = (0, 0, *original) if region is None else _inside(region, original)
-    shown = fitting_size(box[2] - box[0], box[3] - box[1])
     if region is None and mime == "image/jpeg":
         # Decoded at 1/2, 1/4 or 1/8 where that leaves half as much again as is shown.
-        goal = shown[::-1] if turned in (5, 6, 7, 8) else shown
+        goal = fitting_size(*original)
+        goal = goal[::-1] if turned in (5, 6, 7, 8) else goal
         image.draft(None, (goal[0] * 3 // 2, goal[1] * 3 // 2))
-    _check_pixels(image, original)
+    _check_pixels(image.size, original)
     profile = image.info.get("icc_profile") if image.mode in ("RGB", "RGBA", "P") else None
     image.load()
     if turned != 1:
         from PIL import ImageOps
 
         image = ImageOps.exif_transpose(image)
+    return image, original, profile
+
+
+def _finished(Image: Any, image: Any, original: tuple[int, int], profile: bytes | None, mime: str,
+              region: tuple[int, int, int, int] | None) -> Fitted:
+    box = (0, 0, *original) if region is None else _inside(region, original)
+    shown = fitting_size(box[2] - box[0], box[3] - box[1])
     if region is not None:
         image = image.crop(box)
     image = _plain(image)
@@ -333,8 +368,8 @@ def _turned(image: Any) -> int:
     return image.getexif().get(0x0112, 1)
 
 
-def _check_pixels(image: Any, size: tuple[int, int]) -> None:
-    if image.size[0] * image.size[1] > MAX_DECODED_PIXELS:
+def _check_pixels(decoded: tuple[int, int], size: tuple[int, int]) -> None:
+    if decoded[0] * decoded[1] > MAX_DECODED_PIXELS:
         raise Unreadable(f"{size[0]}x{size[1]} px are too many pixels to be read")
 
 
@@ -361,10 +396,11 @@ def _plain(image: Any) -> Any:
 
 
 def _encoded(Image: Any, image: Any, mime: str, profile: bytes | None) -> tuple[bytes, str]:
-    """A JPEG stays a JPEG and all else becomes a PNG, whose text stays sharp;
-    a PNG over ``MAX_BYTES`` is a photograph and becomes a JPEG."""
+    """A JPEG stays a JPEG, a HEIC picture is a photograph and becomes one, and
+    all else becomes a PNG, whose text stays sharp; a PNG over ``MAX_BYTES`` is a
+    photograph and becomes a JPEG. What is transparent becomes a PNG."""
     extra = {"icc_profile": profile} if profile and image.mode in ("RGB", "RGBA") else {}
-    if mime != "image/jpeg":
+    if mime != "image/jpeg" and (mime != "image/heic" or image.mode in ("RGBA", "LA")):
         out = io.BytesIO()
         image.save(out, "PNG", compress_level=6, **extra)
         if out.tell() <= MAX_BYTES:
@@ -384,7 +420,10 @@ def _encoded(Image: Any, image: Any, mime: str, profile: bytes | None) -> tuple[
 def scope(raw: bytes) -> str:
     """The size of a file whose image the model sees smaller than it is, for
     the line that names the file, or ""."""
-    size = sides(lambda count: raw[:count])
+    if mime_of(raw[:32]) == "image/heic":
+        size = (heic_images.size(raw) if heic_images.readable() else None) or (0, 0)
+    else:
+        size = sides(lambda count: raw[:count])
     if min(size) <= 0 or fitting_size(*size) == size:
         return ""
     if raw.startswith(b"\xff\xd8"):
@@ -400,13 +439,15 @@ def scope(raw: bytes) -> str:
 
 def fit_attachment(item: dict) -> tuple[dict, str]:
     """A person's image, ``{"data": base64, "media_type": ...}``, as it is sent,
-    and what the model is told of it (:func:`note`)."""
+    and what the model is told of it (:func:`note`). The base64 may be written
+    in lines; it is sent without them."""
     try:
-        raw = base64.b64decode(item.get("data") or "", validate=True)
-    except (TypeError, ValueError) as exc:
+        written = "".join((item.get("data") or "").split())
+        raw = base64.b64decode(written, validate=True)
+    except (AttributeError, TypeError, ValueError) as exc:
         raise Unreadable("the image data is damaged or incomplete") from exc
     image = fit(raw)
-    data = base64.b64encode(image.data).decode("ascii") if image.changed else item["data"]
+    data = base64.b64encode(image.data).decode("ascii") if image.changed else written
     return {**item, "data": data, "media_type": image.mime}, note(image)
 
 

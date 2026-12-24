@@ -179,12 +179,19 @@ export interface ChatCommand {
   peer?: string;
 }
 
+export interface ServerHost {
+  id: string;
+  machine: string;
+  name: string;
+  system: string;
+}
+
 export interface ServerIdentity {
   name: string;
   version: string;
   protocol: number;
   capabilities: string[];
-  host: Record<string, unknown>;
+  host: ServerHost;
 }
 
 export interface FirstRead {

@@ -12,7 +12,8 @@ import TelegramUIPreferences
 /// fills it. So before Telegram's app delegate starts, its account list is
 /// given one account, written the way Telegram itself restores an account it
 /// has a backup of (`AccountBackupData`): the delegate then finds it signed in
-/// and opens the chat list.
+/// and opens the chat list. One that was signed out gets another account the
+/// next time the app starts: there is no way back in from Telegram's screens.
 ///
 /// Signing in is also where Telegram asks whether to sync the phone's
 /// contacts, and its Calls tab is on until the settings turn it off. Neither
@@ -26,7 +27,12 @@ import TelegramUIPreferences
 enum TelegramAccountSeed {
     static func ensure(rootPath: String) {
         let basePath = rootPath + "/accounts-metadata"
-        if let current = AccountManager<TelegramAccountManagerTypes>.getCurrentRecords(basePath: basePath), current.currentId != nil {
+        if let stored = AccountManager<TelegramAccountManagerTypes>.getCurrentRecords(basePath: basePath), let current = stored.records.first(where: { $0.id == stored.currentId }), !current.attributes.contains(where: { attribute in
+            if case .loggedOut = attribute {
+                return true
+            }
+            return false
+        }) {
             return
         }
         try? FileManager.default.createDirectory(atPath: basePath, withIntermediateDirectories: true)
@@ -48,6 +54,8 @@ enum TelegramAccountSeed {
                 .backupData(AccountBackupDataAttribute(data: backup))
             ])
             transaction.setCurrentId(id)
+            // A phone number is asked for as long as a sign-in is under way.
+            transaction.removeAuth()
             return id
         }).start(next: { id in
             account = id
@@ -59,7 +67,7 @@ enum TelegramAccountSeed {
         // What the permission screen stores once contacts were answered.
         ApplicationSpecificNotice.setPermissionWarning(accountManager: manager, permission: .contacts, value: 0)
         let chinese = TelegramLanguages.chineseStrings
-        if TelegramLanguages.phoneReadsChinese && !chinese.isEmpty {
+        if AppLanguage.phoneReadsChinese && !chinese.isEmpty {
             let _ = manager.transaction({ transaction -> Void in
                 transaction.updateSharedData(SharedDataKeys.localizationSettings, { _ in
                     let localization = Localization(version: TelegramLanguages.chineseVersion, entries: chinese.map { .string(key: $0.key, value: $0.value) })

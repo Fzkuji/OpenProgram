@@ -27,7 +27,7 @@ from types import ModuleType
 from typing import Any, Callable, Optional
 
 from . import agy, antigravity, claude_code, codex
-from openprogram.state.store.appended_lines import read_new, unchanged
+from openprogram.state.store.appended_lines import changed, read_new
 from .store import RETAIN_S, Batch, Store
 
 _log = logging.getLogger(__name__)
@@ -96,25 +96,29 @@ def scan_step(seconds: float, starting: Optional[Callable[[str], bool]] = None) 
 
 def _scan_reader(st: Store, conn, reader: ModuleType, now: float, this: _Pass) -> bool:
     """Each changed file's new lines into the index. A reader with its own ``read`` (one
-    whose file is rewritten, or counts what other files say: Antigravity's) decides what
-    changed and hands its lines whole. False when its time was over before the last file."""
+    whose file is rewritten, or counts what other files say: Antigravity's) says with its
+    ``changed`` whether to read one, and hands its lines whole. False when its time was over
+    before the last file."""
     marks = st.marks(conn, reader.AGENT)
     own_read = getattr(reader, "read", None)
     oldest = now - RETAIN_S
     for home in reader.homes():
+        moved = []
+        for path, main in reader.files(home):
+            try:
+                found = os.stat(path)
+            except OSError:
+                continue
+            prev, state = marks.get(path) or (None, {})
+            if prev is None:
+                if found.st_mtime < oldest:
+                    continue
+            elif not (reader.changed(path, prev) if own_read else changed(found, prev)):
+                continue
+            moved.append((getattr(found, "st_birthtime", None) or found.st_mtime, path, main, prev, state))
         # Oldest file first: a call copied into a resumed or forked session
         # keeps the session it was first made in.
-        for path, main in sorted(reader.files(home), key=lambda f: (_born(f[0]), f[0])):
-            known = marks.get(path)
-            prev, state = known if known else (None, {})
-            if prev is None:
-                try:
-                    if os.stat(path).st_mtime < oldest:
-                        continue
-                except OSError:
-                    continue
-            elif own_read is None and unchanged(path, prev):
-                continue
+        for _born, path, main, prev, state in sorted(moved, key=lambda file: file[:2]):
             if this.over():
                 return False
             if this.starting is not None and not this.starting(path):
@@ -136,14 +140,6 @@ def _scan_reader(st: Store, conn, reader: ModuleType, now: float, this: _Pass) -
     return True
 
 
-def _born(path: str) -> float:
-    try:
-        st = os.stat(path)
-    except OSError:
-        return 0.0
-    return getattr(st, "st_birthtime", None) or st.st_mtime
-
-
 def _apply_titles(st: Store, conn, reader: ModuleType, home) -> None:
     """The reader's session names, read again when the file that keeps them (and its
     write-ahead log, for a database) changed: Codex's ``session_index.jsonl`` by default."""
@@ -152,10 +148,13 @@ def _apply_titles(st: Store, conn, reader: ModuleType, home) -> None:
     parts = []
     for path in (index, index.with_name(index.name + "-wal")):
         try:
-            parts.append(f"{path.stat().st_size}:{path.stat().st_mtime_ns}")
+            found = path.stat()
         except OSError:
             if path == index:
                 return
+            continue
+        if path == index or found.st_size:  # an empty log is made whenever a program opens the database
+            parts.append(f"{found.st_size}:{found.st_mtime_ns}")
     stamp = ";".join(parts)
     key = f"titles:{index}"
     if st.meta(conn, key) == stamp:

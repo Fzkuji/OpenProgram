@@ -36,6 +36,7 @@
 <tr><th scope="row"><code translate="no">archived=True</code></th><td>只返回归档的</td></tr>
 <tr><th scope="row">侧栏数据</th><td>每一行都发：客户端切换活动、归档、全部视图不需往返</td></tr>
 <tr><th scope="row">归档，WebSocket</th><td><code translate="no">{"action": "update_session_flags", "session_id": ..., "archived": true}</code></td></tr>
+<tr id="repeated-change"><th scope="row">带 <code translate="no">request_id</code> 的改名或标志更改</th><td>用 <code translate="no">session_rename_result</code> 或 <code translate="no">session_flags_result</code> 回答：<code translate="no">status</code>，失败时的 <code translate="no">code</code>（<code translate="no">session_not_found</code>、<code translate="no">not_saved</code>、<code translate="no">invalid_request</code>），以及现在的标题或标志。对话保留最近 32 次更改的 id；再次发来的只回答、不更改，所以回答前就断开连接的客户端可以重复发送，不会撤销后来的更改</td></tr>
 <tr><th scope="row">归档，REST</th><td><code translate="no">POST /api/sessions/archive</code>、<code translate="no">POST /api/sessions/unarchive</code>，请求体 <code translate="no">{"session_id": ...}</code></td></tr>
 <tr><th scope="row">归档，CLI</th><td><code translate="no">openprogram sessions archive &lt;id&gt;</code>、<code translate="no">openprogram sessions unarchive &lt;id&gt;</code></td></tr>
 <tr><th scope="row">删除，WebSocket</th><td><code translate="no">{"action": "delete_session", "session_id": ..., "request_id": ...}</code></td></tr>
@@ -188,7 +189,8 @@
 <tr><th scope="row">轮次开始</th><td><code translate="no">running</code></td></tr>
 <tr><th scope="row">轮次结束</th><td><code translate="no">done</code>；不在屏幕上时 <code translate="no">unread</code>（静默轮次不动圆点）</td></tr>
 <tr><th scope="row">轮次失败</th><td><code translate="no">failed</code>；不在屏幕上时 <code translate="no">unread</code></td></tr>
-<tr><th scope="row">已取消，没有其他运行中</th><td><code translate="no">idle</code></td></tr>
+<tr><th scope="row">轮次被停止</th><td><code translate="no">idle</code>；不在屏幕上时 <code translate="no">unread</code>。停止之前已经完整的回复按轮次结束处理</td></tr>
+<tr><th scope="row">会话的另一个轮次在排队或运行</th><td>除非本轮失败，否则保持 <code translate="no">running</code>，由最后结束的轮次写入。后台工作不算。排队的轮次在有回复之前被停止时，以最后一条回复为准</td></tr>
 <tr><th scope="row">后台轮次</th><td>不写</td></tr>
 </tbody>
 </table>

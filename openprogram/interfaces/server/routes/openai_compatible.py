@@ -249,7 +249,7 @@ def _enforce_v1_model_policy(requested_model: Any, authority: Any) -> None:
 # ---------------------------------------------------------------------------
 
 _DATA_IMAGE_URI_RE = re.compile(
-    r"^data:(image/(?:png|jpeg|jpg|webp|gif));base64,([A-Za-z0-9+/=\s]+)$",
+    r"^data:(image/(?:png|jpeg|jpg|webp|gif|heic|heif));base64,([A-Za-z0-9+/=\s]+)$",
     re.IGNORECASE,
 )
 _DATA_ANY_URI_RE = re.compile(

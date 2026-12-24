@@ -221,8 +221,8 @@ def test_unknown_action_returns_correlated_operation_error() -> None:
 
     asyncio.run(server._websocket_handler(ws))
 
-    # A checkout with a built page also announces that build, at any point.
-    sent = [frame for frame in ws.sent if frame["type"] != "frontend_build"]
+    # What a connection is told of itself, and a checkout's built page, come at any point.
+    sent = [frame for frame in ws.sent if frame["type"] not in ("frontend_build", "provider_info")]
     assert sent[-2]["type"] == "operation_error"
     _assert_operation_error_data(
         sent[-2]["data"],

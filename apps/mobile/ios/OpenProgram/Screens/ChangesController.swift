@@ -14,6 +14,22 @@ private struct ChangedFileEntry: Equatable {
     let additions: Int
     let deletions: Int
     let binary: Bool
+
+    var statusText: String {
+        let zh = AppLanguage.isChinese
+        switch self.status {
+        case "modify", "update", "modified":
+            return zh ? "已修改" : "Modified"
+        case "add", "added":
+            return zh ? "新文件" : "New"
+        case "delete", "deleted":
+            return zh ? "已删除" : "Deleted"
+        case "rename":
+            return zh ? "重命名" : "Renamed"
+        default:
+            return self.status
+        }
+    }
 }
 
 private struct ChangesState: Equatable {
@@ -107,12 +123,13 @@ private enum ChangesEntry: ItemListNodeEntry {
         case let .error(text):
             return ItemListTextItem(presentationData: presentationData, text: .plain(text), sectionId: self.section)
         case let .file(_, file):
-            let stats = file.binary ? "Binary" : ((file.additions > 0 || file.deletions > 0) ? "+\(file.additions) −\(file.deletions)" : file.status)
+            let stats = file.binary ? (AppLanguage.isChinese ? "二进制" : "Binary") : ((file.additions > 0 || file.deletions > 0) ? "+\(file.additions) −\(file.deletions)" : file.statusText)
             return ItemListDisclosureItem(
                 presentationData: presentationData,
                 systemStyle: .glass,
                 title: file.displayPath,
                 label: stats,
+                labelStyle: .detailText,
                 sectionId: self.section,
                 style: .blocks,
                 action: {
@@ -123,11 +140,12 @@ private enum ChangesEntry: ItemListNodeEntry {
     }
 }
 
-func makeChangesController(context: AccountContext, chatId: String, title: String) -> ViewController {
-    let zh = Locale.preferredLanguages.first?.hasPrefix("zh") == true
+func makeChangesController(context: AccountContext, world: TelegramWorld, chatId: String, title: String) -> ViewController {
+    let zh = AppLanguage.isChinese
     let stateValue = ValuePromise<ChangesState>(ChangesState(), ignoreRepeated: true)
     let stateRef = Atomic<ChangesState>(value: ChangesState())
     var pushControllerImpl: ((ViewController) -> Void)?
+    var presentControllerImpl: ((ViewController) -> Void)?
 
     func load(scope: String) {
         let next = stateRef.modify { current in
@@ -140,7 +158,6 @@ func makeChangesController(context: AccountContext, chatId: String, title: Strin
         stateValue.set(next)
 
         TelegramServer.shared.queue.async {
-            let world = TelegramServer.shared.world
             if world.isDemo {
                 let files = world.demoChangedFiles(scope: scope).map {
                     ChangedFileEntry(path: $0.path, displayPath: $0.path, status: $0.status, additions: $0.add, deletions: $0.del, binary: false)
@@ -199,13 +216,10 @@ func makeChangesController(context: AccountContext, chatId: String, title: Strin
         openFile: { file in
             let (currentScope, currentSnapshot) = stateRef.with { ($0.scope, $0.snapshotId) }
             TelegramServer.shared.queue.async {
-                let world = TelegramServer.shared.world
                 if world.isDemo {
                     let diff = world.demoDiff(for: file.path)
                     DispatchQueue.main.async {
-                        let attr = formatUnifiedDiff(diff, theme: context.sharedContext.currentPresentationData.with { $0 }.theme)
-                        let viewer = MonospaceViewerController(context: context, title: (file.displayPath as NSString).lastPathComponent, content: attr, plainText: diff)
-                        pushControllerImpl?(viewer)
+                        ComputerFiles.open(diff: diff, of: (file.displayPath as NSString).lastPathComponent, context: context) { pushControllerImpl?($0) }
                     }
                     return
                 }
@@ -223,11 +237,15 @@ func makeChangesController(context: AccountContext, chatId: String, title: Strin
                     } else {
                         fallback = (data["error"] as? String) ?? (data["message"] as? String) ?? (zh ? "暂无差异内容" : "No diff available")
                     }
-                    let text = diff.isEmpty ? fallback : diff
                     DispatchQueue.main.async {
-                        let attr = formatUnifiedDiff(text, theme: context.sharedContext.currentPresentationData.with { $0 }.theme)
-                        let viewer = MonospaceViewerController(context: context, title: (file.displayPath as NSString).lastPathComponent, content: attr, plainText: text)
-                        pushControllerImpl?(viewer)
+                        guard !diff.isEmpty else {
+                            let strings = context.sharedContext.currentPresentationData.with { $0 }.strings
+                            presentControllerImpl?(textAlertController(context: context, title: nil, text: fallback, actions: [
+                                TextAlertAction(type: .defaultAction, title: strings.Common_OK, action: {}),
+                            ]))
+                            return
+                        }
+                        ComputerFiles.open(diff: diff, of: (file.displayPath as NSString).lastPathComponent, context: context) { pushControllerImpl?($0) }
                     }
                 }
             }
@@ -282,33 +300,9 @@ func makeChangesController(context: AccountContext, chatId: String, title: Strin
     pushControllerImpl = { [weak controller] next in
         controller?.push(next)
     }
+    presentControllerImpl = { [weak controller] next in
+        controller?.present(next, in: .window(.root))
+    }
     load(scope: "unstaged")
     return controller
-}
-
-private func formatUnifiedDiff(_ text: String, theme: PresentationTheme) -> NSAttributedString {
-    let result = NSMutableAttributedString()
-    let font = UIFont.monospacedSystemFont(ofSize: 12.5, weight: .regular)
-    let addBg = UIColor.systemGreen.withAlphaComponent(0.14)
-    let delBg = UIColor.systemRed.withAlphaComponent(0.14)
-    let hunkColor = theme.list.itemAccentColor
-    let primaryColor = theme.list.itemPrimaryTextColor
-    let secondaryColor = theme.list.itemSecondaryTextColor
-
-    for line in text.components(separatedBy: "\n") {
-        var attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: primaryColor]
-        if line.hasPrefix("+") && !line.hasPrefix("+++") {
-            attrs[.foregroundColor] = UIColor.systemGreen
-            attrs[.backgroundColor] = addBg
-        } else if line.hasPrefix("-") && !line.hasPrefix("---") {
-            attrs[.foregroundColor] = UIColor.systemRed
-            attrs[.backgroundColor] = delBg
-        } else if line.hasPrefix("@@") {
-            attrs[.foregroundColor] = hunkColor
-        } else if line.hasPrefix("diff ") || line.hasPrefix("index ") || line.hasPrefix("---") || line.hasPrefix("+++") {
-            attrs[.foregroundColor] = secondaryColor
-        }
-        result.append(NSAttributedString(string: line + "\n", attributes: attrs))
-    }
-    return result
 }

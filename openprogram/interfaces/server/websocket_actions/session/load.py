@@ -352,8 +352,23 @@ async def _send_session_loaded(ws, _s, cmd: dict, conv: dict, session_id, transc
     return run_task, refresh_context_after_load
 
 
+#: What a read always answers with, whatever ``fields`` names: the transcript, and what it is matched by.
+_LOADED_ALWAYS = frozenset({"request_id", "action", "id"})
+
+
 def _session_loaded_data(_s, cmd: dict, conv: dict, session_id, transcript: dict, head, spawned_branch, selection):
-    """The ``session_loaded`` frame's data, ``run_task`` and ``refresh_context_after_load``."""
+    """The ``session_loaded`` frame's data, ``run_task`` and ``refresh_context_after_load``.
+
+    ``fields`` in the command names the fields the client reads beside the
+    transcript. The others are neither sent nor worked out where that takes a
+    read of its own, and the context is counted only for one that shows it.
+    """
+    fields = cmd.get("fields")
+    named = {*_LOADED_ALWAYS, *transcript, *(f for f in fields if isinstance(f, str))} if isinstance(fields, list) else None
+
+    def reads(name: str) -> bool:
+        return named is None or name in named
+
     from openprogram.runtime.context.session_database import default_db as _ddb
     from openprogram.runtime.conversation.session_settings.session_config import (
         _config_from_row,
@@ -378,24 +393,27 @@ def _session_loaded_data(_s, cmd: dict, conv: dict, session_id, transcript: dict
     _run_active = _s._is_selected_run_active(conv["id"])
     _run_task = _s._run_identity(conv["id"]) if _run_active else None
     _running_branches = _s._running_branches(conv["id"])
-    _stats, refresh_context_after_load = _context_stats_for_load(conv, _db_sess.get("head_id"))
+    _stats, refresh_context_after_load = (
+        _context_stats_for_load(conv, _db_sess.get("head_id")) if reads("context_stats") else (None, False))
     from openprogram.interfaces.server.websocket_actions.permissions import _external_permission_preset
     _is_ag, _ag_preset = _external_permission_preset(_db_sess, _db_sess.get("active_branch_id"), {})
     from openprogram.interfaces.server.routes.execution.runtime import build_agent_settings_payload
     _agent_settings = None
     try:
-        _agent_settings = build_agent_settings_payload(
-            _s,
-            session_id=session_id,
-            conv=conv,
-            branch_id=_db_sess.get("active_branch_id"),
-        )
+        if reads("agent_settings"):
+            _agent_settings = build_agent_settings_payload(
+                _s,
+                session_id=session_id,
+                conv=conv,
+                branch_id=_db_sess.get("active_branch_id"),
+            )
     except Exception as _e:
         _s._log(f"[load_session] agent_settings snapshot skipped {session_id}: {_e}")
     _branches_payload = None
     try:
         from openprogram.state.store.session.graph.branches import build_branches_payload
-        _branches_payload = build_branches_payload(session_id, include_graph=False)
+        if reads("branches"):
+            _branches_payload = build_branches_payload(session_id, include_graph=False)
     except Exception as _e:
         _s._log(f"[load_session] branches snapshot skipped {session_id}: {_e}")
     from openprogram.programs.tools.planning.goal.presentation import history_projection
@@ -405,7 +423,7 @@ def _session_loaded_data(_s, cmd: dict, conv: dict, session_id, transcript: dict
         "request_id": cmd.get("request_id"),
         "action": "load_session",
         "id": conv["id"],
-        "summary": build_session_row(session_id),
+        "summary": build_session_row(session_id) if reads("summary") else None,
         "title": _db_sess.get("title", ""),
         "agent_id": _db_sess.get("agent_id"),
         "active_branch_id": _db_sess.get("active_branch_id"),
@@ -435,8 +453,8 @@ def _session_loaded_data(_s, cmd: dict, conv: dict, session_id, transcript: dict
         "goal": history_projection((_db_sess.get("extra_meta") or {}).get("goal"), session_id),
         # The task lists drawn under the turns that changed the plan
         # hydrate from these; live changes ride todos_update frames.
-        "todos": _session_todos(session_id),
-        "todo_plans": _session_todo_plans(session_id),
+        "todos": _session_todos(session_id) if reads("todos") else [],
+        "todo_plans": _session_todo_plans(session_id) if reads("todo_plans") else [],
         "settings": {
             "tools_override": run_cfg.tools_override,
             "web_search": run_cfg.web_search,
@@ -460,6 +478,8 @@ def _session_loaded_data(_s, cmd: dict, conv: dict, session_id, transcript: dict
         **_undecided,
         "status": _db_sess.get("status", "idle"),
     }
+    if named is not None:
+        data = {name: value for name, value in data.items() if name in named}
     return data, _run_task, refresh_context_after_load
 
 

@@ -7,6 +7,7 @@
 <p>None of the pieces is new; what was missing is that the Worker did all of them in one Python process.</p>
 
 <h2 id="why">What this replaces</h2>
+<p>Measured when a conversation was a log and folders of files, before its <a href="../session/conversation-record.html">record</a>. For comparison, <code translate="no">scripts/testing/worker_responsiveness.py</code> with 3,000 conversations as records, on a Mac at load 6 to 19: the port bound after 5.7 s and the first page was complete 2.7 s later; 99 of 100 <code translate="no">/healthz</code> requests took at most 4 ms and the longest 93 ms.</p>
 <table>
 <thead><tr><th scope="col">Before</th><th scope="col">Measured</th></tr></thead>
 <tbody>
@@ -59,7 +60,7 @@
 <tr><th scope="row">Record</th><td>One <code translate="no">job</code> line per run in <code translate="no">logs/performance.jsonl</code>: name, outcome, wait, duration, CPU time and peak memory, nothing of the content. <code translate="no">follow.next</code> gets one only when it took more than 0.25 s of CPU time or failed</td></tr>
 </tbody>
 </table>
-<p>On a Mac under load the child answered 0.08 s after its start with 24 MB, and held 40 MB with a job's modules loaded. Listing 350 imported transcripts (141 MB) added 23 MB to the Worker and opened no conversation.</p>
+<p>On a Mac under load the child answered 0.08 s after its start with 24 MB, and held 40 MB with a job's modules loaded. Listing 350 imported transcripts (141 MB) added 23 MB to the Worker and opened no conversation. Measured before conversations became records.</p>
 
 <h2 id="index-refresh">The search index and conversation facts</h2>
 <p>The Worker knows which conversations changed and sends their ids; the <code translate="no">bulk</code> process reads each one once and writes both its rows in <code translate="no">search.sqlite</code> and its <code translate="no">facts.json</code>. What still holds costs a look at the catalog.</p>
@@ -76,6 +77,7 @@
 </tbody>
 </table>
 <p>With 500 conversations and one of 56 MB being answered, on a Mac at load 17, 95 of 100 searches took at most 49 ms. A finished message was found after 0.2 s and a running reply after 8.5 s. The first fill of rows and facts took 14 s and added 5 MB to the Worker.</p>
+<p>That was before conversations became records, and no script repeats it.</p>
 
 <h2 id="program-process">The process of a Program</h2>
 <p>A Program runs in a process of its own, which takes one call and ends. Starting it means a new interpreter and about 1,100 modules, 1.5 s of CPU, before the first line of the Program.</p>
@@ -164,7 +166,7 @@
 <thead><tr><th scope="col">Step</th><th scope="col">State</th></tr></thead>
 <tbody>
 <tr><th scope="row">Slow is not taken for broken</th><td>Done: while the Worker's process is alive, the App waits up to ten minutes for an answer and only then restarts it, once; after 20 s without one the wait page offers a restart button. A Worker that the App started itself and that has never answered is not restarted: after the same ten minutes the recovery page opens. With no live process, the restart comes after 12 s. A request waits while the socket is open</td></tr>
-<tr><th scope="row">Features load on use</th><td>In progress: MCP routes, WebSocket actions, the application service, mesh and cryptography load on first use; on a Mac the Worker binds at 2.4 s instead of 4.7 s</td></tr>
+<tr><th scope="row">Features load on use</th><td>In progress: MCP routes, WebSocket actions, the application service, mesh and cryptography load on first use; on a Mac the Worker bound at 2.4 s instead of 4.7 s, measured before conversations became records</td></tr>
 <tr><th scope="row">Stored token counts and the open-runs registry</th><td>In progress</td></tr>
 <tr><th scope="row">The list, the search index and reads by query</th><td>Done: <a href="#data">what is made from a record</a></td></tr>
 <tr><th scope="row">Utility host and its jobs</th><td>In progress: <a href="#utility-host">both processes</a>. The other loops still run in the Worker</td></tr>

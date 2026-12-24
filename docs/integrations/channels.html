@@ -230,7 +230,7 @@ openprogram channels accounts set telegram group_sessions per-user  # or: shared
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Direction</th><th scope="col">Behaviour</th></tr></thead>
 <tbody>
-<tr><th scope="row">Incoming</th><td>Saved to <code translate="no">&lt;state&gt;/channels/&lt;channel&gt;/accounts/&lt;account&gt;/attachments/</code>, 20 MB per file, listed as <code translate="no">[attachment: &lt;path&gt; (&lt;type&gt;, &lt;size&gt;)]</code>. Images also reach the model, scaled to at most 2,576 pixels a side. A file that could not be fetched leaves a line saying so.</td></tr>
+<tr><th scope="row">Incoming</th><td>Saved to <code translate="no">&lt;state&gt;/channels/&lt;channel&gt;/accounts/&lt;account&gt;/attachments/</code>, 20 MB per file, listed as <code translate="no">[attachment: &lt;path&gt; (&lt;type&gt;, &lt;size&gt;)]</code>. Images also reach the model, scaled to at most 2,576 pixels a side; HEIC, which iPhones send as a file, is converted on macOS. A file that could not be fetched leaves a line saying so.</td></tr>
 <tr><th scope="row">Telegram voice</th><td>Turned into text with the engine in Settings → Voice and added to the message, caption kept. Needs <code translate="no">ffmpeg</code>; if transcription fails, the turn says why and the audio file is still attached.</td></tr>
 <tr><th scope="row">WeChat media</th><td>Encrypted from Tencent's CDN, decrypted on download. Voice arrives as WeChat's transcription when present, otherwise a <code translate="no">.silk</code> file the model cannot hear.</td></tr>
 <tr><th scope="row">Replies to messages</th><td>Quoted text appears above as a <code translate="no">&gt; quoted</code> block (Telegram, Discord reply; Slack thread)</td></tr>

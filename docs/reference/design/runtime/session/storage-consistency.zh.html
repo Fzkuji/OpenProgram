@@ -11,6 +11,7 @@
 <tr><th scope="row">行</th><td>每次写入之后，<code translate="no">_note_written</code> 让目录由记录生成整行。这一步失败时写入仍然有效，行在记录关闭时或下次比对时补上。</td></tr>
 <tr><th scope="row"><code translate="no">updated_at</code></th><td>最后一次追加消息的时间。改名、置顶、已读、分支标记和 HEAD 不改变它。</td></tr>
 <tr><th scope="row"><code translate="no">preview</code></th><td>人在选中分支上最后问的话，从记录读取。</td></tr>
+<tr><th scope="row"><code translate="no">last</code></th><td>选中分支上最后一条消息或已完成的回复，不论是谁写的，从记录读取。</td></tr>
 <tr><th scope="row"><code translate="no">status</code></th><td>只有本进程的运行才显示 <code translate="no">running</code>。目录里的 <code translate="no">running</code> 读作 <code translate="no">idle</code>，不写回。</td></tr>
 <tr><th scope="row">列出</th><td>有 <code translate="no">created_at</code> 的对话。草稿和已删除的对话不在任何列表中。</td></tr>
 <tr><th scope="row">顺序</th><td>按 <code translate="no">updated_at</code> 降序。创建时给出的历史时间保留。</td></tr>
@@ -84,6 +85,7 @@
 <thead class="sr"><tr><th scope="col">部分</th><th scope="col">内容</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">preview</code></th><td>最近一条用户消息的预览行</td></tr>
+<tr><th scope="row"><code translate="no">last</code></th><td>最后是谁说的，以及开头的文字</td></tr>
 <tr><th scope="row"><code translate="no">last_person_at</code></th><td>人最后一次在选中分支上发消息的时间</td></tr>
 <tr><th scope="row"><code translate="no">branches</code></th><td><code translate="no">list_branches</code> 的各行，每行加上消息数、字符数和最后一段文字</td></tr>
 <tr><th scope="row"><code translate="no">memory</code></th><td>记忆还可能写入的轮次，分组为 [写过它们的工作区, 是否导入, 策略检查读取的字段, 数量]。取数时由 <code translate="no">waiting_counts</code>（<code translate="no">state/memory/waiting_turns.py</code>）套用当前设置</td></tr>

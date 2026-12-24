@@ -15,10 +15,11 @@ from types import SimpleNamespace
 import pytest
 
 from openprogram.extensions.skills import loader, trust
+from openprogram.interfaces.project_files import project_files
 from openprogram.runtime import extension_link
 from openprogram.runtime.context.prompt_assembly import components
 from openprogram.runtime.execution import run_control
-from openprogram.state.safeguards import extension_supply_chain as pins
+from openprogram.state.safeguards import extension_supply_chain as pins, project_files as project_file_trust
 from tests.support.conversations import put_in_project
 
 
@@ -260,6 +261,8 @@ def test_commands_of_a_project_belong_to_its_conversations(worker):
     (alpha / ".openprogram" / "commands").mkdir(parents=True, exist_ok=True)
     (alpha / ".openprogram" / "commands" / "ship.md").write_text("ship $OPENPROGRAM_CWD\n", encoding="utf-8")
     (alpha / ".openprogram" / "commands" / "binary.md").write_bytes(b"\xff\xfe\x00")  # takes no other away
+    for file in project_files(alpha):
+        project_file_trust.trust(file.kind, file.path, file.sha256)
 
     def names(project=None):
         return {c.name for c in registry.list_all(project=project)}

@@ -154,8 +154,10 @@
 <tr><th scope="row"><code translate="no">unread</code></th><td>bool</td><td>Yes</td><td>Unread marker</td></tr>
 <tr><th scope="row"><code translate="no">sort_at</code></th><td>float</td><td>Yes</td><td><a href="operations.html#place-in-project-list">Place in the project list</a>; 0 = none</td></tr>
 <tr><th scope="row"><code translate="no">sort_since</code></th><td>float</td><td>Yes</td><td><code translate="no">updated_at</code> when placed; later activity ends it</td></tr>
+<tr><th scope="row"><code translate="no">unread_at</code></th><td>float</td><td>Yes</td><td>When it became <a href="../../ui/sidebar/session-status.html#read-marks">unread</a>, by this computer's clock; kept while unread</td></tr>
 <tr><th scope="row"><code translate="no">_auto_titled</code></th><td>bool</td><td>No</td><td>Internal, never returned to the frontend</td></tr>
 <tr><th scope="row"><code translate="no">preview</code></th><td>str</td><td>Only there</td><td>Words of the last user message without its attachments, at most 80 characters; the names of the files when there are no words</td></tr>
+<tr><th scope="row"><code translate="no">last</code></th><td>dict</td><td>Only there</td><td>The last message or finished reply, whoever wrote it: <code translate="no">role</code> (<code translate="no">user</code> or <code translate="no">assistant</code>) and <code translate="no">text</code>, at most 80 characters</td></tr>
 </tbody>
 </table>
 

@@ -14,12 +14,15 @@ def test_mcp_exposed_tools_missing_config_is_default_empty(monkeypatch):
         "key": "mcp_server.exposed_tools",
         "group": "MCP server",
         "label": "Exposed Runtime tools",
+        "label_zh": "对外提供的 Runtime 工具",
+        "group_zh": "MCP 服务器",
         "widget": "json",
         "apply": "next_start",
         "help": (
             "Runtime tools available to authenticated MCP clients. Empty by "
             "default; changes apply on the next server start."
         ),
+        "help_zh": "已认证的 MCP 客户端可以使用的 Runtime 工具。默认为空；更改在服务器下次启动时生效。",
         "value": "[]",
         "minimum": None,
     }
@@ -47,12 +50,14 @@ def test_mcp_exposed_tools_validates_before_persistence(monkeypatch):
     assert len(saved) == 1
 
 
-def test_every_setting_the_web_shows_has_its_label_and_help_in_chinese():
+def test_every_setting_is_named_and_explained_in_both_languages():
+    """The phone lists them all, and the web some of them."""
     from openprogram.state import settings
-    # The groups SchemaSettings renders: General, Model Services and Third-Party Harnesses.
-    shown = [s for s in settings.SETTINGS if s.group in ("Ports", "Models", "Harnesses")]
-    assert shown
-    for spec in shown:
-        assert spec.label_zh and spec.help_zh, spec.key
+    for spec in settings.SETTINGS:
+        assert spec.help and spec.label_zh and spec.help_zh, spec.key
+        # Providers and output styles the person added have only their own name.
+        if spec.choices and spec.key not in ("search.default_provider", "agent.output_style"):
+            assert set(spec.choices()) <= (spec.choice_labels or {}).keys(), spec.key
+    assert all(row["group_zh"] for row in settings.get_settings())
     row = _setting("ui.web_port")
     assert row["label_zh"] == "前端端口" and row["help_zh"]

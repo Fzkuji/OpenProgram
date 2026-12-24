@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import errno
 import json
+import math
 import os
 import shutil
 import socket
@@ -102,7 +103,7 @@ def test_while_a_folder_cannot_be_listed_nothing_counts_as_deleted(state: Path, 
     closed(state / "projects/other/chats")
     assert states(convert_some(state))["rewound"] == "converted" and chats.is_dir()
     assert not is_deleted(root, "helpers") and not is_deleted(root, "nowhere")
-    assert old_form.any_waits(root)
+    assert old_form.out_of_sight(root) == math.inf and not old_form.any_waits(root)     # no list says what is in it
     with pytest.raises(OSError):
         old_form.bring(root, "helpers")
     (state / "projects/other/chats").chmod(0o700)

@@ -8,7 +8,9 @@ system prompt. Kimi CLI reads its peers' agent files the same way, so a
 project's agents work in every tool that opens it.
 
 Such a file becomes an Agent other agents may start with
-``agent(agent="<name>")``, listed in the agent tool's roster. Its id is
+``agent(agent="<name>")``, listed in the agent tool's roster. One in a
+project is instructions somebody else wrote: it is an Agent only once the
+person trusts its text (``state.safeguards.project_files``). Its id is
 ``md:<file stem>``. It is never written: the registry's writes read the
 saved records only (``manager._read_agent``), so update, delete and
 set-default report it as not found, and the person keeps editing the file
@@ -24,20 +26,24 @@ Design: docs/reference/design/runtime/collaboration/agent-collaboration.html.
 """
 from __future__ import annotations
 
+import itertools
 import logging
 import os
 import re
 from pathlib import Path
-from typing import Iterable, Optional
+from typing import Iterator, Optional
 
 from openprogram.runtime.agent_registry import manager
 from openprogram.state.files.text_encoding import text_or_none
+from openprogram.state.safeguards.project_files import ProjectFile
 
 _log = logging.getLogger(__name__)
 
 ID_PREFIX = "md:"
 #: Folders searched under the project root and the home folder.
 AGENT_DIRS = (".claude/agents", ".agents/agents")
+#: Files read in a project and Agents found in all: a repository can hold any
+#: number, and each one read is parsed and hashed whether it is trusted or not.
 MAX_FILES = 50
 MAX_BYTES = 64_000
 
@@ -59,10 +65,12 @@ def is_import(agent_id: str) -> bool:
     return isinstance(agent_id, str) and agent_id.startswith(ID_PREFIX)
 
 
-def _roots() -> list[Path]:
-    """The project folder this turn works in (and the folders above it, up
-    to its git root), then the home folder."""
-    roots: list[Path] = []
+def _home() -> Path:
+    return Path(os.path.expanduser("~"))
+
+
+def _folder_of_turn() -> Optional[str]:
+    """The folder this turn works in."""
     try:
         from openprogram.state.worktree.context import current_worktree_path
         base = current_worktree_path()
@@ -74,18 +82,21 @@ def _roots() -> list[Path]:
             base = get_default_workdir()
         except Exception:  # noqa: BLE001
             base = None
-    home = Path(os.path.expanduser("~"))
-    if base:
-        here = Path(base).expanduser()
-        for folder in (here, *here.parents):
-            if folder == home:
-                break
-            roots.append(folder)
-            if (folder / ".git").exists():
-                break
-    if home not in roots:
-        roots.append(home)
-    return roots
+    return base or None
+
+
+def _project_folders(base: str | os.PathLike) -> list[Path]:
+    """``base`` and the folders above it, up to its git root; the home
+    folder and what is above it are no project's."""
+    folders: list[Path] = []
+    here, home = Path(base).expanduser(), _home()
+    for folder in (here, *here.parents):
+        if folder == home:
+            break
+        folders.append(folder)
+        if (folder / ".git").exists():
+            break
+    return folders
 
 
 def _tools(raw: object) -> dict:
@@ -101,8 +112,9 @@ def _tools(raw: object) -> dict:
     return {"mode": "selected", "allowed": allowed} if allowed else {"mode": "none"}
 
 
-def parse(path: Path) -> Optional[manager.AgentSpec]:
-    """The read-only Agent ``path`` defines, or None when it defines none."""
+def _read(path: Path) -> Optional[tuple[str, manager.AgentSpec]]:
+    """The text of ``path`` and the read-only Agent it defines, or None when
+    it defines none."""
     try:
         if path.stat().st_size > MAX_BYTES:
             return None
@@ -129,7 +141,7 @@ def parse(path: Path) -> Optional[manager.AgentSpec]:
     model = str(meta.get("model") or "").strip()
     provider, _, model_id = model.partition("/") if "/" in model else ("", "", "")
     isolation = str(meta.get("isolation") or "").strip().lower()
-    return manager.AgentSpec(
+    return text, manager.AgentSpec(
         id=f"{ID_PREFIX}{stem}", name=name, description=description,
         system_prompt=match.group(2).strip(), tools=_tools(meta.get("tools")),
         model=manager.AgentModelRef(provider=provider, id=model_id),
@@ -140,23 +152,51 @@ def parse(path: Path) -> Optional[manager.AgentSpec]:
     )
 
 
-def list_imports(roots: Optional[Iterable[Path]] = None) -> list[manager.AgentSpec]:
-    """Every Markdown Agent found, the nearest folder first; a later file
-    with an id already found is ignored (a project's own wins over home)."""
-    found: dict[str, manager.AgentSpec] = {}
-    for root in (list(roots) if roots is not None else _roots()):
-        for folder in AGENT_DIRS:
-            directory = Path(root) / folder
-            try:
-                files = sorted(directory.glob("*.md")) if directory.is_dir() else []
-            except OSError:
+def _agent_files(root: Path) -> Iterator[Path]:
+    for folder in AGENT_DIRS:
+        directory = root / folder
+        try:
+            yield from sorted(directory.glob("*.md")) if directory.is_dir() else []
+        except OSError:
+            continue
+
+
+def _in_project(base: str | os.PathLike) -> Iterator[tuple[ProjectFile, manager.AgentSpec]]:
+    """The Agents of the project ``base`` lies in, the nearest folder first,
+    whether trusted or not, in its first ``MAX_FILES`` files. A repository can
+    hold links: one that leads out of it is left out."""
+    folders = _project_folders(base)
+    paths = itertools.chain.from_iterable(map(_agent_files, folders))
+    for path in itertools.islice(paths, MAX_FILES):
+        try:
+            file = path.resolve()
+            if not file.is_relative_to(folders[-1].resolve()):
                 continue
-            for path in files:
-                if len(found) >= MAX_FILES:
-                    return list(found.values())
-                spec = parse(path)
-                if spec is not None and spec.id not in found:
-                    found[spec.id] = spec
+        except (OSError, RuntimeError):
+            continue
+        if (read := _read(path)) is not None:
+            text, spec = read
+            yield ProjectFile("agent", spec.name, str(file), text, spec.description), spec
+
+
+def project_files(project: str | os.PathLike) -> list[ProjectFile]:
+    """Every Agent file of a project, trusted or not."""
+    return [file for file, _spec in _in_project(project)]
+
+
+def list_imports() -> list[manager.AgentSpec]:
+    """Every Markdown Agent found: the trusted ones of the project this turn
+    works in, the nearest folder first, then those of the home folder. A
+    later file with an id already found is ignored (a project's own wins
+    over home)."""
+    base = _folder_of_turn()
+    found: dict[str, manager.AgentSpec] = {}
+    in_project = (spec for file, spec in _in_project(base) if file.refusal is None) if base else ()
+    at_home = (read[1] for path in _agent_files(_home()) if (read := _read(path)) is not None)
+    for spec in itertools.chain(in_project, at_home):
+        if len(found) >= MAX_FILES:
+            break
+        found.setdefault(spec.id, spec)
     return list(found.values())
 
 
@@ -166,4 +206,4 @@ def get(agent_id: str) -> Optional[manager.AgentSpec]:
     return next((spec for spec in list_imports() if spec.id == agent_id), None)
 
 
-__all__ = ["AGENT_DIRS", "ID_PREFIX", "get", "is_import", "list_imports", "parse"]
+__all__ = ["AGENT_DIRS", "ID_PREFIX", "get", "is_import", "list_imports", "project_files"]

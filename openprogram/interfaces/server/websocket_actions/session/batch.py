@@ -8,6 +8,7 @@ import time
 from typing import Any, Callable, Iterable, Sequence
 
 from openprogram.state.store.session.conversation_work import run_for_conversation
+from openprogram.state.store.session.read_marks import unread_fields
 
 from .lifecycle import _close_browser_tabs, _remove_conversation_instances
 
@@ -174,6 +175,8 @@ async def batch_update_sessions(
 
     ordered = _dedupe_ids(session_ids)
     clean_fields = {k: fields[k] for k in _BATCH_FLAG_KEYS if k in fields}
+    if clean_fields.get("unread"):
+        clean_fields.update(unread_fields())
     if not ordered or not clean_fields:
         return []
 

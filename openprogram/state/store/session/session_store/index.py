@@ -34,7 +34,7 @@ def row_of(conversation: catalogs.Conversation, running: bool) -> dict[str, shar
     row: dict[str, shared.Any] = {
         "id": conversation.id, "pinned": conversation.pinned, "archived": conversation.archived,
         "unread": conversation.unread, "title": conversation.title or "", "agent_id": conversation.agent or "",
-        "source": conversation.source or "", "origin": conversation.more.get("origin"),
+        "source": conversation.source or "", "origin": conversation.more.get("origin"), "project_id": conversation.project,
         **{key: value for key, value in conversation.more.items() if key != "origin"},
         "created_at": (conversation.created or 0) / 1000, "updated_at": (conversation.updated or 0) / 1000,
         "status": "running" if running else "idle" if conversation.status == "running" else conversation.status,

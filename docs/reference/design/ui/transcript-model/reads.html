@@ -71,7 +71,7 @@
 <h2 id="reconnect">Reconnect</h2>
 <p>Transcript read at the anchor, then execution recovery, snapshot-only. Local rows and overlays survive.</p>
 <h3 id="since">What changed since</h3>
-<p>Every window and every update has a <code translate="no">stamp</code>: which record it is of, and up to which change of it. The stamp is on the disk, so it also holds after a Worker restart. A client that lost its connection sends the last one with <code translate="no">load_session</code>. The terminal and the Web page do, the page in the first read of each conversation on the new connection.</p>
+<p>Every window and every update has a <code translate="no">stamp</code>: which record it is of, and up to which change of it. The stamp is on the disk, so it also holds after a Worker restart. A client that lost its connection sends the last one with <code translate="no">load_session</code>. The terminal, the Web page and the iOS app do, the page in the first read of each conversation on the new connection.</p>
 <table class="stack fixed">
 <thead><tr><th scope="col">Part</th><th scope="col">Rule</th></tr></thead>
 <tbody>
@@ -84,6 +84,18 @@
 <tr><th scope="row"><code translate="no">window.joins</code></th><td>Is on the answer and not on a first read: the turns before it are as the client has them. A client that lost its connection or an update keeps older turns only before an answer with it, and otherwise replaces them</td></tr>
 <tr><th scope="row">A change that was not taken in</th><td>From then until the next read of the newest turns, the client keeps the stamp from before it, also when later updates are taken</td></tr>
 <tr><th scope="row">Client</th><td><code translate="no">model/resume.ts</code>: <code translate="no">positionOf</code> makes <code translate="no">since</code>, <code translate="no">wholeTurns</code> gives the turns with every row whole. When it does not hold a named row, or the answer is of another branch than the one it shows, the client reads again without <code translate="no">since</code></td></tr>
+</tbody>
+</table>
+<h3 id="named">Only what a client reads</h3>
+<p>A client can name what it reads, and is then sent nothing else. One that names nothing gets everything. The iOS app names it all.</p>
+<table class="stack fixed">
+<thead><tr><th scope="col">Command</th><th scope="col">What the client names</th></tr></thead>
+<tbody>
+<tr><th scope="row">The socket's address</th><td><code translate="no">?frames=</code>: the types of the frames it reads, separated by commas. A name can go on to what the frame carries: <code translate="no">chat_response:stream_event:text</code>. Answers to the client's own requests and the frames of the connection always come. It is in the address because some frames go out before the client can send any</td></tr>
+<tr><th scope="row"><code translate="no">load_session</code></th><td><code translate="no">fields</code>: the fields of the answer beside the transcript. What takes a read of its own, such as <code translate="no">context_stats</code>, is then not worked out</td></tr>
+<tr><th scope="row"><code translate="no">list_machines</code></th><td><code translate="no">fields</code>: the parts of the answer, such as <code translate="no">items</code> without the kinds of machine and their settings</td></tr>
+<tr><th scope="row"><code translate="no">list_sessions</code></th><td>With <code translate="no">local_only</code>: <code translate="no">fields</code> of a row, and <code translate="no">since</code>, the <code translate="no">stamp</code> of the list it keeps, or an empty text for none. The answer to a stamp has <code translate="no">changes: true</code>, the changed rows and <code translate="no">removed</code>. A stamp of another catalog, or older than 29 days, gets the whole list</td></tr>
+<tr><th scope="row"><code translate="no">list_projects</code></th><td><code translate="no">fields</code> of a project. The answer has a <code translate="no">digest</code>; sent back as <code translate="no">known</code>, it is answered with <code translate="no">unchanged: true</code> and no projects</td></tr>
 </tbody>
 </table>
 <h2 id="split-pane">Split pane</h2>

@@ -159,11 +159,13 @@ extension TelegramServer {
         self.on("account.getPrivacy") { _ in
             value(Api.account.PrivacyRules.privacyRules(.init(rules: [], chats: [], users: [])))
         }
-        self.on("account.getWebBrowserSettings") { _ in
-            value(Api.account.WebBrowserSettings.webBrowserSettings(.init(flags: 0, externalExceptions: [], inappExceptions: [], hash: 0)))
+        for name in ["account.getChatThemes", "account.getThemes"] {
+            self.on(name) { _ in
+                value(Api.account.Themes.themes(.init(hash: 0, themes: [])))
+            }
         }
-        self.on("account.getChatThemes") { _ in
-            value(Api.account.Themes.themes(.init(hash: 0, themes: [])))
+        self.on("account.getWallPapers") { _ in
+            value(Api.account.WallPapers.wallPapers(.init(hash: 0, wallpapers: [])))
         }
         self.on("account.getContactSignUpNotification") { _ in
             value(Api.Bool.boolFalse)

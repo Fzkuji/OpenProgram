@@ -12,12 +12,15 @@
 """
 from __future__ import annotations
 
+import sqlite3
 import time
 from collections.abc import Collection
 from pathlib import Path
 from typing import Any
 
 from openprogram.host._platform.filesystem import remove_tree, sync_directory, write_json_atomic
+from openprogram.state.store.record import old_ids
+from openprogram.state.store.record.database import StoreError
 from openprogram.state.store.record.old_form import (
     DELETED_MESSAGES, PROJECTS, RECOVERY, Look, folders, is_presumed, look, names_in, read_json, there, written)
 from openprogram.state.store.record.old_imports import sources
@@ -80,7 +83,8 @@ def carry_deletions(state: Path, known: dict[str, dict[str, Any]], seen: Look) -
 
     A deletion wrote its own mark first. One that only the list of imports calls deleted is gone when it is nowhere to be
     found, and that is known only when everything could be looked at. When it is found after all, it is in use, and its mark
-    goes again: nothing is ever removed because of such a mark.
+    goes again: nothing is ever removed because of such a mark. One whose id another conversation has is marked under the id
+    it would have come in under.
     """
     root = state / CONVERSATIONS
     marks = root / ".deleted"
@@ -94,14 +98,36 @@ def carry_deletions(state: Path, known: dict[str, dict[str, Any]], seen: Look) -
                      and entry["session_id"] not in {*gone, *seen.found, *seen.away}})
     made = {}
     for id, path in gone.items():
-        mark = marks / folder_name(id)
-        if there(mark) is not None and not (path and is_presumed(root, mark.name)) or there(root / mark.name) is not None:
+        if path is None and (there(marks / folder_name(id)) is not None or there(root / folder_name(id)) is not None):
+            continue
+        own = id if path is None else _to_mark(root, id)
+        if own is None:
             continue
         deleted = read_json(path) if path else None
         when = deleted.get("deleted_at") if isinstance(deleted, dict) else None
-        _mark(state, id, followed.get(id, {}), when=when if isinstance(when, (int, float)) else None, **({} if path else {"presumed": True}))
-        made[id] = list(followed.get(id, {}))
+        _mark(state, own, followed.get(id, {}), when=when if isinstance(when, (int, float)) else None, **({} if path else {"presumed": True}))
+        made[own] = list(followed.get(id, {}))
     return made
+
+
+def _to_mark(root: Path, id: str) -> str | None:
+    """Under which id a conversation the former program deleted is still to be marked: the one it would come in under.
+    ``None`` when it is marked, when it was converted before it was deleted, or while that cannot be read."""
+    own = id
+    while True:
+        name = folder_name(own)
+        if there(root / ".deleted" / name) is not None and not is_presumed(root, name):
+            if own != id or not old_ids.was_another(root, name):
+                return None
+        elif there(root / name) is None:
+            return own
+        else:
+            try:
+                if not old_ids.has_record(root, own) or old_ids.note_of(root, own) is not None:
+                    return None
+            except (OSError, StoreError, sqlite3.Error):
+                return None
+        own = old_ids.next_id(own)
 
 
 def mark_deleted(state: Path, id: str, sources: dict[str, Any], forks: Collection[str]) -> None:

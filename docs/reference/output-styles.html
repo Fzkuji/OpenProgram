@@ -43,7 +43,7 @@ openprogram config set agent.output_style lab-notes</code></pre>
 <tbody>
 <tr><th scope="row">1, lowest</th><td>Built-in</td><td>the table above</td></tr>
 <tr><th scope="row">2</th><td>User</td><td><code translate="no">~/.openprogram/output-styles/&lt;name&gt;.md</code></td></tr>
-<tr><th scope="row">3, wins</th><td>Project</td><td><code translate="no">&lt;cwd&gt;/output-styles/&lt;name&gt;.md</code></td></tr>
+<tr><th scope="row">3, wins</th><td>Project</td><td><code translate="no">&lt;project&gt;/output-styles/&lt;name&gt;.md</code>, in that project's conversations, once you trust the file: <code translate="no">openprogram projects trust &lt;file&gt;</code></td></tr>
 </tbody>
 </table>
 <p class="note">YAML frontmatter is stripped, so a <code translate="no">description:</code> never reaches the model. A file with an empty body is ignored.</p>

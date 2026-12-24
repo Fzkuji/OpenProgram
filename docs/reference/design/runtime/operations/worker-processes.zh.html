@@ -7,6 +7,7 @@
 <p>这些部件都不新；缺的是原来的 Worker 把它们全放在一个 Python 进程里做。</p>
 
 <h2 id="why">取代了什么</h2>
+<p>表中数字测于对话还是一份日志和许多文件的时候，早于现在的<a href="../session/conversation-record.html">对话记录</a>。作为对照，用 <code translate="no">scripts/testing/worker_responsiveness.py</code> 在负载 6 到 19 的 Mac 上、3,000 个对话都是记录时测得：5.7 秒开始监听，再过 2.7 秒第一页完整；100 次 <code translate="no">/healthz</code> 请求中有 99 次不超过 4 毫秒，最长 93 毫秒。</p>
 <table>
 <thead><tr><th scope="col">原来</th><th scope="col">实测</th></tr></thead>
 <tbody>
@@ -59,7 +60,7 @@
 <tr><th scope="row">记录</th><td>每次运行在 <code translate="no">logs/performance.jsonl</code> 写一行 <code translate="no">job</code>：名称、结果、等待、用时、CPU 时间和内存峰值，不含内容。<code translate="no">follow.next</code> 只在用了超过 0.25 秒 CPU 时间或失败时才写</td></tr>
 </tbody>
 </table>
-<p>在一台有负载的 Mac 上，子进程启动后 0.08 秒应答，占 24 MB，载入一个任务的模块后占 40 MB。列出 350 个已导入的记录（141 MB）让 Worker 增加 23 MB，没有打开任何对话。</p>
+<p>在一台有负载的 Mac 上，子进程启动后 0.08 秒应答，占 24 MB，载入一个任务的模块后占 40 MB。列出 350 个已导入的记录（141 MB）让 Worker 增加 23 MB，没有打开任何对话。测于对话改为记录之前。</p>
 
 <h2 id="index-refresh">搜索索引和对话摘要数据</h2>
 <p>Worker 知道哪些对话变了，把它们的编号发过去；<code translate="no">bulk</code> 进程把每个对话读一遍，同时写好它在 <code translate="no">search.sqlite</code> 里的行和它的 <code translate="no">facts.json</code>。仍然有效的只需查一次目录。</p>
@@ -76,6 +77,7 @@
 </tbody>
 </table>
 <p>500 个对话，其中一个 56 MB 的正在回答，在负载为 17 的 Mac 上，100 次搜索中有 95 次不超过 49 毫秒。结束的消息 0.2 秒后可以搜到，正在生成的回复 8.5 秒后可以搜到。首次补全索引行和摘要数据用了 14 秒，Worker 增加 5 MB。</p>
+<p>这些数字测于对话改为记录之前，没有可以重测的脚本。</p>
 
 <h2 id="program-process">Program 的进程</h2>
 <p>Program 在自己的进程里运行，进程只接一次调用，结束就退出。启动它要一个新解释器和大约 1,100 个模块，在 Program 的第一行之前花 1.5 秒 CPU。</p>
@@ -164,7 +166,7 @@
 <thead><tr><th scope="col">步骤</th><th scope="col">状态</th></tr></thead>
 <tbody>
 <tr><th scope="row">慢不再被当成坏</th><td>已完成：Worker 进程活着，App 最多等十分钟，仍无应答才重启它，且只重启一次；20 秒没有应答时，等待页会给出重启按钮。App 自己启动、从未应答过的 Worker 不会自动重启，同样等满十分钟后打开恢复页。进程已不在时，12 秒后重启。连接没断，请求就等</td></tr>
-<tr><th scope="row">功能用到才加载</th><td>进行中：MCP 接口、实时连接的请求、应用服务、组网和加密库都改为第一次用到才加载；Mac 上 Worker 2.4 秒开始监听，原来 4.7 秒</td></tr>
+<tr><th scope="row">功能用到才加载</th><td>进行中：MCP 接口、实时连接的请求、应用服务、组网和加密库都改为第一次用到才加载；Mac 上 Worker 2.4 秒开始监听，原来 4.7 秒，测于对话改为记录之前</td></tr>
 <tr><th scope="row">存好的 token 数和未结束运行登记表</th><td>进行中</td></tr>
 <tr><th scope="row">列表、搜索索引和按查询读取</th><td>已完成：<a href="#data">由记录生成的内容</a></td></tr>
 <tr><th scope="row">辅助主机和它的任务</th><td>进行中：<a href="#utility-host">两个进程</a>。其余循环仍在 Worker 里运行</td></tr>

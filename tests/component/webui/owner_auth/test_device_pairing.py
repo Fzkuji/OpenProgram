@@ -1,6 +1,9 @@
 """Another device pairs once and stays signed in across Web restarts."""
 from __future__ import annotations
 
+import base64
+import hashlib
+import hmac
 import json
 import os
 from pathlib import Path
@@ -598,3 +601,58 @@ def test_cli_web_pair_accepts_runtime_origin_preserves_via_and_prints_warnings(m
     assert rc == 0
     assert full_link in captured.out
     assert "Windows Firewall is blocking" in captured.err
+
+
+NONCE = "A" * 43
+
+
+def _proof(credential: str, nonce: str, state: str) -> str:
+    """What the device computes: it holds the secret, the server its hash."""
+    key = hashlib.sha256(credential.rsplit(".", 1)[1].encode("ascii")).digest()
+    message = b"openprogram-device-challenge-v1\0" + base64.urlsafe_b64decode(nonce + "=") + b"\0" + state.encode("ascii")
+    return base64.urlsafe_b64encode(hmac.digest(key, message, "sha256")).rstrip(b"=").decode("ascii")
+
+
+def test_the_server_proves_itself_to_a_device_that_sends_no_credential(tmp_path: Path):
+    path = tmp_path / "web" / "devices.json"
+    clock = Clock()
+    state = _state(DeviceRegistry(path, clock=clock))
+    credentials = []
+    for _ in range(2):
+        code, _ = state.devices.create_pairing()
+        credentials.append(state.devices.redeem(code)[1])
+    revoked, idle = (credential.split(".")[1] for credential in credentials)
+
+    with TestClient(_app(state), base_url=LAN_ORIGIN) as client:
+        def ask(device: str, nonce: str = NONCE):
+            return client.get("/api/auth/challenge", params={"nonce": nonce, "device": device})
+
+        assert ask(revoked).json() == {"device": "paired", "proof": _proof(credentials[0], NONCE, "paired")}
+        other = "B" * 42 + "A"
+        assert ask(revoked, other).json()["proof"] == _proof(credentials[0], other, "paired")
+
+        # Only this server can say that the device is no longer paired, and it still can after a restart.
+        assert state.devices.revoke(revoked)
+        clock.now += IDLE_LIMIT_SECONDS + 1
+        for _ in range(2):
+            assert ask(revoked).json() == {"device": "revoked", "proof": _proof(credentials[0], NONCE, "revoked")}
+            assert ask(idle).json() == {"device": "revoked", "proof": _proof(credentials[1], NONCE, "revoked")}
+            assert state.devices.verify(credentials[1]) is None
+            state.devices = DeviceRegistry(path, clock=clock)
+
+        assert ask("0" * 16).status_code == 401, "a device of another server"
+        assert ask(revoked, "short").status_code == 400
+        assert client.get("/api/auth/challenge", params={"nonce": NONCE, "device": revoked, "revision": ""}).status_code == 400
+    assert state.devices.list() == []
+
+
+def test_the_server_remembers_a_bounded_number_of_revoked_devices(tmp_path: Path):
+    path = tmp_path / "web" / "devices.json"
+    registry = DeviceRegistry(path)
+    devices = []
+    for _ in range(66):
+        code, _ = registry.create_pairing()
+        devices.append(registry.redeem(code)[0].id)
+        registry.revoke(devices[-1])
+    known = [device for device in devices if DeviceRegistry(path).prove(device, NONCE)]
+    assert known == devices[2:]

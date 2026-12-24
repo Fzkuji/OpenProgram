@@ -124,6 +124,7 @@ See [writing workflows](https://openprogram.io/docs/capabilities/workflows/autho
 
 ## News
 
+- **2026-12-24 · [v1.16.1](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.16.1)** — Memory that no longer grows while OpenProgram runs, HEIC pictures, a cloned project that can grant itself no permission, and a rewind that keeps the last copy of a file in more cases.
 - **2026-12-23 · [v1.16.0](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.16.0)** — One record per conversation for less work when opening, sending and stopping, existing conversations converted in the background, OpenProgram on ordinary Windows, project skills with trust, and a rewind that keeps the last copy of every file.
 - **2026-12-16 · [v1.15.3](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.15.3)** — Full-platform self-update hardening (`C:\Program Files` write probes, Windows swap retries, CDN redirect recovery, and macOS/Linux symlink safety), channel/project/pairing binding fixes, and dark-mode inline code polish.
 - **2026-12-15 · [v1.15.2](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.15.2)** — Idle auto-update scheduling with in-place hot switching, faster Windows desktop cold start and tab rendering, iOS project/agent/mesh new-chat fixes, `computer_use` tab/title alignment, POSIX launcher fix, and `--full` installer patch releases.

@@ -166,11 +166,12 @@ def items(now: float | None = None) -> list[dict[str, Any]]:
     return found
 
 
-def mark_seen(session_id: str, now: float | None = None) -> bool:
-    """The user looked at the conversation: its news reports are read.
-    True when a report changed."""
+def mark_seen(session_id: str, now: float | None = None, *, up_to: float | None = None) -> bool:
+    """The user looked at the conversation: its news reports are read, those
+    after ``up_to`` excepted. True when a report changed."""
     rows = store.load_reports(session_id, REPORTS_PER_CONVERSATION)
-    unseen = [row for row in rows if not row.get("seen_at") and row.get("kind") != "approval"]
+    unseen = [row for row in rows if not row.get("seen_at") and row.get("kind") != "approval"
+              and (up_to is None or (row.get("at") or 0) <= up_to)]
     if not unseen:
         return False
     at = time.time() if now is None else now

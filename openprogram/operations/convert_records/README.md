@@ -32,6 +32,7 @@ docs/reference/design/runtime/session/conversation-record.html
 - **`beside.py`** — What stands beside the logs of an old conversation and goes along as it is: its working folder, and what files were before a turn
 - **`comparison.py`** — Whether a new record says what the old conversation said
 - **`conversion.py`** — Bring the conversations of a state directory into the new form and leave the old ones complete
+- **`links.py`** — What names a conversation by its id, when the conversation came in under a new one
 - **`old_files.py`** — The files beside an old conversation, and which message each belongs to
 - **`old_log.py`** — The old form of a conversation: a folder of append-only logs, read and never written
 - **`old_view.py`** — What the old form of a conversation meant: its branches, what was withdrawn, and which messages a summary replaces

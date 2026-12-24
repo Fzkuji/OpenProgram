@@ -306,7 +306,7 @@ def test_web_checks_that_cannot_run_exit_two_and_say_why(
 ) -> None:
     ran: list[list[str]] = []
     monkeypatch.setattr(affected_tests, "prepare_web", lambda root: "node is not on PATH")
-    monkeypatch.setattr(affected_tests, "_stream", lambda command, directory: (ran.append(command), [])[0] or (0, []))
+    monkeypatch.setattr(affected_tests, "_stream", lambda command, directory, env=None: (ran.append(command), [])[0] or (0, []))
 
     status = run_planned([*WEB_PLAN, (".", ["python", "-m", "pytest"])], tmp_path)
 
@@ -317,7 +317,7 @@ def test_web_checks_that_cannot_run_exit_two_and_say_why(
 
 def test_a_failure_outranks_web_being_unavailable(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(affected_tests, "prepare_web", lambda root: "no node")
-    monkeypatch.setattr(affected_tests, "_stream", lambda command, directory: (1, []))
+    monkeypatch.setattr(affected_tests, "_stream", lambda command, directory, env=None: (1, []))
 
     assert run_planned([*WEB_PLAN, (".", ["python", "-m", "pytest"])], tmp_path) == 1
 

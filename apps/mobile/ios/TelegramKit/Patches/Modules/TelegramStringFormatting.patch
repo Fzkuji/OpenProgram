@@ -1,0 +1,35 @@
+The preview of a reply, in the lists and above the input field, is what the
+agent wrote: the blocks that say what it thought and did (TelegramRich) are
+left out of it, as of a copied reply (TelegramUI.patch).
+
+--- a/Sources/InstantPagePreviewText.swift
++++ b/Sources/InstantPagePreviewText.swift
+@@ -159,10 +159,27 @@
+ }
+ 
+ extension InstantPage {
++    /// An agent's reply without the blocks that say what it thinks and did
++    /// (OpenProgram's TelegramRich): what it wrote. The page itself when it has nothing else yet.
++    public var withoutStatus: InstantPage {
++        let written = self.blocks.filter { block in
++            switch block {
++            case .details, .thinking:
++                return false
++            default:
++                return true
++            }
++        }
++        if written.isEmpty || written.count == self.blocks.count {
++            return self
++        }
++        return InstantPage(blocks: written, media: self.media, isComplete: self.isComplete, rtl: self.rtl, url: self.url, views: self.views)
++    }
++
+     /// `associatedMedia` looks up the message's associated media; the page's own media wins over it.
+     public func previewAttributedText(strings: PresentationStrings, dateTimeFormat: PresentationDateTimeFormat? = nil, associatedMedia: @escaping (EngineMedia.Id) -> EngineMedia? = { _ in nil }) -> NSAttributedString {
+         let pageMedia = self.media
+-        return buildInstantPagePreview(blocks: self.blocks, environment: previewEnvironment(strings: strings, dateTimeFormat: dateTimeFormat, media: { id in
++        return buildInstantPagePreview(blocks: self.withoutStatus.blocks, environment: previewEnvironment(strings: strings, dateTimeFormat: dateTimeFormat, media: { id in
+             return pageMedia[id] ?? associatedMedia(id)
+         }))
+     }

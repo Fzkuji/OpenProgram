@@ -277,7 +277,8 @@ else
     release_py="$(dev_release stage --runtime "$runtime" --python "$py")"
     "$uv_bin" pip install --python "$release_py" --break-system-packages --require-hashes \
       --requirements "$requirements"
-    "$uv_bin" pip install --python "$release_py" --break-system-packages --no-deps --reinstall \
+    # Without the cache: uv would keep every deploy's wheel there, unpacked, for good.
+    "$uv_bin" pip install --python "$release_py" --break-system-packages --no-deps --reinstall --no-cache \
       "$wheel"
     # Packages this runtime no longer ships; an earlier refresh may have installed them.
     "$uv_bin" pip uninstall --python "$release_py" --break-system-packages \
@@ -289,12 +290,17 @@ else
 
   # The Web bundle's hidden source maps stay with this runtime only (a release
   # carries none), so `openprogram --profile dev performance report` can name the
-  # source of a long frame. Chunks are named by content: maps of earlier deploys
-  # stay until they are 30 days old, as long as a week's log can refer to them.
-  if test -d "$repo_root/apps/web/out-maps"; then
+  # source of a long frame. The build decides how long a map stays
+  # (apps/web/scripts/runtime/move-source-maps.mjs); the copy keeps its time and,
+  # on APFS, shares its blocks. What another checkout's build left here goes
+  # when it is as old.
+  maps="$repo_root/apps/web/out-maps"
+  if test -d "$maps"; then
     mkdir -p "$runtime/source-maps"
-    cp -R "$repo_root/apps/web/out-maps/." "$runtime/source-maps/"
-    find "$runtime/source-maps" -type f -mtime +30 -delete 2>/dev/null || true
+    cp -Rpc "$maps/." "$runtime/source-maps/" 2>/dev/null || cp -Rp "$maps/." "$runtime/source-maps/"
+    (cd "$runtime/source-maps" && find . -type f -mtime +8 -print) | while IFS= read -r map; do
+      test -e "$maps/$map" || rm -f "$runtime/source-maps/$map"
+    done
   fi
   stamp "runtime installed"
 fi

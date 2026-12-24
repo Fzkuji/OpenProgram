@@ -780,6 +780,29 @@ def test_recipe_builds_a_complete_base(recipe, tmp_path):
     ]
 
 
+def test_an_older_uv_fetches_the_pinned_one(recipe, tmp_path):
+    # The uv at hand is the running base's: after the pin moves it is always the old one.
+    root, log, environment = recipe
+    pinned = Path(environment["OPENPROGRAM_UV_BIN"])
+    older = tmp_path / "older-uv"
+    older.write_text(f"""#!/usr/bin/env bash
+echo "older $*" >> "{log}"
+if [ "$1" = --version ]; then echo "uv 0.11.16"; exit 0; fi
+while [ "$#" -gt 0 ]; do
+  if [ "$1" = --target ]; then mkdir -p "$2/bin"; cp "{pinned}" "$2/bin/uv"; fi
+  shift
+done
+""")
+    older.chmod(0o755)
+    dest = tmp_path / "base"
+    done = run_recipe(root, {**environment, "OPENPROGRAM_UV_BIN": str(older), "TMPDIR": str(tmp_path)}, "--dest", str(dest))
+    assert done.returncode == 0, done.stderr
+    assert (dest / "bin/uv").read_bytes() == pinned.read_bytes()
+    assert json.loads((dest / "base.json").read_text())["uv"] == "0.13.17"
+    used = [line for line in log.read_text().splitlines() if line.startswith("older ") and "--version" not in line]
+    assert len(used) == 1 and "uv==0.13.17" in used[0]
+
+
 def test_recipe_clones_unchanged_layers(recipe, tmp_path):
     root, log, environment = recipe
     previous = tmp_path / "previous"

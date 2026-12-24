@@ -4,7 +4,7 @@ import TelegramCore
 
 /// The part of a Telegram datacenter this app needs: it answers the calls
 /// Telegram's code makes (`messages.getDialogs`, `messages.sendMessage`…) and
-/// pushes updates, from what the paired computer holds. Telegram's screens
+/// pushes updates, from what the paired computers hold. Telegram's screens
 /// then show OpenProgram's projects, chats and messages without knowing it.
 ///
 /// Everything runs on `queue`. A call with no answer registered gets the error
@@ -16,14 +16,15 @@ final class TelegramServer {
     typealias Handler = (TelegramRequest, @escaping Reply) -> Void
 
     let queue = DispatchQueue(label: "ai.openprogram.telegram.server")
-    let world = TelegramWorld()
+    /// The computers this server answers from.
+    let catalogue = TelegramCatalogue()
     private var handlers: [String: Handler] = [:]
     /// What each main session pushes updates to. A session keeps its sinks
     /// as MTProto keeps its message services: the one Telegram hands over is
     /// a wrapper nothing else holds.
     private var sinks: [ObjectIdentifier: [NetworkEngineUpdateSink]] = [:]
-    /// The chats an agent is working in.
-    var working = Set<String>()
+    /// Telegram has read the chat list in this run.
+    var chatListRead = false
 
     private final class WeakFollower {
         weak var value: NetworkEngineSessionDelegate?
@@ -56,16 +57,19 @@ final class TelegramServer {
         self.registerChats()
         self.registerMessages()
         self.registerLive()
+        self.registerArrangement()
+        self.registerSearch()
         self.registerMedia()
         self.registerWaits()
         self.registerLanguages()
         self.registerComputers()
+        self.registerBrowserSettings()
         self.registerAbsent()
-        self.world.changed = { [weak self] updates in
+        self.catalogue.changed = { [weak self] updates in
             self?.push(updates)
         }
-        self.world.reachable = { [weak self] open in
-            guard let self, self.reachable != open else {
+        self.catalogue.reachable = { [weak self] open in
+            guard let self else {
                 return
             }
             self.reachable = open
@@ -76,10 +80,10 @@ final class TelegramServer {
         }
     }
 
-    /// Starts reading the paired computer. Called once the app is running.
+    /// Starts reading the paired computers. Called once the app is running.
     func start() {
         self.queue.async {
-            self.world.start(queue: self.queue)
+            self.catalogue.start(queue: self.queue)
         }
     }
 
@@ -114,6 +118,34 @@ final class TelegramServer {
         }
     }
 
+    /// Telegram does not want the answer any more: the person deleted the
+    /// message a call sends.
+    func withdraw(payload: Data) {
+        self.queue.async {
+            guard var request = TelegramRequest(payload: payload) else {
+                return
+            }
+            while let inner = request.inner {
+                request = inner
+            }
+            var messages: [Int64] = []
+            let name = TelegramRequest.key(request.name)
+            if name == TelegramRequest.key("messages.sendMessage") || name == TelegramRequest.key("messages.sendMedia") {
+                messages = [request.int64("random_id")]
+            } else if name == TelegramRequest.key("messages.sendMultiMedia") {
+                messages = ((request["multi_media"] as? [Any]) ?? []).compactMap { item in
+                    if let item = item as? Api.InputSingleMedia, case let .inputSingleMedia(data) = item {
+                        return data.randomId
+                    }
+                    return nil
+                }
+            }
+            for message in messages {
+                self.catalogue.worlds.forEach { $0.withdraw(message) }
+            }
+        }
+    }
+
     func addUpdateSink(_ sink: NetworkEngineUpdateSink, of session: ObjectIdentifier) {
         self.queue.async {
             self.sinks[session, default: []].append(sink)
@@ -127,11 +159,12 @@ final class TelegramServer {
         }
     }
 
-    /// Pushes one update of a forum, at the next point of its sequence.
-    func push(channel: Int64, users: [Api.User] = [], chats: [Api.Chat] = [], _ make: (Int32) -> Api.Update) {
-        let pts = self.world.nextPts(channel: channel)
+    /// Pushes one update of a forum, at the next point of its sequence;
+    /// `edited` is the message it is in place of, if it is one.
+    func push(channel: Int64, edited: Int32? = nil, users: [Api.User] = [], chats: [Api.Chat] = [], _ make: (Int32) -> Api.Update) {
+        let pts = self.catalogue.nextPts(channel: channel)
         let update = make(pts)
-        self.world.record(update, channel: channel, pts: pts)
+        self.catalogue.record(update, channel: channel, pts: pts, edited: edited)
         self.push(.updates(.init(updates: [update], users: users, chats: chats, date: Int32(Date().timeIntervalSince1970), seq: 0)))
     }
 

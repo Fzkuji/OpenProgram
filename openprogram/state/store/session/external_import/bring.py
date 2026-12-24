@@ -23,6 +23,7 @@ import time
 from collections.abc import Callable, Iterator
 from contextlib import nullcontext
 from dataclasses import dataclass, replace
+from functools import cache
 from pathlib import Path
 from typing import Any, Optional
 
@@ -165,6 +166,17 @@ def left_alone(item: Item, entry: dict[str, Any]) -> bool:
         entry.get("gone") or (item.agent == CLAUDE_CODE and "turns" not in entry))))
 
 
+def entry_of(followed: Followed, item: Item, until: Callable[[], Optional[float]]) -> dict[str, Any]:
+    """Its entry; :class:`old_form.StillOld` while a conversation without a record may follow it.
+
+    ``until``: ``old_form.out_of_sight``. What was last written before that is not even read: it began before it too.
+    """
+    entry = followed.entry(item.agent, item.id)
+    if not entry and (out_of_sight := until()) is not None and item.updated_at <= out_of_sight:
+        raise old_form.StillOld(session_id_for(item.agent, item.id), old_form.OUT_OF_SIGHT)
+    return entry
+
+
 def read_parts(item: Item, entry_of: Callable[[], dict[str, Any]], *, live: bool = False, asked: bool = False,
                whole: bool = False, characters: Optional[int] = None) -> Iterator[Reading]:
     """``item`` read for a later :func:`sync`, without the conversation's lock, in readings of about
@@ -174,8 +186,12 @@ def read_parts(item: Item, entry_of: Callable[[], dict[str, Any]], *, live: bool
     and ``refresh`` given to ``sync`` name it. One that ``sync`` will leave as it is gets no text, and so does
     one an engine here is writing. ``whole``: ``sync`` answered ``wanted``, so every turn is read. The next
     reading is made when it is asked for: the one before has been given to ``sync`` by then. Where the entry
-    is not at the end of the turns given (they were not written), nothing more is read."""
-    entry = entry_of()
+    is not at the end of the turns given (they were not written), nothing more is read, and of one whose
+    conversation has no record yet nothing at all."""
+    try:
+        entry = entry_of()
+    except old_form.StillOld:
+        return
     # Taken before the file is opened: whatever moves after that, ``sync`` finds.
     reading = Reading(item.stamp(live), engine_turns.started((item.provider, item.id)) if item.provider else 0,
                       entry_state(entry))
@@ -573,7 +589,8 @@ def create(store: Any, item: Item, news: News, reading: Reading, session_id: str
     """Make the conversation ``session_id`` from ``news``. ``project``: its project, and whether that is settled."""
     if (follower := old_imports.follower_of(store.conversations_path, source_key(item.agent, item.id))) is not None:
         raise old_form.StillOld(follower, "this conversation of another app goes on in it")
-    if old_form.any_waits(store.conversations_path):
+    if old_form.any_waits(store.conversations_path) or (
+            until := old_form.out_of_sight(store.conversations_path)) is not None and (news.started_at or 0) <= until:
         raise old_form.StillOld("a conversation that is not converted yet may have come from this source")
     project_id, settled = project or project_of(news.cwd)
     created = news.started_at or time.time()
@@ -667,6 +684,7 @@ def sync(found: list[Item], *, store: Any = None, agent_id: Optional[str] = None
 class _One:
     def __init__(self, store: Any, followed: Followed, agent_id: Any, settle: float) -> None:
         self.store, self.followed, self.agent_id, self.settle = store, followed, agent_id, settle
+        self.until = cache(lambda: old_form.out_of_sight(store.conversations_path))
 
     def bring(self, item: Item, *, open_now: bool, asked: bool) -> Optional[dict[str, Any]]:
         """One conversation; its row, None where there is nothing to say."""
@@ -681,6 +699,8 @@ class _One:
             return {"status": "deferred", **placed}     # another process writes it all the time
         except _Busy:
             return {"status": "deferred"}       # an engine turn started there since it was read
+        except old_form.StillOld:
+            return {"status": "deferred"}       # it goes on in a conversation that has no record yet
         except Exception as exc:  # noqa: BLE001 - one unreadable conversation must not stop the rest
             _log.warning("%s conversation %s not synced", item.agent, item.id, exc_info=True)
             return {"status": "failed", "error": str(exc)}
@@ -691,7 +711,7 @@ class _One:
             # Whether the conversation is where the reader found it is asked in the write.
             bringing = _grow(store, item, reading.news, reading, reading.grows)
             return self._row(reading.news, bringing, reading.grows, "unchanged", placed)
-        entry = self.followed.entry(item.agent, item.id)
+        entry = entry_of(self.followed, item, self.until)
         session_id = None if entry.get("gone") else entry.get("session_id")
         if left_alone(item, entry) or (not session_id and is_deleted(
                 store, entry.get("session_id") or session_id_for(item.agent, item.id))):

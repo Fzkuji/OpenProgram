@@ -6,7 +6,8 @@ Usage (from the repository root):
     python -m scripts.testing.gate --merge BRANCH # test the merge, then fast-forward dev to it
     python -m scripts.testing.gate --unrecorded REV  # commits since REV without a recorded run
     python -m scripts.testing.gate --all-recorded REV  # exit 0 when every commit since REV has one
-    python -m scripts.testing.gate --status       # the slowest test files, and what fails on dev itself
+    python -m scripts.testing.gate --status       # the slowest test files, what fails on dev itself, and
+                                                  # the worktrees whose work is in dev
 
 The change is built with Git plumbing from a temporary index, checked out into
 a worktree of its own (``~/.cache/openprogram-gate/<repository>/tree``) and
@@ -30,6 +31,9 @@ next run leaves out a file that passed there and that the difference to that
 tree does not reach; a changed ``conftest.py``, lockfile, Python, Node or
 installed package makes everything run.
 
+After a merge the worktree of the branch is removed, unless something in it
+exists nowhere else or a process uses it; then the command is printed.
+
 The pre-commit hook calls ``--check-staged``, which only looks the record up.
 It reports a missing one and lets the commit through, unless this repository
 refuses such commits: ``git config openprogram-gate.refuse true``.
@@ -45,7 +49,7 @@ from __future__ import annotations
 import argparse
 from collections.abc import Callable, Iterator
 from concurrent.futures import Future, ThreadPoolExecutor
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import dataclass, field
 import hashlib
 import json
@@ -60,8 +64,9 @@ import sys
 import tempfile
 import threading
 import time
+import unicodedata
 
-from scripts.testing import memory_disk
+from scripts.testing import memory_disk, processors
 
 TRUNK = "dev"
 PASSED, FAILED, NOT_JUDGED, REFUSED = 0, 1, 2, 3
@@ -71,11 +76,10 @@ REFUSE_SETTING = "openprogram-gate.refuse"
 EXEMPT = ("docs/", "drafts/", "plans/", "website/")
 # How often a merge is rebuilt because dev moved while it was tested.
 REBUILDS = 3
-# On a busy and on an idle machine. With six on 14 processors the load average was 4 to 9.
-WORKERS = (3, 8)
 # affected_tests.py keeps what tsc found, by content, in the folder this names.
 TYPESCRIPT_STATE = "OPENPROGRAM_TYPESCRIPT_STATE"
-PROCESSES = "OPENPROGRAM_TEST_PROCESSES"  # affected_tests.py's limit
+PROCESSES = "OPENPROGRAM_TEST_PROCESSES"  # affected_tests.py's limits
+XDIST_PROCESSES = "PYTEST_XDIST_AUTO_NUM_WORKERS"  # what `-n auto` means
 LISTED = 20
 SLOWEST = 10
 # Inherited from a hook or a shell, these would redirect Git from the
@@ -519,45 +523,6 @@ def prune_bytecode(folder: Path, sources: list[Path]) -> None:
                 child.unlink(missing_ok=True)
 
 
-def idle_workers(idle: float) -> int:
-    """How many test processes the machine has room for beside its owner's work.
-
-    Each keeps a quarter to 0.6 of a processor busy, and affected_tests.py gives the other commands half
-    as many processors as there are test processes: together about as many as are idle, less two. They run
-    at low priority, but each also takes up to 0.6 gigabytes of memory.
-    """
-    least, most = WORKERS
-    return max(least, min(most, round(idle) - 2))
-
-
-def _ticks() -> tuple[int, int]:
-    """Processor time so far: (idle, all)."""
-    with open("/proc/stat", encoding="ascii") as stat:
-        spent = [int(field) for field in stat.readline().split()[1:9]]
-    return spent[3] + spent[4], sum(spent)
-
-
-def idle_processors(seconds: int = 2) -> float:
-    """How many processors had nothing to do, measured for a moment.
-
-    The load average counts whatever waits for its turn, threads that give way
-    to the tests as well: with half of 14 processors idle it stood at 27.
-    """
-    processors = os.cpu_count() or 1
-    try:
-        if sys.platform == "darwin":
-            # The first sample is the average since the machine started.
-            shown = subprocess.run(["top", "-l", "2", "-n", "0", "-s", str(seconds)], capture_output=True, text=True,
-                                   timeout=60).stdout
-            return processors * float(re.findall(r"([\d.]+)% idle", shown)[-1]) / 100
-        idle, spent = _ticks()
-        time.sleep(seconds)
-        idle_later, spent_later = _ticks()
-        return processors * (idle_later - idle) / (spent_later - spent)
-    except (OSError, subprocess.SubprocessError, ValueError, IndexError, ZeroDivisionError):
-        return processors - os.getloadavg()[0]
-
-
 class CandidateTree:
     """The worktree candidates are tested in, kept between runs for its node_modules.
 
@@ -596,10 +561,9 @@ class CandidateTree:
                        if name not in (*_GIT_LOCATION, "PYTHONPATH", "PYTHONDONTWRITEBYTECODE", SKIP_VARIABLE)}
         environment["PYTHONPYCACHEPREFIX"] = str(self.bytecode)
         environment[TYPESCRIPT_STATE] = str(self.bytecode.parent)
-        # pytest-xdist reads the first for `-n auto`, affected_tests.py the second for its limit.
-        workers = (environment.get(PROCESSES) or environment.get("PYTEST_XDIST_AUTO_NUM_WORKERS")
-                   or str(idle_workers(idle_processors())))
-        environment["PYTEST_XDIST_AUTO_NUM_WORKERS"] = environment[PROCESSES] = workers
+        # As many test processes as the caller says, else as many as there is room for from one moment to the next.
+        environment.setdefault(PROCESSES, environment.get(XDIST_PROCESSES) or f"{processors.LEAST}-{processors.MOST}")
+        environment[XDIST_PROCESSES] = str(processors.spread(environment[PROCESSES])[0])
         return {**environment, **memory_disk.environment()}
 
     def fingerprint(self, commit: str) -> str:
@@ -1063,7 +1027,7 @@ def judge_change(tree: CandidateTree, parent: str, commit: str, change: dict | N
     earlier.write_text(json.dumps(runs), encoding="utf-8")
     progress.unlink(missing_ok=True)
     began = time.monotonic()
-    environment = tree.environment()  # with as many processes as there is room for now
+    environment = tree.environment()
     tree.place(commit)
     run = {"id": f"{time.time_ns():020d}", "commit": commit, "time": _now(), "environment": state, "change": change,
            "seconds": {}, "passed": {"python": {}, "web": [], "commands": [], "scopes": {}}, "failed": []}
@@ -1220,6 +1184,125 @@ def _checkout_of(root: Path, branch: str) -> Path | None:
     return None
 
 
+#: Folders and files Git ignores that a build, an installation or a test run makes again.
+_MADE_AGAIN = re.compile(
+    r"(node_modules|\.venv.*|__pycache__|\.pytest_cache|\.ruff_cache|\.next(-dev-live)?|out|out-maps|out-profiling|dist|build"
+    r"|runtime|office|seed|_frontend|_site.*|document-assets|cli|(config-keys|provider-registry)(\.zh)?\.md"
+    r"|\..*-test-.*|\.DS_Store|next-env\.d\.ts|_build_info\.py|.*\.(pyc|egg-info|tsbuildinfo))")
+#: Days without a commit or a checkout after which ``--status`` names a worktree whose work is in dev.
+IDLE_DAYS = 2
+
+
+def _only_here(checkout: Path) -> list[str]:
+    """What is in a worktree and neither in a commit nor made again by a command: Git removes ignored files unasked."""
+    status = _git(checkout, "status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all", "--ignored=matching").stdout
+    return [entry[3:] for entry in _names(status)
+            if not (entry.startswith("!!") and _MADE_AGAIN.fullmatch(Path(entry[3:]).name))]
+
+
+#: A row of ps: the process, its parent, its command.
+_PROCESS = re.compile(r"^ *(\d+) +(\d+) (.*)$", re.MULTILINE)
+
+
+def _told(*command: str) -> str:
+    """What a command prints, with names outside ASCII as they are: in the C locale lsof and ps escape them."""
+    done = subprocess.run(command, capture_output=True, encoding="utf-8", errors="replace", timeout=30,
+                          env={**os.environ, "LC_ALL": "en_US.UTF-8" if sys.platform == "darwin" else "C.UTF-8"})
+    return unicodedata.normalize("NFC", done.stdout)
+
+
+def _used_by_a_process(checkout: Path) -> str | None:
+    """Why the worktree is, or may be, in use: a process works in it, has a file of it open, or was started with its path.
+
+    Any answer but a complete one counts as in use. This process holds the
+    folder open while it asks, so an answer without that is not complete.
+    """
+    unknown = "nothing tells whether a process uses it"
+    folders = {unicodedata.normalize("NFC", str(path)) for path in (checkout, checkout.resolve())}
+    here = os.open(checkout, os.O_RDONLY)
+    try:
+        opened = _told("lsof", "-w", "-n", "-P", "-F", "pn")
+        started, with_environment = (_told("ps", which, "-o", "pid=,ppid=,command=") for which in ("axww", "axeww"))
+    except (OSError, subprocess.SubprocessError):
+        return unknown
+    finally:
+        os.close(here)
+
+    pid, users = 0, set()
+    for line in opened.splitlines():
+        if line.startswith("p"):
+            pid = int(line[1:])
+        elif line.startswith("n") and any(line[1:] == folder or line[1:].startswith(folder + os.sep) for folder in folders):
+            users.add(pid)
+    if os.getpid() not in users:
+        return unknown
+    if users - {os.getpid()}:
+        return "a process works in it"
+
+    # Left out: the commands that led to this one, which may name the worktree ("cd <worktree> && ... --merge"),
+    # and the two that were just asked, which have this one's environment.
+    parents = {int(row[1]): int(row[2]) for row in _PROCESS.finditer(started)}
+    own, line_of_descent = os.getpid(), set()
+    if any(own not in {int(row[1]) for row in _PROCESS.finditer(told)} for told in (started, with_environment)):
+        return unknown
+    while own in parents and own not in line_of_descent:
+        line_of_descent.add(own)
+        own = parents[own]
+    path = rf"(?:{'|'.join(map(re.escape, folders))})(?![\w.-])"
+    # Of its environment only where it loads code from counts: a shell also passes on its former folder.
+    loads = rf"\b(?:PYTHONPATH|NODE_PATH)=(?:[^=]*:)?{path}"
+    for told, names_it in ((started, re.compile(path)), (with_environment, re.compile(loads))):
+        if any(names_it.search(row[3]) for row in _PROCESS.finditer(told)
+               if int(row[1]) not in line_of_descent and int(row[2]) != os.getpid()):
+            return "a process was started from it"
+    return None
+
+
+def _remove_checkout(root: Path, main: Path, checkout: Path, tip: str) -> None:
+    """Remove the worktree of the branch that entered dev with the commit ``tip``. The branch stays."""
+    if checkout == main:
+        return
+    if _out(checkout, "rev-parse", "HEAD") != tip:
+        why = "somebody committed there meanwhile"
+    elif only_here := _only_here(checkout):
+        why = "it holds what no commit has: " + ", ".join(sorted(only_here)[:LISTED])
+    elif checkout == root:
+        why = "a process works in it"
+    elif in_use := _used_by_a_process(checkout):
+        why = in_use
+    else:
+        done = _git(main, "worktree", "remove", str(checkout), check=False)
+        if done.returncode == 0:
+            print(f"gate: removed the worktree {checkout}")
+            return
+        why = done.stderr.strip()
+    print(f"gate: the worktree of the branch stays, {why}\n"
+          f"  when it is no longer needed: git worktree remove {shlex.quote(str(checkout))}")
+
+
+def _finished_checkouts(root: Path) -> list[Path]:
+    """Worktrees whose work is in dev, with nothing of their own, that nobody committed in for :data:`IDLE_DAYS`."""
+    found, own = [], [_checkout_of(root, TRUNK), root]
+    for block in _out(root, "worktree", "list", "--porcelain").split("\n\n"):
+        lines = block.splitlines()
+        path = Path(lines[0].removeprefix("worktree ")) if lines else root
+        head = next((line.removeprefix("HEAD ") for line in lines if line.startswith("HEAD ")), None)
+        if head is None or path in own or path.is_relative_to(cache_root()) or not path.is_dir() or any(
+                line.split(" ")[0] in ("locked", "bare") for line in lines):
+            continue
+        log = _git(path, "rev-parse", "--path-format=absolute", "--git-path", "logs/HEAD", check=False).stdout.strip()
+        with suppress(OSError):
+            if time.time() - os.stat(log).st_mtime > IDLE_DAYS * 86400:
+                found.append((path, head))
+
+    def finished(one: tuple[Path, str]) -> bool:
+        path, head = one
+        return _git(root, "merge-base", "--is-ancestor", head, TRUNK, check=False).returncode == 0 and not _only_here(path)
+
+    with ThreadPoolExecutor(8) as pool:
+        return [path for (path, _head), is_finished in zip(found, pool.map(finished, found)) if is_finished]
+
+
 def _refuse_overwriting(main: Path, parent: str, commit: str) -> bool:
     touched = {path for path, _meta in entries_between(main, parent, commit)}
     blocked = sorted(touched & _changed_on_disk(main))
@@ -1280,13 +1363,21 @@ def gate_merge(root: Path, branch: str, message: str | None) -> int:
             print(done.stdout + done.stderr, end="")
             if done.returncode == 0:
                 print(f"gate: {branch} entered {TRUNK} as {commit[:10]}")
-                return PASSED
+                break
             if _out(root, "rev-parse", TRUNK) == parent:
                 return FAILED  # Git said why
             moved += 1
             print(f"gate: {TRUNK} moved during the run; building the merge again", flush=True)
-    print(f"gate: {TRUNK} moved {1 + REBUILDS} times during the run; try again later", file=sys.stderr)
-    return FAILED
+        else:
+            print(f"gate: {TRUNK} moved {1 + REBUILDS} times during the run; try again later", file=sys.stderr)
+            return FAILED
+    # The merge has entered: whatever is wrong with the worktree does not change that.
+    try:
+        if checkout is not None:
+            _remove_checkout(root, main, checkout, tip)
+    except (GateError, OSError) as error:
+        print(f"gate: {checkout} was not removed: {error}")
+    return PASSED
 
 
 def check_staged(root: Path) -> int:
@@ -1363,6 +1454,9 @@ def show_status(root: Path) -> int:
     names = sorted({name for record in shown for name in record["names"]})
     when = f"{TRUNK} as it is" if current else f"{TRUNK} as it was at {shown[0]['time']}" if shown else TRUNK
     print(f"open defects of {when}: {len(names)}" + "".join(f"\n  {name}" for name in names))
+    if finished := _finished_checkouts(root):
+        print(f"{len(finished)} worktree(s) whose work is in {TRUNK}, without a commit for {IDLE_DAYS} days:")
+        print("\n".join(f"  git worktree remove {shlex.quote(str(path))}" for path in finished))
     return PASSED
 
 

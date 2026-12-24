@@ -37,11 +37,11 @@ from .texts import is_drawn, said
 _log = logging.getLogger(__name__)
 
 #: Raised when :func:`row_of` gives another row for the same record: every row is then made again.
-RULE = 4
+RULE = 5
 #: Instead of it in the row of a conversation that has no record yet: any row made from a record replaces it.
 _OLD = 0
 #: The fields of a conversation a list shows or filters by, besides those with a column of their own.
-SHOWN = ("channel", "account_id", "peer_display", "peer_id", "group", "sort_at", "sort_since", "agent_trial",
+SHOWN = ("channel", "account_id", "peer_display", "peer_id", "group", "sort_at", "sort_since", "unread_at", "agent_trial",
          "harness", "model_override", "external_archive_sync")
 #: What the row of a conversation without a record says besides: ``waiting`` or ``refused``, and why.
 OLD_FORM, OLD_FORM_REASON = "old_form", "old_form_reason"
@@ -57,12 +57,15 @@ _CHECK = "check/"
 #: A row that is gone is still named to who asks for changes, this long.
 _GONE_FOR = 30 * 86_400_000
 
-# The user messages up the chain, newest first. A goal that runs for days has thousands that no person wrote.
-# Which those are is in their attributes; large ones are compressed, so `_preview` reads them and not SQLite.
-_ASKED = """WITH RECURSIVE chain(n, predecessor, role, hidden, attrs) AS (
+# The messages and replies up the chain, newest first. A goal that runs for days has thousands that no person wrote.
+# Which those are is in their attributes; large ones are compressed, so `_lines` reads them and not SQLite.
+_SPOKEN = """WITH RECURSIVE chain(n, predecessor, role, hidden, attrs) AS (
   SELECT n, predecessor, role, hidden, attrs FROM node WHERE n=? UNION ALL
   SELECT node.n, node.predecessor, node.role, node.hidden, node.attrs FROM chain JOIN node ON node.n=chain.predecessor)
-SELECT n, attrs FROM chain WHERE role='user' AND hidden IS NULL"""
+SELECT n, role, attrs FROM chain WHERE role IN ('user', 'llm') AND hidden IS NULL"""
+
+#: Of the newest replies, this many are looked at for words.
+_REPLIES_READ = 4
 
 COLUMNS = ("id", "project", "agent", "source", "title", "preview", "created", "updated", "archived", "pinned", "unread",
            "status", "messages", "more", "size", "stamp", "rule")
@@ -89,7 +92,7 @@ class Conversation(NamedTuple):
     unread: bool
     status: str                 # running while a node of it is not over
     messages: int               # on the branch it is on
-    more: dict[str, Any]        # the fields of ``SHOWN`` it has, and ``origin``: the agent it was brought in from
+    more: dict[str, Any]        # the fields of ``SHOWN`` it has, ``origin``: the agent it was brought in from, and ``last``
     size: int                   # bytes of its record
 
 
@@ -170,11 +173,14 @@ def row_of(record: Record, db: sqlite3.Connection, id: str, fields: Mapping[str,
         more["origin"] = came_from.partition(":")[0]
     elif isinstance(brought := fields.get("imported_from"), dict) and brought.get("agent"):
         more["origin"] = brought["agent"]       # an import that is not followed names no source
+    asked, spoken = _lines(record, db, head)
+    if spoken is not None:
+        more["last"] = spoken
     if (created := fields.get("created")) is None:
         # Something that only wrote messages noted no beginning. Without one a conversation stands in no list.
         created = (db.execute("SELECT created FROM node ORDER BY n LIMIT 1").fetchone() or (None,))[0]
     return (id, fields.get("project"), fields.get("agent_id"), fields.get("source"), plain(fields.get("title")),
-            _preview(record, db, head), created, fields.get("updated") or (last[0] if last else created),
+            asked, created, fields.get("updated") or (last[0] if last else created),
             *(int(bool(fields.get(name))) for name in ("archived", "pinned", "unread")),
             "running" if unfinished else fields.get("status") or "idle", messages, dumps(more), pages * page, stamp, RULE)
 
@@ -204,20 +210,30 @@ def _runs_in(how_far: Any) -> bool:
     return isinstance(how_far, dict) and bool(how_far.get("engine"))
 
 
-def _preview(record: Record, db: sqlite3.Connection, head: int | None) -> str:
-    """The line under the title: what a person asked last on the branch the conversation is on."""
-    from openprogram.state.store.session.session_store.preview import message_preview
+def _lines(record: Record, db: sqlite3.Connection, head: int | None) -> tuple[str, dict[str, str] | None]:
+    """What a person asked last on the branch the conversation is on, which stands under the title, and the last
+    message or finished reply there, whoever wrote it: ``{"role": "user" or "assistant", "text": …}``."""
+    from openprogram.state.store.session.session_store.preview import message_preview, reply_preview
 
-    for n, attrs in db.execute(_ASKED, (head,)):
+    last: dict[str, str] | None = None
+    replies = 0
+    for n, role, attrs in db.execute(_SPOKEN, (head,)):
+        by_person = role == "user"
+        if not by_person and (last is not None or replies == _REPLIES_READ):
+            continue
         if (reading.json_cell(attrs) or {}).get("display") == "runtime":
             continue        # a goal asks thousands of these, and one statement walks them
+        replies += not by_person
         node = reading.node_by_n(db, n)
-        if node is not None and is_drawn(node):
-            texts, _after = said(db, record.files, n)
-            words = message_preview("".join(text for _idx, text in texts))
-            if words:
-                return plain(words) or ""
-    return ""
+        if node is None or not is_drawn(node) or not by_person and node.ended is None:
+            continue
+        texts = [text for _idx, text in said(db, record.files, n)[0]]
+        words = plain(message_preview("".join(texts)) if by_person else reply_preview(texts))
+        if words and last is None:
+            last = {"role": "user" if by_person else "assistant", "text": words}
+        if words and by_person:
+            return words, last
+    return "", last
 
 
 class Catalog(Derived):

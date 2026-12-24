@@ -140,3 +140,85 @@ def test_a_line_that_was_cut_off_is_left_out(tmp_path: Path) -> None:
     (tmp_path / "progress").write_text('{"file": "a"}\n{"file": "b", "sec')
     assert read_progress(tmp_path / "progress") == [{"file": "a"}]
     assert read_progress(tmp_path / "nowhere") == []
+
+
+FOLLOWS = """
+import os, pathlib, time
+import pytest
+
+RAN, ROOM = (pathlib.Path(__file__).with_name(name) for name in ("ran", "processes"))
+
+
+def give(room):
+    # In one step: who reads meanwhile finds the number before or this one.
+    new = ROOM.with_name(f"processes-{os.getpid()}")
+    new.write_text(room)
+    new.replace(ROOM)
+
+
+@pytest.mark.parametrize("number", range(400))
+def test_one(number):
+    processes = {line.split()[0] for line in RAN.read_text().splitlines()}
+    room = ROOM.read_text()
+    if number == 0:
+        give("3")
+    elif room == "3" and len(processes) == 3:
+        give("1")
+    with open(RAN, "a") as ran:
+        ran.write(f"{os.environ['PYTEST_XDIST_WORKER']} {number} {room}\\n")
+    time.sleep(0.1 if room == "3" else 0.01)
+"""
+
+
+def test_the_number_of_processes_follows_the_room_there_is(tmp_path: Path) -> None:
+    """One process, then three, then one again, and every test runs once."""
+    (tmp_path / "test_a.py").write_text(FOLLOWS)
+    (tmp_path / "ran").touch()
+    (tmp_path / "processes").write_text("1")
+    order = tmp_path / "order.json"
+    order.write_text(json.dumps({"processes": str(tmp_path / "processes"), "seconds": {"test_a.py": 3600}}))
+    command, environment = _command(tmp_path, 1, f"--run-order={order}", "test_a.py")
+    done = subprocess.run(command, cwd=tmp_path, env=environment, capture_output=True, text=True, timeout=110)
+    assert done.returncode == 0 and "400 passed" in done.stdout, done.stdout + done.stderr
+    ran = [line.split() for line in (tmp_path / "ran").read_text().splitlines()]
+    assert sorted(int(number) for _process, number, _room in ran) == list(range(400))
+    assert {process for process, _number, room in ran if room == "3"} == {"gw0", "gw1", "gw2"}
+    assert len({process for process, *_ in ran[-100:]}) == 1
+
+
+def test_no_process_starts_that_would_come_too_late_to_help(tmp_path: Path) -> None:
+    files = _files(tmp_path, "abcde")
+    (tmp_path / "processes").write_text("3")
+    order = tmp_path / "order.json"
+    order.write_text(json.dumps({"processes": str(tmp_path / "processes"), "seconds": dict.fromkeys(files, 0.01)}))
+    command, environment = _command(tmp_path, 1, f"--run-order={order}", *files)
+    done = subprocess.run(command, cwd=tmp_path, env=environment, capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert {line.split()[0] for line in (tmp_path / "ran").read_text().splitlines()} == {"gw0"}
+
+
+LONG = """
+import os, pathlib, time
+import pytest
+
+with open(pathlib.Path(__file__).with_name("started"), "a") as started:
+    started.write(f"{os.environ.get('PYTEST_XDIST_WORKER', '-')}\\n")
+
+
+@pytest.mark.parametrize("number", range(TESTS))
+def test_one(number):
+    time.sleep(0.5)
+"""
+
+
+@pytest.mark.parametrize("tests, room", [(4, 2), (4, 6), (9, 2)])
+def test_no_process_starts_that_would_get_no_test(tmp_path: Path, tests: int, room: int) -> None:
+    """A process keeps the test it runs and the next one, however long they take."""
+    (tmp_path / "test_a.py").write_text(LONG.replace("TESTS", str(tests)))
+    (tmp_path / "processes").write_text(str(room))
+    order = tmp_path / "order.json"
+    order.write_text(json.dumps({"processes": str(tmp_path / "processes"), "seconds": {"test_a.py": 3600}}))
+    command, environment = _command(tmp_path, 2, f"--run-order={order}", "test_a.py")
+    done = subprocess.run(command, cwd=tmp_path, env=environment, capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0 and f"{tests} passed" in done.stdout, done.stdout + done.stderr
+    assert sorted((tmp_path / "started").read_text().split()) == ["gw0", "gw1"]

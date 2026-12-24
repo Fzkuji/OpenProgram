@@ -41,6 +41,8 @@ from typing import Any, Callable
 from openprogram.host._platform import background_passes
 
 PAUSE_SECONDS = 0.02
+#: Measured collections that wait to be recorded; further ones are not kept.
+MEASURED_LIMIT = 1000
 #: Seconds between two full collections.
 FULL_EVERY_SECONDS = 300.0
 #: How long a due full collection waits for a quiet moment before it runs anyway.
@@ -59,7 +61,14 @@ _NEVER = 1_000_000_000
 
 
 class PauseLog:
-    """The collector's callback: times each collection and records the long ones."""
+    """The collector's callback: times each collection and has the long ones recorded.
+
+    The collector calls it in whichever thread made it run, at any line, also in
+    one that holds the lock of the performance log or of its queue. Waiting for
+    that lock would be the end of every later collection: the thread waits for
+    itself inside this one. So the callback takes no lock, it only puts what it
+    measured on a ``SimpleQueue``; a thread of its own records it.
+    """
 
     def __init__(self, record: Callable[..., Any], *, threshold: float = PAUSE_SECONDS,
                  clock: Callable[[], float] = time.perf_counter) -> None:
@@ -67,6 +76,8 @@ class PauseLog:
         self._threshold = threshold
         self._clock = clock
         self._started: float | None = None
+        #: The fields of a line each; None ends the thread that records them.
+        self._measured: queue.SimpleQueue[dict[str, Any] | None] = queue.SimpleQueue()
 
     def __call__(self, phase: str, info: dict[str, Any]) -> None:
         if phase == "start":
@@ -76,15 +87,22 @@ class PauseLog:
         if started is None:
             return
         took = self._clock() - started
-        if took < self._threshold:
+        # The bound is for a forked child, which has no thread that takes them away.
+        if took < self._threshold or self._measured.qsize() >= MEASURED_LIMIT:
             return
-        with contextlib.suppress(Exception):  # the log must never break a collection
-            self._record("gc", ms=round(took * 1000), generation=info.get("generation"),
-                         collected=info.get("collected"))
+        self._measured.put({"ms": round(took * 1000), "generation": info.get("generation"),
+                            "collected": info.get("collected")})
+
+    def run(self) -> None:
+        """Record what is measured until :meth:`stop`."""
+        while (fields := self._measured.get()) is not None:
+            with contextlib.suppress(Exception):  # a line that cannot be recorded is lost alone
+                self._record("gc", **fields)
 
     def stop(self) -> None:
         with contextlib.suppress(ValueError):
             gc.callbacks.remove(self)
+        self._measured.put(None)
 
 
 def watch(record: Callable[..., Any] | None = None) -> PauseLog:
@@ -92,6 +110,7 @@ def watch(record: Callable[..., Any] | None = None) -> PauseLog:
     if record is None:
         from openprogram.operations.diagnostics.performance_log import record
     log = PauseLog(record)
+    threading.Thread(target=log.run, name="openprogram-collection-log", daemon=True).start()
     gc.callbacks.append(log)
     return log
 

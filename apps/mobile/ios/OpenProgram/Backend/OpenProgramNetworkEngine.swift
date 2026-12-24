@@ -48,7 +48,9 @@ private final class OpenProgramRequestService: NetworkEngineRequestService {
         let cancelled = Atomic<Bool>(value: false)
         let started = CFAbsoluteTimeGetCurrent()
         let stopped = self.stopped
+        let answered = Atomic<Bool>(value: false)
         self.server.answer(payload: request.payload) { answer in
+            let _ = answered.swap(true)
             if cancelled.with({ $0 }) || stopped.with({ $0 }) {
                 return
             }
@@ -64,8 +66,11 @@ private final class OpenProgramRequestService: NetworkEngineRequestService {
                 request.completed(.failure(NetworkEngineRequestFailure(error: MTRpcError(errorCode: code, errorDescription: text), info: info)))
             }
         }
-        return ActionDisposable {
+        return ActionDisposable { [server] in
             let _ = cancelled.swap(true)
+            if !answered.with({ $0 }) && !stopped.with({ $0 }) {
+                server.withdraw(payload: request.payload)
+            }
         }
     }
 }

@@ -1,0 +1,39 @@
+The list of a chat says how much room it keeps under a prompt pinned to the
+top of the screen, so that ChatHistoryListNode (TelegramUI.patch) does not
+take that room for a pull past the last message. Nothing else differs from
+Telegram's files.
+
+--- a/Sources/ChatHistoryListViewBackend.swift
++++ b/Sources/ChatHistoryListViewBackend.swift
+@@ -103,6 +103,10 @@
+     // needs none of this, since `UIScrollView` owns its own bounce and never reads a stale edge.
+     var holdsOverscrollActionDuringDrag: Bool { get }
+ 
++    /// How far past the newest message the list comes to rest: the room under a prompt pinned to the top of the screen
++    /// (`pinToEdgeWithInset`). `visibleContentOffset()` reads its negative there, with nobody pulling.
++    var pinnedMessageRoom: CGFloat { get }
++
+     // The view the backend's scroll pan gesture recognizer is attached to. NOT `self.view`: only
+     // `ListViewImpl` happens to put the pan on its own view, and asking a backend for `.view` and
+     // assuming the pan is on it is the bug this member exists to make unrepresentable.
+@@ -328,6 +332,9 @@
+ 
+     public var holdsOverscrollActionDuringDrag: Bool { return false }
+ 
++    // Not told by this list; the chat's own is the other one.
++    public var pinnedMessageRoom: CGFloat { return 0.0 }
++
+     public var scrollEngine: PhysicsScrollEngine? {
+         return nil
+     }
+--- a/Sources/CoreListChatHistoryBackend.swift
++++ b/Sources/CoreListChatHistoryBackend.swift
+@@ -173,6 +173,8 @@
+     // content; writing the inset field alone was inert until some later transaction happened to
+     // carry it.
+     var holdsOverscrollActionDuringDrag: Bool { return true }
++
++    var pinnedMessageRoom: CGFloat { return self.coreList.currentBottomEdgePinSlack }
+ 
+     // Two levels below `self.view`: this node hosts `coreList`, `coreList` hosts the scroll engine's
+     // content host, and the pan is on that. All three views cover the same rect (`layout()` sizes

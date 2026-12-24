@@ -1,5 +1,5 @@
-# The Windows platform contracts: run by the Windows legs of
-# .github/workflows/release.yml before a Windows package is built, one path or
+# The Windows platform contracts: run by the windows-contracts jobs of
+# .github/workflows/release.yml beside the builds, every third line in each, one path or
 # pytest node id per line. Every contract the windows-core job of ci.yml lists
 # is here too (tests/component/config/windows/test_windows_release_smoke.py checks it).
 tests/component/config/windows/test_windows_install_contract.py

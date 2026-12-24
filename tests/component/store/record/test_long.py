@@ -1,7 +1,7 @@
 """The long forms: every place, more runs, and conversations of 2,000 MB. For a nightly run."""
 from __future__ import annotations
 
-import os
+import shutil
 from pathlib import Path
 
 import pytest
@@ -50,11 +50,13 @@ def test_the_work_at_50_300_and_2000_megabytes(tmp_path: Path) -> None:
     found = []
     for megabytes in (50, 300, 2000):
         folder = tmp_path / str(megabytes)
-        record = Record(folder, create=True)
-        build(record, megabytes)
-        record.rest()
-        found.append(costs_of(folder))
-        os.unlink(folder / "record.sqlite")
+        try:
+            record = Record(folder, create=True)
+            build(record, megabytes)
+            record.rest()
+            found.append(costs_of(folder))
+        finally:
+            shutil.rmtree(folder, ignore_errors=True)  # 5.9 GB when a stopped run leaves them
     for operation, (steps, statements) in LIMITS.items():
         first, *others = (costs[operation] for costs in found)
         assert first[0] <= steps and first[1] <= statements, (operation, first)

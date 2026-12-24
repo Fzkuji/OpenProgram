@@ -1,0 +1,64 @@
+A panel above the input field can say something about the chat itself, as on
+which computer a new conversation runs (TelegramUI.patch): it looks as the one
+of a suggested post, and has nothing to close. Nothing else differs from
+Telegram's file.
+
+--- a/Sources/ChatInputMessageAccessoryPanel.swift
++++ b/Sources/ChatInputMessageAccessoryPanel.swift
+@@ -225,6 +225,8 @@
+         case forward(Forward)
+         case linkPreview(LinkPreview)
+         case suggestPost(SuggestPost)
++        /// OpenProgram: a title over a line of text, with nothing to close.
++        case info(title: String, text: String)
+     }
+     
+     let context: AccountContext
+@@ -385,7 +387,7 @@
+             case .forward:
+                 getCount = ApplicationSpecificNotice.getChatForwardOptionsTip(accountManager: accountManager)
+                 incrementCount = ApplicationSpecificNotice.incrementChatForwardOptionsTip(accountManager: accountManager)
+-            case .edit, .linkPreview, .suggestPost:
++            case .edit, .linkPreview, .suggestPost, .info:
+                 return
+             }
+             self.optionsHintDisposable = (getCount
+@@ -461,7 +463,7 @@
+                     messageIds = [reply.id]
+                 case let .forward(forward):
+                     messageIds = forward.messageIds
+-                case .linkPreview, .suggestPost:
++                case .linkPreview, .suggestPost, .info:
+                     messageIds = []
+                 }
+                 return messageIds
+@@ -528,6 +530,10 @@
+                 transition.setFrame(view: self.closeButtonIcon, frame: closeButtonIconFrame)
+             }
+             self.closeButtonIcon.tintColor = environment.theme.chat.inputPanel.inputControlColor
++            if case .info = component.contents {
++                self.closeButton.isHidden = true
++                self.closeButtonIcon.isHidden = true
++            }
+             
+             let secondaryTextColor = environment.theme.chat.inputPanel.inputPlaceholderColor
+             
+@@ -829,6 +835,9 @@
+                 
+                 titleText = [.text(NSAttributedString(string: authorName, font: Font.medium(14.0), textColor: environment.theme.chat.inputPanel.panelControlAccentColor))]
+                 textString = NSAttributedString(string: text, font: Font.regular(14.0), textColor: environment.theme.chat.inputPanel.primaryTextColor)
++            case let .info(title, text):
++                titleText.append(.text(NSAttributedString(string: title, font: Font.medium(14.0), textColor: environment.theme.chat.inputPanel.panelControlAccentColor)))
++                textString = NSAttributedString(string: text, font: Font.regular(14.0), textColor: environment.theme.chat.inputPanel.primaryTextColor)
+             case let .suggestPost(suggestPost):
+                 if suggestPost.state.editingOriginalMessageId != nil {
+                     titleText.append(.text(NSAttributedString(string: environment.strings.Chat_PostSuggestion_Suggest_InputEditTitle, font: Font.medium(14.0), textColor: environment.theme.chat.inputPanel.panelControlAccentColor)))
+@@ -1071,7 +1080,7 @@
+                 hintString = fittingHintString(environment.strings.Chat_ReplyPanel_HintReplyOptions, environment.strings.Chat_ReplyPanel_HintReplyOptionsShort)
+             case .forward:
+                 hintString = fittingHintString(environment.strings.Conversation_ForwardOptions_TapForOptions, environment.strings.Conversation_ForwardOptions_TapForOptionsShort)
+-            case .edit, .linkPreview, .suggestPost:
++            case .edit, .linkPreview, .suggestPost, .info:
+                 hintString = nil
+             }
+             var hintTextSize: CGSize?

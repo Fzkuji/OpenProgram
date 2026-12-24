@@ -5,6 +5,7 @@
     <state>/conversations/.converting/<name>/      one that is being made, thrown away after a kill
     <state>/conversations/.converting/<name>.lock  held by the process that converts it
     <state>/conversations/.converting/list.json    what was refused or failed, and why
+    <state>/conversations/.converting/ids.json     which ones came in under a new id
     <state>/conversations/<name>/                  a finished one
     <state>/conversations-before/<name>/           its old folder, unchanged
 
@@ -12,7 +13,11 @@ The order makes a kill harmless at every place. The new folder takes its name
 only after it was compared, closed and brought to the disk, and holds the note
 (operation ``conversion``) of the logs it was made from. The old folder moves
 last. So where both are found, the note says that the conversation was compared
-and only the end is missing, and a folder without it is not touched.
+and only the end is missing, and a folder without it is not touched: another
+conversation has that id, and the old one comes in under a new one, which
+follows from its own (``record/old_ids.py``). Its record names it in the same
+way, so it comes in once, however often this is killed. Then all that name it
+are told the new id.
 
 What cannot be read is never taken for empty: a log, a folder or a list whose
 reading fails makes that conversation or that step fail, and it is tried again.
@@ -42,23 +47,23 @@ from openprogram.host._platform.filesystem import (
     write_json_atomic)
 from openprogram.state.store.catalog import open_catalog
 from openprogram.state.store.project.former_list import convert_projects
-from openprogram.state.store.record import old_form, reading
+from openprogram.state.store.record import old_form, old_ids, reading
 from openprogram.state.store.record.database import Damaged, Deleted, NeedsNewer, StoreError, flush_file
-from openprogram.state.store.record.record import RECORD, Record, folder_name, is_deleted
+from openprogram.state.store.record.record import RECORD, Record, folder_name, is_deleted, visit
 from openprogram.state.store.record.old_form import held_back, logs_of, still_refused
 from openprogram.state.store.record.removal import FORMER, discard_new, remove_former
 from openprogram.state.store.session.files.session_lock import lock_file_current
 
-from . import comparison, old_log, places, writing
+from . import comparison, links, old_log, places, writing
 from .beside import Beside
 from .old_files import OldFiles
-from .old_view import OldView
+from .old_view import OldView, is_root
 from .settle import settle
 
 _log = logging.getLogger(__name__)
 
 WORK, _LIST = old_form.WORK, old_form.LIST
-_NOTE = "conversion"
+_NOTE = old_ids.NOTE
 _FULL = (errno.ENOSPC, errno.EDQUOT)
 #: What says nothing of the conversation: the disk, another process, memory. It is tried again.
 _PASSING = (OSError, MemoryError, sqlite3.Error, StoreError)
@@ -89,6 +94,7 @@ class Converted(NamedTuple):
     differences: dict[str, int] = {}
     unusual: dict[str, int] = {}        # what the old form said twice or not at all, and how that was settled
     sources: list[str] | None = None    # of one that stays: which conversations of other agents it follows, where it could be read
+    now: str = ""                       # the id it has now, where another conversation has its own
 
 
 class Step(NamedTuple):
@@ -127,6 +133,7 @@ def convert_some(state: str | os.PathLike[str], *, first: Iterable[str] = (), se
             if left and rest:
                 cpu = time.process_time() - cpu
                 time.sleep(max(0.0, cpu * rest - (time.monotonic() - began - cpu)))
+    _tell_all(state)
     return Step(done, bool(left))
 
 
@@ -153,7 +160,8 @@ def _prepare(state: Path) -> _Waiting:
     for id, followed in places.carry_deletions(state, known, seen).items():
         open_catalog(root).forget(id, followed)
     _finish_moves(state)
-    for id in [id for id in found if is_deleted(root, id)]:
+    for id in [id for id in found if old_form.was_deleted(state, id)
+               or is_deleted(root, id) and not old_ids.was_another(root, folder_name(id))]:
         places.finish_deletion(state, found.pop(id))
     noted = old_form.noted(root)
     if not noted["begun"]:
@@ -169,15 +177,8 @@ def _prepare(state: Path) -> _Waiting:
     open_catalog(root).note_old(seen)
     return _Waiting({id: folder for id, folder in found.items() if not held_back(noted, id, folder)
                      # Of those with a record, one inside the state directory still has to be put away.
-                     and (folder.is_relative_to(state) or not _seems_done(state, id, folder))},
+                     and (folder.is_relative_to(state) or old_form.waits(root, id, folder) is not False)},
                     places.by_conversation(known), named)
-
-
-def _seems_done(state: Path, id: str, folder: Path) -> bool:
-    try:
-        return _is_done(state, id, folder)
-    except _PASSING:
-        return False    # its own turn says what is wrong with it
 
 
 @contextmanager
@@ -220,7 +221,7 @@ def _opened(state: Path, id: str, starting: Callable[[Path | None], bool] | None
         return None
     with _claimed(state, folder_name(id), wait=True):        # another process may be at it, and then it is done
         folder = old_form.place_of(state, id)
-        if folder is None or not folder.is_relative_to(state) and _seems_done(state, id, folder):
+        if folder is None or not folder.is_relative_to(state) and old_form.waits(state / places.CONVERSATIONS, id, folder) is False:
             return None
         why = old_form.noted(state / places.CONVERSATIONS)["refused"].get(id)
         if why is not None and still_refused(why, folder):
@@ -321,7 +322,7 @@ def _noted(state: Path, folder: Path, result: Converted) -> Converted:
         _write_noted(root, noted["refused"], noted["failed"])
     if stays:
         try:
-            open_catalog(root).note_old(old_form.Look({id: folder}, {}, {}), only=id)
+            open_catalog(root).note_old(old_form.Look({id: folder}, {}, {}, set()), only=id)
         except _PASSING:
             _log.warning("the list does not say yet why conversation %s was not converted", id, exc_info=True)
     return result
@@ -395,30 +396,67 @@ def convert(state: Path, id: str, folder: Path, followed: dict[str, Any] | None 
     that holds the lock of the conversation.
     """
     root, about = state / places.CONVERSATIONS, about or _About()
-    target = root / folder_name(id)
-    if old_form.is_presumed(root, target.name):
-        (root / ".deleted" / target.name).unlink()      # here it is
-    if is_deleted(root, id):
-        return Converted(id, "deleted")
+    name = folder_name(id)
+    if old_form.is_presumed(root, name):
+        (root / ".deleted" / name).unlink()      # here it is
     with _nobody_writes(state, id, patience) as free:
         if not free:
             return Converted(id, "busy", "an older program has it open")
-        if _is_done(state, id, folder):
-            return Converted(id, "converted", _end(state, id, folder))
-        if (target / RECORD).exists() and not _give_way(target):
-            raise Refused("there is another conversation with this id")
+        if old_form.was_deleted(state, id):
+            return Converted(id, "deleted")     # the next step finishes that
         logs = logs_of(folder)
-        work = root / WORK / target.name
-        try:
-            unusual = make(work, id, folder, followed or {}, project, target, about)
-            if logs_of(folder) != logs:
-                return Converted(id, "busy", "it was written meanwhile")
-            _take_place(work, target, {"from": plain_path(folder), "logs": logs,
-                                       **({"left_out": about.left_out[:_NAMED]} if about.left_out else {})})
-        except BaseException:
-            remove_tree(work, ignore_errors=True)
-            raise
-        return Converted(id, "converted", _end(state, id, folder), unusual=dict(unusual))
+        own = old_ids.came_in_as(root, id, logs, plain_path(folder))
+        if own is not None and is_deleted(root, own):
+            places.finish_deletion(state, folder)
+            return Converted(id, "deleted", now=own)
+        unusual: Counter[str] = Counter()
+        work = root / WORK / name
+        while own is None:
+            new = _free_id(state, id, folder, logs)
+            target = root / folder_name(new)
+            try:
+                unusual = make(work, new, folder, followed or {}, project, target, about, id)
+                if logs_of(folder) != logs:
+                    return Converted(id, "busy", "it was written meanwhile")
+                if _take_place(work, target, folder.is_relative_to(state), {
+                        "from": plain_path(folder), "logs": logs, **({"id": id} if new != id else {}),
+                        **({"left_out": about.left_out[:_NAMED]} if about.left_out else {})}):
+                    own = new
+            except BaseException:
+                remove_tree(work, ignore_errors=True)
+                raise
+        return Converted(id, "converted", _end(state, id, own, folder), unusual=dict(unusual), now=own)
+
+
+def _free_id(state: Path, id: str, folder: Path, logs: list[list[Any]]) -> str:
+    """The first id no other conversation has: its own, or one that follows from it."""
+    root, new = state / places.CONVERSATIONS, id
+    while True:
+        if old_ids.has_record(root, new):
+            note = old_ids.note_of(root, new)
+            # Where its old folder was put away, this is another one at the same place.
+            if note is not None and not (state / FORMER / folder_name(new)).exists() and _went_on(note.facts, folder, logs):
+                raise Refused("an older program went on in it after it was converted")
+            if note is not None and _is_left_over(root / folder_name(new), folder):
+                raise Refused("it is what was left of a conversation that is converted")
+            if _give_way(root / folder_name(new)):
+                return new
+        elif not is_deleted(root, new):
+            return new
+        new = old_ids.next_id(new)
+
+
+def _went_on(note: dict[str, Any], folder: Path, logs: list[list[Any]]) -> bool:
+    """Whether these are the logs a record was made from, and what was written to them since. A log only grows."""
+    now = dict(map(tuple, logs))
+    return note.get("from") == plain_path(folder) and all(now.get(name, -1) >= size for name, size in note.get("logs") or [[None, 0]])
+
+
+def _is_left_over(target: Path, folder: Path) -> bool:
+    """Whether this folder holds the conversation the record ``target`` was made from, or a part of it: a move to another
+    project that was killed left it there. A record knows also the messages that were purged from it."""
+    ids = [(str(node["id"]),) for node in old_log.read(folder).nodes if not is_root(node)]
+    return not ids or visit(target, lambda db: any(db.execute("SELECT 1 FROM node WHERE id=?", id).fetchone() for id in ids))
 
 
 def _give_way(target: Path) -> bool:
@@ -438,41 +476,51 @@ def _give_way(target: Path) -> bool:
     return not (target / RECORD).exists()
 
 
-def _end(state: Path, id: str, folder: Path) -> str:
-    """What follows once the record is in its place. The old folder goes last: while it is there, this is done again.
+def _end(state: Path, id: str, own: str, folder: Path) -> str:
+    """What follows once the record is in its place, under the id ``own``. The old folder goes last: while it is there, this is
+    done again. One in the folder of a project stays, so its record says when this is over.
 
     The conversation is in use from now on, so what fails here is only named: another program has a file open, or the
     owner deleted the conversation at once.
     """
     try:
-        _follow_up(state, id, folder)
+        _follow_up(state, id, own, folder)
     except _PASSING as error:
         _log.warning("the old folder of conversation %s is not put away yet", id, exc_info=True)
         return type(error).__name__
     return ""
 
 
-def _follow_up(state: Path, id: str, folder: Path) -> None:
+def _follow_up(state: Path, id: str, own: str, folder: Path) -> None:
     root = state / places.CONVERSATIONS
-    record = Record(root / folder_name(id))
+    record = Record(root / folder_name(own))
     try:
+        if own != id:
+            _note_id(root, id, own)
         _relate(root, record)
         open_catalog(root).update(record)       # the search index follows by itself: it finds what is due
+        if not folder.is_relative_to(state):
+            with record.write() as w:
+                w.settle(_NOTE, "done")
     finally:
         record.rest()
-    _put_away(state, id, folder)
+    _put_away(state, own, folder)
 
 
 def make(work: Path, id: str, folder: Path, followed: dict[str, Any], project: str | None = None,
-         target: Path | None = None, about: _About | None = None) -> Counter[str]:
+         target: Path | None = None, about: _About | None = None, was: str | None = None) -> Counter[str]:
     """Write the conversation in ``folder`` as a record in ``work`` and compare them. Nothing in ``folder`` is changed.
 
-    ``target`` is where the caller moves ``work`` to.
+    ``target`` is where the caller moves ``work`` to. ``was`` is the id it had, when another conversation has that now.
     """
     about = about or _About()
     if work.exists():
         remove_tree(work)      # one that cannot go would be written into: this conversation is tried again later
-    view = OldView(old_log.read(folder), id)
+    old = old_log.read(folder)
+    if was is not None and was != id:
+        links.rename_old(old, {was: id})
+        followed = _left_to_it((target or work).parent, id, was, old.meta, followed)
+    view = OldView(old, id)
     settle(view)
     files = OldFiles(folder)
     record = Record(work, session_id=id, create=True, scratch=True)
@@ -505,10 +553,31 @@ def make(work: Path, id: str, folder: Path, followed: dict[str, Any], project: s
     return plan.seen
 
 
-def _take_place(work: Path, target: Path, note: dict[str, Any]) -> None:
+def _left_to_it(root: Path, id: str, was: str, meta: dict[str, Any], followed: dict[str, Any]) -> dict[str, Any]:
+    """What it still follows of other agents when another conversation has its id: each source goes on in one conversation.
+
+    ``meta`` loses the sessions of other agents its turns ran in that are another one's now: its next turn begins a new one.
+    """
+    catalog, others = open_catalog(root), {}
+    if old_ids.has_record(root, was):
+        others = visit(root / folder_name(was), lambda db: reading.items(db, "source"))
+
+    def is_anothers(key: str) -> bool:
+        source = catalog.source(key)
+        return key in others or source is not None and source.fate == "followed" and source.conversation != id
+    if isinstance(held := meta.get("harness_threads"), dict):
+        meta["harness_threads"] = {provider: {
+            branch: about for branch, about in records.items()
+            if not any(map(is_anothers, places.threads_of({"harness_threads": {provider: {branch: about}}})))}
+            for provider, records in held.items() if isinstance(records, dict)}
+    return {key: entry for key, entry in followed.items() if not is_anothers(key)}
+
+
+def _take_place(work: Path, target: Path, puts_away: bool, note: dict[str, Any]) -> bool:
+    """Give the record its name; whether it has it, and no other conversation got that meanwhile."""
     record = Record(work, scratch=True)
     with record.write(durable=False) as w:
-        w.operation(_NOTE, "conversion", **note)
+        w.operation(_NOTE, "conversion", state="done" if puts_away else "prepared", **note)
     if not record.rest():
         raise Refused("its new form is in use")
     record.close()
@@ -523,52 +592,39 @@ def _take_place(work: Path, target: Path, note: dict[str, Any]) -> None:
         flush_file(whole.fileno())
     try:
         retry_sharing_violation(lambda: os.rename(work, target))
-    except OSError as error:
+    except OSError:
         if target.exists():
-            raise Refused("there is another conversation with this id") from error
+            return False
         raise
     sync_directory(target.parent)
+    return True
 
 
-def _is_done(state: Path, id: str, folder: Path) -> bool:
-    """Whether the record that stands under this id was made from these logs, and was compared with them."""
-    target = state / places.CONVERSATIONS / folder_name(id)
-    if not (target / RECORD).exists():
-        return False
-    record = Record(target)
-    try:
-        note = record.operation(_NOTE)
-    except (Damaged, Deleted, NeedsNewer):
-        return False
-    finally:
-        record.close()
-    return note is not None and note.facts.get("logs") == logs_of(folder)
-
-
-def _put_away(state: Path, id: str, folder: Path) -> None:
+def _put_away(state: Path, own: str, folder: Path) -> None:
     """Move the old folder out of the way. One inside a project's own folder stays: that folder is the owner's."""
     if not folder.is_relative_to(state):
         return
-    before = state / FORMER / folder_name(id)
+    before = state / FORMER / folder_name(own)
     if before.exists():
         raise Refused(f"there is an older one in {FORMER}")
     before.parent.mkdir(exist_ok=True)
     retry_sharing_violation(lambda: os.rename(folder, before))
     sync_directory(before.parent)
     sync_directory(folder.parent)
-    _finish_move(state, folder.parent / places.RECOVERY / folder.name)
-    if is_deleted(state / places.CONVERSATIONS, id):
-        remove_former(state, folder_name(id))       # deleted meanwhile, by somebody who found nothing here yet
+    _finish_move(state, folder.parent / places.RECOVERY / folder.name, own)
+    if is_deleted(state / places.CONVERSATIONS, own):
+        remove_former(state, folder_name(own))      # deleted meanwhile, by somebody who found nothing here yet
 
 
 def _finish_moves(state: Path) -> None:
+    new = old_form.new_ids(state / places.CONVERSATIONS)
     for recovery in (state / places.PROJECTS).glob(f"*/chats/{places.RECOVERY}/*"):
-        _finish_move(state, recovery)
+        _finish_move(state, recovery, new[recovery.name]["id"] if recovery.name in new else recovery.name)
 
 
-def _finish_move(state: Path, recovery: Path) -> None:
+def _finish_move(state: Path, recovery: Path, own: str) -> None:
     """What the files of a turn were before it goes with the old folder, so that this one stays complete and is deleted whole."""
-    before = state / FORMER / folder_name(recovery.name)
+    before = state / FORMER / folder_name(own)
     if before.is_dir() and not (before / places.RECOVERY).exists() and not (recovery.parent.parent / recovery.name).exists():
         try:
             retry_sharing_violation(lambda: os.rename(recovery, before / places.RECOVERY))
@@ -606,25 +662,125 @@ def _relate(root: Path, record: Record) -> None:
     """A conversation that began as a copy and the one it was copied from name each other, whichever was converted first.
 
     The copy notes itself before it looks for the other, and the other looks for notes once it is in its place: when
-    both are converted at once, at least one of them finds the other.
+    both are converted at once, at least one of them finds the other. In the same way it looks for new ids after it took its
+    place: one that is noted later is told to all that have theirs (:func:`_tell_all`).
     """
     id = record.session_id
+    links.rename_in(record, _to_tell(root))
     origin = record.item("field", "forked_from")
     if origin is not None:
-        with locking.advisory_lock(root / WORK / f"{_FORKS_LOCK}.lock"):
+        with _forks_alone(root):
             waits = _forks(root)
             waits.setdefault(origin["conversation"], {})[id] = origin.get("node")
-            # With the disk before the old folder of the copy moves: it is not converted again after that.
-            write_json_atomic(root / WORK / "forks.json", waits, durable=True)
-            sync_directory(root / WORK)
+            _write_forks(root, waits)
         _name_fork(root / folder_name(origin["conversation"]), id, origin.get("node"))
+        if (new := _to_tell(root).get(origin["conversation"])) is not None:
+            links.rename_in(record, {origin["conversation"]: new})
+            _move_forks(root, origin["conversation"], new)
     for copy, node in _forks(root).get(id, {}).items():
         _name_fork(Path(record.folder), copy, node)
+
+
+def _forks_alone(root: Path) -> Any:
+    return locking.advisory_lock(root / WORK / f"{_FORKS_LOCK}.lock")
 
 
 def _forks(root: Path) -> dict[str, dict[str, Any]]:
     found = old_form.read_json(root / WORK / "forks.json")
     return found if isinstance(found, dict) else {}
+
+
+def _write_forks(root: Path, forks: dict[str, dict[str, Any]]) -> None:
+    # With the disk before the old folder of the copy moves: it is not converted again after that.
+    write_json_atomic(root / WORK / "forks.json", forks, durable=True)
+    sync_directory(root / WORK)
+
+
+# -- new ids ----------------------------------------------------------------------
+
+
+def _note_id(root: Path, id: str, own: str) -> None:
+    """Note the new id of a conversation, before its old folder moves, and take over its copies."""
+    with _forks_alone(root):
+        ids = old_form.new_ids(root)
+        if ids.get(id, {}).get("id") != own:
+            # Where the other one was converted too, those that name it mean that one: it had the id first.
+            ids[id] = {"id": own, "told": False, **({"apart": True} if _is_converted(root, id) else {})}
+            write_json_atomic(root / WORK / old_ids.IDS, ids, durable=True)
+            sync_directory(root / WORK)
+    if id in _to_tell(root):
+        _move_forks(root, id, own)
+
+
+def _to_tell(root: Path) -> dict[str, str]:
+    """Old id to new one, for what names one of these conversations."""
+    return {id: about["id"] for id, about in old_form.new_ids(root).items() if not about.get("apart")}
+
+
+def _is_converted(root: Path, id: str) -> bool:
+    return old_ids.has_record(root, id) and old_ids.note_of(root, id) is not None
+
+
+def _move_forks(root: Path, id: str, own: str) -> None:
+    """The copies of an old conversation were noted under its old id, and maybe named by the one that has it now."""
+    if copies := _forks(root).get(id):
+        if (root / folder_name(id) / RECORD).exists():
+            record = Record(root / folder_name(id))
+            try:
+                if wrong := copies.keys() & record.items("fork").keys():
+                    with record.write() as w:
+                        for copy in wrong:
+                            w.put("fork", copy, None)
+                    open_catalog(root).update(record)
+            except (Damaged, Deleted, NeedsNewer):
+                _log.warning("%s could not be told which copies are not its own", record.folder)
+            finally:
+                record.rest()
+        with _forks_alone(root):
+            forks = _forks(root)
+            forks[own] = {**forks.get(own, {}), **forks.pop(id, {})}
+            _write_forks(root, forks)
+    for copy, node in _forks(root).get(own, {}).items():
+        _name_fork(root / folder_name(own), copy, node)
+
+
+def _tell_all(state: Path) -> None:
+    """Have every converted conversation name those that came in under a new id by that one. Once for each new id:
+    where one record cannot be read now, the next step does it again."""
+    root = state / places.CONVERSATIONS
+    if not (new := old_ids.untold(old_form.new_ids(root))):
+        return
+    wanted = {id: own for id, own in _to_tell(root).items() if id in new}
+    told = [_tell(root, folder, wanted) for folder in (old_form.folders(root) if wanted else ()) if (folder / RECORD).exists()]
+    if not all(told):
+        return
+    with _forks_alone(root):
+        ids = old_form.new_ids(root)
+        for id, own in new.items():
+            if ids[id]["id"] == own:
+                ids[id]["told"] = True
+        write_json_atomic(root / WORK / old_ids.IDS, ids)
+
+
+def _tell(root: Path, folder: Path, new: dict[str, str]) -> bool:
+    """Whether nothing is left to tell this one."""
+    try:
+        if visit(folder, lambda db: reading.item(db, "op", _NOTE)) is None:
+            return True
+        record = Record(folder)
+        try:
+            if links.rename_in(record, new):
+                open_catalog(root).update(record)
+        finally:
+            record.rest()
+    except (Damaged, Deleted, NeedsNewer):
+        _log.warning("%s could not be told of the new ids %s", folder, sorted(new.values()))
+    except _PASSING as error:
+        if _is_full(error):
+            raise
+        _log.warning("%s was not told of the new ids %s yet", folder, sorted(new.values()), exc_info=True)
+        return False
+    return True
 
 
 def _name_fork(folder: Path, copy: str, node: Any) -> None:

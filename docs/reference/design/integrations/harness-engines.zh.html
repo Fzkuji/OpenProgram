@@ -37,7 +37,8 @@
 <tr><th scope="row">Codex</th><td><code translate="no">runtime/harnesses/codex/client.py</code>（进程与 JSON-RPC）、<code translate="no">engine.py</code>（一轮）、<code translate="no">items.py</code>（卡片）</td></tr>
 <tr><th scope="row">线程与交接</th><td><code translate="no">runtime/harnesses/handoff.py</code></td></tr>
 <tr><th scope="row">审批</th><td><code translate="no">runtime/permissions/approvals/live.py</code></td></tr>
-<tr><th scope="row">列表</th><td><code translate="no">runtime/harnesses/models.py</code>、<code translate="no">GET /api/harnesses</code>；Worker 启动时读取，旧的读数立即返回，同时在后台重新读取</td></tr>
+<tr><th scope="row">列表</th><td><code translate="no">runtime/harnesses/models.py</code>、<code translate="no">GET /api/harnesses</code>；Worker 启动时读取，旧的读数立即返回，同时在后台重新读取。对同一个 Agent 的各项询问并行进行。每次读取都重新询问程序的版本：经版本管理器启动的程序更新后，启动文件不变</td></tr>
+<tr><th scope="row">重启之后</th><td>程序、设置和登录状态没有变化时，上一个 Worker 的读数也作为旧的读数使用（<code translate="no">runtime/harnesses/kept.py</code>）；新读数不同时，刷新每个对话的设置</td></tr>
 <tr><th scope="row">网页</th><td><code translate="no">apps/web/components/chat/top-bar/menus/harness-menu.tsx</code>、<code translate="no">lib/models/harnesses.ts</code>、<code translate="no">lib/agents/session-harness.ts</code></td></tr>
 <tr><th scope="row">通过 OpenProgram 的模型</th><td><a href="model-gateway.zh.html">模型网关</a></td></tr>
 </tbody>
@@ -138,7 +139,8 @@
 <thead class="sr"><tr><th scope="col">要点</th><th scope="col">规则</th></tr></thead>
 <tbody>
 <tr><th scope="row">机器</th><td>引擎在对话所在的机器上运行，用那台机器的 Codex 和登录；配对机器的列表由那台机器给出。Environment 和 Channel 芯片不变。</td></tr>
-<tr><th scope="row">用哪个 Codex</th><td>用户自己安装的那个：设置了 <code translate="no">harnesses.codex.binary</code> 就用它，否则用 PATH 上的 <code translate="no">codex</code>，再否则用登录 shell 找到的。Windows 没有登录 shell，每个 Harness 都在新终端会得到的 PATH（从注册表读取）和各包管理器的目录里查找，因此 OpenProgram 运行期间安装的 Agent 也能找到。Codex 只列出它这个版本能运行的模型，更新 Codex 就能看到最新的模型。</td></tr>
+<tr><th scope="row">用哪个 Codex</th><td>用户自己安装的那个：设置了 <code translate="no">harnesses.codex.binary</code> 就用它，否则用 PATH 上的 <code translate="no">codex</code>，再否则用登录 shell 找到的。Codex 只列出它这个版本能运行的模型，更新 Codex 就能看到最新的模型。</td></tr>
+<tr><th scope="row">登录 shell 的 PATH</th><td>Windows 没有登录 shell，每个 Harness 都在新终端会得到的 PATH（从注册表读取）和各包管理器的目录里查找，因此 OpenProgram 运行期间安装的 Agent 也能找到。在其他系统上，所有 Harness 共用一次登录 shell 的回答；每小时和重启后重新询问一次，询问期间使用上次的 <code translate="no">PATH</code>；得到的 PATH 不同时，重新读取每个 Harness。</td></tr>
 <tr><th scope="row">文件夹</th><td>每次 <code translate="no">turn/start</code> 都带上对话当前的文件夹。</td></tr>
 <tr><th scope="row">分支</th><td>每个分支有自己的 Codex 线程，以及它看到的最后一条消息的 id。</td></tr>
 <tr><th scope="row">哪些轮次</th><td>自带工具允许清单的轮次留在 OpenProgram 自己的循环里，由它执行这份清单。跑在对话旁边的轮次（always-on 签到、定时任务、<code translate="no">agent</code> 工具启动的助手），只有在引擎把助手的线程和分支的线程分开保存时才交给引擎（Antigravity：<code translate="no">agent:&lt;它的第一条消息&gt;</code>）；其他引擎上它留在 OpenProgram 的循环里，正在用的线程不会被恢复，也不会被覆盖。</td></tr>
@@ -285,7 +287,7 @@
 <thead><tr><th scope="col">问题</th><th scope="col">T3 Code</th><th scope="col">Paseo</th><th scope="col">magpie</th><th scope="col">OpenProgram</th></tr></thead>
 <tbody>
 <tr><th scope="row">接入方式</th><td>Agent SDK</td><td>Agent SDK</td><td>CLI stream-JSON</td><td>CLI stream-JSON（Python 服务没有 Node SDK）；消息和控制请求与 SDK 相同</td></tr>
-<tr><th scope="row">用哪个 Claude Code</th><td>PATH 上的 <code translate="no">claude</code></td><td>PATH 上的 <code translate="no">claude</code></td><td>找到的或下载的</td><td><code translate="no">OPENPROGRAM_CLAUDE_BINARY</code>，否则在找到的所有安装里取版本最新的：Claude App 装的各版本、<code translate="no">~/.claude/local</code>、<code translate="no">~/.local/bin</code>、PATH 和登录 shell 的 PATH 上的每个 <code translate="no">claude</code>。版本从安装位置读（App 的 <code translate="no">claude-code/&lt;版本&gt;/</code>、<code translate="no">versions/&lt;版本&gt;</code>、npm 的 <code translate="no">package.json</code>、Homebrew 的 Caskroom），读不到才运行 <code translate="no">--version</code>；读不出版本的从不胜过读得出的（magpie 的 <code translate="no">Own</code> 把它算作未知）</td></tr>
+<tr><th scope="row">用哪个 Claude Code</th><td>PATH 上的 <code translate="no">claude</code></td><td>PATH 上的 <code translate="no">claude</code></td><td>找到的或下载的</td><td><code translate="no">OPENPROGRAM_CLAUDE_BINARY</code>，否则在找到的所有安装里取版本最新的：Claude App 装的各版本、<code translate="no">~/.claude/local</code>、<code translate="no">~/.local/bin</code>、PATH 和登录 shell 的 PATH 上的每个 <code translate="no">claude</code>。版本从安装位置读（App 的 <code translate="no">claude-code/&lt;版本&gt;/</code>、<code translate="no">versions/&lt;版本&gt;</code>、npm 的 <code translate="no">package.json</code>、Homebrew 的 Caskroom），读不到才运行 <code translate="no">--version</code>，这样的安装同时询问；读不出版本的从不胜过读得出的（magpie 的 <code translate="no">Own</code> 把它算作未知）</td></tr>
 <tr><th scope="row">Windows 上的 Claude Code</th><td>—</td><td>—</td><td><code translate="no">claude.exe</code> / <code translate="no">claude.cmd</code>，注册表 PATH，各包管理器目录</td><td>程序是 <code translate="no">claude.exe</code> 或 npm 的 <code translate="no">claude.cmd</code>（直接启动该批处理文件所运行的程序；其他批处理文件经 <code translate="no">cmd.exe</code> 运行，参数按它的规则加引号），App 装的版本在 <code translate="no">%APPDATA%\Claude\claude-code</code>，还会查注册表里的 PATH 和 npm、bun、Volta、pnpm 的目录（magpie 的 <code translate="no">FindTool</code>）。</td></tr>
 <tr><th scope="row">登录</th><td>用户自己的</td><td>用户自己的</td><td>读取并切换登录</td><td>T3 和 Paseo 的做法：用户自己的；运行 <code translate="no">claude auth login</code> 或在模型服务里添加 Anthropic API 密钥之前显示未登录。不拿 Claude App 自己的登录；登录被拒时提示怎么登录，而不是检查密钥</td></tr>
 <tr><th scope="row">进程</th><td>每个对话一个，空闲 2 分钟</td><td>每个智能体一个，空闲 60 分钟</td><td>每个调用方一个</td><td>每个对话分支一个，一轮结束就关掉：运行中的进程会在 <code translate="no">~/.claude/sessions</code> 登记占用这个对话，Claude App 不接着聊被别的进程占着的对话；换会话、文件夹或智能体就另起一个</td></tr>

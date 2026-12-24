@@ -7,7 +7,7 @@
 <table class="stack fixed">
 <thead><tr><th scope="col">检查</th><th scope="col">路径</th><th scope="col">计什么</th></tr></thead>
 <tbody>
-<tr><th scope="row">Worker</th><td>启动到端口打开、第一个页面、4 轮和 1,000 轮的对话各冷开和热开一次、长对话的图、对话列表、第一个页面之后自行加载的代码、搜索、第一条和后续的消息、一次工具调用、分 40 段到达的回复、长对话里的一条消息、空闲的两秒，以及全部合计</td><td>打开的文件、读写的字节、等待落盘的次数、折叠的日志记录、SQL 语句、Git 和其他进程、导入的模块和其中在事件循环上导入的、对其他计算机的连接、发出的帧和字节、Python 调用次数</td></tr>
+<tr><th scope="row">Worker</th><td>启动到端口打开、第一个页面、4 轮和 1,000 轮的对话各冷开和热开一次、长对话的图、对话列表、第一个页面之后自行加载的代码、搜索、第一条和后续的消息、一次工具调用、分 40 段到达的回复、长对话里的一条消息、空闲的两秒，以及全部合计</td><td>打开的文件、读写的字节、等待落盘的次数、从对话里读出的消息和调用、SQL 语句、Git 和其他进程、导入的模块和其中在事件循环上导入的、对其他计算机的连接、发出的帧和字节、Python 调用次数</td></tr>
 <tr><th scope="row">页面</th><td>启动时、外壳和按需加载的代码；N 和 10N 规模下打开、分 40 段到达的回复、一次工具调用、打字、一个对话移到前面、切换对话和切回、空闲的一分钟</td><td>按模块计的脚本和样式字节、提交次数、渲染的组件、请求、socket 消息、存储字节、DOM 节点</td></tr>
 </tbody>
 </table>
@@ -38,10 +38,10 @@
 <table class="stack">
 <thead><tr><th scope="col">路径</th><th scope="col">计数</th><th scope="col">何时降低</th></tr></thead>
 <tbody>
-<tr><th scope="row">冷开长对话</th><td>折叠 2,349 条记录，读 1.9 MB</td><td>只读最新的几轮</td></tr>
-<tr><th scope="row">长对话里的消息</th><td>400 万次 Python 调用</td><td>请求沿用之前转换好的历史</td></tr>
-<tr><th scope="row">长对话的图</th><td>发送 1.7 MB，每次给分支命名都发给所有页面</td><td>只发给打开了历史面板的页面，并且只发变化的部分</td></tr>
-<tr><th scope="row">第一个页面</th><td>读 5 MB，页面发 22 个请求</td><td>项目列表只读一次，页面对每样数据只请求一次</td></tr>
+<tr><th scope="row">冷开长对话</th><td>读 2,334 条消息和调用，80 万次 Python 调用</td><td>只读最新的几轮</td></tr>
+<tr><th scope="row">长对话里的消息</th><td>210 万次 Python 调用</td><td>请求沿用之前转换好的历史</td></tr>
+<tr><th scope="row">长对话的图</th><td>发送 0.16 MB，每次给分支命名都发给所有页面</td><td>只发给打开了历史面板的页面，并且只发变化的部分</td></tr>
+<tr><th scope="row">第一个页面</th><td>读 1 到 5 MB，页面发 15 个请求</td><td>项目列表只读一次，页面对每样数据只请求一次</td></tr>
 <tr><th scope="row">外壳代码</th><td>压缩前 3.9 MB 脚本</td><td>编辑器、文件树和公式在首次使用时才加载</td></tr>
 </tbody>
 </table>

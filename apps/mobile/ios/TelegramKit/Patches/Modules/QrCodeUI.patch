@@ -1,35 +1,141 @@
 Devices > Link Desktop Device scans the code a computer shows. Telegram's is
 `tg://login?token=…`; OpenProgram's is the computer's pairing link
 (`http(s)://host/#pair=…`), so the scanner takes that link too and hands it on
-whole as the token (Backend/TelegramComputers.swift pairs with it). Nothing
+whole as the token (Backend/TelegramComputers.swift pairs with it). A computer
+may take seconds to answer or not answer at all, so Telegram's progress shows
+meanwhile, a code that did not pair says why, and one whose computer did not
+answer can be tried again. What was added is named.
+The app says which links are pairing links (OpenProgramPairingLink). Nothing
 else differs from Telegram's file.
 
---- a/Sources/QrCodeScanScreen.swift	
-+++ b/Sources/QrCodeScanScreen.swift	
-@@ -23,7 +23,17 @@
+--- a/Sources/QrCodeScanScreen.swift
++++ b/Sources/QrCodeScanScreen.swift
+@@ -22,8 +22,12 @@
+ import PresentationDataUtils
  import BundleIconComponent
  import GlassBarButtonComponent
++import OverlayStatusController
  
-+private func isComputerPairingLink(_ code: String) -> Bool {
-+    guard let url = URL(string: code), let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https", let fragment = url.fragment else {
-+        return false
-+    }
-+    return (url.host == "openprogram.io" && url.path == "/pair.html" && fragment.hasPrefix("link=")) || fragment.hasPrefix("pair=") || fragment.contains("&pair=")
-+}
-+
  private func parseAuthTransferUrl(_ url: URL) -> Data? {
-+    if isComputerPairingLink(url.absoluteString) {
++    if OpenProgramPairingLink.isOne?(url.absoluteString) == true {
 +        return url.absoluteString.data(using: .utf8)
 +    }
      var tokenString: String?
      if let query = url.query, let components = URLComponents(string: "/?" + query), let queryItems = components.queryItems {
          for queryItem in queryItems {
-@@ -610,7 +620,7 @@
+@@ -94,6 +98,8 @@
+     private var codeDisposable: Disposable?
+     private var inForegroundDisposable: Disposable?
+     private let approveDisposable = MetaDisposable()
++    /// The computer whose code was scanned is being asked, or the person why it did not answer.
++    private var approving = false
+     
+     private var controllerNode: QrCodeScanScreenNode {
+         return self.displayNode as! QrCodeScanScreenNode
+@@ -167,7 +173,7 @@
+             return
+         }
+         if let navigationController = navigationController as? NavigationController {
+-            self.present(UndoOverlayController(presentationData: self.presentationData, content: .actionSucceeded(title: self.presentationData.strings.AuthSessions_AddedDeviceTitle, text: session?.appName ?? "Telegram for macOS", cancel: self.presentationData.strings.AuthSessions_AddedDeviceTerminate, destructive: true), elevatedLayout: false, animateInAsReplacement: false, action: { value in
++            self.present(UndoOverlayController(presentationData: self.presentationData, content: .actionSucceeded(title: self.presentationData.strings.AuthSessions_AddedDeviceTitle, text: session?.deviceModel ?? "", cancel: self.presentationData.strings.AuthSessions_AddedDeviceTerminate, destructive: true), elevatedLayout: false, animateInAsReplacement: false, action: { value in
+                 if value == .undo, let session = session {
+                     let _ = activeSessionsContext.remove(hash: session.hash).start()
+                     return true
+@@ -202,6 +208,57 @@
+         })
+     }
+     
++    /// Pairs with the computer whose code this is; a code that comes into view meanwhile waits.
++    private func approve(_ code: String) {
++        guard case let .authTransfer(activeSessionsContext) = self.subject, !self.approving, let url = URL(string: code), let parsedToken = parseAuthTransferUrl(url) else {
++            return
++        }
++        self.approving = true
++        let progress = OverlayStatusController(theme: self.presentationData.theme, type: .loading(cancelled: { [weak self] in
++            self?.approveDisposable.set(nil)
++            self?.approving = false
++        }))
++        self.present(progress, in: .window(.root))
++        self.approveDisposable.set((approveAuthTransferToken(account: self.context.account, token: parsedToken, activeSessionsContext: activeSessionsContext)
++        |> deliverOnMainQueue).start(next: { [weak self, weak progress] session in
++            progress?.dismiss()
++            guard let self else {
++                return
++            }
++            self.controllerNode.codeWithError = nil
++            Queue.mainQueue().after(1.5, {
++                activeSessionsContext.loadMore()
++            })
++            self.dismissWithSession(session: session)
++        }, error: { [weak self, weak progress] error in
++            progress?.dismiss()
++            guard let self else {
++                return
++            }
++            let problem = OpenProgramPairingLink.problem?(code, error)
++            let reject = { [weak self] in
++                guard let self else {
++                    return
++                }
++                self.approving = false
++                self.controllerNode.codeWithError = code
++                self.controllerNode.updateFocusedRect(nil)
++            }
++            guard let problem else {
++                reject()
++                return
++            }
++            var actions = [TextAlertAction(type: .genericAction, title: self.presentationData.strings.Common_OK, action: reject)]
++            if let retry = problem.retry {
++                actions.append(TextAlertAction(type: .defaultAction, title: retry, action: { [weak self] in
++                    self?.approving = false
++                    self?.approve(code)
++                }))
++            }
++            self.present(textAlertController(context: self.context, title: nil, text: problem.text, actions: actions, dismissOnOutsideTap: false), in: .window(.root))
++        }))
++    }
++    
+     @discardableResult
+     fileprivate func completeWithCode(_ code: String) -> Bool {
+         switch self.subject {
+@@ -249,28 +306,8 @@
+                 return
+             }
+             switch strongSelf.subject {
+-                case let .authTransfer(activeSessionsContext):
+-                    if let url = URL(string: code), let parsedToken = parseAuthTransferUrl(url) {
+-                        strongSelf.approveDisposable.set((approveAuthTransferToken(account: strongSelf.context.account, token: parsedToken, activeSessionsContext: activeSessionsContext)
+-                        |> deliverOnMainQueue).start(next: { session in
+-                            guard let strongSelf = self else {
+-                                return
+-                            }
+-                            strongSelf.controllerNode.codeWithError = nil
+-                            if case let .authTransfer(activeSessionsContext) = strongSelf.subject {
+-                                Queue.mainQueue().after(1.5, {
+-                                    activeSessionsContext.loadMore()
+-                                })
+-                            }
+-                            strongSelf.dismissWithSession(session: session)
+-                        }, error: { _ in
+-                            guard let strongSelf = self else {
+-                                return
+-                            }
+-                            strongSelf.controllerNode.codeWithError = code
+-                            strongSelf.controllerNode.updateFocusedRect(nil)
+-                        }))
+-                    }
++                case .authTransfer:
++                    strongSelf.approve(code)
+                 case .cryptoAddress:
+                     strongSelf.completeWithCode(code)
+                 case .peer:
+@@ -610,7 +647,7 @@
              let filteredCodes: [CameraCode]
              switch strongSelf.subject {
                  case .authTransfer:
 -                    filteredCodes = codes.filter { $0.message.hasPrefix("tg://") }
-+                    filteredCodes = codes.filter { $0.message.hasPrefix("tg://") || isComputerPairingLink($0.message) }
++                    filteredCodes = codes.filter { $0.message.hasPrefix("tg://") || OpenProgramPairingLink.isOne?($0.message) == true }
                  case .peer:
                      filteredCodes = codes.filter { $0.message.hasPrefix("https://t.me/") || $0.message.hasPrefix("t.me/") }
                  case .cryptoAddress:

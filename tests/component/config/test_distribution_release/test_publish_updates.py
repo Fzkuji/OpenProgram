@@ -461,9 +461,6 @@ def test_the_publishers_store_keeps_only_what_the_next_build_can_use(tmp_path, m
     last, commit = "20261201T000000Z-aaaaaaaaaaaa", "b" * 40
     make_version(layout, last, frontend="the last one")
     (layout.bases / "py3.12-ffffffffffffffff").mkdir()
-    for name in ("old-lock", "new-lock"):
-        (layout.toolchain / name).mkdir(parents=True)
-    os.utime(layout.toolchain / "old-lock", (0, 0))
 
     def build(_layout, request):
         assert (request.commit, request.parent) == (commit, last)
@@ -477,4 +474,80 @@ def test_the_publishers_store_keeps_only_what_the_next_build_can_use(tmp_path, m
     assert manifest["commit"] == commit and store.changed_files(layout.version(manifest["id"]), BASE) == []
     assert [entry.name for entry in layout.bases.iterdir()] == [BASE]
     assert [entry.name for entry in layout.frontends.iterdir()] == [f"{manifest['frontend_sha']}.zip"]
-    assert [entry.name for entry in layout.toolchain.iterdir()] == ["new-lock"]
+
+
+def _written(path: Path, days: float) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"pack")
+    for entry in (path, path.parent):
+        os.utime(entry, (time.time() - days * 86400,) * 2)
+    return path
+
+
+def test_what_a_cut_off_publisher_left_is_removed_and_what_another_one_writes_is_not(tmp_path, monkeypatch):
+    mod = _load_publish_updates()
+    monkeypatch.setenv("OPENPROGRAM_UPDATES_HOME", str(tmp_path))
+    layout = make_layout(tmp_path / "store" / "runtime")
+    for name in ("old-lock", "new-lock"):
+        (layout.toolchain / name).mkdir(parents=True)
+    os.utime(layout.toolchain / "old-lock", (0, 0))
+    left = _written(tmp_path / "out/repack/.pack-10351.tmp", days=2)
+    # One from an older checkout, which knows no lock.
+    beside = _written(tmp_path / "out/bbbbbbbbbbbb/latest.json", days=0)
+    packs = _written(tmp_path / "packs/pack-aaaaaaaaaaaa.pack", days=9)
+
+    with mod._publishing(), mod._out("cccccccccccc") as out:
+        assert not left.parent.exists() and packs.exists()
+        assert [entry.name for entry in layout.toolchain.iterdir()] == ["new-lock"]
+        _written(out / "code.pack", days=0)
+    assert [entry.name for entry in (tmp_path / "out").iterdir()] == ["bbbbbbbbbbbb"]
+    assert beside.exists() and packs.exists()
+
+
+def test_a_second_publisher_waits_until_the_first_one_ends(tmp_path, monkeypatch, capsys):
+    mod = _load_publish_updates()
+    monkeypatch.setenv("OPENPROGRAM_UPDATES_HOME", str(tmp_path))
+    first_ended, order = threading.Event(), []
+
+    def second() -> None:
+        with mod._publishing():
+            order.append(first_ended.is_set())
+
+    waiting = threading.Thread(target=second, daemon=True)
+    with mod._publishing():
+        waiting.start()
+        said, until = "", time.monotonic() + 20
+        while "another publisher is at work" not in said and time.monotonic() < until:
+            said += capsys.readouterr().err
+            time.sleep(0.01)
+        assert "another publisher is at work" in said and order == []
+        first_ended.set()
+    waiting.join(20)
+    assert order == [True]
+
+
+def test_a_file_that_is_gone_does_not_cost_the_one_online(tmp_path):
+    mod = _load_publish_updates()
+    calls = []
+
+    class Offline(mod.GitHub):
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def api(self, *arguments: str, missing_ok: bool = False) -> dict:
+            calls.append(arguments)
+            return {"id": 2}
+
+    release = {"id": 1, "assets": {"latest.json": 1}}
+    with pytest.raises(mod.Failed, match="latest.json was not uploaded"):
+        Offline().upload(release, tmp_path / "latest.json")
+    assert calls == [] and release["assets"] == {"latest.json": 1}
+
+
+def test_the_commands_that_write_packs_clear_the_publishers_folder(tmp_path, monkeypatch):
+    mod = _load_publish_updates()
+    monkeypatch.setenv("OPENPROGRAM_UPDATES_HOME", str(tmp_path))
+    left = _written(tmp_path / "out/0123456789ab/code.pack", days=2)
+    monkeypatch.setattr(mod, "_gc", lambda _options: 0 if not left.exists() else 1)
+    monkeypatch.setattr(sys, "argv", ["publish-updates.py", "gc"])
+    assert mod.main() == 0

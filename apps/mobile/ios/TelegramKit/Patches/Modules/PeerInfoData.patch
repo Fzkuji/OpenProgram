@@ -1,24 +1,40 @@
 An agent's profile says who the agent is and opens the chat with it.
-Nothing stands behind muting or blocking an agent, or behind the More
-menu's entries, so a bot's profile keeps Message alone under its name.
+Nothing stands behind stopping an agent or behind the More menu's entries, so
+its profile has neither.
 A project's info keeps Mute and Search: Edit is for an account that may
 change the group's info, and a project is not left, boosted or cleared from
 the phone, so the account's being its admin offers neither Edit nor More.
 Nothing else differs from Telegram's file.
 
---- a/Sources/PeerInfoData.swift	
-+++ b/Sources/PeerInfoData.swift	
-@@ -2721,6 +2721,9 @@
- public func peerInfoHeaderButtons(peer: EnginePeer?, cachedData: EngineCachedPeerData?, isOpenedFromChat: Bool, isExpanded: Bool, videoCallsEnabled: Bool, isSecretChat: Bool, isContact: Bool, threadInfo: EngineMessageHistoryThread.Info?) -> [PeerInfoHeaderButtonKey] {
-     var result: [PeerInfoHeaderButtonKey] = []
-     if case let .user(user) = peer {
-+        if user.botInfo != nil {
-+            return isOpenedFromChat ? [] : [.message]
-+        }
-         if !isOpenedFromChat {
-             result.append(.message)
+--- a/Sources/PeerInfoData.swift
++++ b/Sources/PeerInfoData.swift
+@@ -2122,6 +2122,9 @@
+                     if let cachedData = view.cachedData as? CachedChannelData, let peer = peerViewMainPeer(view) as? TelegramChannel {
+                         if case .broadcast = peer.info {
+                             return nil
++                        } else if peer.isForum {
++                            // A project's page counts its chats (participantsSummary), and no member is online.
++                            return nil
+                         } else if let memberCount = cachedData.participantsSummary.memberCount, memberCount > 50 {
+                             return true
+                         } else {
+@@ -2744,13 +2747,10 @@
+         result.append(.mute)
+         if isOpenedFromChat {
+             result.append(.search)
+-        }
+-        
+-        if user.botInfo != nil, let cachedData = cachedData as? CachedUserData, !cachedData.isBlocked {
+-            result.append(.stop)
          }
-@@ -2770,13 +2773,7 @@
+         
+-        if peerInfoUserHeaderHasMore(user, isSecretChat: isSecretChat, isContact: isContact) {
++        // An agent is not blocked, and nothing stands behind its More menu.
++        if user.botInfo == nil, peerInfoUserHeaderHasMore(user, isSecretChat: isSecretChat, isContact: isContact) {
+             result.append(.more)
+         }
+     } else if case let .channel(channel) = peer {
+@@ -2770,13 +2770,7 @@
                  hasDiscussion = false
              }
              
@@ -33,12 +49,12 @@ Nothing else differs from Telegram's file.
              
              let canViewStats: Bool
              if let cachedChannelData = cachedData as? CachedChannelData {
-@@ -2882,8 +2879,6 @@
-             if peer.flags.contains(.isCreator) {
+@@ -2883,8 +2877,6 @@
                  return true
              } else if peer.hasPermission(.changeInfo) {
--                return true
--            } else if let _ = peer.adminRights {
                  return true
+-            } else if let _ = peer.adminRights {
+-                return true
              }
              return false
+         }

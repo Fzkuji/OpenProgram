@@ -24,6 +24,8 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Iterable, Optional
 
+from openprogram.state.store.record.old_form import StillOld
+
 from . import bring, claude_code, codex
 from .followed import SPACE, Followed, key as source_key, new_id
 from .model import AGENT_LABELS, AGENTS, CLAUDE_CODE, CODEX, Candidate, ExternalSession
@@ -411,8 +413,12 @@ def plan_imports(
     followed = Followed(store)
     rows: list[dict[str, Any]] = []
     for candidate in _selected(agents, roots, paths, since):
-        entry = followed.entry(candidate.agent, candidate.source_id)
         result = _result(candidate)
+        try:
+            entry = followed.entry(candidate.agent, candidate.source_id)
+        except StillOld as waits:
+            rows.append({**result, "status": "failed", "error": str(waits)})
+            continue
         state = _state(candidate, entry, store)
         if state in ("imported", "empty"):
             rows.append({**result, "status": "unchanged" if state == "imported" else "empty",

@@ -14,19 +14,23 @@ from openprogram.interfaces.sdk import (
     TurnStarted,
     UsageUpdate,
 )
-from tests.support.live_worker import Call, Say
+from tests.support.live_worker import Call, Hold, Say
 
 
 def test_a_turn_streams_its_text_and_ends_with_the_reply_and_its_usage(worker):
-    worker.model.reply(Say("Hello there"))
+    worker.model.reply(Say("Hello there"), Hold())
     with OpenProgram(url=worker.url, token=worker.token) as op:
         session = op.session()
         turn = session.send("hi")
-        events = list(turn)
+        events = []
+        for event in turn:
+            events.append(event)
+            if isinstance(event, TextDelta):
+                worker.model.release()  # The text is here while the model call goes on.
         result = turn.result()
 
-    deltas = [event.text for event in events if isinstance(event, TextDelta)]
-    assert len(deltas) >= 2 and "".join(deltas) == "Hello there"
+    # In one piece or more: what waits for a busy connection is sent as one.
+    assert "".join(event.text for event in events if isinstance(event, TextDelta)) == "Hello there"
     assert isinstance(events[0], TurnStarted) and events[0].execution_id == result.execution_id
     assert any(isinstance(event, StatusChanged) and event.status == "running" for event in events)
     assert any(isinstance(event, UsageUpdate) for event in events)

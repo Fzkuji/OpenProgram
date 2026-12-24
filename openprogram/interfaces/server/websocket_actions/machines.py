@@ -102,6 +102,9 @@ def _id(cmd: dict) -> str:
 
 async def handle_list_machines(ws, cmd: dict):
     snapshot = await asyncio.to_thread(_snapshot)
+    # A client that adds no machine reads the machines and not the kinds with their settings.
+    if isinstance(fields := cmd.get("fields"), list):
+        snapshot = {name: value for name, value in snapshot.items() if name in fields}
     await _reply(ws, "machines", {**snapshot, **request_reference(cmd, "list_machines")})
 
 
@@ -173,9 +176,10 @@ def _connect(link: str, name: str):
                   "device_id": paired["device_id"]}
     if paired["routes"]:
         connection["routes"] = paired["routes"]
-    # Pairing again with a computer already here (its pairing was revoked, or
-    # its link was pasted twice) renews that entry and keeps its id and name.
-    before = _paired_at(machines, [paired["url"], *paired["routes"]])
+    # Pairing again with a computer already here (its pairing was revoked, its
+    # link was pasted twice, its address changed) renews that entry and keeps
+    # its id and name.
+    before = _paired_before(machines, paired.get("host_id") or "", [paired["url"], *paired["routes"]])
     if before is not None:
         return machines.save_machine({"id": before.id, "name": name.strip() or before.name,
                                       "connection": connection})
@@ -184,15 +188,23 @@ def _connect(link: str, name: str):
     return machines.save_machine({"name": name, "connection": connection})
 
 
-def _paired_at(machines, routes: list[str]):
-    """The paired computer already saved at one of ``routes``, if any."""
+def _paired_before(machines, host_id: str, routes: list[str]):
+    """The entry of the OpenProgram with this permanent id, else the one saved at one of ``routes``, if any.
+
+    An address passes from one computer to another, so an entry known to be
+    another OpenProgram is not taken for this one by its address.
+    """
     from openprogram.host.machines.peer import is_paired, routes_of
 
+    known = [machine for machine in machines.list_machines() if is_paired(machine)]
+    if host_id:
+        named = next((machine for machine in known if machine.host_id == host_id), None)
+        if named is not None:
+            return named
     wanted = set(routes_of({"url": routes[0], "routes": routes[1:]}))
-    for machine in machines.list_machines():
-        if is_paired(machine) and wanted.intersection(routes_of(machine.connection.settings)):
-            return machine
-    return None
+    return next((machine for machine in known
+                 if wanted.intersection(routes_of(machine.connection.settings))
+                 and not (host_id and machine.host_id)), None)
 
 
 async def handle_connect_openprogram(ws, cmd: dict):

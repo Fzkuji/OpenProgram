@@ -117,7 +117,9 @@ def database(transcript: str) -> Path:
 
 
 def stamp(paths: list[Path]) -> Optional[tuple[int, int]]:
-    """The size of ``paths`` together and the newest of their times; None when the first is gone."""
+    """The size of ``paths`` together and the newest of their times; None when the first is gone.
+    An empty file adds nothing: an empty write-ahead log is made, and touched, whenever a program
+    opens the database, a reader too."""
     size = mtime = 0
     for k, path in enumerate(paths):
         try:
@@ -126,9 +128,16 @@ def stamp(paths: list[Path]) -> Optional[tuple[int, int]]:
             if k == 0:
                 return None
             continue
+        if k and not st.st_size:
+            continue
         size += st.st_size
         mtime = max(mtime, st.st_mtime_ns)
     return size, mtime
+
+
+def changed_whole(path: str, prev: FileMark, parts: list[Path]) -> bool:
+    """Whether ``path`` or one of ``parts`` is another than when ``prev`` was taken; no when it is gone."""
+    return stamp([Path(path), *parts]) not in (None, (prev.size, prev.mtime_ns))
 
 
 def read_whole(path: str, prev: Optional[FileMark], parts: list[Path], lines: bool = True) -> Optional[Read]:
@@ -202,9 +211,17 @@ def session_fields(cid: str, home: Path, prefix: str = "") -> tuple[str, dict[st
 
 # -- agy's transcript ------------------------------------------------------------
 
-def read(path: str, prev: Optional[FileMark]) -> Optional[Read]:
+def _parts(path: str) -> list[Path]:
     db = database(path)
-    return read_whole(path, prev, [db, Path(f"{db}-wal")])
+    return [db, Path(f"{db}-wal")]
+
+
+def changed(path: str, prev: FileMark) -> bool:
+    return changed_whole(path, prev, _parts(path))
+
+
+def read(path: str, prev: Optional[FileMark]) -> Optional[Read]:
+    return read_whole(path, prev, _parts(path))
 
 
 def _int(value: Any) -> Optional[int]:

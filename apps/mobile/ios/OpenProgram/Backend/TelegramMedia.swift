@@ -19,23 +19,36 @@ struct TelegramFile: Equatable {
 enum TelegramMarkers {
     private static let pattern = try! NSRegularExpression(pattern: #"\[attach(?:ed|ment):\s*([^()\[\]]+?)\s*\(([^,)]+),\s*([\d.]+)\s*KB(?:,\s*([^)]+))?\)\s*@json\s*("(?:\\.|[^"\\])*")(?:\s*@previewjson\s*("(?:\\.|[^"\\])*"))?\]"#)
 
-    static func split(_ text: String) -> (text: String, files: [TelegramFile]) {
+    /// The files a text names, each with the place of its marker.
+    private static func find(in text: String) -> [(file: TelegramFile, range: NSRange)] {
         guard text.contains("@json") else {
-            return (text, [])
+            return []
         }
+        let whole = text as NSString
+        return self.pattern.matches(in: text, range: NSRange(location: 0, length: whole.length)).compactMap { match in
+            // The second path is the chat's own copy of the file, kept as it was sent.
+            let quoted = whole.substring(with: match.range(at: match.range(at: 6).location != NSNotFound ? 6 : 5))
+            guard let path = (try? JSONSerialization.jsonObject(with: Data(quoted.utf8), options: .fragmentsAllowed)) as? String else {
+                return nil
+            }
+            return (TelegramFile(name: whole.substring(with: match.range(at: 1)).trimmingCharacters(in: .whitespaces), path: path), match.range)
+        }
+    }
+
+    /// The files a text names, each with its marker as it stands there.
+    static func markers(in text: String) -> [(file: TelegramFile, marker: String)] {
+        return self.find(in: text).map { ($0.file, (text as NSString).substring(with: $0.range)) }
+    }
+
+    static func split(_ text: String) -> (text: String, files: [TelegramFile]) {
         let whole = text as NSString
         var files: [TelegramFile] = []
         var rest = ""
         var at = 0
-        for match in self.pattern.matches(in: text, range: NSRange(location: 0, length: whole.length)) {
-            // The second path is the chat's own copy of the file, kept as it was sent.
-            let quoted = whole.substring(with: match.range(at: match.range(at: 6).location != NSNotFound ? 6 : 5))
-            guard let path = (try? JSONSerialization.jsonObject(with: Data(quoted.utf8), options: .fragmentsAllowed)) as? String else {
-                continue
-            }
-            rest += whole.substring(with: NSRange(location: at, length: match.range.location - at))
-            at = match.range.location + match.range.length
-            files.append(TelegramFile(name: whole.substring(with: match.range(at: 1)).trimmingCharacters(in: .whitespaces), path: path))
+        for (file, range) in self.find(in: text) {
+            rest += whole.substring(with: NSRange(location: at, length: range.location - at))
+            at = NSMaxRange(range)
+            files.append(file)
         }
         if files.isEmpty {
             return (text, [])
@@ -69,7 +82,7 @@ enum TelegramMarkers {
                 text = ""
             }
         }
-        return text.isEmpty ? names.joined(separator: ", ") : text
+        return text.isEmpty ? AppLanguage.list(names) : text
     }
 }
 
@@ -321,50 +334,92 @@ struct TelegramUpload {
     var facts: TelegramFileFacts
 }
 
-/// The files of the chats: what is known of each the computer keeps, by its
-/// path, and the files Telegram is uploading. A file's facts are learned once
-/// and kept in a file of their own.
+/// The files of one computer's chats: what is known of each, by its path.
+/// A file's facts are learned once and kept in the computer's folder.
 final class TelegramFiles {
-    /// A file's bytes are the computer's: `session` and `path` say which.
-    static func reference(session: String, path: String) -> Data {
-        return Data((session + "\n" + path).utf8)
+    /// A file's bytes are the computer's: which computer, and what it is asked.
+    func reference(session: String, path: String) -> Data {
+        return Data(("\n" + self.computer + "\n" + session + "\n" + path).utf8)
     }
 
-    static func place(of reference: Data) -> (session: String, path: String)? {
-        guard let text = String(data: reference, encoding: .utf8), let cut = text.firstIndex(of: "\n") else {
+    /// `computer` is nil in what Telegram kept from when the phone answered
+    /// for one computer: such a reference begins with the chat.
+    static func place(of reference: Data) -> (computer: String?, session: String, path: String)? {
+        guard let text = String(data: reference, encoding: .utf8) else {
             return nil
         }
-        return (String(text[..<cut]), String(text[text.index(after: cut)...]))
+        let named = text.hasPrefix("\n")
+        let parts = text.dropFirst(named ? 1 : 0).split(separator: "\n", maxSplits: named ? 2 : 1, omittingEmptySubsequences: false).map(String.init)
+        guard parts.count == (named ? 3 : 2) else {
+            return nil
+        }
+        return (named ? parts[0] : nil, parts[parts.count - 2], parts[parts.count - 1])
     }
 
-    /// The number Telegram knows a file by: the same for the same path.
-    static func id(of path: String) -> Int64 {
+    /// The number Telegram knows a file by, and keeps its bytes under: the
+    /// same for the same path of the same computer.
+    func id(of path: String) -> Int64 {
         var hash: UInt64 = 0xcbf2_9ce4_8422_2325
-        for byte in path.utf8 {
+        for byte in (self.stored.byPath ? path : self.computer + "\n" + path).utf8 {
             hash = (hash ^ UInt64(byte)) &* 0x0000_0100_0000_01b3
         }
         return Int64(hash & UInt64(Int64.max)) | 1
     }
 
-    private var facts: [String: TelegramFileFacts] = [:]
+    /// The names Telegram keeps the bytes of the files under
+    /// (`CloudPhotoSizeMediaResource`, `CloudDocumentMediaResource`): as a
+    /// picture or as a file, whichever a message shows it as.
+    var resources: Set<String> {
+        return Set(self.facts.keys.filter { $0.hasPrefix("/") }.map(self.id).flatMap { id in
+            ["telegram-cloud-photo-size-2-\(id)-y", "telegram-cloud-document-2-\(id)"]
+        })
+    }
+
+    private struct Stored: Codable {
+        /// Files are numbered by their path alone, as when the facts of all
+        /// computers were one file: Telegram has them under these numbers.
+        var byPath = false
+        var facts: [String: TelegramFileFacts] = [:]
+    }
+
+    private let computer: String
+    private var stored = Stored()
+    private var facts: [String: TelegramFileFacts] {
+        get { return self.stored.facts }
+        _modify { yield &self.stored.facts }
+    }
     /// Files the computer did not give when asked, until it is reached again.
     private var absent = Set<String>()
     private var asking: [String: [() -> Void]] = [:]
-    private var parts: [Int64: [Int32: Data]] = [:]
-    private var partsSize: [Int64: Int] = [:]
-    private var staged: [Int64: TelegramUpload] = [:]
-    private var unwritten: [String: TelegramFileFacts]?
-    private let url: URL?
+    private var unwritten: Stored?
+    private var url: URL?
     private let writing = DispatchQueue(label: "ai.openprogram.telegram.files", qos: .utility)
 
-    /// What the computer takes of one file.
-    static let limit = 32 << 20
-
-    init() {
-        self.url = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?.appendingPathComponent("telegram-files.json")
-        if let url = self.url, let data = try? Data(contentsOf: url), let facts = try? JSONDecoder().decode([String: TelegramFileFacts].self, from: data) {
-            self.facts = facts
+    init(computer: String) {
+        self.computer = computer
+        self.url = TelegramFiles.file(of: computer)
+        if let url = self.url, let data = try? Data(contentsOf: url), let stored = try? JSONDecoder().decode(Stored.self, from: data) {
+            self.stored = stored
         }
+    }
+
+    private static func file(of computer: String) -> URL? {
+        return TelegramKept.folder(of: computer)?.appendingPathComponent("files.json")
+    }
+
+    /// Gives each computer its own of the facts that were one file for all.
+    static func divide(among computers: Set<String>) {
+        guard let old = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?.appendingPathComponent("telegram-files.json"), let data = try? Data(contentsOf: old) else {
+            return
+        }
+        if let facts = try? JSONDecoder().decode([String: TelegramFileFacts].self, from: data), let divided = try? JSONEncoder().encode(Stored(byPath: true, facts: facts)) {
+            for computer in computers {
+                if let url = self.file(of: computer) {
+                    TelegramKept.write(divided, to: url)
+                }
+            }
+        }
+        try? FileManager.default.removeItem(at: old)
     }
 
     func facts(of path: String) -> TelegramFileFacts? {
@@ -515,19 +570,35 @@ final class TelegramFiles {
         guard let url = self.url else {
             return
         }
-        let facts = self.facts
+        let stored = self.stored
         self.writing.async {
             let waiting = self.unwritten != nil
-            self.unwritten = facts
+            self.unwritten = stored
             if waiting {
                 return
             }
             self.writing.asyncAfter(deadline: .now() + 0.3) {
-                if let facts = self.unwritten, let data = try? JSONEncoder().encode(facts) {
-                    try? data.write(to: url, options: .atomic)
-                }
-                self.unwritten = nil
+                self.write(to: url)
             }
+        }
+    }
+
+    private func write(to url: URL) {
+        if let stored = self.unwritten, let data = try? JSONEncoder().encode(stored) {
+            TelegramKept.write(data, to: url)
+        }
+        self.unwritten = nil
+    }
+
+    /// Writes what waits, and nothing after it: a computer that is forgotten
+    /// has its folder deleted next.
+    func close() {
+        guard let url = self.url else {
+            return
+        }
+        self.url = nil
+        self.writing.sync {
+            self.write(to: url)
         }
     }
 
@@ -539,7 +610,7 @@ final class TelegramFiles {
             return nil
         }
         let kind = facts.kind(named: file.name)
-        return (TelegramFiles.media(facts, kind: kind, name: file.name, id: TelegramFiles.id(of: file.path), reference: TelegramFiles.reference(session: session, path: file.path), date: date), kind)
+        return (TelegramFiles.media(facts, kind: kind, name: file.name, id: self.id(of: file.path), reference: self.reference(session: session, path: file.path), date: date), kind)
     }
 
     static func media(_ facts: TelegramFileFacts, kind: TelegramFileFacts.Kind, name: String, id: Int64, reference: Data, date: Int32) -> Api.MessageMedia {
@@ -570,18 +641,32 @@ final class TelegramFiles {
         return .messageMediaDocument(.init(flags: flags, document: .document(.init(flags: thumbs == nil ? 0 : bits(0), id: id, accessHash: 1, fileReference: Buffer(data: reference), date: date, mimeType: facts.type, size: facts.size, thumbs: thumbs, videoThumbs: nil, dcId: 2, attributes: attributes)), altDocuments: nil, videoCover: nil, videoTimestamp: nil, ttlSeconds: nil))
     }
 
-    // MARK: Uploads
+}
+
+/// The files Telegram is uploading, before a message says where they go.
+final class TelegramUploads {
+    /// What a computer takes: of one file, and with one message all of them together, and how many.
+    static let limit = 32 << 20
+    static let limitTogether = 64 << 20
+    static let count = 20
+
+    private var parts: [Int64: [Int32: Data]] = [:]
+    private var partsSize: [Int64: Int] = [:]
+    private var staged: [Int64: TelegramUpload] = [:]
 
     /// Keeps one part of a file Telegram uploads; false once the file is
-    /// more than the computer takes.
-    func keep(part: Int32, of file: Int64, _ bytes: Data) -> Bool {
-        let size = (self.partsSize[file] ?? 0) + bytes.count
-        if size > TelegramFiles.limit {
+    /// more than the computer takes, which `exceeded` is told once.
+    func keep(part: Int32, of file: Int64, _ bytes: Data, exceeded: () -> Void) -> Bool {
+        let before = self.partsSize[file] ?? 0
+        let size = before + bytes.count
+        self.partsSize[file] = size
+        if size > TelegramUploads.limit {
             self.parts[file] = nil
-            self.partsSize[file] = size
+            if before <= TelegramUploads.limit {
+                exceeded()
+            }
             return false
         }
-        self.partsSize[file] = size
         self.parts[file, default: [:]][part] = bytes
         return true
     }
@@ -718,15 +803,64 @@ private func refusal(_ media: Api.InputMedia, at place: Int? = nil) -> TelegramA
     }
 }
 
+/// The profile photos of the agents the person gave a picture. The app draws
+/// them (`draw`): such an agent has a picture on its computer, and no file.
+enum TelegramAgentPhotos {
+    static let side: Int32 = 640
+    static var draw: ((_ user: Int64, _ side: Int32) -> Data?)?
+    private static let drawn = NSCache<NSString, NSData>()
+
+    static func photo(of agent: TelegramWorld.Agent) -> Api.Photo? {
+        guard let id = agent.photo else {
+            return nil
+        }
+        let size = Api.PhotoSize.photoSize(.init(type: "x", w: self.side, h: self.side, size: Int32(self.picture(of: agent, small: false)?.count ?? 0)))
+        return .photo(.init(flags: 0, id: id, accessHash: 1, fileReference: Buffer(data: Data()), date: 0, sizes: [size], videoSizes: nil, dcId: 2))
+    }
+
+    /// The bytes of a photo Telegram asks for by its peer or its number.
+    static func picture(at location: Api.InputFileLocation, of agents: [TelegramWorld.Agent]) -> Data? {
+        switch location {
+        case let .inputPeerPhotoFileLocation(data):
+            guard case let .inputPeerUser(peer) = data.peer, let agent = agents.first(where: { $0.user == peer.userId }) else {
+                return nil
+            }
+            return self.picture(of: agent, small: data.flags & 1 == 0)
+        case let .inputPhotoFileLocation(data):
+            return agents.first(where: { $0.photo == data.id }).flatMap { self.picture(of: $0, small: false) }
+        default:
+            return nil
+        }
+    }
+
+    private static func picture(of agent: TelegramWorld.Agent, small: Bool) -> Data? {
+        guard let id = agent.photo else {
+            return nil
+        }
+        let side = small ? self.side / 4 : self.side
+        let key = "\(id) \(side)" as NSString
+        if let held = self.drawn.object(forKey: key) {
+            return held as Data
+        }
+        let made = self.draw?(agent.user, side)
+        if let made {
+            self.drawn.setObject(made as NSData, forKey: key)
+        }
+        return made
+    }
+}
+
 /// Files: Telegram uploads one in parts and sends a message naming it, and
 /// reads one in parts where a message carries it. The computer keeps the
 /// files, so a file sent is handed to it with the message, and a file read
 /// is read from it.
 extension TelegramServer {
     func registerMedia() {
-        let world = self.world
+        let catalogue = self.catalogue
         let part: Handler = { request, reply in
-            guard let bytes = request["bytes"] as? Data, world.files.keep(part: request.int32("file_part"), of: request.int64("file_id"), bytes) else {
+            guard let bytes = request["bytes"] as? Data, catalogue.uploads.keep(part: request.int32("file_part"), of: request.int64("file_id"), bytes, exceeded: {
+                catalogue.tell(TelegramServer.tooLarge)
+            }) else {
                 reply(.error(400, "FILE_PARTS_INVALID"))
                 return
             }
@@ -740,22 +874,22 @@ extension TelegramServer {
                 reply(.error(400, "MEDIA_INVALID"))
                 return
             }
-            guard let upload = world.files.upload(media) else {
+            guard let upload = catalogue.uploads.upload(media) else {
                 reply(refusal(media))
                 return
             }
-            reply(value(world.files.stage(upload)))
+            reply(value(catalogue.uploads.stage(upload)))
         }
         self.on("messages.sendMedia") { [weak self] request, reply in
             guard let media = request["media"] as? Api.InputMedia else {
                 reply(.error(400, "MEDIA_INVALID"))
                 return
             }
-            guard let upload = world.files.upload(media) else {
+            guard let upload = catalogue.uploads.upload(media) else {
                 reply(refusal(media))
                 return
             }
-            self?.deliver(request, text: request.string("message"), files: [upload], randoms: [request.int64("random_id")], reply: reply)
+            self?.deliver(request, text: request.written, files: [upload], randoms: [request.int64("random_id")], reply: reply)
         }
         self.on("messages.sendMultiMedia") { [weak self] request, reply in
             var uploads: [TelegramUpload] = []
@@ -766,14 +900,14 @@ extension TelegramServer {
                     reply(.error(400, "MEDIA_INVALID"))
                     return
                 }
-                guard let upload = world.files.upload(data.media) else {
+                guard let upload = catalogue.uploads.upload(data.media) else {
                     reply(refusal(data.media, at: uploads.count))
                     return
                 }
                 uploads.append(upload)
                 randoms.append(data.randomId)
                 if !data.message.isEmpty {
-                    captions.append(data.message)
+                    captions.append(TelegramWritten.markdown(data.message, data.entities ?? []))
                 }
             }
             if uploads.isEmpty {
@@ -783,7 +917,25 @@ extension TelegramServer {
             self?.deliver(request, text: captions.joined(separator: "\n"), files: uploads, randoms: randoms, reply: reply)
         }
 
+        self.on("photos.getUserPhotos") { request in
+            var photos: [Api.Photo] = []
+            var users: [Api.User] = []
+            if case let .inputUser(data)? = request["user_id"] as? Api.InputUser, let agent = catalogue.agents.first(where: { $0.user == data.userId }) {
+                users.append(TelegramWorld.user(agent))
+                if request.int32("offset") <= 0, let photo = TelegramAgentPhotos.photo(of: agent) {
+                    photos.append(photo)
+                }
+            }
+            return value(Api.photos.Photos.photos(.init(photos: photos, users: users)))
+        }
+
         self.on("upload.getFile") { request, reply in
+            if let location = request["location"] as? Api.InputFileLocation, let picture = TelegramAgentPhotos.picture(at: location, of: catalogue.agents) {
+                let start = min(max(0, Int(request.int64("offset"))), picture.count)
+                let part = picture.subdata(in: start ..< min(picture.count, start + max(0, Int(request.int32("limit")))))
+                reply(value(Api.upload.File.file(.init(type: .fileJpeg, mtime: 0, bytes: Buffer(data: part)))))
+                return
+            }
             var reference: Data?
             if let location = request["location"] as? Api.InputFileLocation {
                 switch location {
@@ -796,6 +948,13 @@ extension TelegramServer {
                 }
             }
             guard let place = reference.flatMap(TelegramFiles.place) else {
+                reply(.error(400, "LOCATION_INVALID"))
+                return
+            }
+            // Of a computer the phone does not show there is nothing to read.
+            let world = catalogue.worlds.first(where: { $0.computer.id == place.computer })
+                ?? (place.computer == nil ? catalogue.worlds.first(where: { $0.chats[place.session] != nil }) : nil)
+            guard let world else {
                 reply(.error(400, "LOCATION_INVALID"))
                 return
             }

@@ -25,7 +25,10 @@ from tests.support import working_time as _working_time  # noqa: E402,F401
 
 _patient_tests.install()
 from tests.support.patient_tests import pytest_timeout_cancel_timer, pytest_timeout_set_timer  # noqa: E402,F401
-from tests.support.disk_space import pytest_runtest_logfinish, pytest_runtest_setup, pytest_runtest_teardown  # noqa: E402,F401
+from tests.support import disk_space as _disk_space  # noqa: E402
+from tests.support.disk_space import (  # noqa: E402,F401
+    pytest_runtest_logfinish, pytest_runtest_setup, pytest_runtest_teardown, pytest_sessionfinish,
+)
 
 # Tests that write memory cite chats from an in-memory session store.
 pytest_plugins = ["tests.support.memory_chats"]
@@ -473,6 +476,9 @@ if os.environ.get("OPENPROGRAM_TEST_REAL_HOME") != "1":
         _owner = _stale.name[len(_TEST_HOME_PREFIX):].split("-", 1)[0]
         if _owner.isdigit() and int(_owner) != os.getpid() and not _process_alive(int(_owner)):
             shutil.rmtree(_stale, ignore_errors=True)
+    if sys.platform != "win32" and "PYTEST_XDIST_WORKER" not in os.environ:
+        _disk_space.remove_folders_of_ended_runs(
+            Path(os.environ.get("PYTEST_DEBUG_TEMPROOT") or tempfile.gettempdir()))
     _TEST_HOME_MANAGER = tempfile.TemporaryDirectory(
         prefix=f"{_TEST_HOME_PREFIX}{os.getpid()}-", ignore_cleanup_errors=True,
     )

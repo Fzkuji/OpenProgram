@@ -11,6 +11,7 @@
 <tr><th scope="row">Row</th><td>After each write, <code translate="no">_note_written</code> has the catalog make the whole row from the record. When that fails, the write is still done; the row follows when the record is closed or at the next comparison.</td></tr>
 <tr><th scope="row"><code translate="no">updated_at</code></th><td>The last appended message. Rename, pin, read markers, branch markers and HEAD keep it.</td></tr>
 <tr><th scope="row"><code translate="no">preview</code></th><td>What a person asked last on the selected branch, read from the record.</td></tr>
+<tr><th scope="row"><code translate="no">last</code></th><td>The last message or finished reply on the selected branch, whoever wrote it, read from the record.</td></tr>
 <tr><th scope="row"><code translate="no">status</code></th><td><code translate="no">running</code> is shown only for a run of this process. A <code translate="no">running</code> found in the catalog reads as <code translate="no">idle</code>; nothing is written back.</td></tr>
 <tr><th scope="row">Listed</th><td>A conversation with <code translate="no">created_at</code>. A draft and a deleted one are in no list.</td></tr>
 <tr><th scope="row">Order</th><td>Descending <code translate="no">updated_at</code>. An explicit historical timestamp given at creation is kept.</td></tr>
@@ -84,6 +85,7 @@
 <thead class="sr"><tr><th scope="col">Part</th><th scope="col">Content</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">preview</code></th><td>The preview line of the latest user message</td></tr>
+<tr><th scope="row"><code translate="no">last</code></th><td>Who spoke last and the first words of it</td></tr>
 <tr><th scope="row"><code translate="no">last_person_at</code></th><td>When a person last wrote on the selected branch</td></tr>
 <tr><th scope="row"><code translate="no">branches</code></th><td>The rows of <code translate="no">list_branches</code>, each with its number of messages, their characters and the last text</td></tr>
 <tr><th scope="row"><code translate="no">memory</code></th><td>The turns memory may still write, as groups of [the workspace that wrote them, imported, the fields its policy check reads, count]. <code translate="no">waiting_counts</code> (<code translate="no">state/memory/waiting_turns.py</code>) applies the live settings to them when a number is asked for</td></tr>

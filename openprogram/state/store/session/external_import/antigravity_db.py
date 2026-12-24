@@ -330,7 +330,8 @@ def _db_stat_key(path: Path) -> Optional[tuple[str, int, int, int, int, int, int
     wal = resolved.with_name(resolved.name + "-wal")
     try:
         wst = wal.stat()
-        wal_mtime, wal_size = wst.st_mtime_ns, wst.st_size
+        # An empty log is made, and touched, whenever a program opens the database.
+        wal_mtime, wal_size = wst.st_mtime_ns if wst.st_size else 0, wst.st_size
     except OSError:
         wal_mtime, wal_size = 0, 0
     return (str(resolved), st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size, wal_mtime, wal_size)

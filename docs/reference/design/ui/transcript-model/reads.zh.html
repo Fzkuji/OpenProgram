@@ -71,7 +71,7 @@
 <h2 id="reconnect">重连</h2>
 <p>在锚点读取会话记录，然后恢复执行，只用快照。本地行和覆盖层保留。</p>
 <h3 id="since">上次之后的变化</h3>
-<p>每个窗口和每次更新都带 <code translate="no">stamp</code>：属于哪份记录，以及包含到哪次变化。这个标记存在磁盘上，Worker 重启后仍然有效。断线的客户端重连时用 <code translate="no">load_session</code> 带上最后收到的标记。终端和网页都这样做，网页是在新连接上第一次读每个对话时。</p>
+<p>每个窗口和每次更新都带 <code translate="no">stamp</code>：属于哪份记录，以及包含到哪次变化。这个标记存在磁盘上，Worker 重启后仍然有效。断线的客户端重连时用 <code translate="no">load_session</code> 带上最后收到的标记。终端、网页和 iOS 应用都这样做，网页是在新连接上第一次读每个对话时。</p>
 <table class="stack fixed">
 <thead><tr><th scope="col">部分</th><th scope="col">规则</th></tr></thead>
 <tbody>
@@ -84,6 +84,18 @@
 <tr><th scope="row"><code translate="no">window.joins</code></th><td>只出现在这种回答里，首次读取没有：表示它之前的各轮与客户端持有的一致。断过线或漏过更新的客户端，只有收到带它的回答才保留更早的各轮，否则整体替换</td></tr>
 <tr><th scope="row">没能放上去的变化</th><td>从这时起到下一次读取最新各轮为止，客户端保留这个变化之前的标记，即使之后的更新都放上了</td></tr>
 <tr><th scope="row">客户端</th><td><code translate="no">model/resume.ts</code>：<code translate="no">positionOf</code> 生成 <code translate="no">since</code>，<code translate="no">wholeTurns</code> 给出每行都完整的轮次。如果没有持有被列出的行，或者答案属于另一个分支而不是正在显示的分支，客户端不带 <code translate="no">since</code> 再读一次</td></tr>
+</tbody>
+</table>
+<h3 id="named">只发送客户端会读的内容</h3>
+<p>客户端可以列出自己会读的内容，此后只收到这些。什么都不列的客户端收到全部。iOS 应用全部列出。</p>
+<table class="stack fixed">
+<thead><tr><th scope="col">命令</th><th scope="col">客户端列出什么</th></tr></thead>
+<tbody>
+<tr><th scope="row">socket 的地址</th><td><code translate="no">?frames=</code>：它会读的帧类型，用逗号分隔。名称可以继续写到帧所带的内容：<code translate="no">chat_response:stream_event:text</code>。对客户端自己请求的回答和连接本身的帧总会发送。写在地址里，是因为有些帧在客户端能发送任何内容之前就已发出</td></tr>
+<tr><th scope="row"><code translate="no">load_session</code></th><td><code translate="no">fields</code>：回答中除会话记录以外的字段。需要单独读取的内容（例如 <code translate="no">context_stats</code>）没有列出就不计算</td></tr>
+<tr><th scope="row"><code translate="no">list_machines</code></th><td><code translate="no">fields</code>：回答中的哪些部分，例如只要 <code translate="no">items</code>，不要机器类型及其设置</td></tr>
+<tr><th scope="row"><code translate="no">list_sessions</code></th><td>与 <code translate="no">local_only</code> 一起：一行的 <code translate="no">fields</code>，以及 <code translate="no">since</code>，即客户端所存列表的 <code translate="no">stamp</code>，没有列表时为空文本。对标记的回答带 <code translate="no">changes: true</code>、有变化的行和 <code translate="no">removed</code>。属于另一份目录或超过 29 天的标记得到整个列表</td></tr>
+<tr><th scope="row"><code translate="no">list_projects</code></th><td>一个项目的 <code translate="no">fields</code>。回答带有 <code translate="no">digest</code>；把它作为 <code translate="no">known</code> 发回时，回答是 <code translate="no">unchanged: true</code>，不带项目</td></tr>
 </tbody>
 </table>
 <h2 id="split-pane">分屏</h2>

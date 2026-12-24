@@ -74,9 +74,16 @@ def _transcript(db: Path) -> Path:
     return db.parents[1] / "brain" / db.stem / _ag.TRANSCRIPT
 
 
+def _parts(path: str) -> list[Path]:
+    return [Path(f"{path}-wal"), _transcript(Path(path))]
+
+
+def changed(path: str, prev: FileMark) -> bool:
+    return agy.changed_whole(path, prev, _parts(path))
+
+
 def read(path: str, prev: Optional[FileMark]) -> Optional[Read]:
-    db = Path(path)
-    return agy.read_whole(path, prev, [Path(f"{path}-wal"), _transcript(db)], lines=False)
+    return agy.read_whole(path, prev, _parts(path), lines=False)
 
 
 def parse(path: str, lines: Iterable[bytes], state: dict, batch: Batch, main: bool) -> None:

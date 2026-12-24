@@ -6,30 +6,35 @@
     bring(root, id)         # convert this one now: whoever reads or writes it needs its record
 
 Until one is converted nobody makes another with its id, and no conversation of
-another app is brought in: it may be one of those that wait.
+another app is brought in: it may be one of those that wait. One whose id another
+conversation has all the same comes in under a new one (:mod:`.old_ids`).
 
 Nothing here reads a conversation. Where they are is seen from the names of
 folders, and what a list showed of them stands in one small file.
 
 What could not be looked at is never taken for gone: a folder that cannot be
 listed, or a project on a drive that is not there now, says nothing of the
-conversations in it. Whoever asks for one of them gets the error, and
-:func:`look` names them apart.
+conversations in it. Whoever asks for one of them gets :class:`OutOfSight`, and
+:func:`look` names them apart. What the list of the former program does not have
+is not among them, so everything else goes on meanwhile.
 """
 from __future__ import annotations
 
 import errno
 import json
+import math
 import os
+import sqlite3
 import stat
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any, NamedTuple
 
-from openprogram.host._platform.filesystem import deep_directory, filesystem_path, read_json_or_none, retry_sharing_violation
+from openprogram.host._platform.filesystem import deep_directory, filesystem_path, plain_path, read_json_or_none, retry_sharing_violation
 from openprogram.state.facts import old_conversations
 
+from . import old_ids
 from .database import StoreError
 from .record import RECORD, folder_name, is_deleted
 
@@ -48,9 +53,10 @@ DELETED_MESSAGES = ".deleted-nodes"
 #: Where a conversation could stand inside the folder of its project.
 _IN_PROJECT = (".openprogram", "sessions")
 #: Raised when the conversion does something it refused before: what was refused is then tried again.
-RULE = 1
+RULE = 2
 #: Why one is not converted whose project is on a drive that is not there now, or was moved.
 AWAY = "the folder of its project is not there"
+OUT_OF_SIGHT = "the folder it is in cannot be read now"
 #: One that could never be read holds back imports from other apps until it failed this often. What passes by itself has by then.
 _HOLDS_BACK = 3
 #: That nothing is at a path. Every other error leaves that open.
@@ -65,6 +71,13 @@ class StillOld(StoreError):
     def __init__(self, session_id: str, reason: str = "") -> None:
         super().__init__(f"conversation {session_id} is not converted yet{': ' + reason if reason else ''}")
         self.session_id, self.reason = session_id, reason
+
+
+class OutOfSight(StillOld, OSError):
+    """It may be there: the former program knew it, and the folder it would be in cannot be read now."""
+
+    def __init__(self, session_id: str) -> None:
+        super().__init__(session_id, OUT_OF_SIGHT)
 
 
 # -- looking --------------------------------------------------------------------
@@ -137,11 +150,12 @@ class Look(NamedTuple):
     found: dict[str, Path]          # each conversation of the old form by id, also what is left of one that has a record or was deleted
     away: dict[str, Path]           # recorded in the folder of a project that is not there now
     unseen: dict[Path, OSError]     # what could not be looked at: there may be more
+    closed: set[str]                # of those found the ones whose logs cannot be listed
 
 
 def look(state: Path) -> Look:
     """Where every conversation of the old form is."""
-    all = Look({}, {}, {})
+    all = Look({}, {}, {}, set())
     for _ in _look(state, all):
         pass
     return all
@@ -155,6 +169,15 @@ def _look(state: Path, all: Look) -> Iterator[tuple[str, Path]]:
         except OSError as error:
             all.unseen[folder] = error
             return []
+
+    def holds(id: str, folder: Path) -> bool:
+        try:
+            if not log_files(folder):
+                return False
+            all.closed.discard(id)
+        except OSError:
+            all.closed.add(id)      # something is there: whoever converts it says why it cannot be read
+        return True
     try:
         recorded = _recorded(state)
     except OSError as error:
@@ -163,12 +186,12 @@ def _look(state: Path, all: Look) -> Iterator[tuple[str, Path]]:
         for folder in inside(project / CHATS):
             # A move that was killed can leave a conversation in two projects: the recorded place is the one in use.
             in_use = Path(str(recorded.get(folder.name) or "")).parts[-3:] == folder.parts[-3:]
-            if (in_use or folder.name not in all.found) and _has_logs(folder):
+            if (in_use or folder.name not in all.found) and holds(folder.name, folder):
                 all.found[folder.name] = folder
                 yield folder.name, folder
     for id in recorded:
         if id not in all.found and (folder := _in_project(recorded, id)) is not None:
-            if _has_logs(folder):
+            if holds(id, folder):
                 all.found[id] = folder
                 yield id, folder
             elif _is_away(folder):
@@ -178,43 +201,83 @@ def _look(state: Path, all: Look) -> Iterator[tuple[str, Path]]:
 def place_of(state: Path, id: str) -> Path | None:
     """The place :func:`look` gives this one. It costs a look at each project, not at each conversation.
 
-    When something cannot be looked at it raises ``OSError``.
+    When something cannot be looked at and it may be there, it raises ``OSError``.
     """
     if not id or id[0] == "." or os.path.basename(id) != id:
         return None
-    recorded = _recorded(state)
-    found = [folder for project in folders(state / PROJECTS)
-             if _is_folder(folder := project / CHATS / id) and _has_logs(folder)]
+    errors: list[OSError] = []
+
+    def seen(look_at: Callable[[], Any], otherwise: Any) -> Any:
+        try:
+            return look_at()
+        except OSError as error:
+            errors.append(error)
+            return otherwise
+    recorded = seen(lambda: _recorded(state), {})
+    places = [project / CHATS / id for project in seen(lambda: folders(state / PROJECTS), [])]
+    found = [folder for folder in places if seen(lambda folder=folder: _is_folder(folder) and _has_logs(folder), False)]
     in_use = Path(str(recorded.get(id) or "")).parts[-3:]
+    of_these = next((folder for folder in found if folder.parts[-3:] == in_use), None)
+    if of_these is None and errors and (in_use or not found) and _may_be_there(state, id):
+        raise errors[0]
     if found:
-        return next((folder for folder in found if folder.parts[-3:] == in_use), found[0])
+        return of_these or found[0]
     folder = _in_project(recorded, id)
     return folder if folder is not None and _has_logs(folder) else None
 
 
+def _may_be_there(state: Path, id: str) -> bool:
+    """Whether a conversation that was not found can be where nobody can look now: the former program knew it.
+
+    Its list had every conversation it ever showed. Without that list, nothing says which ones there are.
+    """
+    try:
+        index = _index(state)
+    except OSError:
+        return True
+    return index is None or id in index
+
+
 def is_away(state: Path, id: str) -> bool:
     """Whether it stands in the folder of a project that is not there now."""
-    folder = _in_project(_recorded(state), id)
+    try:
+        folder = _in_project(_recorded(state), id)
+    except OSError:
+        if _may_be_there(state, id):
+            raise
+        return False
     return folder is not None and _is_away(folder)
 
 
-#: The places as they were read last, and which file that was: every conversation somebody opens is looked for there.
-_places_read: tuple[tuple[Any, ...], dict[str, Any]] | None = None
+#: Files of the former program as they were read last, by path, with what tells one content from another: every
+#: conversation somebody opens is looked for in them.
+_files_read: dict[str, tuple[tuple[int, ...], Any]] = {}
+_FILES_READ = 4
+
+
+def _json_of(path: Path) -> Any:
+    """:func:`read_json` of a file nobody writes any more. Shared: change a copy."""
+    global _files_read
+    info = there(path)
+    if info is None:
+        return None
+    key, content = str(path), (info.st_ino, info.st_size, info.st_mtime_ns)
+    known = _files_read.get(key)
+    if known is None or known[0] != content:
+        known = content, read_json(path)
+        _files_read = {**dict([pair for pair in _files_read.items() if pair[0] != key][1 - _FILES_READ:]), key: known}
+    return known[1]
 
 
 def _recorded(state: Path) -> dict[str, Any]:
-    global _places_read
-    path = state / PROJECTS / _PLACES
-    info = there(path)
-    if info is None:
-        return {}
-    file, known = (str(path), info.st_ino, info.st_size, info.st_mtime_ns), _places_read
-    if known is not None and known[0] == file:
-        return known[1]
-    recorded = read_json(path)
-    recorded = recorded if isinstance(recorded, dict) else {}
-    _places_read = file, recorded
-    return recorded
+    recorded = _json_of(state / PROJECTS / _PLACES)
+    return recorded if isinstance(recorded, dict) else {}
+
+
+def _index(state: Path) -> dict[str, Any] | None:
+    """What the list of the former program showed, by id; ``None`` when there is no such list."""
+    index = _json_of(state / PROJECTS / _INDEX)
+    return index if isinstance(index, dict) else None
 
 
 def _in_project(recorded: dict[str, Any], id: str) -> Path | None:
@@ -243,7 +306,7 @@ def _has_logs(folder: Path) -> bool:
     try:
         return bool(log_files(folder))
     except OSError:
-        return True         # something is there: whoever converts it says why it cannot be read
+        return True         # as in `look`
 
 
 def written(folder: Path) -> float:
@@ -258,13 +321,45 @@ def _has_record(root: Path, id: str) -> bool:
     return there(root / folder_name(id) / RECORD) is not None
 
 
+def waits(root: Path, id: str, folder: Path) -> bool | None:
+    """Whether the conversation in this old folder still has to be converted, under whatever id.
+
+    ``None`` when nobody can tell now: there is a record with this id, and it cannot be read.
+    """
+    if _is_only_old(root, id):
+        return True
+    if was_deleted(root.parent, id):
+        return False
+    try:
+        logs = logs_of(folder)
+    except OSError:
+        logs = None
+    try:
+        return not old_ids.is_through(root, id, logs, plain_path(folder))
+    except (OSError, StoreError, sqlite3.Error):
+        return None
+
+
+def is_taken(root: str | os.PathLike[str], id: str) -> bool:
+    """Whether an old conversation waits whose id another one has: it comes in under a new one."""
+    root = Path(root)
+    if _is_only_old(root, id):
+        return False
+    folder = place_of(root.parent, id)
+    return folder is not None and waits(root, id, folder) is not False
+
+
 def _is_only_old(root: Path, id: str) -> bool:
     """Whether an old folder is all there is of a conversation: no record was made of it, and nobody deleted it."""
-    return not (_has_record(root, id) or is_deleted(root, id) and not is_presumed(root, folder_name(id))
-                or there(root.parent / PROJECTS / _DELETED / id) is not None)
+    return not (_has_record(root, id) or is_deleted(root, id) and not is_presumed(root, folder_name(id)) or was_deleted(root.parent, id))
 
 
 # -- deleted ones ---------------------------------------------------------------
+
+
+def was_deleted(state: Path, id: str) -> bool:
+    """Whether the former program marked this conversation as deleted. It did that before it removed the folder."""
+    return there(state / PROJECTS / _DELETED / id) is not None
 
 
 def is_presumed(root: Path, name: str) -> bool:
@@ -302,38 +397,63 @@ def held_back(told: dict[str, Any], id: str, folder: Path) -> bool:
 
 
 def any_waits(root: str | os.PathLike[str]) -> bool:
-    """Whether a conversation of another app may belong to one that waits. Nothing is brought in until then.
+    """Whether any conversation of another app may belong to one that waits. Nothing is brought in until then.
 
-    One that was refused or failed counts only when it could not be read so far: of the others it is noted what they
-    follow (``old_imports.follower_of``).
+    One whose record or whose logs cannot be read now is not among them: it holds back what the list of the former program
+    gives it (``old_imports.follower_of``), and what may come from it besides (:func:`out_of_sight`).
     """
     root = Path(root)
-    told, all = noted(root), Look({}, {}, {})
+    told, all = noted(root), Look({}, {}, {}, set())
+    return any(id not in all.closed and _may_follow_more(told, id) and waits(root, id, folder) for id, folder in _look(root.parent, all))
 
-    def may_follow_it(id: str) -> bool:
-        failed = told["failed"].get(id)
-        return id not in told["refused"] if failed is None else "sources" not in failed and failed.get("times", 0) < _HOLDS_BACK
-    return any(may_follow_it(id) and _is_only_old(root, id) for id, _folder in _look(root.parent, all)) or bool(all.unseen)
+
+def _may_follow_more(told: dict[str, Any], id: str) -> bool:
+    """Whether nobody knows yet which sources this one follows. Of one that was refused, or failed after it was read, it is noted."""
+    failed = told["failed"].get(id)
+    return id not in told["refused"] if failed is None else "sources" not in failed and failed.get("times", 0) < _HOLDS_BACK
+
+
+def out_of_sight(root: str | os.PathLike[str]) -> float | None:
+    """Until when the conversations were written that nobody can look at now, or that may be where nobody can; ``None``
+    when there are none.
+
+    One of another app that began after that belongs to none of them: the former program did not run any more.
+    """
+    root = Path(root)
+    seen, told = look(root.parent), noted(root)
+    closed = any(_may_follow_more(told, id) and waits(root, id, seen.found[id]) for id in seen.closed)
+    if not closed and not seen.unseen:
+        return None
+    try:
+        index, info = _index(root.parent), there(root.parent / PROJECTS / _INDEX)
+        if index is None or info is None:
+            return math.inf
+        known = closed or any(id not in seen.found and id not in seen.away and _is_only_old(root, id) for id in index)
+    except OSError:
+        return math.inf
+    return info.st_mtime if known else None
 
 
 def due(root: str | os.PathLike[str]) -> float | None:
     """When the conversion has something to try again, 0 for now; ``None`` when nothing waits for it."""
     root = Path(root)
     told, seen = noted(root), look(root.parent)
-    times = [(told["failed"].get(id) or {}).get("again", 0.0) for id, folder in seen.found.items() if _is_only_old(root, id)
+    times = [(told["failed"].get(id) or {}).get("again", 0.0) for id, folder in seen.found.items()
+             if waits(root, id, folder) is not False
              and ((why := told["refused"].get(id)) is None or not still_refused(why, folder))]
     return min(times, default=0.0 if seen.unseen else None)
 
 
 def needs_a_pass(root: str | os.PathLike[str]) -> bool:
     """Whether the conversion has something to do: a conversation to convert or an old folder to put away, the old
-    list of projects, or what was deleted or brought in then."""
+    list of projects, what was deleted or brought in then, or a new id not everybody was told."""
     root = Path(root)
     state, told = root.parent, noted(root)
     try:
         if not told["begun"] and any(there(state / name) is not None for name in (f"{PROJECTS}/{_DELETED}", "imports")):
             return True
-        if isinstance(read_json(project_lists(state)[0]), dict) or folders(state / PROJECTS / DELETED_MESSAGES):
+        if isinstance(read_json(project_lists(state)[0]), dict) or folders(state / PROJECTS / DELETED_MESSAGES) or (
+                old_ids.untold(new_ids(root))):
             return True
     except OSError:
         return True
@@ -347,13 +467,21 @@ def _has_work(root: Path, told: dict[str, Any], id: str, folder: Path) -> bool:
     if _is_only_old(root, id):
         return True
     # What is left of one that has a record stays in the folder of a project, and is put away anywhere else.
+    if not folder.is_relative_to(root.parent):
+        return waits(root, id, folder) is not False
     # What is left of a deleted one goes with the upkeep (`removal.finish_deletions`), once its mark is in the new form.
-    return folder.is_relative_to(root.parent) and not is_deleted(root, id)
+    return not is_deleted(root, id) or old_ids.was_another(root, folder_name(id))
+
+
+def new_ids(root: Path) -> dict[str, dict[str, Any]]:
+    """The conversations that came in under a new id, by the old one (``old_ids.IDS``)."""
+    found = read_json(root / WORK / old_ids.IDS)
+    return found if isinstance(found, dict) else {}
 
 
 def any_left(root: str | os.PathLike[str]) -> bool:
     """Whether there is one without a record, also one that was refused, or one nobody can look at now."""
-    root, all = Path(root), Look({}, {}, {})
+    root, all = Path(root), Look({}, {}, {}, set())
     return any(_is_only_old(root, id) for id, _folder in _look(root.parent, all)) or bool(all.unseen) or any(
         _is_only_old(root, id) for id in all.away)
 
@@ -361,11 +489,14 @@ def any_left(root: str | os.PathLike[str]) -> bool:
 def is_old(root: str | os.PathLike[str], session_id: str) -> bool:
     """Whether this conversation is there in the old form only.
 
-    When that cannot be seen it raises ``OSError``: nobody may make another one in its place.
+    When that cannot be seen it raises :class:`OutOfSight`: nobody may make another one in its place.
     """
     root = Path(root)
-    return _is_only_old(root, session_id) and (
-        place_of(root.parent, session_id) is not None or is_away(root.parent, session_id))
+    try:
+        return _is_only_old(root, session_id) and (
+            place_of(root.parent, session_id) is not None or is_away(root.parent, session_id))
+    except OSError as error:
+        raise OutOfSight(session_id) from error
 
 
 def listed(root: str | os.PathLike[str], seen: Look | None = None) -> dict[str, dict[str, Any]]:
@@ -381,12 +512,12 @@ def listed(root: str | os.PathLike[str], seen: Look | None = None) -> dict[str, 
     if not found:
         return {}
     told, project_of = noted(root), named(root.parent)
-    index = read_json(root.parent / PROJECTS / _INDEX)
+    index = _index(root.parent)
     rows = {}
     for id, folder in found.items():
-        about = index.get(id) if isinstance(index, dict) else None
+        about = index.get(id) if index is not None else None
         about = {key: value for key, value in (about if isinstance(about, dict) else {}).items() if value is not None}
-        if not about.get("created_at") and (not isinstance(index, dict) or id in told["refused"]):
+        if not about.get("created_at") and (index is None or id in told["refused"]):
             # The time of one that is away is not known: it is older than the list of the places.
             info = there(folder) or there(root.parent / PROJECTS / _PLACES)
             at = written(folder) or (info.st_mtime if info is not None else 0)
@@ -424,8 +555,8 @@ def bring(root: str | os.PathLike[str], session_id: str) -> bool:
     """Convert this conversation if it is there in the old form only; whether there is a record of it now.
 
     ``False`` when there is no such conversation. :class:`StillOld` when it
-    stays in its old form, and ``OSError`` when nobody can see whether it is
-    there: nobody is told that it is not there.
+    stays in its old form, and :class:`OutOfSight` when nobody can see whether
+    it is there: nobody is told that it is not there.
     """
     root = Path(root)
     if not is_old(root, session_id):
@@ -440,7 +571,7 @@ def bring(root: str | os.PathLike[str], session_id: str) -> bool:
     raise StillOld(session_id, ((told["refused"].get(session_id) or told["failed"].get(session_id) or {}).get("reason") or ""))
 
 
-__all__ = ["AGENT_LOGS", "AWAY", "CHATS", "DELETED_MESSAGES", "LIST", "Look", "MAIN_LOG", "PROJECTS", "RECOVERY", "RULE", "WORK", "StillOld",
-           "any_left", "any_waits", "bring", "due", "folders", "held_back", "is_away", "is_old", "is_presumed", "listed", "log_files",
-           "logs_of", "look", "named", "names_in", "needs_a_pass", "noted", "place_of", "project_lists", "read_json", "still_refused",
-           "there", "written"]
+__all__ = ["AGENT_LOGS", "AWAY", "CHATS", "DELETED_MESSAGES", "LIST", "Look", "MAIN_LOG", "OUT_OF_SIGHT", "OutOfSight", "PROJECTS",
+           "RECOVERY", "RULE", "WORK", "StillOld", "any_left", "any_waits", "bring", "due", "folders", "held_back", "is_away", "is_old",
+           "is_presumed", "is_taken", "listed", "log_files", "logs_of", "look", "named", "names_in", "needs_a_pass", "new_ids", "noted",
+           "out_of_sight", "place_of", "project_lists", "read_json", "still_refused", "there", "waits", "was_deleted", "written"]

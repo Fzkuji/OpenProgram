@@ -1,10 +1,19 @@
+import AccountContext
+import Display
 import Foundation
+import SwiftSignalKit
 
+/// What the Devices screen asks the app about the computers it lists, each by
+/// the number of its session. Their state, the way they are reached and a note
+/// come with the session itself (Backend/TelegramComputers.swift): `region`,
+/// `country` and `ip`.
 public enum OpenProgramDeviceHooks {
-    public static var activeComputerHash: (() -> Int64?)?
-    public static var switchComputer: ((Int64) -> Void)?
+    /// What the list says of a computer may be another now.
+    public static let changed = ValuePipe<Void>()
     public static var isDemoMode: (() -> Bool)?
     public static var exitDemoMode: (() -> Void)?
-    public static var isPairingLink: ((String) -> Bool)?
-    public static var pairLink: ((String, @escaping (Result<String, Error>) -> Void) -> Void)?
+    /// What is asked before a computer is removed; nil: before all of them are.
+    public static var removalText: ((Int64?) -> String?)?
+    /// Opens a computer's OpenProgram settings.
+    public static var openSettings: ((AccountContext, NavigationController, Int64) -> Void)?
 }

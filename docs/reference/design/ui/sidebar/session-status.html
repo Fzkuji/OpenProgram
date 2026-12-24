@@ -37,6 +37,21 @@
 </tbody>
 </table>
 
+<h2 id="read-marks">When a conversation is read</h2>
+<p>What marks a conversation unread, the end of a turn nobody watched, a report of an always-on conversation, a failed run or the person, writes the moment too: <code translate="no">unread_at</code>, by the clock of the computer that holds the conversation.</p>
+<p>The row in the list and the <code translate="no">session_updated</code> frame that shows the dot carry it while the conversation is unread. Two marks never have the same moment, also when the clock is set back.</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Action</th><th scope="col">Effect</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">mark_session_read</code> with <code translate="no">session_id</code></th><td>The client has this conversation open. The dot and the news of the conversation are cleared, and what ends there while the client shows it makes no dot</td></tr>
+<tr><th scope="row">The same with <code translate="no">read_up_to</code></th><td>Clears the dot when <code translate="no">unread_at</code> is not later than the given time, and the reports up to it. A reply that ended since stays unread. The comparison and the clearing happen under the conversation's lock, where the end of a turn writes too</td></tr>
+<tr><th scope="row"><code translate="no">mark_session_read</code> without <code translate="no">session_id</code></th><td>The client left the conversation it had open</td></tr>
+<tr><th scope="row"><code translate="no">mark_sessions_read</code></th><td>Several conversations, none of them opened by it. <code translate="no">read_up_to</code> is then a time for each id: a client that read while this computer was away sends its marks afterwards</td></tr>
+</tbody>
+</table>
+<p class="note">A client answers with the <code translate="no">unread_at</code> it was given, never with its own clock. One that names no time clears the dot as it always did, so older clients need no change; a Worker that knows the times names <code translate="no">read_up_to</code> in its handshake. A time that is not a number clears nothing.</p>
+<p class="note">Code: <code translate="no">state/store/session/read_marks.py</code>, <code translate="no">websocket_actions/session/lifecycle.py</code>. Tests: <code translate="no">tests/component/webui/runtime/test_read_marks.py</code>.</p>
+
 <details>
 <summary>Installation and acceptance</summary>
 <p>Source TSX and CSS go through the normal release asset pipeline; installed minified JavaScript and generated asset names are never patched by hand. The workspace root package manifest holds the workspace definitions and is separate from the desktop manifest.</p>
@@ -49,4 +64,4 @@
 </details>
 
 <h2 id="implementation-status">Implementation status</h2>
-<p>Implemented.</p>
+<p>Implemented, except for a conversation that is only an import: a read mark on one stores nothing yet. The Web interface and the terminal send marks without a time.</p>

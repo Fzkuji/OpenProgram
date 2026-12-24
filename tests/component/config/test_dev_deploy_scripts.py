@@ -301,6 +301,23 @@ def test_a_deploy_installs_into_a_release_of_its_own_and_switches_last(deploy) -
     assert not (deploy.state / ".refresh.lock").exists()
 
 
+def test_source_maps_keep_their_time_and_go_with_those_of_the_build(deploy) -> None:
+    maps, installed = deploy.repo / "apps/web/out-maps", deploy.state / "runtime/source-maps"
+    with open(deploy.repo / ".git/info/exclude", "a") as exclude:
+        exclude.write("out-maps\n")
+    def write(folder: Path, name: str, days: float) -> None:
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / name).write_text(name)
+        os.utime(folder / name, (time.time() - days * 86400,) * 2)
+
+    write(maps / "chunks", "in use.js.map", 20)
+    write(installed / "chunks", "gone.js.map", 20)
+    write(installed / "chunks", "of another checkout.js.map", 2)
+    deploy.run(deploy.deploy_script)
+    assert {path.name for path in (installed / "chunks").iterdir()} == {"in use.js.map", "of another checkout.js.map"}
+    assert time.time() - (installed / "chunks/in use.js.map").stat().st_mtime > 19 * 86400
+
+
 @pytest.mark.parametrize("installed_before", [True, False])
 def test_the_development_runtime_gets_the_python_of_the_release(deploy, installed_before) -> None:
     """Once per version, and an older uv that does not know it does not stop the deploy."""

@@ -145,8 +145,10 @@ def test_check_in_reports_and_delivers_to_a_channel(world):
     assert report_frame["data"]["kind"] == "approval" and report_frame["data"]["notify_desktop"] is True
     # The report itself gives the conversation the sidebar's unread dot.
     after = world.frames[kinds.index("always_on_report") + 1]
-    assert after == {"type": "session_updated", "data": {"id": sid, "unread": True}}
-    assert default_db().get_session(sid)["unread"]
+    stored = default_db().get_session(sid)
+    assert stored["unread"]
+    assert after == {"type": "session_updated",
+                     "data": {"id": sid, "unread": True, "unread_at": stored["unread_at"]}}
     # The conversation shows the report as the Agent's message and nothing
     # of the check-in itself.
     wait_until(lambda: len(default_db().get_branch(sid)) == 2, timeout=10)

@@ -21,7 +21,7 @@ from __future__ import annotations
 
 from typing import Any, Optional
 
-from openprogram.models.providers.shared import message_history, wire_history
+from openprogram.models.providers.shared import message_history, refused_images, wire_history
 from openprogram.models.providers.shared.message_history import history, is_user, message_bytes
 from openprogram.runtime.context.token_accounting import tokens as _tokens
 
@@ -53,7 +53,7 @@ def user_positions(messages: Any) -> list[int]:
 
 def drop_unused() -> int:
     """Drop what no request read for ``list_values.MAX_AGE_S``."""
-    return message_history.MESSAGES.drop_unused() + wire_history.drop_unused()
+    return message_history.MESSAGES.drop_unused() + wire_history.drop_unused() + refused_images.drop_unused()
 
 
 def forget(messages: Optional[list[Any]] = None) -> None:
@@ -62,9 +62,11 @@ def forget(messages: Optional[list[Any]] = None) -> None:
     if messages is None:
         message_history.MESSAGES.clear()
         wire_history.forget()
+        refused_images.forget()
     elif messages:
-        message_history.MESSAGES.forget(messages[0])
-        wire_history.forget(messages[0])
+        for first in (messages[0], *refused_images.sent_for(messages[0])):
+            message_history.MESSAGES.forget(first)
+            wire_history.forget(first)
 
 
 __all__ = ["drop_unused", "forget", "history", "history_bytes", "history_tokens", "message_tokens",

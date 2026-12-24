@@ -15,6 +15,7 @@ it does, asks the person its approvals and keeps the record.
 - **`capabilities.py`** — The capabilities an external engine actually supplies to a conversation
 - **`execution.py`** — Admission and dispatch for the selected external conversation engine
 - **`handoff.py`** — Which harness thread a turn continues, and the turns that thread has not seen
+- **`kept.py`** — What the last Worker read of the outside agents, for the Worker after it
 - **`launch.py`** — How an outside agent's program is started, its message among the arguments
 - **`models.py`** — The outside agents installed on this computer, their sign-in and models (``GET /api/harnesses``)
 - **`permissions.py`** — Shared OpenProgram permission-mode and rule evaluation for external harnesses

@@ -3325,7 +3325,10 @@ function initDeferredDesktopServices() {
     },
   });
   // The development App moves with each deploy, never by release updates.
-  if (!INSTANCE.development) initializeDesktopUpdates();
+  if (!INSTANCE.development) {
+    initializeDesktopUpdates();
+    void desktopUpdates.removeOldPackages();
+  }
   registerProtocolClient(app, {
     scheme: protocolSchemeForInstance(INSTANCE),
     isPackaged: Boolean(app.isPackaged),
@@ -3358,6 +3361,9 @@ const registerMainWindow = () => registerSingleMainWindow({
     await forgetClearanceOnChange(session.fromPartition("persist:webtabs"),
       path.join(app.getPath("userData"), "webtab-user-agent.json"), webTabUserAgent).catch(() => 0);
     registerWebTabIdentity();
+    require("./main/web-views/office-caches").keepOfficeCachesSmall({
+      app, session: session.defaultSession, webContents: require("electron").webContents,
+    });
     session.fromPartition("persist:webtabs").registerPreloadScript({ type: "frame", id: "webtab-pinch", filePath: path.join(__dirname, "main", "web-views", "webtab-preload.js") });
     registerDownloads(undefined, { deferLoad: true });
     registerWebTabIpc();

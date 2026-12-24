@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import importlib
 import json
+import os
 import shlex
 import sqlite3
 import time
@@ -211,6 +212,29 @@ def test_the_app_counts_each_response_once(tmp_path):
     assert all(c.key.startswith("response:") or c.key == f"{APP_CONV}:11" for c in batch.calls)
     assert batch.sessions[APP_CONV]["client"] == "app"
     assert antigravity.resume_command(APP_CONV, "/x") == ""
+
+
+def test_an_empty_log_is_no_change_of_a_database(home, tmp_path, monkeypatch):
+    """A program that opens a database makes and touches an empty write-ahead log beside it."""
+    db = tmp_path / ".gemini" / "antigravity" / "conversations" / f"{APP_CONV}.db"
+    _db(db, _rows("app-steps.tsv"), [])
+    oa.scan()
+    found, read = len(_calls("antigravity")), []
+    assert found
+    real = antigravity.parse
+    monkeypatch.setattr(antigravity, "parse", lambda path, *rest: read.append(path) or real(path, *rest))
+    log = Path(f"{db}-wal")
+    log.touch()
+    before = antigravity_db._db_stat_key(db)
+    os.utime(log, (time.time() + 60, time.time() + 60))
+    oa.scan()
+    assert not read and antigravity_db._db_stat_key(db) == before
+    con = sqlite3.connect(db)
+    con.execute("DELETE FROM steps WHERE idx = (SELECT max(idx) FROM steps)")
+    con.commit()  # in the log until the last program closes the database
+    oa.scan()
+    con.close()
+    assert read == [str(db)]
 
 
 def test_insiders_conversations_are_kept_apart(tmp_path):

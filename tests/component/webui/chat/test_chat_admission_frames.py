@@ -549,7 +549,7 @@ def _local_request(text: str):
 def _run_goal_command(monkeypatch, out: dict):
     from openprogram.interfaces.server.websocket_actions.chat import turn_local_command
 
-    resolved = types.SimpleNamespace(command_name="goal", raw_args="ship it",
+    resolved = types.SimpleNamespace(kind="local", command_name="goal", raw_args="ship it",
                                      local_handler=lambda _ctx, _args: out)
     monkeypatch.setattr(turn_local_command, "_resolve_local_command", lambda _t, _s: resolved)
     ws, req = _FakeWS(), _local_request("/goal ship it")
@@ -593,7 +593,7 @@ def _draft_command(monkeypatch, out: dict, cmd: dict):
     from openprogram.interfaces.server.websocket_actions.chat import handle_chat, turn, turn_local_command
     from openprogram.runtime.conversation.production_driver import AgentDriverError
 
-    resolved = types.SimpleNamespace(command_name="goal", raw_args="",
+    resolved = types.SimpleNamespace(kind="local", command_name="goal", raw_args="",
                                      local_handler=lambda _ctx, _args: out)
     monkeypatch.setattr(turn_local_command, "_resolve_local_command", lambda _t, _s: resolved)
     seen: dict = {}

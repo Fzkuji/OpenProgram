@@ -266,6 +266,23 @@ def test_sqlite_transaction_base_exception_rollback_safety(tmp_path) -> None:
         store.close()
 
 
+def test_sqlite_runs_one_statement_for_all_rows(tmp_path, monkeypatch) -> None:
+    """``executemany`` is one statement for SQLite, whole or not at all, inside a transaction or not."""
+    store = RelationalStore(db_path=tmp_path / "many.db", store_name="many")
+    store.execute("CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT)")
+    single = []
+    real = store.execute
+    monkeypatch.setattr(store, "execute", lambda sql, params=(): single.append(sql) or real(sql, params))
+    assert store.executemany("INSERT INTO t VALUES (?, ?)", ((i, "a") for i in range(100))).rowcount == 100
+    with store.transaction():
+        assert store.executemany("UPDATE t SET v = ? WHERE id = ?", [("b", 1), ("b", 500)]).rowcount == 1
+    with pytest.raises(sqlite3.IntegrityError):
+        store.executemany("INSERT INTO t VALUES (?, ?)", [(100, "c"), (1, "c")])
+    assert not single
+    assert [tuple(row) for row in real("SELECT count(*), max(id) FROM t").fetchall()] == [(100, 99)]
+    store.close()
+
+
 def test_pooled_postgres_transient_drop_retry_in_execute_and_transaction() -> None:
     pool = _FaultInjectingPgPool(autocommit=True)
     store = RelationalStore(dialect="postgres", pool=pool, store_name="w27b_pg_pool")

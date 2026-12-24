@@ -48,6 +48,7 @@ import os
 import threading
 import time
 from dataclasses import dataclass, field
+from functools import cache
 from pathlib import Path
 from typing import Any, Callable, Generator, Iterable, Optional, Protocol
 
@@ -543,6 +544,7 @@ class Follower:
         """Read ``due`` and hand out what is to be written; those of them wanted whole. ``whole``: the first reading lacked text that is
         needed. The CPU time each one took, here and to write, is added to ``costs``."""
         held = app_removals.in_trash()
+        until = cache(lambda: old_form.out_of_sight(self.followed.catalog.root))
         wanted: set[Key] = set()
         found: dict[Key, list[dict[str, Any]]] = {}
         characters = 0
@@ -566,7 +568,7 @@ class Follower:
                 break  # the worker is stopping; the next start reads the rest
             if source_key(*key) in held:
                 continue  # left alone until it is restored
-            readings = bring.read_parts(item, lambda key=key: self.followed.entry(*key), live=key in live,
+            readings = bring.read_parts(item, lambda item=item: bring.entry_of(self.followed, item, until), live=key in live,
                                         asked=key in (priority or ()), whole=whole, characters=READ_CHARACTERS)
             # Named again for each part: the batch handed out before it ended the naming.
             while self.starting(item.log):

@@ -1,3 +1,5 @@
+// Beside this check, not in package.json: that file is part of the App shell, and a change there needs new installers.
+require("./check-office-caches");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const os = require("node:os");

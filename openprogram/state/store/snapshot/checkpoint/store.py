@@ -23,6 +23,7 @@ from openprogram.host._platform.filesystem import (
 )
 
 from . import manifest
+from .manifest import content_key, contents_after_first_write
 from .operations import HALF_WAY, UNDECIDED, FileOperations
 from .paths import (
     first_spelling,
@@ -35,7 +36,7 @@ from .paths import (
     turn_backup_dir,
     turn_manifest_path,
 )
-from .prompt_checkpoints import current_mutation_sequence, record_writer
+from .prompt_checkpoints import PromptCheckpoints, current_mutation_sequence, record_writer
 from openprogram.host._platform.filesystem import (
     publish_new_file, read_json_or_none, remove_file, replace_file, retry_sharing_violation, sync_directory,
 )
@@ -248,15 +249,41 @@ def pair_moves(created: dict[str, Any], gone: dict[str, Any]) -> dict[str, str]:
     return found
 
 
-def content_key(state: dict | None) -> str | None:
-    """The digest of a recorded state that has content; an empty file has none to lose."""
-    state = state or {}
-    return state.get("digest") if state.get("kind") == "regular" and state.get("size") != 0 else None
+def one_of(
+    wanted: Iterable[str | None], contents: dict[str, list[str | None]], returning: dict[str, dict],
+) -> dict[str, str | None]:
+    """For each file the last of its ``contents`` that is ``wanted``, unless it goes back to that one itself."""
+    wanted = set(wanted) - {None}
+    return {path: next((key for key in reversed(keys) if key in wanted and key != content_key(returning.get(path))), None)
+            for path, keys in contents.items()}
 
 
-def _content_found(state: dict) -> dict | None:
-    """What a record keeps of a state it found: enough to compare its content."""
-    return {key: state[key] for key in ("kind", "digest", "size")} if state.get("kind") == "regular" else None
+def names_before(rows: list[dict]) -> Callable[[str], set[str]]:
+    """For a file in these records, every name its content had in them, its own included.
+
+    A command's record says which file it moved (``moved_from``). An edit tool's
+    move is two records, so a file also continues each one that let go of its content.
+    """
+    left: dict[str, set[str]] = {}
+    for row in rows:
+        for state in (row.get("before"), *contents_after_first_write(row)[:-1]) if row.get("path") else ():
+            if (key := content_key(state)) and key != content_key(row.get("after")):
+                left.setdefault(key, set()).add(row["path"])
+    earlier: dict[str, set[str]] = {}
+    for row in rows:
+        if row.get("path"):
+            earlier.setdefault(row["path"], set()).update(
+                *(left.get(content_key(state), ()) for state in contents_after_first_write(row)),
+                [row["moved_from"]] if row.get("moved_from") else ())
+
+    def names(path: str) -> set[str]:
+        found, ahead = set(), {path}
+        while ahead:
+            found |= ahead
+            ahead = {source for each in ahead for source in earlier.get(each, ())} - found
+        return found
+
+    return names
 
 
 def _only_observed(paths: list[str]) -> dict:
@@ -399,7 +426,7 @@ class CheckpointStore:
                     # The entry keeps one before and one after state, so from
                     # here on it also covers a change this turn did not make.
                     manifest.mark_observed(manifest_path, backup_name)
-                manifest.mark_pending(manifest_path, backup_name, _content_found(found))
+                manifest.mark_pending(manifest_path, backup_name, {**found, "sequence": started})
             return
         backup_dir = turn_backup_dir(self.session_dir, turn_id)
         backup_dir.mkdir(parents=True, exist_ok=True)
@@ -578,8 +605,8 @@ class CheckpointStore:
         else:
             before_state = existing.get("before") or {"kind": absent_kind}
             if before_bytes is not None and not is_mesh:
-                found = _content_found({"kind": "regular", "size": len(before_bytes),
-                                        "digest": f"sha256:{hashlib.sha256(before_bytes).hexdigest()}"})
+                found = {"kind": "regular", "size": len(before_bytes), "sequence": first_started,
+                         "digest": f"sha256:{hashlib.sha256(before_bytes).hexdigest()}"}
 
         after_state = (
             self._capture_bytes_blob(after_bytes, backup_dir / f"{backup_name}.after", mode=after_mode, kind=file_kind)
@@ -1074,28 +1101,65 @@ class CheckpointStore:
         except OSError:
             return False
 
-    def _only_copies(self, mutations: list[dict], direction: str) -> list[str]:
-        """Files an Undo would delete or overwrite although they hold the content of a file a command removed or overwrote.
+    def holding_lost_content(self, rows: list[dict], returning: dict[str, dict], began: int) -> set[str]:
+        """The files that had, since these turns wrote them, content a command took off the disk after ``began`` without its being saved.
 
-        An Undo leaves what a command did, so that content would be nowhere.
+        ``rows`` are the turns' records in order. Such a file may be the last copy, also when it
+        was changed since. It is not when that very content comes back at its path (``returning``)
+        or is again at the path that lost it. The digest tells the content. Where nobody could
+        read it, an edit tool's file of that very size is taken for it: a new one as it was first
+        written, and one written after the loss at the path that lost it.
+        """
+        lost = PromptCheckpoints(self.session_dir).lost_contents(began)
+        found: set[str] = set()
+        seen: set[str] = set()
+        observed = {row.get("path") for row in rows if row.get("recoverability") == "observed"}
+        for row in rows if lost else ():
+            path = row.get("path")
+            is_new = path not in seen and (row.get("before") or {}).get("kind") == "absent"
+            seen.add(path)
+            for at, state in enumerate(contents_after_first_write(row)):
+                key = content_key(state)
+                if not path or key is None or key == content_key(returning.get(path)):
+                    continue
+                for each in lost:
+                    digest = each.get("digest")
+                    if digest != key and (digest or each["size"] != state.get("size") or path in observed):
+                        continue
+                    if (int(state.get("sequence") or 0) > each["sequence"] if names_one_file(each["path"], path)
+                            else (digest or is_new and at == 0) and self._inspect_state(each["path"]).get("digest") != key):
+                        found.add(path)
+                        break
+        return found
+
+    def _only_copies(self, mutations: list[dict], direction: str, turn_ids: list[str]) -> list[str]:
+        """Files an Undo would delete or overwrite although they are what is left of a file a command removed or overwrote.
+
+        An Undo leaves what a command did, so that content would be nowhere. It counts
+        too when the turns changed the file or moved it on since it had that content.
         """
         if direction != "revert":
             return []
-        created: dict[str, str | None] = {}
+        rows = sorted((row for row in mutations if row.get("path")), key=lambda row: row.get("mutation_sequence") or 0)
+        first: dict[str, dict] = {}
+        held: dict[str, list[str | None]] = {}
         gone: dict[str, str | None] = {}
-        for row in sorted(mutations, key=lambda row: row.get("mutation_sequence") or 0):
-            path, before, after = row.get("path"), row.get("before") or {}, row.get("after") or {}
-            if not path:
-                continue
+        for row in rows:
+            path, before = row["path"], row.get("before") or {}
+            first.setdefault(path, before)
             if row.get("recoverability") == "observed":
-                created.pop(path, None)
-                gone[path] = content_key(before) if content_key(before) != content_key(after) else None
+                held.pop(path, None)
+                if content_key(before) != content_key(row.get("after")):
+                    gone[path] = content_key(before)
             else:
-                created[path] = content_key(after)
-        return sorted(
-            path for path, source in pair_moves(created, gone).items()
+                held.setdefault(path, []).extend(map(content_key, contents_after_first_write(row)))
+        kept = {
+            path for path, source in pair_moves(one_of(gone.values(), held, first), gone).items()
             if self._inspect_state(source).get("digest") != gone[source]
-        )
+        } | self.holding_lost_content(rows, first, PromptCheckpoints(self.session_dir).began_at(turn_ids))
+        names = names_before(rows)
+        return sorted(path for path, keys in held.items()
+                      if keys[-1] is not None and keys[-1] != content_key(first[path]) and kept & names(path))
 
     def plan_history_operation(self, turn_id: str, direction: str) -> dict:
         if direction not in {"revert", "reapply"}:
@@ -1103,7 +1167,7 @@ class CheckpointStore:
         mutations = self.list_mutations(turn_id)
         if not mutations:
             return {"status": "error", "error": "no committed mutations"}
-        only_copies = self._only_copies(mutations, direction)
+        only_copies = self._only_copies(mutations, direction, [turn_id])
         backup_dir = turn_backup_dir(self.session_dir, turn_id)
         actions = []
         conflicts = []
@@ -1210,7 +1274,7 @@ class CheckpointStore:
             sorted(records, key=lambda item: item[1].get("mutation_sequence") or 0)
             if mutation.get("path")
         )
-        unavailable: list[str] = self._only_copies([mutation for _turn_id, mutation in records], direction)
+        unavailable: list[str] = self._only_copies([mutation for _turn_id, mutation in records], direction, ordered_turn_ids)
         for _turn_id, mutation in records:
             if root := folder_root(mutation):
                 roots[spelled(mutation["path"])] = root

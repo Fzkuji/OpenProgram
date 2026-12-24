@@ -1,45 +1,83 @@
-import Combine
 import Foundation
 
-/// The phone's connection to the paired computer: OpenProgram's one WebSocket
+/// The phone's connection to one paired computer: OpenProgram's one WebSocket
 /// (`{"action": …}` out, `{"type": …, "data": …}` in) and its few HTTP calls,
-/// both under the device credential. It follows `ComputerStore`: another
-/// computer or another address and it connects there; a dropped socket is
-/// opened again.
+/// both under the device credential. It is told the ways to the computer
+/// (`follow`) and finds the one it answers on; a dropped socket is opened
+/// again, and a computer that is asleep is asked for less and less often.
+/// Every socket and every HTTP call follows a search (`ComputerReach.find`),
+/// in which the computer proves that it is the one before the credential goes
+/// there.
 final class ComputerConnection: NSObject, URLSessionWebSocketDelegate {
-    struct Target: Equatable, Sendable {
-        let computer: Computer
-        let origin: String
-        let token: String
-    }
-
     /// A frame the computer sent: its `type` and `data`.
     var received: ((String, Any, [String: Any]) -> Void)?
-    /// The socket opened (true) or the phone has no computer to talk to (false).
+    /// The socket opened (true), or it ended or the computer has no address (false).
     var connected: ((Bool) -> Void)?
     /// What the Worker says it can do (`worker_capabilities`), once per
     /// connection and before it answers anything; empty when it says nothing.
     var announced: ((Set<String>) -> Void)?
-    private(set) var target: Target?
-    /// Where the computer answered last, while a socket to another address of
-    /// it is open and kept. The next socket goes there.
-    private var nextTarget: Target?
+    /// Who the Worker says it is, on the same frame.
+    var introduced: ((Wire.ServerIdentity) -> Void)?
+    /// The computer itself says that it does not accept the phone any more.
+    var refused: (() -> Void)?
+    /// The computer that gave the credential proved itself, for the first time.
+    var proved: ((ComputerRoute) -> Void)?
+    /// The computer was tried and there is no connection to it.
+    var absent: (() -> Void)?
+    /// `isUnproven` changed.
+    var doubted: (() -> Void)?
+    /// What answers at the computer's addresses is not proved to be it and
+    /// does not accept the phone.
+    private(set) var isUnproven = false {
+        didSet {
+            if self.isUnproven != oldValue {
+                self.doubted?()
+            }
+        }
+    }
+    /// The frames that are read here. The computer sends no others but the
+    /// answers to what it is asked.
+    var frames: [String] = []
+    /// Where the socket goes.
+    private(set) var target: ComputerRoute?
+    /// Where the computer answered in the last search, for its HTTP calls. Nil
+    /// from when the network changed or the socket ended until it answers again.
+    private var answering: ComputerRoute?
+    /// The HTTP calls that wait for the search.
+    private var calls: [(ComputerRoute?) -> Void] = []
+    /// The address the computer was connected on last.
+    private var last: String?
+    /// Every way to the computer, the direct ones first.
+    private var routes: [ComputerRoute] = []
+    private var seeking: Task<Void, Never>?
+    /// The search that counts; those before it are over.
+    private var seekNumber = 0
+    private var retryNumber = 0
+    /// Attempts since the computer said something last.
+    private var failures = 0
+    /// How long after a connection that worked the first attempt comes, and
+    /// the pauses after attempts that failed; the last one goes on.
+    struct Retry {
+        var first: TimeInterval = 0.5
+        var pauses: [TimeInterval] = [5, 10, 20, 40, 60]
+    }
+
+    static var retry = Retry()
 
     private let queue: DispatchQueue
-    private lazy var session = URLSession(configuration: ComputerStore.session.configuration, delegate: self, delegateQueue: {
+    private lazy var session = URLSession(configuration: ComputerReach.session.configuration, delegate: self, delegateQueue: {
         let operations = OperationQueue()
         operations.underlyingQueue = self.queue
         operations.maxConcurrentOperationCount = 1
         return operations
     }())
-    private var fixedComputer = false
     private var socket: URLSessionWebSocketTask?
     private var isOpen = false
     private var hasAnnounced = false
     private var pending: [[String: Any]] = []
-    private var observers = Set<AnyCancellable>()
+    /// Asked for while an attempt was under way: if it fails, the next one does not wait.
+    private var isWanted = false
     private var generation = 0
-    private var reconnectAttempt = 0
     private var ping: DispatchSourceTimer?
     private var pongWatchdog: DispatchSourceTimer?
     /// How often the connection is tried, how long an answer may take, and
@@ -47,7 +85,9 @@ final class ComputerConnection: NSObject, URLSessionWebSocketDelegate {
     struct Heartbeat {
         var interval: TimeInterval = 15
         var limit: TimeInterval = 10
-        /// The limit once the computer answered at another address.
+        /// The limit when there is a reason to doubt the socket: the app is in
+        /// front again, the network changed, the computer answered at another
+        /// address, or something of it is asked for.
         var addressChangeLimit: TimeInterval = 3
         var slowestUpload: Double = 65536
         /// That on the local network, once another address answers and the
@@ -60,13 +100,13 @@ final class ComputerConnection: NSObject, URLSessionWebSocketDelegate {
     private var awaitsPong = false
     /// How long the computer may say nothing while a ping is unanswered.
     private var pongLimit: TimeInterval = 0
+    private var pongDeadline = DispatchTime.distantFuture
     /// Bytes sent on this socket, as many of them as went before the last
     /// ping, and as many as are known to have arrived: those before a ping
     /// that was answered.
     private var sentBytes = 0
     private var sentBeforePing = 0
     private var arrivedBytes = 0
-    private var lastFrameAt: TimeInterval = 0
     private var fragments: [String: String] = [:]
 
     init(queue: DispatchQueue) {
@@ -74,102 +114,251 @@ final class ComputerConnection: NSObject, URLSessionWebSocketDelegate {
         super.init()
     }
 
-    func start() {
-        DispatchQueue.main.async {
-            let store = ComputerStore.shared
-            store.$address.combineLatest(store.$currentID)
-                .sink { [weak self] address, id in
-                    var target: Target?
-                    if let computer = store.computers.first(where: { $0.id == id }) {
-                        if computer.id == Computer.demoID {
-                            target = Target(computer: computer, origin: "demo://local", token: "demo")
-                        } else if let token = store.credential(for: computer.id) {
-                            let knownAddress = address.flatMap { computer.addresses.contains($0) ? $0 : nil }
-                            if let origin = knownAddress ?? ComputerStore.ordered(computer.addresses).first {
-                                target = Target(computer: computer, origin: origin, token: token)
-                            }
-                        }
-                    }
-                    self?.queue.async {
-                        self?.connect(to: target)
-                    }
-                }
-                .store(in: &self.observers)
-            store.connect()
+    /// The ways to the computer from now on; none: the phone has no
+    /// credential for it. `last` is the address it answered on last.
+    func follow(_ routes: [ComputerRoute], last: String?) {
+        self.last = self.last ?? last
+        let isSame = routes == self.routes
+        self.routes = routes
+        guard !isSame else {
+            return
+        }
+        if let target = self.target, !routes.contains(where: { $0.token == target.token }) {
+            self.target = nil
+            self.leave()
+        }
+        self.answering = nil
+        guard !routes.isEmpty else {
+            self.seeking?.cancel()
+            self.seeking = nil
+            self.seekNumber += 1
+            self.isUnproven = false
+            self.settle()
+            return
+        }
+        if self.target == nil {
+            self.failures = 0
+        }
+        self.seek()
+    }
+
+    /// The network changed, or the app is in front again: the computer may
+    /// answer, on another address than before.
+    func wake() {
+        self.failures = 0
+        self.answering = nil
+        if self.isOpen {
+            self.test()
+        } else {
+            // A socket being opened may go to an address of a network that is gone.
+            self.leave()
+        }
+        self.seek()
+    }
+
+    /// Something of the computer is asked for, as by opening a chat: an open
+    /// socket shows whether it still works, and a pause ends. So does the one
+    /// that would come after an attempt under way.
+    func wanted() {
+        if self.isOpen {
+            self.test()
+            return
+        }
+        self.failures = 0
+        if self.socket == nil && self.seeking == nil {
+            self.seek()
+        } else {
+            self.isWanted = true
         }
     }
 
-    func start(target: Target) {
-        self.fixedComputer = true
-        self.connect(to: target)
+    /// The open socket has a short time to show that it still works.
+    private func test() {
+        guard let target = self.target else {
+            return
+        }
+        let slowest = ComputerReach.isLocal(target.base) ? Self.heartbeat.slowestLocalUpload : Self.heartbeat.slowestUpload
+        self.beat(within: Self.heartbeat.addressChangeLimit, uploadingAt: slowest, generation: self.generation)
     }
 
-    func stop() {
-        self.pending.removeAll()
-        self.connect(to: nil)
-        self.session.invalidateAndCancel()
+    private func seek() {
+        guard !self.routes.isEmpty else {
+            return
+        }
+        self.retryNumber += 1
+        self.seekNumber += 1
+        let number = self.seekNumber
+        let routes = self.routes
+        let last = self.last
+        self.seeking?.cancel()
+        self.seeking = Task { [weak self] in
+            let found = await ComputerReach.find(routes, last: last, usual: { route in
+                self?.queue.async {
+                    if number == self?.seekNumber {
+                        self?.answered(route)
+                    }
+                }
+            })
+            self?.queue.async {
+                self?.found(found, by: number)
+            }
+        }
     }
 
-    private func connect(to target: Target?) {
-        self.nextTarget = nil
+    private func found(_ found: ComputerReach.Found, by number: Int) {
+        guard number == self.seekNumber else {
+            return
+        }
+        self.seeking = nil
+        switch found {
+        case let .answered(route):
+            self.answered(route)
+        case .revoked:
+            self.refused?()
+        case .unproven:
+            self.isUnproven = true
+        case .none:
+            self.isUnproven = false
+        }
+        self.settle()
+        self.retryLater()
+    }
+
+    private func answered(_ route: ComputerRoute) {
+        self.isUnproven = false
+        self.answering = route
+        if route.proves, !self.routes.contains(where: { $0 == route && $0.proves }) {
+            self.proved?(route)
+        }
+        self.connect(to: route)
+        self.settle()
+    }
+
+    /// Lets the HTTP calls go that waited for the search.
+    private func settle() {
+        let calls = self.calls
+        self.calls = []
+        for call in calls {
+            call(self.answering)
+        }
+    }
+
+    /// Gives an HTTP call the address the computer answers on; nil: it answers on none.
+    private func reach(_ call: @escaping (ComputerRoute?) -> Void) {
+        if self.answering != nil || self.routes.isEmpty {
+            call(self.answering)
+            return
+        }
+        self.calls.append(call)
+        if self.seeking == nil {
+            self.seek()
+        }
+    }
+
+    /// Plans the next attempt once this one is over: no address answered and
+    /// no socket is being opened.
+    private func retryLater() {
+        guard self.socket == nil, self.seeking == nil, !self.routes.isEmpty else {
+            return
+        }
+        if self.isWanted {
+            self.isWanted = false
+            self.seek()
+            return
+        }
+        self.absent?()
+        let pause = Self.retry.pauses[min(self.failures, Self.retry.pauses.count - 1)]
+        self.failures += 1
+        self.retry(after: pause)
+    }
+
+    private func retry(after pause: TimeInterval) {
+        self.retryNumber += 1
+        let number = self.retryNumber
+        self.queue.asyncAfter(deadline: .now() + pause) { [weak self] in
+            guard let self, number == self.retryNumber else {
+                return
+            }
+            self.seek()
+        }
+    }
+
+    /// The computer answers at `target` from now on.
+    private func connect(to target: ComputerRoute) {
         if target == self.target && self.socket != nil {
             return
         }
-        // Keep an already-open socket to the same computer unless upgrading
-        // from a remote URL to a local-network address.
-        if let current = self.target, let next = target,
-           current.computer.id == next.computer.id, current.token == next.token,
-           self.socket != nil, self.isOpen,
-           !(!ComputerStore.isLocal(current.origin) && ComputerStore.isLocal(next.origin)) {
-            self.nextTarget = next
-            // Another address answers now, as after leaving the local network:
-            // the open socket has a short time to show that it still works.
-            let slowest = ComputerStore.isLocal(current.origin) ? Self.heartbeat.slowestLocalUpload : Self.heartbeat.slowestUpload
-            self.beat(within: Self.heartbeat.addressChangeLimit, uploadingAt: slowest, generation: self.generation)
+        // Keep an already-open socket to the same computer unless the other
+        // way is a better one: the local network, or not through another computer.
+        if let current = self.target, self.isOpen,
+           self.routes.contains(where: { $0.token == current.token }),
+           target.rank >= current.rank {
+            // Another address answers now, as after leaving the local network.
+            self.test()
             return
         }
-        let previous = self.target
         self.target = target
-        if previous?.computer.id != target?.computer.id {
-            self.pending.removeAll()
-            if let previous, let target, previous.computer.id != Computer.demoID, target.computer.id != Computer.demoID, !self.isOpen {
-                // `open` reports the end of an open socket only, and what
-                // waited for the previous computer has to end here too.
-                self.connected?(false)
-            }
-        }
         self.open()
     }
 
-    private func open() {
+    /// Ends for good: nothing is sent or reported after it.
+    func end() {
+        self.connected = nil
+        self.announced = nil
+        self.introduced = nil
+        self.refused = nil
+        self.proved = nil
+        self.doubted = nil
+        self.absent = nil
+        self.received = nil
+        self.routes = []
+        self.seeking?.cancel()
+        self.seeking = nil
+        self.seekNumber += 1
+        self.retryNumber += 1
+        self.target = nil
+        self.answering = nil
+        self.settle()
+        self.pending = []
         self.generation += 1
-        if let next = self.nextTarget {
-            self.target = next
-            self.nextTarget = nil
-        }
+        self.isOpen = false
+        self.socket = nil
+        self.ping?.cancel()
+        self.ping = nil
+        self.pongWatchdog?.cancel()
+        self.pongWatchdog = nil
+        self.session.invalidateAndCancel()
+    }
+
+    /// Leaves the socket. What was sent on an open one and not answered will not be.
+    private func leave() {
+        self.generation += 1
+        self.retryNumber += 1
         self.socket?.cancel(with: .goingAway, reason: nil)
         self.socket = nil
         self.ping?.cancel()
         self.ping = nil
         self.pongWatchdog?.cancel()
         self.pongWatchdog = nil
-        self.close()
         self.fragments = [:]
-        if self.target?.computer.id == Computer.demoID {
+        if self.isOpen {
+            self.isOpen = false
             self.connected?(false)
-            return
         }
-        guard let target = self.target, var components = URLComponents(string: target.origin) else {
-            self.connected?(false)
+    }
+
+    private func open() {
+        self.leave()
+        guard let target = self.target, var components = URLComponents(string: target.base) else {
             return
         }
         components.scheme = components.scheme == "https" ? "wss" : "ws"
-        components.path = "/ws"
+        components.path += "/ws"
+        components.queryItems = self.frames.isEmpty ? nil : [URLQueryItem(name: "frames", value: self.frames.joined(separator: ","))]
         guard let wsURL = components.url else {
-            self.connected?(false)
             return
         }
-        var request = URLRequest(url: wsURL, timeoutInterval: ComputerStore.isLocal(target.origin) ? 5 : 15)
+        var request = URLRequest(url: wsURL, timeoutInterval: ComputerReach.isLocal(target.base) ? 5 : 15)
         request.setValue("Bearer \(target.token)", forHTTPHeaderField: "Authorization")
         let socket = self.session.webSocketTask(with: request)
         socket.maximumMessageSize = 64 << 20
@@ -185,7 +374,6 @@ final class ComputerConnection: NSObject, URLSessionWebSocketDelegate {
             }
             switch result {
             case let .success(message):
-                self.lastFrameAt = Date().timeIntervalSince1970
                 let isTimed = self.pongWatchdog != nil
                 self.pongWatchdog?.cancel()
                 self.pongWatchdog = nil
@@ -226,7 +414,9 @@ final class ComputerConnection: NSObject, URLSessionWebSocketDelegate {
             return
         }
         if type == "worker_capabilities" {
-            self.announce(Set((frame["server"] as? [String: Any])?["capabilities"] as? [String] ?? []))
+            let server = Wire.ServerIdentity(json: (frame["server"] as? [String: Any]) ?? [:])
+            self.announce(Set(server.json["capabilities"] as? [String] ?? []))
+            self.introduced?(server)
         }
         if type == "history_fragment" {
             // A long frame comes in pieces: `text` of each, in order, is the frame.
@@ -247,45 +437,23 @@ final class ComputerConnection: NSObject, URLSessionWebSocketDelegate {
             return
         }
         self.hasAnnounced = true
+        self.failures = 0
         self.announced?(capabilities)
-    }
-
-    /// The socket that was open is not: what was sent on it and not
-    /// answered will not be.
-    private func close() {
-        if self.isOpen {
-            self.isOpen = false
-            self.connected?(false)
-        }
     }
 
     private func dropped(generation: Int) {
         guard generation == self.generation else {
             return
         }
-        self.generation += 1
-        let nextGeneration = self.generation
-        self.ping?.cancel()
-        self.ping = nil
-        self.pongWatchdog?.cancel()
-        self.pongWatchdog = nil
-        self.close()
-        self.socket?.cancel(with: .goingAway, reason: nil)
-        self.socket = nil
-        let baseDelay = min(15.0, 0.5 * pow(2.0, Double(min(5, self.reconnectAttempt))))
-        let jitter = Double.random(in: 0.8...1.2)
-        let delay = max(0.3, baseDelay * jitter)
-        self.reconnectAttempt += 1
-        self.queue.asyncAfter(deadline: .now() + delay) { [weak self] in
-            guard let self, nextGeneration == self.generation else {
-                return
-            }
-            self.open()
-            guard !self.fixedComputer else { return }
-            DispatchQueue.main.async {
-                // The address may be the one that stopped answering.
-                ComputerStore.shared.connect()
-            }
+        let worked = self.isOpen && self.hasAnnounced
+        // Another device may have the address by now.
+        self.answering = nil
+        self.leave()
+        if worked {
+            // The socket ended, not necessarily the computer's answers.
+            self.retry(after: Self.retry.first)
+        } else {
+            self.retryLater()
         }
     }
 
@@ -297,10 +465,10 @@ final class ComputerConnection: NSObject, URLSessionWebSocketDelegate {
     /// time a slow upload needs. The system calls bytes sent that it still
     /// holds: only the answer to a ping tells that those before it arrived.
     private func beat(within limit: TimeInterval, uploadingAt slowest: Double, generation: Int) {
-        if self.pongWatchdog == nil || limit < Self.heartbeat.limit {
-            let onTheirWay = Double(self.sentBytes - self.arrivedBytes)
-            self.pongLimit = limit + onTheirWay / slowest
-            self.armPongWatchdog(after: self.pongLimit, generation: generation)
+        let wait = limit + Double(self.sentBytes - self.arrivedBytes) / slowest
+        if self.pongWatchdog == nil || DispatchTime.now() + wait < self.pongDeadline {
+            self.pongLimit = wait
+            self.armPongWatchdog(after: wait, generation: generation)
         }
         guard !self.awaitsPong, let socket = self.socket else {
             return
@@ -319,7 +487,8 @@ final class ComputerConnection: NSObject, URLSessionWebSocketDelegate {
     private func armPongWatchdog(after limit: TimeInterval, generation: Int) {
         self.pongWatchdog?.cancel()
         let watchdog = DispatchSource.makeTimerSource(queue: self.queue)
-        watchdog.schedule(deadline: .now() + limit)
+        self.pongDeadline = .now() + limit
+        watchdog.schedule(deadline: self.pongDeadline)
         watchdog.setEventHandler { [weak self] in
             guard let self, generation == self.generation else {
                 return
@@ -336,9 +505,9 @@ final class ComputerConnection: NSObject, URLSessionWebSocketDelegate {
             return
         }
         self.isOpen = true
+        self.isWanted = false
         self.hasAnnounced = false
-        self.reconnectAttempt = 0
-        self.lastFrameAt = Date().timeIntervalSince1970
+        self.last = self.target?.base
         self.sentBytes = 0
         self.sentBeforePing = 0
         self.arrivedBytes = 0
@@ -391,16 +560,22 @@ final class ComputerConnection: NSObject, URLSessionWebSocketDelegate {
         }
     }
 
-    /// The address the computer answered on last, for its HTTP calls.
-    private var answering: Target? {
-        return self.nextTarget ?? self.target
+    /// Takes back a frame that still waits for the socket.
+    func withdraw(_ request: String) {
+        self.pending.removeAll(where: { $0["request_id"] as? String == request })
     }
 
     /// Bytes of a file the computer keeps: `limit` of them from `offset`,
     /// with the file's size and its media type. Nil when the computer does
     /// not give the file.
     func bytes(of path: String, session: String, offset: Int64, limit: Int, completion: @escaping ((data: Data, total: Int64, type: String)?) -> Void) {
-        guard let target = self.answering, var components = URLComponents(string: target.origin + "/api/file-raw") else {
+        self.reach { [weak self] target in
+            self?.bytes(of: path, session: session, offset: offset, limit: limit, at: target, completion: completion) ?? completion(nil)
+        }
+    }
+
+    private func bytes(of path: String, session: String, offset: Int64, limit: Int, at target: ComputerRoute?, completion: @escaping ((data: Data, total: Int64, type: String)?) -> Void) {
+        guard let target, var components = URLComponents(string: target.base + "/api/file-raw") else {
             completion(nil)
             return
         }
@@ -415,7 +590,7 @@ final class ComputerConnection: NSObject, URLSessionWebSocketDelegate {
         request.setValue("Bearer \(target.token)", forHTTPHeaderField: "Authorization")
         request.setValue("bytes=\(offset)-\(offset + Int64(limit) - 1)", forHTTPHeaderField: "Range")
         let queue = self.queue
-        ComputerStore.session.dataTask(with: request) { data, response, _ in
+        ComputerReach.session.dataTask(with: request) { data, response, _ in
             var found: (data: Data, total: Int64, type: String)?
             if let http = response as? HTTPURLResponse, let data {
                 let type = (http.value(forHTTPHeaderField: "Content-Type") ?? "").components(separatedBy: ";")[0].trimmingCharacters(in: .whitespaces).lowercased()
@@ -446,7 +621,13 @@ final class ComputerConnection: NSObject, URLSessionWebSocketDelegate {
 
     /// Downloads a project file's raw bytes via `/files/raw` (e.g. for native image preview).
     func rawFile(projectId: String, path: String, completion: @escaping (Result<Data, Error>) -> Void) {
-        guard let target = self.answering, var components = URLComponents(string: target.origin + "/files/raw") else {
+        self.reach { target in
+            Self.rawFile(projectId: projectId, path: path, at: target, completion: completion)
+        }
+    }
+
+    private static func rawFile(projectId: String, path: String, at target: ComputerRoute?, completion: @escaping (Result<Data, Error>) -> Void) {
+        guard let target, var components = URLComponents(string: target.base + "/files/raw") else {
             DispatchQueue.main.async {
                 completion(.failure(NSError(domain: "ComputerConnection", code: -1, userInfo: [NSLocalizedDescriptionKey: "Not connected"])))
             }
@@ -465,7 +646,7 @@ final class ComputerConnection: NSObject, URLSessionWebSocketDelegate {
         }
         var request = URLRequest(url: url, timeoutInterval: 30)
         request.setValue("Bearer \(target.token)", forHTTPHeaderField: "Authorization")
-        ComputerStore.session.dataTask(with: request) { data, response, error in
+        ComputerReach.session.dataTask(with: request) { data, response, error in
             if let error {
                 DispatchQueue.main.async {
                     completion(.failure(error))
@@ -487,7 +668,13 @@ final class ComputerConnection: NSObject, URLSessionWebSocketDelegate {
 
     /// One of the computer's HTTP calls; `body` makes it a POST.
     func http(_ path: String, body: [String: Any]? = nil, timeout: TimeInterval = 20, completion: @escaping (Any?) -> Void) {
-        guard let target = self.answering, let url = URL(string: target.origin + path) else {
+        self.reach { [weak self] target in
+            self?.http(path, body: body, timeout: timeout, at: target, completion: completion) ?? completion(nil)
+        }
+    }
+
+    private func http(_ path: String, body: [String: Any]?, timeout: TimeInterval, at target: ComputerRoute?, completion: @escaping (Any?) -> Void) {
+        guard let target, let url = URL(string: target.base + path) else {
             completion(nil)
             return
         }
@@ -499,7 +686,7 @@ final class ComputerConnection: NSObject, URLSessionWebSocketDelegate {
             request.httpBody = try? JSONSerialization.data(withJSONObject: body)
         }
         let queue = self.queue
-        ComputerStore.session.dataTask(with: request) { data, response, error in
+        ComputerReach.session.dataTask(with: request) { data, response, error in
             if let http = response as? HTTPURLResponse, !(200 ..< 300).contains(http.statusCode) {
                 TelegramServerLog.write("http \(http.statusCode) \(path)")
             } else if let error {

@@ -154,8 +154,10 @@
 <tr><th scope="row"><code translate="no">unread</code></th><td>bool</td><td>是</td><td>未读标记</td></tr>
 <tr><th scope="row"><code translate="no">sort_at</code></th><td>float</td><td>是</td><td><a href="operations.zh.html#place-in-project-list">项目列表中的位置</a>；0 表示没有</td></tr>
 <tr><th scope="row"><code translate="no">sort_since</code></th><td>float</td><td>是</td><td>放置时的 <code translate="no">updated_at</code>；之后有活动即失效</td></tr>
+<tr><th scope="row"><code translate="no">unread_at</code></th><td>float</td><td>是</td><td>变为<a href="../../ui/sidebar/session-status.zh.html#read-marks">未读</a>的时刻，按这台电脑的时钟；未读期间有效</td></tr>
 <tr><th scope="row"><code translate="no">_auto_titled</code></th><td>bool</td><td>否</td><td>内部标记，不返回前端</td></tr>
 <tr><th scope="row"><code translate="no">preview</code></th><td>str</td><td>只在列表中</td><td>最后一条用户消息的文字，不含附件，至多 80 字符；没有文字时为文件名</td></tr>
+<tr><th scope="row"><code translate="no">last</code></th><td>dict</td><td>只在列表中</td><td>最后一条消息或已完成的回复，不论是谁写的：<code translate="no">role</code>（<code translate="no">user</code> 或 <code translate="no">assistant</code>）和 <code translate="no">text</code>，至多 80 字符</td></tr>
 </tbody>
 </table>
 
