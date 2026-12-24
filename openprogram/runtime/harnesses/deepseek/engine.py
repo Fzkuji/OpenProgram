@@ -28,7 +28,8 @@ from typing import Any, Optional
 from openprogram.runtime.harnesses import folder_files, handoff, split_ref, turn_files
 from openprogram.runtime.harnesses.codex.client import AppServer, AppServerError
 from openprogram.runtime.harnesses.deepseek import client
-from openprogram.runtime.harnesses.failure import sign_in_error, stopped
+from openprogram.runtime.harnesses.deepseek.client import AUTH_REQUIRED
+from openprogram.runtime.harnesses.failure import agent_failed, stopped
 from openprogram.runtime.harnesses.machine import id_of
 
 _log = logging.getLogger(__name__)
@@ -60,18 +61,6 @@ def dsh_effort(effort: Optional[str], supported: Optional[list[str]]) -> Optiona
     if not known:
         return None
     return min(known, key=lambda level: (abs(_EFFORT_ORDER.index(level) - rank), -_EFFORT_ORDER.index(level)))
-
-
-def _error_reason(message: str):
-    from openprogram.models.providers.failures.errors import ErrorReason
-    text = message.lower()
-    if "balance" in text or "quota" in text or "rate limit" in text or "429" in text:
-        return ErrorReason.RATE_LIMIT
-    if "unauthorized" in text or "api key" in text or "401" in text:
-        return ErrorReason.AUTHENTICATION
-    if "context" in text and ("length" in text or "window" in text):
-        return ErrorReason.CONTEXT_LENGTH
-    return ErrorReason.UNKNOWN
 
 
 def _content_text(content: Any) -> str:
@@ -230,18 +219,15 @@ class DshTurn:
         """The session's config options in an answer to ``session/new`` or its reopening."""
         return (answer or {}).get("configOptions") or []
 
-    def _reason(self, message: str):
-        return _error_reason(message)
+    def _failed(self, said: object, reason=None):
+        return agent_failed(self.label, self.harness_id, self.provider, said, model=self.model_id,
+                            machine=self.machine, reason=reason)
 
-    def _refused(self, error: AppServerError, message: str):
-        """The error of a turn the agent answered with ``error``."""
-        from openprogram.models.providers.failures.errors import ErrorReason, LLMError
-        reason = self._reason(message)
-        if reason == ErrorReason.AUTHENTICATION and not error.zh:
-            return sign_in_error(self.label, self.harness_id, self.provider, model=self.model_id,
-                                 machine=self.machine, said=message)
-        return LLMError(message=message if message.startswith(self.label) else f"{self.label}: {message}", reason=reason,
-                        provider=self.provider, model=self.model_id)
+    def _refused(self, error: AppServerError):
+        """The error of a turn the agent answered with ``error``: ACP's own code for a missing sign-in, else its words."""
+        from openprogram.models.providers.failures.errors import ErrorReason
+        said = error if error.zh else str(error).removeprefix("Internal error: ").removeprefix("turn failed: ")
+        return self._failed(said, ErrorReason.AUTHENTICATION if error.code == AUTH_REQUIRED else None)
 
     def _settled(self, answer: Any) -> None:
         """A matching ACP response carries the stop reason and optional token counts."""
@@ -448,9 +434,8 @@ class DshTurn:
         except AppServerError as exc:
             if self.machine is None:
                 raise
-            from openprogram.models.providers.failures.errors import ErrorReason, LLMError
-            raise LLMError(message=str(exc), reason=ErrorReason.INVALID_REQUEST, provider=self.provider,
-                           model=self.model_id) from exc
+            from openprogram.models.providers.failures.errors import ErrorReason
+            raise self._failed(exc, ErrorReason.INVALID_REQUEST) from exc
         self.server = server
         unlisten = server.listen(self._listen)
         crashed = finished = False
@@ -491,8 +476,7 @@ class DshTurn:
                 if error.exited:
                     raise error
                 if not self.cancel_event.is_set():
-                    raise self._refused(error, str(error).removeprefix("Internal error: ").removeprefix("turn failed: ")) \
-                        from error
+                    raise self._refused(error) from error
             finished = True
         except AppServerError as exc:
             crashed = exc.exited or not server.alive or self.prompt_sent.is_set() and not self.settled
@@ -500,7 +484,7 @@ class DshTurn:
                 finished = True
             else:
                 if not crashed:
-                    raise self._refused(exc, str(exc)) from exc
+                    raise self._refused(exc) from exc
                 from openprogram.models.providers.failures.errors import ErrorReason, LLMError
                 raise LLMError(**stopped(self.label, *server.stderr_tail().splitlines()[-1:]),
                                reason=ErrorReason.PROVIDER_INTERNAL, provider=self.provider, model=self.model_id) from exc

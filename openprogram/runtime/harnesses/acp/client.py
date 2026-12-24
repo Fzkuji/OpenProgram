@@ -35,14 +35,12 @@ from typing import Any, Optional
 from openprogram.runtime.harnesses.acp import agents
 from openprogram.runtime.harnesses.acp.agents import AcpAgent
 from openprogram.runtime.harnesses.codex.client import REQUEST_TIMEOUT_SECONDS, AppServerError, ProcessPool
-from openprogram.runtime.harnesses.deepseek.client import AcpServer
+from openprogram.runtime.harnesses.deepseek.client import AUTH_REQUIRED, AcpServer
 from openprogram.runtime.harnesses.failure import REMOVED, not_installed, not_started, signed_out
 from openprogram.runtime.harnesses.machine import kept_as
 
 _log = logging.getLogger(__name__)
 
-#: ACP's ``auth_required`` error.
-AUTH_REQUIRED = -32000
 #: How long a lookup that found no program is kept.
 _MISSING_SECONDS = 300.0
 #: Option ids that name a thinking level, for an agent that gives its options no category.

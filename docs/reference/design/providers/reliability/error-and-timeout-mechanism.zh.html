@@ -134,13 +134,13 @@
 <thead><tr><th scope="col">条目</th><th scope="col">含义</th><th scope="col">原因</th><th scope="col">可重试</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">quota</code></th><td>额度、套餐或余额用尽，不论状态码（<code translate="no">BILLING_MARKERS</code>），以及 402。Google 的 429 对请求频率用同一句话，由 <code translate="no">quotaId</code> 和 <code translate="no">retryDelay</code> 区分每分钟的限制和每天的限制</td><td><code translate="no">AUTHORIZATION</code></td><td>否</td></tr>
-<tr><th scope="row"><code translate="no">key</code>、<code translate="no">sign_in</code></th><td>密钥被拒：401，或写明密钥的 403 和 400。登录已失效</td><td><code translate="no">AUTHENTICATION</code></td><td>否</td></tr>
+<tr><th scope="row"><code translate="no">key</code>、<code translate="no">sign_in</code></th><td>密钥被拒：401，或写明密钥的 403 和 400。没有登录，或登录已失效</td><td><code translate="no">AUTHENTICATION</code></td><td>否</td></tr>
 <tr><th scope="row"><code translate="no">model</code>、<code translate="no">access</code></th><td>不提供的模型、套餐或地区，以及其他 403。指明模型、套餐或地区的 403 与密钥无关</td><td><code translate="no">AUTHORIZATION</code></td><td>否</td></tr>
 <tr><th scope="row"><code translate="no">address</code></th><td>403 且响应体是网页而不是 API 的 JSON：模型服务前面的网络层拒绝了调用方的地址。报错只保留网页里的文字，不带标记</td><td><code translate="no">NETWORK_BLOCK</code></td><td>否</td></tr>
 <tr><th scope="row"><code translate="no">too_long</code></th><td>请求超出模型的长度，以及 413</td><td><code translate="no">CONTEXT_LENGTH</code></td><td>否</td></tr>
 <tr><th scope="row"><code translate="no">content</code></th><td>被内容政策拒绝</td><td><code translate="no">CONTENT_POLICY</code></td><td>否</td></tr>
 <tr><th scope="row"><code translate="no">request</code>、<code translate="no">unknown_model</code></th><td>其他 4xx；供应商没有的模型</td><td><code translate="no">INVALID_REQUEST</code></td><td>否</td></tr>
-<tr><th scope="row"><code translate="no">rate</code></th><td>429，以及写明频率限制的 400</td><td><code translate="no">RATE_LIMIT</code></td><td>是</td></tr>
+<tr><th scope="row"><code translate="no">rate</code></th><td>429、写明频率限制的 400，以及两分钟内重置的套餐限制</td><td><code translate="no">RATE_LIMIT</code></td><td>是</td></tr>
 <tr><th scope="row"><code translate="no">overloaded</code>、<code translate="no">server</code></th><td>5xx，以及写明供应商过载的 400</td><td><code translate="no">PROVIDER_INTERNAL</code></td><td>是</td></tr>
 <tr><th scope="row"><code translate="no">unreachable</code>、<code translate="no">connection</code></th><td>传输异常（<code translate="no">ConnectError</code>、<code translate="no">ReadTimeout</code> 等）、由它们引起的任何异常，或它们的文字。SDK 的 <code translate="no">APIConnectionError</code> 以引起它的那个错误为准</td><td><code translate="no">TRANSPORT</code></td><td>是</td></tr>
 <tr><th scope="row"><code translate="no">unknown</code></th><td>无匹配，以及程序自身的所有错误</td><td><code translate="no">UNKNOWN</code></td><td>否</td></tr>

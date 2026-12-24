@@ -33,7 +33,7 @@ from typing import Any, Optional
 
 from openprogram.runtime.harnesses import folder_files, handoff, launch, split_ref, turn_files
 from openprogram.runtime.harnesses.cursor import client
-from openprogram.runtime.harnesses.failure import not_installed, sign_in_error
+from openprogram.runtime.harnesses.failure import agent_failed, not_installed
 
 _log = logging.getLogger(__name__)
 
@@ -66,28 +66,6 @@ class CursorEngine:
             assistant_msg_id=assistant_msg_id or f"{req.user_msg_id}_reply",
             ordered_blocks_out=ordered_blocks_out,
         ).run()
-
-
-def _error_reason(message: str):
-    from openprogram.models.providers.failures.errors import ErrorReason
-    text = message.lower()
-    if "rate limit" in text or "usage limit" in text or "quota" in text or "429" in text:
-        return ErrorReason.RATE_LIMIT
-    if client.signs_in(message) or "login" in text or "authenticat" in text or "401" in text:
-        return ErrorReason.AUTHENTICATION
-    return ErrorReason.PROVIDER_INTERNAL
-
-
-def _failure(message: str, reason=None, model: Optional[str] = None):
-    from openprogram.models.providers.failures.errors import ErrorReason, LLMError
-    reason = reason or _error_reason(message)
-    if reason == ErrorReason.AUTHENTICATION:
-        return sign_in_error(LABEL, HARNESS_ID, PROVIDER, model=model, said=message)
-    return LLMError(message=f"{LABEL}: {message}", reason=reason, provider=PROVIDER, model=model)
-
-
-def _signed_out(model: Optional[str] = None):
-    return sign_in_error(LABEL, HARNESS_ID, PROVIDER, model=model)
 
 
 class CursorTurn:
@@ -219,12 +197,13 @@ class CursorTurn:
                 binary, text, chat_id or "00000000-0000-0000-0000-000000000000"))
         except launch.CommandLineError as exc:
             from openprogram.models.providers.failures.errors import ErrorReason
-            raise _failure(str(exc), ErrorReason.INVALID_REQUEST, self.model_id) from exc
+            raise self._failed(exc, ErrorReason.INVALID_REQUEST) from exc
         if chat_id is None:
             try:
                 chat_id = client.create_chat(binary, cwd)
             except client.CursorError as exc:
-                raise (_signed_out(self.model_id) if exc.signed_out else _failure(str(exc), model=self.model_id)) from exc
+                from openprogram.models.providers.failures.errors import ErrorReason
+                raise (self._failed(reason=ErrorReason.AUTHENTICATION) if exc.signed_out else self._failed(exc)) from exc
         self.chat_id, self.cwd = chat_id, cwd
         record: dict = {"thread_id": chat_id, "cwd": cwd}
         if (records.get(key) or {}).get("thread_id") != chat_id:
@@ -244,6 +223,9 @@ class CursorTurn:
         listed = {m["id"] for m in client.MODELS}
         return model if model in listed and model != "auto" else None
 
+    def _failed(self, said: object = "", reason=None):
+        return agent_failed(LABEL, HARNESS_ID, PROVIDER, said, model=self.model_id, reason=reason)
+
     def _turn_ids(self) -> list[str]:
         from openprogram.state.store.session.external_import import cursor
         store = cursor.cli_store(self.chat_id or "")
@@ -260,7 +242,7 @@ class CursorTurn:
         if self.cancel_event.is_set():
             return "", self.usage, self.tool_calls
         if not client.signed_in():
-            raise _signed_out(self.model_id)  # never run into its "press any key to sign in" screen
+            raise self._failed(reason=ErrorReason.AUTHENTICATION)  # never run into its "press any key to sign in" screen
         db = default_db()
         marked: Optional[tuple[str, str]] = None
         finished = False
@@ -293,12 +275,13 @@ class CursorTurn:
 
     def _follow(self, binary: str, text: str, *, retry: bool = True) -> bool:
         """Run the turn and show what it writes; True once it ended or was stopped."""
+        from openprogram.models.providers.failures.errors import ErrorReason, no_sign_in
         turn_files.ready(self.cwd)
         try:
             run = self.run_ = client.Run(self._argv(binary, text, self.chat_id), binary=binary,
                                          cwd=str(self.cwd))
         except client.CursorError as exc:
-            raise _failure(str(exc), model=self.model_id) from exc
+            raise self._failed(exc) from exc
         started = time.monotonic()
         heard = False
         while True:
@@ -306,16 +289,16 @@ class CursorTurn:
                 run.stop()
                 return True
             if time.monotonic() - started > TURN_SECONDS:
-                raise _failure("the turn ran too long", model=self.model_id)
+                raise self._failed("the turn ran too long", ErrorReason.TIMEOUT)
             event, ended = run.next_event(POLL_SECONDS)
             if ended:
                 break
             if event is None:
-                if client.signs_in(run.tail()):
+                if not heard and no_sign_in(run.tail()):
                     run.stop()
-                    raise _signed_out(self.model_id)
+                    raise self._failed(reason=ErrorReason.AUTHENTICATION)
                 if not heard and time.monotonic() - started > FIRST_EVENT_SECONDS:
-                    raise _failure("cursor-agent did not answer", model=self.model_id)
+                    raise self._failed("cursor-agent did not answer", ErrorReason.TIMEOUT)
                 continue
             heard = True
             if self._event(event):
@@ -324,14 +307,15 @@ class CursorTurn:
         if self.cancel_event.is_set():
             return True
         said = run.tail()
-        if client.signs_in(said):
-            raise _signed_out(self.model_id)
+        failed = bool(code) or not self.blocks and not self.tool_calls
+        if failed and no_sign_in(said):
+            raise self._failed(reason=ErrorReason.AUTHENTICATION)
         lowered = said.lower()
         if retry and not self.taken and ("not found" in lowered or "no chat" in lowered or "does not exist" in lowered):
             raise _Gone()
         last = said.splitlines()[-1] if said else f"cursor-agent ended (exit {code})"
-        if not self.blocks and not self.tool_calls or code:
-            raise _failure(last, model=self.model_id)
+        if failed:
+            raise self._failed(last)
         return True  # it ended with no ``result`` line, having answered
 
     def _event(self, event: dict) -> bool:
@@ -361,10 +345,7 @@ class CursorTurn:
             self.usage["agent_iteration_count"] += 1
             if event.get("is_error") or (event.get("subtype") not in (None, "success")):
                 message = str(event.get("result") or event.get("error") or event.get("subtype") or "the turn failed")
-                if client.signs_in(message):
-                    raise _signed_out(self.model_id)
-                raise _failure(message.strip().splitlines()[0] if message.strip() else "the turn failed",
-                               model=self.model_id)
+                raise self._failed(message.strip().splitlines()[0] if message.strip() else "the turn failed")
             if not any(b.get("type") == "text" for b in self.blocks) and isinstance(event.get("result"), str):
                 self._add_text("text", event["result"])
             return True

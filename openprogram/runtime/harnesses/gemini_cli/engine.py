@@ -25,7 +25,7 @@ import time
 from typing import Any, Optional
 
 from openprogram.runtime.harnesses.codex.client import AppServer, AppServerError
-from openprogram.runtime.harnesses.deepseek.engine import DshTurn, _content_text, _error_reason
+from openprogram.runtime.harnesses.deepseek.engine import DshTurn, _content_text
 from openprogram.runtime.harnesses.gemini_cli import client
 
 _log = logging.getLogger(__name__)
@@ -116,13 +116,6 @@ class GeminiTurn(DshTurn):
                and time.monotonic() < deadline and not self.cancel_event.is_set() and server.alive):
             time.sleep(0.05)
         return opened
-
-    def _reason(self, message: str):
-        from openprogram.models.providers.failures.errors import ErrorReason
-        text = message.lower()
-        if "authentication" in text or "not configured" in text or "log in" in text or "login" in text:
-            return ErrorReason.AUTHENTICATION
-        return _error_reason(message)
 
     def _configure(self, server: AppServer, options: list) -> None:
         """Pick the branch's model for the session, where it differs; no effort is set over ACP."""

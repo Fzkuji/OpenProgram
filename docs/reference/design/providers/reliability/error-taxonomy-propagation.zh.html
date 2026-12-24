@@ -37,6 +37,8 @@
 <h2 id="new-failure">新增一种失败</h2>
 <p>抛出时用英文写消息，并在旁边写 <code translate="no">zh</code>：<code translate="no">LLMError(message=…, zh=…, reason=…)</code>。<code translate="no">failure_cause</code> 沿原因链取第一个 <code translate="no">zh</code> 和第一条 <code translate="no">failure</code> 记录，因此包装它的错误不会丢掉这两者。外部 Agent 的说明集中在 <code translate="no">runtime/harnesses/failure.py</code>；<code translate="no">signed_out</code> 从 <code translate="no">harnesses/machine.py</code> 取得每个 Agent 在每台机器上的登录命令。</p>
 <p>供应商的一种新说法，是 <code translate="no">failures/errors.py</code> 的 <code translate="no">_RULES</code> 里的一条规则和 <code translate="no">test_read_failure.py</code> 里的一行。其他代码不比对它。见<a href="error-and-timeout-mechanism.zh.html#classification">分类</a>。</p>
+<p>由外部 Agent 结束的失败轮次，错误由说明所在的同一文件里的 <code translate="no">agent_failed</code> 生成。Agent 发来的值先决定：Codex 的 <code translate="no">codexErrorInfo</code>，ACP 表示未登录的代码（<code translate="no">AUTH_REQUIRED</code>）。没有这样的值时，<code translate="no">read_failure</code> 像读取供应商的文字一样读取它的文字。</p>
+<p>Agent 的套餐用尽记为 <code translate="no">rate_limit</code>，不是 <code translate="no">authz</code>，原因是 <code translate="no">quota_exhausted</code>，因此套餐重置后对话会继续。重置时间取 Claude Code 或 Codex 报告的值，否则取句子里写的时间。</p>
 
 <h2 id="event-shape">事件</h2>
 <pre translate="no"><code>{"type": "error", "content": "&lt;text&gt;", "error_detail": "&lt;text&gt;", "reason": "&lt;reason&gt;",

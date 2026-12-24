@@ -39,7 +39,7 @@ from openprogram.runtime.harnesses import handoff, split_ref, steering, turn_fil
 from openprogram.runtime.harnesses import machine as machines
 from openprogram.runtime.harnesses.claude_code import account, client
 from openprogram.runtime.harnesses.claude_code.client import ClaudeError, ClaudeProcess
-from openprogram.runtime.harnesses.failure import not_installed, not_started, sign_in_error, stopped
+from openprogram.runtime.harnesses.failure import agent_failed, not_installed, not_started, stopped
 
 _log = logging.getLogger(__name__)
 
@@ -94,42 +94,23 @@ def claude_effort(effort: Optional[str], supported: Optional[list[str]] = None) 
     return min(levels, key=lambda level: (abs(_EFFORT_ORDER.index(level) - rank), -_EFFORT_ORDER.index(level)))
 
 
-def _error_reason(message: str):
-    from openprogram.models.providers.failures.errors import ErrorReason
-    from openprogram.models.providers.failures.limit_reset import is_plan_limit
-    text = message.lower()
-    if "rate limit" in text or "usage limit" in text or "credit balance" in text or "429" in text \
-            or is_plan_limit(message):
-        return ErrorReason.RATE_LIMIT
-    if "log in" in text or "login" in text or "authenticat" in text or "401" in text:
-        return ErrorReason.AUTHENTICATION
-    if "prompt is too long" in text or "context" in text and "window" in text:
-        return ErrorReason.CONTEXT_LENGTH
-    if "overloaded" in text or "529" in text or "500" in text:
-        return ErrorReason.PROVIDER_INTERNAL
-    return ErrorReason.UNKNOWN
-
-
 #: The plan windows of a ``rate_limit_event``, in the words the quota rows use.
 _LIMIT_WINDOWS = {"five_hour": "5h", "seven_day": "Weekly", "seven_day_opus": "Weekly Opus",
                   "seven_day_sonnet": "Weekly Sonnet"}
 
 
-def plan_limit_failure(message: str, info: Optional[dict]) -> Optional[dict]:
-    """The failure cause of a turn Claude Code's plan limit ended, or None for any other error.
-
-    ``info`` is the ``rate_limit_info`` of the last ``rate_limit_event`` Claude Code sent in
-    the turn: its reset is exact, the sentence's is a clock time."""
+def _spent_plan(message: str, info: Any) -> Optional[dict]:
+    """The failure cause of a plan's limit, as the last ``rate_limit_event`` of the turn (its ``rate_limit_info``)
+    reports it, or None when that refused nothing. Its reset is exact, the sentence's is a clock time."""
     from openprogram.models.providers.failures.errors import CAUSE_QUOTA
-    from openprogram.models.providers.failures.limit_reset import is_plan_limit, limit_name, reset_from_text
-    rejected = isinstance(info, dict) and info.get("status") == "rejected"
-    if not is_plan_limit(message) and not (rejected and "limit" in message.lower()):
+    from openprogram.models.providers.failures.limit_reset import limit_name, reset_from_text
+    if not isinstance(info, dict) or info.get("status") != "rejected":
         return None
-    resets_at = info.get("resetsAt") if rejected else None
+    resets_at = info.get("resetsAt")
     if not isinstance(resets_at, (int, float)) or isinstance(resets_at, bool):
         resets_at = reset_from_text(message, time.time())
-    limit = _LIMIT_WINDOWS.get(str(info.get("rateLimitType") or "")) if rejected else None
-    return {"cause": CAUSE_QUOTA, "http_status": None, "provider": PROVIDER, "limit": limit or limit_name(message),
+    return {"cause": CAUSE_QUOTA, "http_status": None, "provider": PROVIDER,
+            "limit": _LIMIT_WINDOWS.get(str(info.get("rateLimitType") or "")) or limit_name(message),
             "resets_at": float(resets_at) if resets_at else None, "account": None, "other_limits": []}
 
 
@@ -700,6 +681,9 @@ class ClaudeTurn:
         if waited:
             self.cancel_event.wait(APP_SYNCED_SECONDS)
 
+    def _failed(self, said: object, **known: Any):
+        return agent_failed("Claude Code", HARNESS_ID, PROVIDER, said, model=self.model_id, machine=self.machine, **known)
+
     def run(self) -> tuple[str, dict, list[dict]]:
         from openprogram.models.providers.failures.errors import ErrorReason, LLMError
 
@@ -707,8 +691,7 @@ class ClaudeTurn:
             try:
                 binary: Optional[str] = machines.binary(self.machine, HARNESS_ID, "Claude Code")
             except machines.MachineAgentError as exc:
-                raise LLMError(message=str(exc), reason=ErrorReason.INVALID_REQUEST, provider=PROVIDER,
-                               model=self.model_id) from exc
+                raise self._failed(exc, reason=ErrorReason.INVALID_REQUEST) from exc
         else:
             binary = client.binary_path()
         if binary is None:
@@ -760,8 +743,8 @@ class ClaudeTurn:
             elif result.get("is_error") and not self.cancel_event.is_set():
                 message = str(result.get("result") or "").strip() or "; ".join(
                     str(e) for e in result.get("errors") or []) or str(result.get("subtype") or "error")
-                reason = _error_reason(message)
-                if reason == ErrorReason.AUTHENTICATION:
+                error = self._failed(message, spent=_spent_plan(message, self.rate_limit))
+                if error.reason is ErrorReason.AUTHENTICATION:
                     # The next turn starts afresh, with whatever sign-in or key there is by then,
                     # and the Harness menu shows the sign-in as it is now.
                     broken = True
@@ -769,18 +752,13 @@ class ClaudeTurn:
                         account.read_again(self.config_dir)
                     else:
                         account.read_again_there(self.machine)
-                    raise sign_in_error("Claude Code", HARNESS_ID, PROVIDER, model=self.model_id,
-                                        machine=self.machine, said=message)
-                raise LLMError(message=f"Claude Code: {message}", reason=reason,
-                               provider=PROVIDER, model=self.model_id,
-                               failure=plan_limit_failure(message, self.rate_limit))
+                raise error
             else:
                 finished = True
             if self.session_id and live.identity[0] != self.session_id:
                 live.identity = (self.session_id, *live.identity[1:])  # a fork now holds its own session
         except (machines.MachineAgentError, ConnectionError) as exc:
-            raise LLMError(message=str(exc), reason=ErrorReason.INVALID_REQUEST, provider=PROVIDER,
-                           model=self.model_id) from exc
+            raise self._failed(exc, reason=ErrorReason.INVALID_REQUEST) from exc
         except ClaudeError as exc:
             broken = True
             if self.cancel_event.is_set():
@@ -788,12 +766,7 @@ class ClaudeTurn:
             else:
                 tail = self.process.stderr_tail().splitlines()[-1:] if self.process else []
                 message = str(exc) + (f": {tail[0]}" if exc.exited and tail else "")
-                reason = _error_reason(message) if tail else ErrorReason.PROVIDER_INTERNAL
-                if reason == ErrorReason.AUTHENTICATION:
-                    raise sign_in_error("Claude Code", HARNESS_ID, PROVIDER, model=self.model_id,
-                                        machine=self.machine, said=message) from exc
-                raise LLMError(message=message, reason=reason,
-                               provider=PROVIDER, model=self.model_id) from exc
+                raise self._failed(message, reason=None if tail else ErrorReason.PROVIDER_INTERNAL) from exc
         finally:
             for call_id in list(self.open_cards):
                 self._end_card(call_id, "Stopped", True, "cancelled")

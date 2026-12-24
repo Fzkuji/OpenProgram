@@ -59,7 +59,7 @@ from typing import Any, Callable, Optional
 
 from openprogram.runtime.harnesses import folder_files, handoff, launch, split_ref, steering, turn_files
 from openprogram.runtime.harnesses.antigravity import agy, client
-from openprogram.runtime.harnesses.failure import not_installed, sign_in_error
+from openprogram.runtime.harnesses.failure import agent_failed, not_installed
 
 _log = logging.getLogger(__name__)
 
@@ -97,11 +97,6 @@ class AntigravityEngine:
             assistant_msg_id=assistant_msg_id or f"{req.user_msg_id}_reply",
             ordered_blocks_out=ordered_blocks_out, execution_context=execution_context,
         ).run()
-
-
-def _failure(message: str, reason=None):
-    from openprogram.models.providers.failures.errors import ErrorReason, LLMError
-    return LLMError(message=f"{LABEL}: {message}", reason=reason or ErrorReason.PROVIDER_INTERNAL, provider=PROVIDER)
 
 
 @dataclass(eq=False)
@@ -388,7 +383,7 @@ class AntigravityTurn:
                 try:
                     cid, before = self._open(db, records, plan)
                 except client.AntigravityError as exc:
-                    raise _failure(str(exc)) from exc
+                    raise self._failed(exc) from exc
                 self.cid = cid
                 marked.append((PROVIDER, cid))
                 handoff.enter_running(marked[0])
@@ -407,9 +402,13 @@ class AntigravityTurn:
         from openprogram.state.messages.reply_text import reply_text
         return reply_text(self.blocks).strip(), self.usage, self.tool_calls
 
+    def _failed(self, said: object = "", reason=None):
+        return agent_failed(LABEL, HARNESS_ID, PROVIDER, said, model=self.model_id, reason=reason)
+
     def _follow(self, cid: str, before: int) -> None:
         """Show the turn's steps as the app writes them, and pass on what the person sends
         meanwhile, until the reply with no call that leaves no message waiting."""
+        from openprogram.models.providers.failures.errors import ErrorReason
         path = self._transcript(cid)
         shown: set[int] = set()
         started = self.last_sign = time.monotonic()
@@ -422,7 +421,7 @@ class AntigravityTurn:
                 self._keep_own(path, before, shown)
                 return
             if time.monotonic() - started > TURN_SECONDS:
-                raise _failure("the turn ran too long")
+                raise self._failed("the turn ran too long", ErrorReason.TIMEOUT)
             self._steer(cid)
             if self._show(path, before, shown):
                 self._steer(cid)  # sent while the reply was read: still this turn's
@@ -432,7 +431,7 @@ class AntigravityTurn:
             if self.idle:
                 self._send_again(cid)
             if (self.idle or not self.taken) and time.monotonic() - self.last_sign > SENT_SECONDS:
-                raise _failure("the message did not reach the conversation")
+                raise self._failed("the message did not reach the conversation", ErrorReason.TIMEOUT)
             time.sleep(POLL_SECONDS)
 
     def _show(self, path: Path, before: int, shown: set[int], *, whole: bool = False) -> bool:
@@ -493,7 +492,7 @@ class AntigravityTurn:
                 try:
                     self._send(cid, sent)
                 except client.AntigravityError as exc:
-                    raise _failure(str(exc)) from exc
+                    raise self._failed(exc) from exc
 
     def _is_ours(self, index: int, step: dict) -> bool:
         """Whether the person's message at ``index`` is one this turn sent, kept as its own then."""
@@ -587,7 +586,7 @@ class AntigravityTurn:
                 return handoff.argument_text(missed, text_of, argv_of)
             except launch.CommandLineError as exc:
                 from openprogram.models.providers.failures.errors import ErrorReason
-                raise _failure(str(exc), ErrorReason.INVALID_REQUEST) from exc
+                raise self._failed(exc, ErrorReason.INVALID_REQUEST) from exc
 
         text = fitted(missed, self._text)
         if resume:
@@ -613,6 +612,7 @@ class AntigravityTurn:
     def _agy_round(self, argv: list[str], binary: str, text: str, db, records: dict, plan: "handoff.ThreadPlan",
                    marked: list) -> None:
         """One ``agy -p``, shown until it ended or was stopped."""
+        from openprogram.models.providers.failures.errors import ErrorReason, no_sign_in
         brain = agy.home() / "brain"
         resumed = self.cid is not None
         before = _last_step(self._transcript(self.cid)) if resumed else -1
@@ -622,7 +622,7 @@ class AntigravityTurn:
         try:
             run = self.run_ = agy.Run(argv, binary=binary, cwd=self.cwd)
         except agy.AgyError as exc:
-            raise _failure(str(exc)) from exc
+            raise self._failed(exc) from exc
         started = time.monotonic()
         shown: set[int] = set()
         while True:
@@ -632,7 +632,7 @@ class AntigravityTurn:
                     self._keep_own(self._transcript(self.cid), before, shown)
                 return
             if time.monotonic() - started > TURN_SECONDS:
-                raise _failure("the turn ran too long")
+                raise self._failed("the turn ran too long", ErrorReason.TIMEOUT)
             if self.cid is None:
                 cid = _new_conversation(brain, there, text)
                 if cid is not None:
@@ -644,9 +644,9 @@ class AntigravityTurn:
                 self._show(self._transcript(self.cid), before, shown)
             if run.poll() is not None:
                 break
-            if not self.taken and time.monotonic() - started > FIRST_STEP_SECONDS and agy.signs_in(run.tail()):
+            if not self.taken and time.monotonic() - started > FIRST_STEP_SECONDS and no_sign_in(run.tail()):
                 run.stop()
-                raise _signed_out(self.model_id)
+                raise self._failed(reason=ErrorReason.AUTHENTICATION)
             time.sleep(POLL_SECONDS)
         code = run.wait()
         if self.cancel_event.is_set():
@@ -669,13 +669,14 @@ class AntigravityTurn:
                 first_block: int) -> None:
         """The envelope's reply, usage and denied actions, added to the runs before it (their
         usage ``base``, its own blocks from ``first_block``); a failed run fails the turn."""
+        from openprogram.models.providers.failures.errors import ErrorReason, no_sign_in
         if envelope is None:
             if code == agy.TIMEOUT_EXIT:
-                raise _failure("agy stopped the turn at its time limit (--print-timeout)")
-            if agy.signs_in(said):
-                raise _signed_out(self.model_id)
+                raise self._failed("agy stopped the turn at its time limit (--print-timeout)", ErrorReason.TIMEOUT)
+            if no_sign_in(said):
+                raise self._failed(reason=ErrorReason.AUTHENTICATION)
             last = said.strip().splitlines()[-1] if said.strip() else f"agy ended (exit {code}) without an answer"
-            raise _failure(last)
+            raise self._failed(last)
         from openprogram.runtime.harnesses.usage import antigravity_result
 
         turns = antigravity_result(self.usage, envelope, base=base)
@@ -690,9 +691,8 @@ class AntigravityTurn:
                 message = "agy stopped the turn at its time limit (--print-timeout)"
             if denied:
                 message += "\n\n" + _denied_note(denied)
-            if agy.signs_in(message):
-                raise _signed_out(self.model_id)
-            raise _failure(message.strip().splitlines()[0] if not denied else message.strip())
+            raise self._failed(message.strip().splitlines()[0] if not denied else message.strip(),
+                               ErrorReason.TIMEOUT if code == agy.TIMEOUT_EXIT else None)
         from openprogram.state.messages.reply_text import reply_text
         if response and response not in reply_text(self.blocks[first_block:]):
             self._add_text("text", response)
@@ -742,7 +742,7 @@ class AntigravityTurn:
                                "error" if step.get("status") == "ERROR" else "success")
             return False
         if source == "SYSTEM" and kind == "ERROR_MESSAGE":
-            raise _failure(str(step.get("content") or "the turn failed").strip().splitlines()[0])
+            raise self._failed(str(step.get("content") or "the turn failed").strip().splitlines()[0])
         return False
 
     def _remember(self, db, *, seen: bool) -> None:
@@ -801,10 +801,6 @@ def _denied_note(lines: list[str]) -> str:
     listed = "\n".join(f"- {line}" for line in lines)
     return ("Antigravity did not run these: its permissions (`permissions.allow` in agy's settings.json) "
             f"do not allow them, and a headless run cannot ask.\n\n{listed}")
-
-
-def _signed_out(model: Optional[str] = None):
-    return sign_in_error(LABEL, HARNESS_ID, PROVIDER, model=model)
 
 
 def _starting_model(model_id: Optional[str]) -> Optional[str]:

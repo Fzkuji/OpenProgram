@@ -58,8 +58,6 @@ TIMEOUT_EXIT = 3
 STOP_GRACE_SECONDS = 3.0
 _MISSING_SECONDS = 300.0
 _MODELS_RETRY_SECONDS = 600.0
-_SIGN_IN = re.compile(r"not (?:logged|signed) in|sign in to|please (?:log|sign) in|login required|"
-                      r"authentication required|unauthenticated|run [`']?agy[`']? to sign in", re.I)
 
 
 class AgyError(Exception):
@@ -170,11 +168,6 @@ def child_env(binary: str) -> dict[str, str]:
     if folder not in path.split(os.pathsep):
         env["PATH"] = os.pathsep.join([folder, path]) if path else folder
     return env
-
-
-def signs_in(text: str) -> bool:
-    """Whether ``text`` is agy saying it has no sign-in."""
-    return bool(_SIGN_IN.search(text or ""))
 
 
 # -- models -----------------------------------------------------------------

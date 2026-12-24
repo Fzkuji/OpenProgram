@@ -31,6 +31,8 @@ from openprogram.state.files.text_encoding import read_text
 
 #: The ACP protocol version spoken.
 PROTOCOL_VERSION = 1
+#: ACP's ``auth_required`` error.
+AUTH_REQUIRED = -32000
 #: Where the macOS app keeps its command-line launcher.
 _APP_LAUNCHER = Path("/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh")
 

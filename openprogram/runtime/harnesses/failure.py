@@ -1,15 +1,17 @@
 """Why an outside agent could not run a turn, in both languages.
 
-Each function gives ``message`` and ``zh``, what an exception for a person is
-made with (``host/language.py``, :func:`said`).
+The sentences are ``message`` and ``zh``, what an exception for a person is
+made with (``host/language.py``, :func:`said`). :func:`agent_failed` makes the
+error of a turn from what the agent said.
 """
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, Optional
+import time
+from typing import TYPE_CHECKING, Optional
 
 if TYPE_CHECKING:
     from openprogram.host.machines import Machine
-    from openprogram.models.providers.failures.errors import LLMError
+    from openprogram.models.providers.failures.errors import ErrorReason, LLMError
 
 #: The key of Model Services an agent is given where it has no sign-in of its own.
 _KEYS = {"claude-code": "Anthropic", "gemini-cli": "Google"}
@@ -71,14 +73,33 @@ def signed_out(label: str, harness_id: str, machine: Optional["Machine"] = None,
             "zh": f"{label} 没有登录，或登录被拒绝。{zh}，再重新发送消息。"}
 
 
-def sign_in_error(label: str, harness_id: str, provider: str, *, model: Optional[str] = None,
-                  machine: Optional["Machine"] = None, said: Any = "") -> "LLMError":
-    """The error of a turn that :func:`signed_out` ended; ``said``, the agent's own words, stays before it."""
-    from openprogram.models.providers.failures.errors import ErrorReason, LLMError
-    told = signed_out(label, harness_id, machine)
-    return LLMError(message=f"{label}: {said} {told['message']}" if said else told["message"],
-                    reason=ErrorReason.AUTHENTICATION, provider=provider, model=model,
-                    failure={"message": told["message"], "message_zh": told["zh"]})
+def agent_failed(label: str, harness_id: str, provider: str, said: object = "", *, model: Optional[str] = None,
+                 machine: Optional["Machine"] = None, reason: Optional["ErrorReason"] = None,
+                 spent: Optional[dict] = None) -> "LLMError":
+    """The error of a turn that ended with ``said``: the agent's words, or an error that is worded already (``zh``).
+
+    ``reason`` is what a value of the agent, or this program, says it was. Without one the agent's words are read
+    as a provider's are (:func:`read_failure`). A spent plan is a ``rate_limit`` here: the turn goes on once it
+    resets. ``spent`` is the cause record of the plan the agent reports, more exact than its sentence.
+    """
+    from openprogram.models.providers.failures.errors import Entry, ErrorReason, LLMError, read_failure
+    from openprogram.models.providers.failures.limit_reset import reset_from_text
+    text, zh = str(said), getattr(said, "zh", "")
+    entry = Entry("", reason or ErrorReason.UNKNOWN) if reason or zh else read_failure(RuntimeError(text))
+    reason = ErrorReason.RATE_LIMIT if entry.name == "quota" else entry.reason
+    failure = spent if reason is ErrorReason.RATE_LIMIT else None
+    now = time.time()
+    resets_at = reset_from_text(text, now) if entry.name == "rate" and failure is None else None
+    if zh:
+        failure = {"message": text, "message_zh": zh}
+    elif reason is ErrorReason.AUTHENTICATION:
+        told = signed_out(label, harness_id, machine)
+        failure = {"message": told["message"], "message_zh": told["zh"]}
+        text = f"{text} {told['message']}" if text else told["message"]
+    error = LLMError(message=text if text.startswith(label) else f"{label}: {text}", reason=reason, provider=provider,
+                     model=model, failure=failure, retry_after_s=resets_at - now if resets_at else None)
+    error.read_entry = entry  # type: ignore[attr-defined]
+    return error
 
 
-__all__ = ["REMOVED", "not_installed", "not_started", "runs_here_only", "sign_in_error", "signed_out", "stopped"]
+__all__ = ["REMOVED", "agent_failed", "not_installed", "not_started", "runs_here_only", "signed_out", "stopped"]

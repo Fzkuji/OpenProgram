@@ -46,9 +46,6 @@ MODELS = (
     {"id": "sonnet-4-thinking", "label": "Claude Sonnet 4 Thinking"},
     {"id": "gpt-5", "label": "GPT-5"},
 )
-#: What a run with no sign-in prints instead of answering.
-_SIGN_IN = re.compile(r"press any key to sign in|not (?:logged|signed) in|not authenticated|"
-                      r"run [`']?cursor-agent login|authentication required", re.I)
 #: How long a Stop waits for the process to end before it is killed.
 STOP_GRACE_SECONDS = 3.0
 _MISSING_SECONDS = 300.0
@@ -180,29 +177,25 @@ def child_env(binary: str) -> dict[str, str]:
     return env
 
 
-def signs_in(text: str) -> bool:
-    """Whether ``text`` is the screen a run without sign-in shows."""
-    return bool(_SIGN_IN.search(text or ""))
-
-
 _ID = re.compile(r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b|^[\w-]{8,}$", re.I)
 
 
 def create_chat(binary: str, cwd: str, timeout: float = 60.0) -> str:
     """A new empty chat kept under ``cwd`` (``cursor-agent create-chat``); its id."""
     from openprogram.host._platform.process_ownership import run_with_deadline
+    from openprogram.models.providers.failures.errors import no_sign_in
     try:
         out = run_with_deadline([*command(binary), "create-chat"], cwd=cwd, text=True, errors="replace",
                                 timeout=timeout, stdin=subprocess.DEVNULL, env=child_env(binary))
     except subprocess.TimeoutExpired as exc:
         said = (exc.stdout or b"").decode("utf-8", "replace") if isinstance(exc.stdout, bytes) else (exc.stdout or "")
-        if signs_in(said):
+        if no_sign_in(said):
             raise CursorError("not signed in", signed_out=True) from exc
         raise CursorError("cursor-agent create-chat did not answer") from exc
     except OSError as exc:
         raise CursorError(**not_started("cursor-agent", exc)) from exc
     said = f"{out.stdout or ''}\n{out.stderr or ''}"
-    if signs_in(said):
+    if no_sign_in(said):
         raise CursorError("not signed in", signed_out=True)
     for line in reversed((out.stdout or "").strip().splitlines()):
         match = _ID.search(line.strip())

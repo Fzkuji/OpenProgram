@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from openprogram.runtime.harnesses.codex.client import AppServer, AppServerError
-from openprogram.runtime.harnesses.deepseek.engine import DshTurn, _content_text, _error_reason
+from openprogram.runtime.harnesses.deepseek.engine import DshTurn, _content_text
 from openprogram.runtime.harnesses.hermes import client
 
 _log = logging.getLogger(__name__)
@@ -120,13 +120,6 @@ class HermesTurn(DshTurn):
     def _remember_models(self, options: list) -> None:
         client.save_options(options)
         super()._remember_models(options)
-
-    def _reason(self, message: str):
-        from openprogram.models.providers.failures.errors import ErrorReason
-        text = message.lower()
-        if "no provider" in text or "not configured" in text or "no api key" in text or "credentials" in text:
-            return ErrorReason.AUTHENTICATION
-        return _error_reason(message)
 
     def _configure(self, server: AppServer, options: list) -> None:
         """Pick the branch's model for the session, where it differs; no effort is set over ACP."""

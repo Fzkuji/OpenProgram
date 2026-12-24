@@ -27,7 +27,7 @@ from typing import Any, Optional
 from openprogram.runtime.harnesses.acp import agents, client
 from openprogram.runtime.harnesses.codex.client import AppServer, AppServerError
 from openprogram.runtime.harnesses.deepseek.engine import (
-    DeepSeekHarnessEngine, DshTurn, _content_text, _error_reason, dsh_effort,
+    DeepSeekHarnessEngine, DshTurn, _content_text, dsh_effort,
 )
 from openprogram.runtime.harnesses.gemini_cli.engine import GeminiTurn
 from openprogram.runtime.harnesses.hermes.engine import _arguments, _result_text
@@ -120,13 +120,6 @@ class AcpTurn(GeminiTurn):
             remember_models(self.harness_id, rows, self.machine)
         except Exception:  # noqa: BLE001 - the next session offers them again
             _log.debug("%s models not kept", self.label, exc_info=True)
-
-    def _reason(self, message: str):
-        from openprogram.models.providers.failures.errors import ErrorReason
-        text = message.lower()
-        if "not signed in" in text or "authentication" in text or "log in" in text or "login" in text:
-            return ErrorReason.AUTHENTICATION
-        return _error_reason(message)
 
     def _configure(self, server: AppServer, options: list) -> None:
         """Pick the branch's model and thinking level for the session, where they differ."""

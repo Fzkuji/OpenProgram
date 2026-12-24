@@ -416,6 +416,21 @@ not_served = _words(
     r"unsupported_country|country, region, or territory|not (?:available|supported) in your (?:region|country)"
     r"|region is not supported|not (?:available on|included in) your plan|upgrade your plan"
     r"|(?:not|no) (?:have )?access to (?:the )?model")
+#: The words for a missing or refused sign-in, also on the screen of an agent that waits for one.
+no_sign_in = _words(
+    r"\b(?:login|sign-in|token|authentication) (?:has |have )?(?:expired|failed)\b|\bre-auth"
+    r"|\bnot (?:(?:signed|logged) in|authenticated)\b|\bunauthenticated\b|\bfailed to authenticate\b"
+    r"|\b(?:login|authentication) (?:required|error)\b|\b(?:please|to) (?:sign|log) ?in\b|\bsign in to\b"
+    r"|\brun (?:/login(?!\.?[\w/])|[`'\"][\w-]+ (?:auth )?login\b|cursor-agent login\b)"
+    r"|\b(?:invalid|missing|expired) credentials\b|\bapi key is (?:missing|not (?:set|configured))\b"
+    r"|\bno [\w -]{0,30}(?:provider configured|credentials (?:stored|found|configured))\b")
+_says_rate = _words(r"rate[ _-]?limit|too many requests")
+
+
+def _too_often(text: str) -> bool:
+    """A request rate, which a plan's limit that clears within two minutes is too."""
+    return bool(_says_rate(text)) or is_plan_limit(text)
+
 
 _ANY = (None, *range(400, 600))
 _SERVER = tuple(range(500, 600))
@@ -428,9 +443,7 @@ _RULES = (
     ("key", (None, 400, 401, 403), _words(
         r"\b(?:invalid|incorrect)[ _](?:x-)?api[ _-]key|api[ _]key(?: is)?[ _](?:not valid|invalid|revoked)"
         r"|invalid authentication|authentication_error|\bno api key\b|no such key|key is disabled")),
-    ("sign_in", (None,), _words(
-        r"\b(?:login|sign-in|token|authentication) (?:has |have )?(?:expired|failed)\b|\bre-auth"
-        r"|\bnot (?:signed|logged) in\b|\bauthentication required\b")),
+    ("sign_in", (None,), no_sign_in),
     ("key", (None,), _words(r"\bunauthorized\b")),
     # No such model, or not for this key: the answer does not say which.
     ("unknown_model", (400, 404), _words(r"model[ _]not[ _]found|does not exist or you do not have access")),
@@ -445,7 +458,7 @@ _RULES = (
     ("access", (None, 400, 404), _words(r"permission_(?:denied|error)")),
     ("overloaded", (None, 400, *_SERVER), _words(
         r"overloaded|at capacity|over capacity|high demand|service[ _]unavailable")),
-    ("rate", (None, 400), _words(r"rate[ _-]?limit|too many requests")),
+    ("rate", (None, 400), _too_often),
 )
 #: What a status says where no words above decided.
 _STATUSES = {401: "key", 402: "quota", 403: "access", 413: "too_long", 429: "rate", 529: "overloaded"}
@@ -463,7 +476,7 @@ _says_broken = _words(
 
 _SAID_STATUS = re.compile(
     r"^\s*([45]\d\d)(?=:|\s+(?-i:[A-Z{]))"
-    r"|\b(?:error code|api error|http(?: error)?|status(?: code)?)[: ]+([45]\d\d)\b", re.IGNORECASE)
+    r"|\b(?:error code|api error|http(?: error)?|status(?: code)?|request rejected)[: (]+([45]\d\d)\b", re.IGNORECASE)
 
 
 def _is_own(exc: BaseException) -> bool:

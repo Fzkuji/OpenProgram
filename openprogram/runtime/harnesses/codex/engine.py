@@ -21,7 +21,7 @@ from openprogram.runtime.harnesses import handoff, split_ref, steering, turn_fil
 from openprogram.runtime.harnesses import machine as machines
 from openprogram.runtime.harnesses.codex import items as codex_items, rate_limits
 from openprogram.runtime.harnesses.codex.client import AppServer, AppServerError, pool
-from openprogram.runtime.harnesses.failure import sign_in_error, stopped
+from openprogram.runtime.harnesses.failure import agent_failed, stopped
 
 _log = logging.getLogger(__name__)
 
@@ -94,35 +94,28 @@ def codex_effort(effort: Optional[str], supported: Optional[list[str]] = None) -
     return None
 
 
-def _usage_limit_message(info: Any, message: str) -> str:
-    if info == "usageLimitExceeded" or (isinstance(info, dict) and "usageLimitExceeded" in info):
-        return ("Codex has reached its usage limit for your ChatGPT plan. "
-                "It resets later; you can pick another model meanwhile.")
-    return message
+#: What Codex's own name for a failure (``codexErrorInfo``) says; the words of any other are read.
+_REASONS = {
+    "usageLimitExceeded": "rate_limit", "rateLimitExceeded": "rate_limit", "unauthorized": "auth",
+    "contextWindowExceeded": "context", "serverOverloaded": "provider", "internalServerError": "provider",
+    "badRequest": "invalid", "cyberPolicy": "policy", "httpConnectionFailed": "transport",
+    "responseStreamDisconnected": "transport", "responseStreamConnectionFailed": "transport",
+}
 
 
-def _raise_turn_error(error: Optional[dict], model: Optional[str], server: Any = None, machine: Any = None) -> None:
-    from openprogram.models.providers.failures.errors import ErrorReason, LLMError
+def _turn_error(error: Optional[dict], model: Optional[str], server: Any = None, machine: Any = None):
+    from openprogram.models.providers.failures.errors import ErrorReason
 
     error = error or {}
     info = error.get("codexErrorInfo")
-    message = _usage_limit_message(info, str(error.get("message") or "Codex could not finish this turn."))
+    message, spent = str(error.get("message") or "Codex could not finish this turn."), None
     kind = info if isinstance(info, str) else next(iter(info), "") if isinstance(info, dict) else ""
-    reason = {
-        "usageLimitExceeded": ErrorReason.RATE_LIMIT, "rateLimitExceeded": ErrorReason.RATE_LIMIT,
-        "unauthorized": ErrorReason.AUTHENTICATION, "contextWindowExceeded": ErrorReason.CONTEXT_LENGTH,
-        "serverOverloaded": ErrorReason.PROVIDER_INTERNAL, "internalServerError": ErrorReason.PROVIDER_INTERNAL,
-        "badRequest": ErrorReason.INVALID_REQUEST, "cyberPolicy": ErrorReason.CONTENT_POLICY,
-        "httpConnectionFailed": ErrorReason.TRANSPORT, "responseStreamDisconnected": ErrorReason.TRANSPORT,
-        "responseStreamConnectionFailed": ErrorReason.TRANSPORT,
-    }.get(kind, ErrorReason.UNKNOWN)
-    if reason == ErrorReason.AUTHENTICATION:
-        raise sign_in_error("Codex", "codex", PROVIDER, model=model, machine=machine, said=message)
     if kind == "usageLimitExceeded":
-        failure = {**rate_limits.spent_plan(server, str(error.get("message") or "")), "codex_error": kind}
-        raise LLMError(message=message, reason=reason, provider=PROVIDER, model=model, failure=failure)
-    raise LLMError(message=message, reason=reason, provider=PROVIDER, model=model,
-                   failure={"codex_error": kind} if kind else None)
+        spent = rate_limits.spent_plan(server, message)
+        message = ("Codex has reached its usage limit for your ChatGPT plan. "
+                   "It resets later; you can pick another model meanwhile.")
+    return agent_failed("Codex", "codex", PROVIDER, message, model=model, machine=machine, spent=spent,
+                        reason=ErrorReason(_REASONS[kind]) if kind in _REASONS else None)
 
 
 class CodexEngine:
@@ -268,8 +261,8 @@ def _there(machine: Any, model_id: Optional[str], cwd: str) -> dict[str, Any]:
 
 def _invalid(error: Exception, model_id: Optional[str]):
     """The error of a turn whose Codex cannot run on its machine."""
-    from openprogram.models.providers.failures.errors import ErrorReason, LLMError
-    return LLMError(message=str(error), reason=ErrorReason.INVALID_REQUEST, provider=PROVIDER, model=model_id)
+    from openprogram.models.providers.failures.errors import ErrorReason
+    return agent_failed("Codex", "codex", PROVIDER, error, model=model_id, reason=ErrorReason.INVALID_REQUEST)
 
 
 def _listed_model_for(req: Any, model_id: Optional[str], machine: Any = None) -> Optional[dict]:
@@ -715,7 +708,7 @@ class CodexTurn:
                     break
                 status = completed.get("status")
                 if status == "failed":
-                    _raise_turn_error(completed.get("error") or self.last_error, self.model_id, server, self.machine)
+                    raise _turn_error(completed.get("error") or self.last_error, self.model_id, server, self.machine)
                 if status == "interrupted" or self.cancel_event.is_set() or not self.followups:
                     break
                 inputs = [entry for followup in self.followups for entry in followup]
@@ -728,11 +721,12 @@ class CodexTurn:
             if self.cancel_event.is_set() and crashed:
                 finished = True  # stopped by ending the process; the reply so far is kept
             else:
+                if not crashed:
+                    raise agent_failed("Codex", "codex", PROVIDER, exc, model=self.model_id,
+                                       machine=self.machine) from exc
                 from openprogram.models.providers.failures.errors import ErrorReason, LLMError
-                tail = server.stderr_tail().splitlines()[-1:] if crashed else []
-                said = stopped("Codex", *tail) if crashed else {"message": str(exc)}
-                raise LLMError(**said, reason=ErrorReason.PROVIDER_INTERNAL if crashed else ErrorReason.UNKNOWN,
-                               provider=PROVIDER, model=self.model_id) from exc
+                raise LLMError(**stopped("Codex", *server.stderr_tail().splitlines()[-1:]),
+                               reason=ErrorReason.PROVIDER_INTERNAL, provider=PROVIDER, model=self.model_id) from exc
         finally:
             unlisten()
             if self.open_cards and server.alive:
@@ -1347,12 +1341,8 @@ class CodexCompaction:
                 ):
                     cancelled = True
                 elif completed.get("status") == "failed":
-                    err = completed.get("error") or self.last_error or {}
-                    info = err.get("codexErrorInfo")
-                    msg = _usage_limit_message(info, str(err.get("message") or "Codex could not compact this thread."))
-                    if info == "unauthorized":
-                        msg = f"Codex: {msg}"
-                    error_message = msg
+                    error_message = _turn_error(completed.get("error") or self.last_error or {
+                        "message": "Codex could not compact this thread."}, self.model_id, server, machine).message
         except AppServerError as exc:
             crashed = exc.exited or not server.alive
             if self.cancel_event.is_set() and crashed:
