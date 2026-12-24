@@ -167,7 +167,7 @@ def copy_up_to(w: Write, source: int, parts: int, answered: int, started: Iterab
     for part in found:
         if part.idx in waiting:
             assert part.node is not None
-            block = {"type": "tool", "tool": part.node.name, "tool_call_id": part.node.attrs.get("tool_call_id"),
+            block = {"type": "tool", "tool": _name_of(part.node), "tool_call_id": part.node.attrs.get("tool_call_id"),
                      "input": part.node.seen_input}
             _set_parts(w, reply, reply_id, [], [block], made=True)
             if waiting[part.idx]:
