@@ -301,7 +301,7 @@ export function QuestionMode({ decision: q, onResolve }: QuestionModeProps) {
           </HoverTip>
         </div>
       </div>
-      <MotionDrawer open={!collapsed}>
+      <MotionDrawer open={!collapsed} className={styles.drawer} innerClassName={styles.drawerInner}>
       {submission && <div className={styles.submissionStatus} role="status" aria-live="polite" data-answer-status={submission.status}>
         {answerPending ? text("Submitting answer…", "正在提交回答…") : submission.error}
       </div>}

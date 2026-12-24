@@ -109,7 +109,7 @@ export function SecureForm({ decision: q, onResolve }: {
           </HoverTip>
         </div>
       </div>
-      <MotionDrawer open={!collapsed}>
+      <MotionDrawer open={!collapsed} className={styles.drawer} innerClassName={styles.drawerInner}>
         <div className={styles.body} data-fn-form-body>
           {form?.reason && <div className={styles.groupPrompt}>{text(`The agent's reason: ${form.reason}`, `agent 给出的原因：${form.reason}`)}</div>}
           <div className={cn(styles.detail, "[overflow-wrap:anywhere]")} data-secure-target>
