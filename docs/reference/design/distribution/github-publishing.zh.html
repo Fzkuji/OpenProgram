@@ -100,6 +100,7 @@ scripts/publishing/publish-github.sh -m "Sidebar fixes" --tag v1.6.1</code></pre
 <tr><th scope="row"><code translate="no">--dry-run</code></th><td>显示提交说明、检查结果和 <code translate="no">publish-updates.py plan</code>，不做改动</td></tr>
 <tr><th scope="row"><code translate="no">--no-push</code></th><td>第 7 步后停止</td></tr>
 <tr><th scope="row"><code translate="no">--tag vX.Y.Z[.W]</code></th><td>第 9、10 步；不能和 <code translate="no">--no-push</code> 同时使用</td></tr>
+<tr><th scope="row"><code translate="no">--skip-update-drill &lt;reason&gt;</code></th><td>发布还没有任何安装更新到过的代码，理由会显示在输出里。用于安装包和启动已经用别的方式检查过的发布</td></tr>
 <tr><th scope="row"><code translate="no">--office-archive &lt;file&gt;</code></th><td>配合带安装包发布（<code translate="no">--tag vX.Y.0</code> 或 <code translate="no">--full</code>）：本地的 <a href="#office-archive">Office 归档</a>，按固定值校验；GitHub 上没有时放到这个 tag 的草稿 release 上</td></tr>
 </tbody>
 </table>

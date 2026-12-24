@@ -788,7 +788,11 @@ def test_a_release_nobody_updated_to_is_refused_before_anything_moves(publishing
     assert _git(origin, "for-each-ref").stdout == ""
     shown = _publish(repository, "-m", "V", "--tag", "v1.2.0", "--dry-run")
     assert shown.returncode == 0 and "would refuse v1.2.0" in shown.stderr
+    unexplained = _publish(repository, "-m", "V", "--tag", "v1.2.0", "--skip-update-drill")
+    assert unexplained.returncode == 2 and "needs the reason" in unexplained.stderr
     assert _publish(repository, "-m", "A sync releases nothing").returncode == 0
+    explained = _publish(repository, "-m", "V", "--tag", "v1.2.0", "--skip-update-drill", "installed by hand")
+    assert "without a passed update drill: installed by hand" in explained.stderr
 
 
 def test_tag_without_the_office_archive_on_github_is_refused_or_seeded_first(

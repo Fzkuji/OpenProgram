@@ -8,6 +8,7 @@ import subprocess
 import sys
 import threading
 import time
+import uuid
 from pathlib import Path
 
 from openprogram.state.store.record import Deleted, Record, visit
@@ -20,7 +21,7 @@ def new_record(folder: Path) -> Record:
 
 class Process:
     def __init__(self, home: Path, *arguments: object) -> None:
-        self.lines = home / f"lines-{time.monotonic_ns()}"
+        self.lines = home / f"lines-{uuid.uuid4().hex}"  # two may begin within one tick of a clock
         with open(self.lines, "wb") as out:
             self.process = subprocess.Popen(
                 [sys.executable, "-m", "tests.support.record_worker", *map(str, arguments)], cwd=ROOT,

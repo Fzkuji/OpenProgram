@@ -173,8 +173,11 @@ def add_node(w: Write, node: Call) -> int:
     if said is not None:
         n = said
         turn_facts = {key: value for key, value in _attrs(w, n).items() if key in TURN_FACTS}
-        held = w.sql("SELECT id, predecessor, caller FROM node WHERE n=?", (n,)).fetchone()
-        if turn_facts and list(held) == [node.id, predecessor, caller]:
+        *held, called = w.sql("SELECT id, predecessor, caller, name FROM node WHERE n=?", (n,)).fetchone()
+        if called != (node.name or None) and "seen_name" not in form:
+            # The model called one tool, which runs this one (``program``). What it sent goes with the name it gave.
+            form.update(seen=["name", *(which for which in form.get("seen") or () if which != "name")], seen_name=called)
+        if turn_facts and held == [node.id, predecessor, caller]:
             # The call was made when its response said so, and no column with an index changes.
             w.sql("UPDATE node SET name=?, attrs=NULL WHERE n=?", (node.name or None, n))
         else:

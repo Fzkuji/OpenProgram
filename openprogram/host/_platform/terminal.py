@@ -654,6 +654,8 @@ class _PseudoConsoleProcess:
             with self._process_lock:
                 process, self._process = self._process, 0
                 if process:
+                    if self.exitstatus is None:
+                        self.exitstatus = 1  # what it was ended with; Windows is still at it
                     _winapi.CloseHandle(process)
 
     def close_output(self) -> None:

@@ -194,9 +194,9 @@ def test_the_time_to_rate_a_command_grows_with_its_length(before, part):
     import time
 
     def seconds(count: int) -> float:
-        started = time.process_time()
+        started = time.thread_time()  # threads other tests left are not counted
         windows_commands.rate(before + part * count + "x; del y")
-        return time.process_time() - started
+        return time.thread_time() - started
 
     # Four times the length takes about four times as long, not sixteen.
     short, long = (min(seconds(count) for _ in range(3)) for count in (1500, 6000))

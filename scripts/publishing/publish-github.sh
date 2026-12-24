@@ -30,13 +30,15 @@
 #                    the page with the notes. One whose runtime or shell inputs
 #                    changed needs an installer release (`--full` or vX.(Y+1).0)
 #                    and is refused before anything moves.
-# A release also needs a passed update drill of its code (update-gate.py run).
+# A release also needs a passed update drill of its code (update-gate.py run),
+# or --skip-update-drill with the reason, which the output then shows.
 # Every release also dispatches the website workflow (docs-pages.yml), so the
 # site at project_site.SITE_URL shows the released tree. A sync without a tag
 # leaves the site as it is.
 #
 # Usage: scripts/publishing/publish-github.sh -m "summary" [--source <ref>] [--tag vX.Y.Z[.W]]
 #                                  [--office-archive <file>] [--no-push] [--dry-run]
+#                                  [--skip-update-drill <reason>]
 #   -m         what this sync brings; required when the source differs from main
 #   --source   commit to squash (default: dev)
 #   --tag      release main: needs the version places
@@ -46,6 +48,8 @@
 #              an installer release's local copy of the pinned Office archive:
 #              checked against its pin, and put on the tag's draft release
 #              when neither the newest release nor that draft has it
+#   --skip-update-drill
+#              release code no installation was updated to before, and say why
 #   --no-push  add the sync to local main only
 #   --dry-run  show the sync's message and checks, change nothing
 set -euo pipefail
@@ -57,6 +61,7 @@ summary=""
 source_ref="dev"
 tag=""
 office_archive=""
+skip_drill=""
 push=1
 dry_run=0
 while test "$#" -gt 0; do
@@ -65,6 +70,10 @@ while test "$#" -gt 0; do
     --source) source_ref="${2:-}"; shift 2 ;;
     --tag) tag="${2:-}"; shift 2 ;;
     --office-archive) office_archive="${2:-}"; shift 2 ;;
+    --skip-update-drill)
+      skip_drill="${2:-}"
+      if test -z "$skip_drill"; then printf -- '--skip-update-drill needs the reason\n' >&2; exit 2; fi
+      shift 2 ;;
     --no-push) push=0; shift ;;
     --dry-run) dry_run=1; shift ;;
     *) printf 'unknown argument: %s\n' "$1" >&2; exit 2 ;;
@@ -219,6 +228,10 @@ ensure_office_released() {
 # so real installations have to have updated to this very code before.
 check_update_drills() {
   if "$python" -B "$repo_root/scripts/release/update-gate.py" check --commit "$source_commit"; then
+    return
+  fi
+  if test -n "$skip_drill"; then
+    printf 'releasing %s without a passed update drill: %s\n' "$tag" "$skip_drill" >&2
     return
   fi
   if test "$dry_run" -eq 1; then

@@ -26,6 +26,7 @@ import json
 import os
 from pathlib import Path
 import signal
+import subprocess
 import sys
 import threading
 import time
@@ -38,6 +39,11 @@ from openprogram.runtime.agent.durable_steps import step
 
 # Windows knows no SIGKILL: os.kill ends a process there at once with any other signal.
 KILL = getattr(signal, "SIGKILL", signal.SIGTERM)
+END_IN_ORDER = """import contextlib, os, sys
+for pid in sys.argv[2:]:
+    with contextlib.suppress(OSError):
+        os.kill(int(pid), int(sys.argv[1]))
+"""
 
 FOLDER = os.environ["PROGRAMS_IN_A_CHAT"]
 PROGRAMS = ["deaf_report", "listening_report", "stepped_report", "short_report"]
@@ -282,8 +288,10 @@ def crashed(name: str, way: str) -> dict:
         steps = chat.store.function_steps(chat.execution_id)
         assert _wait(lambda: _lines("a") and not steps.unresolved(), 60), chat.status()
         cut_off.write_text(chat.execution_id)
-        os.kill(_lines("a")[0][1], KILL)
-        os.kill(os.getpid(), KILL)
+        # By another process, the Worker first: one that lives a moment longer sees its Program end and goes on.
+        subprocess.Popen([sys.executable, "-c", END_IN_ORDER, str(int(KILL)), str(os.getpid()), str(_lines("a")[0][1])],
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        time.sleep(60)
     chat.execution_id = cut_off.read_text()
     chat.control.recover_startup()
     reconcile_interrupted_runs(left_before=began)

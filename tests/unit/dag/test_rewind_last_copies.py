@@ -383,7 +383,7 @@ def test_what_the_user_wrote_stays_protected_when_the_file_moves(store, work, by
             _move(work / "docs/notes", work / "keep")
     plan = plan_rewind("s", "u1")
     rows = {os.path.relpath(row["path"], work): row["reason"] for row in plan["files"] + plan["observed"]}
-    assert rows == {"keep" if by == "edit tool" else "docs/notes": "changed_since_edit"}
+    assert rows == {"keep" if by == "edit tool" else os.path.join("docs", "notes"): "changed_since_edit"}
 
 
 # --- files and folders with their own access rights ---------------------------

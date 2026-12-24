@@ -100,6 +100,7 @@ scripts/publishing/publish-github.sh -m "Sidebar fixes" --tag v1.6.1</code></pre
 <tr><th scope="row"><code translate="no">--dry-run</code></th><td>Show the message, the checks and <code translate="no">publish-updates.py plan</code>, change nothing</td></tr>
 <tr><th scope="row"><code translate="no">--no-push</code></th><td>Stop after step 7</td></tr>
 <tr><th scope="row"><code translate="no">--tag vX.Y.Z[.W]</code></th><td>Steps 9 and 10; cannot be combined with <code translate="no">--no-push</code></td></tr>
+<tr><th scope="row"><code translate="no">--skip-update-drill &lt;reason&gt;</code></th><td>Release code no installation was updated to before; the output shows the reason. For a release whose installers and start were checked another way</td></tr>
 <tr><th scope="row"><code translate="no">--office-archive &lt;file&gt;</code></th><td>With an installer release (<code translate="no">--tag vX.Y.0</code> or <code translate="no">--full</code>): the local copy of the <a href="#office-archive">Office archive</a>, checked against its pin and put on the tag's draft release when GitHub has none</td></tr>
 </tbody>
 </table>
