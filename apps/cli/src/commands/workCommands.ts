@@ -1,7 +1,7 @@
 /**
  * Commands about the work of a conversation that open a panel or act beside its
  * turn: side questions, private chats, the continuation after a usage limit,
- * background work, web previews, pull requests, import and backups.
+ * background work, web previews, pull requests, import, backups and rewind.
  */
 import type { OpenPanel } from '../screens/repl/panels/index.js';
 import { limitText, type LimitContinuation } from '../screens/repl/useLimitContinuation.js';
@@ -78,6 +78,7 @@ export function handleWorkSlash(line: string, ctx: WorkSlashContext): boolean {
       continueAfterLimit(ctx, (rest[0] ?? '').toLowerCase());
       return true;
     case '/running': return ofConversation({ kind: 'running' }, 'running');
+    case '/rewind': return ofConversation({ kind: 'rewind' }, 'rewind');
     case '/preview': return ofConversation({ kind: 'preview' }, 'preview');
     case '/import':
       // all, an app, history and undo are the Worker's command.

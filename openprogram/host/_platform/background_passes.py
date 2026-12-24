@@ -33,9 +33,9 @@ REST_SECONDS = 0.05
 _NUMBER = re.compile(r"[-_ ]?\d+")
 #: How the names begin that go on with an id or a name somebody gave: all behind it is left out.
 _WITH_DATA = (
-    "always-on-deliver", "always-on-mirror", "always-on-post", "always-on-recover", "always-on",
+    "acp-check", "always-on-deliver", "always-on-mirror", "always-on-post", "always-on-recover", "always-on",
     "application-audio", "application", "artifact-send", "bound-reply", "channel-cmd", "channel-dispatch", "channel",
-    "computer-use-audio", "diagnosis", "feature-size", "feature", "harness-read", "live-control-handoff",
+    "computer-use-audio", "diagnosis", "feature-size", "feature", "harness-read", "hooks", "live-control-handoff",
     "live-progress", "local-server", "lsp-err", "lsp-prewarm", "lsp", "machine-check", "op-cancel-grace",
     "openprogram-agent", "openprogram-fleet-hb", "openprogram-print", "openprogram-sched-workflow", "refresh",
     "reminder", "remote-list", "remove-instances", "shutdown", "source-repair", "stop-requests", "utility-host",

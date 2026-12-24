@@ -4,11 +4,13 @@
     python convert.py pdf report.docx report.pdf        (or .xlsx, .pptx, .html)
     python convert.py pages report.pdf pages-folder     (one PNG per page, to look at)
     python convert.py modern old.doc new.docx           (also .xls, .ppt, .rtf, .odt, .ods, .odp, .xlsb)
+    python convert.py leftovers                         (ends the Office programs of conversions that were ended)
 
 Nothing is installed and no window opens. A program that is not present is named in the error.
 """
 from __future__ import annotations
 
+from collections.abc import Iterator
 import contextlib
 import glob
 import importlib.util
@@ -32,39 +34,73 @@ _LIBRARIES = {"python-docx": "docx", "openpyxl": "openpyxl", "python-pptx": "ppt
               "pypdf": "pypdf", "Pillow": "PIL", "matplotlib": "matplotlib"}
 
 # Each script takes the files from the environment, so a path needs no quoting.
-# Macros in the file do not run, and a program the user has open stays open.
+# Macros in the file do not run, and a program the user has open stays open, with the settings it had.
 # A password is given where the program would ask for one in a window nobody sees; a file without one ignores it.
 _OFFICE = {
     "Word": """
-$app = New-Object -ComObject Word.Application
 try {
   $app.Visible = $false; $app.DisplayAlerts = 0; $app.AutomationSecurity = 3
   $file = $app.Documents.Open($env:OFFICE_SOURCE, $false, $true, $false, 'none')
   foreach ($table in $file.TablesOfContents) { $table.Update() }
   if ($env:OFFICE_MODERN) { $file.SaveAs2($env:OFFICE_TARGET, 16) } else { $file.ExportAsFixedFormat($env:OFFICE_TARGET, 17) }
-  $file.Close($false)
-} finally { if ($app.Documents.Count -eq 0) { $app.Quit() } }
+} finally {
+  if ($file) { $file.Close($false) }
+  $app.DisplayAlerts = $alerts; $app.AutomationSecurity = $macros
+  if ($app.Documents.Count -eq 0) { $app.Quit() }
+}
 """,
     "Excel": """
-$app = New-Object -ComObject Excel.Application
 try {
   $app.Visible = $false; $app.DisplayAlerts = $false; $app.AutomationSecurity = 3
   $file = $app.Workbooks.Open($env:OFFICE_SOURCE, 0, $true, [Type]::Missing, 'none')
   $app.CalculateFull()
   if ($env:OFFICE_MODERN) { $file.SaveAs($env:OFFICE_TARGET, 51) } else { $file.ExportAsFixedFormat(0, $env:OFFICE_TARGET) }
-  $file.Close($false)
-} finally { if ($app.Workbooks.Count -eq 0) { $app.Quit() } }
+} finally {
+  if ($file) { $file.Close($false) }
+  $app.DisplayAlerts = $alerts; $app.AutomationSecurity = $macros
+  if ($app.Workbooks.Count -eq 0) { $app.Quit() }
+}
 """,
+    # PowerPoint runs once: with the user's open, $app is that one.
     "PowerPoint": """
-$app = New-Object -ComObject PowerPoint.Application
 try {
   $app.DisplayAlerts = 1; $app.AutomationSecurity = 3
   $file = $app.Presentations.Open($env:OFFICE_SOURCE, -1, 0, 0)
   if ($env:OFFICE_MODERN) { $file.SaveAs($env:OFFICE_TARGET, 24) } else { $file.SaveAs($env:OFFICE_TARGET, 32) }
-  $file.Close()
-} finally { if ($app.Presentations.Count -eq 0) { $app.Quit() } }
+} finally {
+  if ($file) { $file.Close() }
+  $app.DisplayAlerts = $alerts; $app.AutomationSecurity = $macros
+  if ($app.Presentations.Count -eq 0 -and $before.Count -eq 0) { $app.Quit() }
+}
 """,
 }
+_PROCESSES = {"Word": "WINWORD", "Excel": "EXCEL", "PowerPoint": "POWERPNT"}
+
+# Windows starts the Office program for the script, so it is not among the processes the script started
+# and goes on when the script is ended. Its process is recorded until the script has closed it. Scripts start
+# their programs one after the other, so that the new process is known.
+_START_OFFICE = """
+$turn = [Threading.Mutex]::new($false, 'OpenProgramStartsOffice')
+try { [void]$turn.WaitOne(30000) } catch { }
+$before = @(Get-Process -Name $env:OFFICE_PROCESS -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
+$app = New-Object -ComObject "${env:OFFICE_KIND}.Application"
+$started = @(Get-Process -Name $env:OFFICE_PROCESS -ErrorAction SilentlyContinue | Where-Object { $before -notcontains $_.Id })
+if ($started.Count -eq 1) {
+  [IO.File]::WriteAllText($env:OFFICE_RECORD, "$($started[0].Id) $($started[0].StartTime.ToFileTimeUtc())")
+}
+try { $turn.ReleaseMutex() } catch { }
+$alerts = $app.DisplayAlerts; $macros = $app.AutomationSecurity
+"""
+_OFFICE_ENDED = """
+Remove-Item -LiteralPath $env:OFFICE_RECORD -ErrorAction SilentlyContinue
+"""
+# One that shows a window by now is in use: Word opens a document of the user in a program that runs already.
+_END_OFFICE = """
+$process = Get-Process -Id $env:OFFICE_ID -ErrorAction SilentlyContinue
+if ($process -and $process.StartTime.ToFileTimeUtc() -eq [long]$env:OFFICE_SINCE -and $process.MainWindowHandle -eq [IntPtr]::Zero) {
+  $process.Kill(); [void]$process.WaitForExit(10000)
+}
+"""
 
 # Windows has a PDF renderer of its own, Windows.Data.Pdf.
 _WINDOWS_PAGES = """
@@ -234,6 +270,40 @@ def modern(source: str | Path, target: str | Path) -> str:
 _ENCRYPTED_PPT = re.compile(rb"\xf6\x0f.{4}\x14\0\0\0\xdf\xc4\xd1\xf3", re.DOTALL)
 
 
+def _records() -> Path:
+    return Path(tempfile.gettempdir()) / "openprogram-office"
+
+
+@contextlib.contextmanager
+def _recorded() -> Iterator[str]:
+    """The file in which a script records the Office program it has, which ends with the work done inside."""
+    end_leftovers()
+    _records().mkdir(exist_ok=True)
+    handle, held = tempfile.mkstemp(".held", dir=_records())
+    try:
+        yield str(Path(held).with_suffix(".txt"))
+    finally:
+        os.close(handle)
+        end_leftovers()
+
+
+def end_leftovers() -> None:
+    """Ends the Office programs of conversions that were ended before they had closed them."""
+    for held in _records().glob("*.held"):
+        try:
+            held.unlink()
+        except OSError:  # Windows keeps a file that is open: this conversion goes on
+            continue
+        record = held.with_suffix(".txt")
+        try:
+            number, since = record.read_text(encoding="utf-8").split()
+        except (OSError, ValueError):  # it had no program, or closed it
+            continue
+        with contextlib.suppress(OSError, RuntimeError, subprocess.TimeoutExpired):
+            _powershell(_END_OFFICE, {"OFFICE_ID": number, "OFFICE_SINCE": since})
+        record.unlink(missing_ok=True)
+
+
 def _with_office(source: Path, target: Path, kind: str) -> None:
     """Writes ``target`` in the format of its suffix with Microsoft Office, or else with LibreOffice."""
     data = source.read_bytes()
@@ -244,8 +314,11 @@ def _with_office(source: Path, target: Path, kind: str) -> None:
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
             made = Path(folder) / f"made{target.suffix}"
             try:
-                _powershell(_OFFICE[kind], {"OFFICE_SOURCE": str(source), "OFFICE_TARGET": str(made),
-                                            "OFFICE_MODERN": "" if target.suffix.lower() == ".pdf" else "1"})
+                with _recorded() as record:
+                    _powershell(_START_OFFICE + _OFFICE[kind] + _OFFICE_ENDED, {
+                        "OFFICE_SOURCE": str(source), "OFFICE_TARGET": str(made), "OFFICE_KIND": kind,
+                        "OFFICE_PROCESS": _PROCESSES[kind], "OFFICE_RECORD": record,
+                        "OFFICE_MODERN": "" if target.suffix.lower() == ".pdf" else "1"})
                 if made.is_file():
                     shutil.copyfile(made, target)
                     return
@@ -466,6 +539,8 @@ def _main(arguments: list[str]) -> int:
         print("\n".join(pages(arguments[1], arguments[2])))
     elif arguments[:1] == ["modern"] and len(arguments) == 3:
         print(modern(arguments[1], arguments[2]))
+    elif arguments == ["leftovers"]:
+        end_leftovers()
     else:
         print(__doc__)
         return 2

@@ -64,6 +64,7 @@ def bash(command: str,
         justification: With require_escalated, one sentence telling the user
             why the command needs to leave the sandbox; shown on the approval.
     """
+    from openprogram.host.backend import keeps_own_files
     from openprogram.host.processes import current_owner
     from openprogram.state.store.snapshot.checkpoint.helpers import (
         note_unrecorded_changes,
@@ -98,6 +99,10 @@ def bash(command: str,
             eff_wd = os.path.abspath(os.path.join(str(base_wd), str(eff_wd)))
         chk_dir = str(eff_wd)
         pre_state = prepare_bash_checkpoint(chk_dir, worktree=current_worktree_path())
+    elif prepared is not None:
+        # A container has folders of this computer mounted, and its commands change them like local ones.
+        chk_dir = backend.host_folder(prepared[2])
+        pre_state = prepare_bash_checkpoint(chk_dir, worktree=current_worktree_path())
 
     left: str | None = None
     try:
@@ -114,7 +119,7 @@ def bash(command: str,
         left = details.get("session_id") if details.get("running") else None
         return res
     finally:
-        if getattr(backend, "backend_id", "") in ("ssh", "wsl"):
+        if keeps_own_files(backend):
             note_unrecorded_changes("other_machine")
         else:
             record_bash_mutations(chk_dir, pre_state, still_running=left is not None, command=left)

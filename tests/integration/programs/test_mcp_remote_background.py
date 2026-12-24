@@ -39,6 +39,7 @@ class _Remote:
         from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
 
         self.open, self.finish = True, threading.Event()
+        self.redirect_to = ""
         self.cancelled = threading.Event()
         server = Server("remote")
         tasks = server.experimental.enable_tasks()
@@ -72,6 +73,10 @@ class _Remote:
                     await send({"type": "lifespan.startup.complete"})
                     await receive()
                 await send({"type": "lifespan.shutdown.complete"})
+            elif self.redirect_to:
+                await send({"type": "http.response.start", "status": 307,
+                            "headers": [(b"location", self.redirect_to.encode())]})
+                await send({"type": "http.response.body", "body": b""})
             elif not self.open:
                 await send({"type": "http.response.start", "status": 401, "headers": []})
                 await send({"type": "http.response.body", "body": b""})
@@ -187,6 +192,64 @@ def test_a_task_of_a_former_process_is_followed_once_the_server_lets_it_in(remot
     remote.finish.set()
     remote.run(registry.restart_server("art"))
     assert _ended(record_id)[1].startswith("drawn\n")
+
+
+@pytest.mark.parametrize("trouble", ["lets nobody in", "redirects"])
+def test_a_failure_in_the_session_that_made_a_task_is_no_end_of_it_and_quotes_no_address(remote, trouble):
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    import traceback
+
+    from openprogram.extensions.mcp.client import MCPClient, unreachable
+
+    reached = []
+
+    class Elsewhere(BaseHTTPRequestHandler):
+        def do_POST(self):  # noqa: N802 - the name the server calls
+            reached.append(dict(self.headers))
+            self.send_error(404)
+
+        do_GET = do_POST  # noqa: N815
+
+        def log_message(self, *_args):
+            pass
+
+    def entry():
+        entry = remote.entry(headers={"Authorization": "Bearer HEADER-SECRET"})
+        entry.url += "?sig=QUERY-SECRET"
+        return entry
+
+    async def follow():
+        first, later = MCPClient(entry()), MCPClient(entry())
+        await first.start()
+        await later.start()
+        try:
+            created = await first.start_tool_task("long", {})
+
+            async def then(_status, _message):
+                if trouble == "redirects":
+                    remote.redirect_to = f"http://127.0.0.1:{elsewhere.server_address[1]}/mcp"
+                else:
+                    remote.open = False
+
+            with pytest.raises(Exception) as failure:
+                await later.follow_task(created.taskId, on_status=then, unreachable_s=0.0, session_id=first.session_id)
+            remote.open, remote.redirect_to = True, ""
+            remote.finish.set()
+            result = await later.follow_task(created.taskId, session_id=first.session_id)
+            return failure.value, result
+        finally:
+            await first.stop()
+            await later.stop()
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Elsewhere) as elsewhere:
+        threading.Thread(target=elsewhere.serve_forever, daemon=True).start()
+        try:
+            failure, result = remote.run(follow())
+        finally:
+            elsewhere.shutdown()
+    assert unreachable(failure), repr(failure)
+    assert "SECRET" not in "".join(traceback.format_exception(failure))
+    assert reached == [] and result.content[0].text == "drawn"
 
 
 @pytest.mark.parametrize(("change", "said"), [

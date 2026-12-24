@@ -29,6 +29,9 @@ def test_framework_web_commands_name_a_tab_of_the_browser_target(monkeypatch, st
                 raise tabs.BrowserError("tab_not_found", f"there is no tab {name}")
             return tab
 
+        def address(self, _tab, _session):
+            return "https://example.test/", "Example"
+
     monkeypatch.setattr(tabs, "driver", lambda: Driver())
     monkeypatch.setattr('openprogram.host.processes.current_owner', lambda: ('chat', None, None))
     monkeypatch.setattr('openprogram.programs._host.framework.client.require_owner', lambda: None)

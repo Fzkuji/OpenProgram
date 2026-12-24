@@ -27,9 +27,12 @@ from openprogram.host._platform.filesystem import read_json_or_none
 from openprogram.state.store.snapshot.checkpoint.prompt_checkpoints import current_mutation_sequence
 
 from . import contents
+from . import retention
+from .repository import GitFailed
 from .retention import append_change, expire_if_due, read_changes, read_running
 from .store import (
-    FIRST_SECONDS, LOCK_SECONDS_AFTER, Change, Changes, NoSnapshot, ProjectSnapshots, Snapshot, _write_json, open_store, stores_folder,
+    FIRST_SECONDS, LOCK_SECONDS_AFTER, Change, Changes, NoSnapshot, ProjectSnapshots, Snapshot, _write_json, known_stores,
+    open_store, stores_folder,
 )
 
 _log = logging.getLogger(__name__)
@@ -64,6 +67,10 @@ class Point(NamedTuple):
 
 #: The marks of what this process runs now.
 _live: set[str] = set()
+#: The snapshots each conversation took in this process, by store: not each is named by a change.
+_own: dict[str, dict[str, set[str]]] = {}
+#: The private conversations that ended here, with the folder of the stores: what still ran for one records nothing.
+_forgotten: set[tuple[str, str]] = set()
 
 
 def mode() -> str:
@@ -79,7 +86,7 @@ def take(folder: str | Path, session_id: str, turn_id: str, *, wait: float | Non
 
     ``wait`` is how long to wait for the first copy of the folder.
     """
-    if mode() == SCAN:
+    if mode() == SCAN or _is_forgotten(session_id):
         raise NoSnapshot("off")
     started, sequence = time.time(), current_mutation_sequence()
     store = open_store(folder)
@@ -104,11 +111,12 @@ def _marked(store: ProjectSnapshots, point: Point) -> Point:
     """``point`` with a mark in the store: the snapshot stays, and what changes is recorded if this process ends."""
     running = store.folder / "running"
     running.mkdir(exist_ok=True)
+    _own.setdefault(point.session_id, {}).setdefault(store.name, set()).add(point.snapshot.id)
     point = point._replace(mark=running / f"{uuid.uuid4().hex}.json")
     _live.add(point.mark.name)
     try:
         _write_mark(point)
-        if point.snapshot.id not in store.taken():
+        if point.snapshot.id not in store.taken() or _is_forgotten(point.session_id):
             raise NoSnapshot("expired")  # Between the snapshot and its mark.
     except BaseException:
         drop(point)
@@ -155,8 +163,12 @@ def left_running(session_id: str) -> list[Point]:
             if store.folder != path.parents[1]:
                 raise NoSnapshot("no_folder")
             snapshot = store.load(str(row.get("before")))
-        except (KeyError, NoSnapshot):
-            path.unlink(missing_ok=True)
+        except (KeyError, NoSnapshot) as reason:
+            if isinstance(reason, NoSnapshot) and reason.reason in ("no_git", "failed"):
+                # Git may answer the next time. Until then the mark says that something is not recorded.
+                _log.warning("what was left running in %s is not looked at yet: %s", path.parents[1], reason)
+            else:
+                path.unlink(missing_ok=True)
             continue
         found.append(Point(
             snapshot, session_id, str(row.get("turn") or ""), float(row.get("started") or 0), path,
@@ -165,12 +177,15 @@ def left_running(session_id: str) -> list[Point]:
     return found
 
 
-def _ended(process: object) -> bool:
+def _ended(process: object, *, own_ended: bool = True) -> bool:
+    """Whether a process that took a snapshot ended. This one counts as ended for what is not in :data:`_live`."""
     from openprogram.host._platform.processes import process_identity, process_started_as
 
     try:
         pid, start = process
-        return pid == os.getpid() or process_started_as(int(pid), start, process_identity) is False
+        if pid == os.getpid() and own_ended:
+            return True
+        return process_started_as(int(pid), start, process_identity) is False
     except (TypeError, ValueError):
         return True
 
@@ -182,12 +197,16 @@ def record(before: Point, *, tool: str | None = None, still_running: bool = Fals
     the change. With ``still_running`` a later :func:`left_running` gives what
     goes on, from the snapshot afterwards.
     """
+    if _is_forgotten(before.session_id):
+        drop(before)
+        return Changes([], [], [])
     store = open_store(before.snapshot.root)
     after = None
     changes = Changes([], [], [])
     sequence = current_mutation_sequence()
     try:
         after = store.take(after=True)
+        _own.setdefault(before.session_id, {}).setdefault(store.name, set()).add(after.id)
         changes = _without(store.changes(before.snapshot, after), before.unsure)
     finally:
         ended = time.time()
@@ -245,8 +264,72 @@ def changes_of(folder: str | Path, row: dict) -> Changes:
     return _without(store.changes(store.load(row["before"]), store.load(row["after"])), row.get("unsure") or ())
 
 
+def _is_forgotten(session_id: str) -> bool:
+    return (str(stores_folder()), session_id) in _forgotten
+
+
+def forget(session_id: str) -> None:
+    """Remove what names a private conversation that ended, and the contents only its snapshots hold.
+
+    Git copies what stays, so this can take a minute in a large project. What
+    fails, or is cut off, is made up for when the stores are gone over next.
+    """
+    base = stores_folder()
+    _forgotten.add((str(base), session_id))
+    own = _own.pop(session_id, {})
+    due = [store for store in retention.stores(base) if store.complete() and (
+        store.name in own or retention.is_named(store, session_id))]
+    for store in due:
+        retention.to_forget(store, session_id)
+    for store in due:
+        try:
+            retention.forget(store, session_id, own.get(store.name, ()))
+        except (GitFailed, NoSnapshot, OSError):
+            _log.warning("the snapshots of %s still name a private conversation", store.root, exc_info=True)
+            (base / retention.STAMP).unlink(missing_ok=True)
+
+
+def usage() -> list[dict]:
+    """The projects with snapshots, largest first, and those refused since the Worker started.
+
+    Each has ``id``, ``folder``, the ``bytes`` used, the number of ``turns``
+    with recorded changes, when the ``last`` snapshot was taken and why there
+    are none for now (``refused``, a ``NoSnapshot.reason``).
+    """
+    rows = {}
+    for store in retention.stores(stores_folder()):
+        rows[store.name] = {
+            "id": store.name, "folder": store.root, "bytes": store.stored.size(),
+            "turns": len({(row.get("session"), row.get("turn")) for row in read_changes(store.folder)}),
+            "last": max(store.taken().values(), default=None), "refused": store.refused,
+        }
+    for store in known_stores():
+        if store.refused and store.name not in rows:
+            rows[store.name] = {"id": store.name, "folder": store.root, "bytes": 0, "turns": 0, "last": None,
+                                "refused": store.refused}
+    return sorted(rows.values(), key=lambda row: (-row["bytes"], row["folder"]))
+
+
+def delete(id: str) -> bool:
+    """Delete the snapshots of a row of :func:`usage`; ``False`` while a command or an agent that needs them runs.
+
+    Raises ``KeyError`` when there are none, and :class:`NoSnapshot` while the store is in use.
+    """
+    from openprogram.state.facts import host
+
+    def is_live(row: dict) -> bool:
+        if row.get("left"):
+            return host.command_runs(row["command"]) if row.get("command") else False
+        return not _ended(row.get("process"), own_ended=False)
+
+    for store in retention.stores(stores_folder()):
+        if store.name == id:
+            return retention.delete(store, is_live)
+    raise KeyError(id)
+
+
 __all__ = [
     "COMPARE", "Change", "Changes", "FIRST_SECONDS", "NoSnapshot", "Point", "ProjectSnapshots", "SCAN", "SNAPSHOTS",
-    "Snapshot", "changes_of", "contents", "drop", "history", "left_running", "mode", "open_store", "record",
-    "share", "take", "take_first",
+    "Snapshot", "changes_of", "contents", "delete", "drop", "forget", "history", "left_running", "mode", "open_store",
+    "record", "share", "take", "take_first", "usage",
 ]

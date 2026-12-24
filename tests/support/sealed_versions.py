@@ -52,7 +52,7 @@ def make_version(
     bundle.mkdir(parents=True)
     (bundle / "index.html").write_text(frontend)
     (staging / "desktop").mkdir()
-    (staging / "desktop" / "main.js").write_text("exports.start = () => {};\n")
+    (staging / "desktop" / "main.js").write_bytes(b"exports.start = () => {};\n")
     python = paths.venv_python(staging / "venv")
     python.parent.mkdir(parents=True, exist_ok=True)
     python.write_text(f'#!/bin/sh\necho "ran {version_id}"\nprintf "%s\\n" "$@"\n')

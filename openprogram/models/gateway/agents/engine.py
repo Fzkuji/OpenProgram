@@ -681,7 +681,7 @@ def _own_word(agent: Agent, picks: dict[str, str]) -> None:
     for f in agent.fields:
         if f.keychain and picks.get(f.key) and kept(agent.id).get(f.key) != picks[f.key]:
             raise AgentConfigError(f"{agent.name}: only you can turn on {f.label}, which lets OpenProgram use macOS' "
-                                   "keychain: do it in Settings → Third-Party Harnesses")
+                                   "keychain: do it in Settings → Third-Party Clients")
 
 
 def set_kept(agent_id: str, picks: dict[str, str]) -> dict[str, Any]:

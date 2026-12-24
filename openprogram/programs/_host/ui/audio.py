@@ -160,10 +160,16 @@ class Recording:
         except Exception as exc:  # noqa: BLE001 — the microphone records regardless
             self._note_system("unavailable", "error", str(exc) or type(exc).__name__)
             return
-        self._system = system_sound.SystemAudio(self._take_system, source, self.elapsed_ms)
+        self._system = system_sound.SystemAudio(self._take_system, source, self.elapsed_ms, on_change=self._system_changed)
         self._system.start()
-        status = self._system.status()
-        self._note_system(status["system_audio"], status["system_audio_reason"], status["system_audio_message"])
+        self._system_changed()
+
+    def _system_changed(self) -> None:
+        # Read under the lock: the sound can end while the recording begins.
+        with self._lock:
+            status = self._system.status()
+            self._note_system(status["system_audio"], status["system_audio_reason"], status["system_audio_message"])
+        self._changed()
 
     def _note_system(self, value: str, reason: str, message: str) -> None:
         with self._lock:

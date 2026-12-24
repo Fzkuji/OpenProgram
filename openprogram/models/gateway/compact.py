@@ -28,6 +28,7 @@ from typing import Any, Optional
 
 from . import conversion as cv
 from .conversion import GatewayError
+from .masking import masked_json
 from .native import client_options
 
 _DEFAULT_BASE = "https://api.openai.com/v1"
@@ -119,7 +120,6 @@ async def compact(body: Any, *, harness: str = "openai-responses") -> tuple[int,
     key = resolve_store_api_key_sync(model.provider)
     if not key:
         raise _refused(name, "OpenProgram holds no API key for its provider")
-    from .masking import masked_json
     body, vault = await masked_json(body, harness, keep=True)
     import httpx
 
@@ -143,6 +143,7 @@ async def compact(body: Any, *, harness: str = "openai-responses") -> tuple[int,
         _record(model, payload, harness)
         remember(payload, model)
     if vault is not None:
+        # blocking-ok: the vault is of this module, so it is loaded
         from openprogram.models.providers.request_hygiene.raw_requests import restored
         payload = restored(payload, vault)
     return reply.status_code, payload

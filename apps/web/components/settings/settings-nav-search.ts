@@ -103,8 +103,8 @@ export const SETTINGS_TAB_KEYWORDS: Record<string, readonly string[]> = {
     "导入", "对话", "迁移", "历史", "技能", "指令", "记忆", "插件", "撤销", "规则文件",
   ],
   backup: [
-    "back up", "restore", "export", "archive", "move", "migrate", "automatic",
-    "备份", "恢复", "还原", "导出", "迁移", "自动备份",
+    "back up", "restore", "export", "archive", "move", "migrate", "automatic", "snapshots", "rewind",
+    "备份", "恢复", "还原", "导出", "迁移", "自动备份", "快照", "回退",
   ],
   versions: [
     "updates", "release", "channel", "preview", "stable", "rollback", "undo",

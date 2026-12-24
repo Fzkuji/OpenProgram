@@ -74,9 +74,10 @@ _swept: str | None = None
 _private: dict[str, dict[str, dict[str, Any]]] = {}
 # Values allowed for one turn: session -> digest -> the execution it is bound to.
 _once: dict[str, dict[str, str]] = {}
-# Placeholders asked for and not kept, so that a stream asks once.
+# Placeholders asked for and not kept, each with the agent it was asked for, so
+# that a stream asks once.
 _MISSED_MOST = 1024
-_missed: "OrderedDict[str, None]" = OrderedDict()
+_missed: "OrderedDict[tuple[str, str], None]" = OrderedDict()
 
 
 def _path() -> Path | None:
@@ -187,9 +188,10 @@ def note(session: str, found: Mapping[str, Mapping[str, Any]], *, private: bool 
     if keep and not private:
         key = choices.placeholder_key()
         sealed = [(placeholder, _seal(str(row["value"]), key)) for placeholder, row in found.items()]
+        agent = session.removeprefix(AGENT) if session.startswith(AGENT) else ""
         with _lock:
             for placeholder, _ in sealed:
-                _missed.pop(placeholder, None)
+                _missed.pop((agent, placeholder), None)
 
     def work(db: sqlite3.Connection) -> None:
         day = time.strftime("%Y-%m-%d", time.localtime(now))
@@ -226,17 +228,21 @@ def _seal(value: str, key: bytes) -> str:
     return json.dumps(encrypt_bytes(value.encode("utf-8", "surrogatepass"), master_key=key))
 
 
-def kept(placeholder: str) -> str | None:
-    """The value of a placeholder an earlier process made, or ``None``."""
+def kept(placeholder: str, agent: str = "") -> str | None:
+    """The value of a placeholder an earlier process made, or ``None``: of a
+    request of the gateway's agent ``agent``, or without one of a conversation
+    of OpenProgram's own."""
     with _lock:
-        if placeholder in _missed:
+        if (agent, placeholder) in _missed:
             return None
     path = _path()
     value = None
     if path is not None and path.exists():
         try:
             with closing(_open(path)) as db:
-                row = db.execute("SELECT sealed FROM kept WHERE placeholder = ?", (placeholder,)).fetchone()
+                rows = db.execute("SELECT sealed, session FROM kept WHERE placeholder = ?", (placeholder,)).fetchall()
+            row = next((row for row in rows if (row["session"] == AGENT + agent if agent
+                                                else not row["session"].startswith(AGENT))), None)
             if row is not None:
                 from .envelope import decrypt_bytes
 
@@ -246,7 +252,7 @@ def kept(placeholder: str) -> str | None:
             _log.debug("a kept value was not read", exc_info=True)
     if value is None:
         with _lock:
-            _missed[placeholder] = None
+            _missed[agent, placeholder] = None
             while len(_missed) > _MISSED_MOST:
                 _missed.popitem(last=False)
     return value
@@ -380,8 +386,12 @@ def find(session: str, placeholder: str) -> dict[str, Any] | None:
 
 def recent(limit: int = 50) -> list[dict[str, Any]]:
     """The values hidden last, one row each, whichever conversation they were in."""
-    return _rows("SELECT *, MAX(last) AS last, SUM(requests) AS requests, COUNT(*) AS sessions FROM hidden"
+    rows = _rows("SELECT *, MAX(last) AS latest, SUM(requests) AS total, COUNT(*) AS sessions FROM hidden"
                  " GROUP BY digest ORDER BY MAX(last) DESC LIMIT ?", (max(1, min(limit, _MOST_SHOWN)),))
+    for row in rows:  # SQLite takes the other columns from the row with the latest use
+        row["requests"] = row.pop("total")
+        del row["latest"]
+    return rows
 
 
 def summary(days: int = 30) -> dict[str, Any]:

@@ -192,7 +192,8 @@ def _parse_listing(output: str, where: str) -> list[dict[str, Any]]:
 def list_on_machine(backend: Any, *, where: str, base: str = SSH_TRASH_BASE,
                     timeout: float = 60.0) -> list[dict[str, Any]]:
     """The deletions kept in a machine's own trash, read through its backend."""
-    result = backend.run(_list_script(base), timeout=timeout)
+    # In ``sh``: a login shell that is zsh ends at a pattern that matches no file, and an empty trash has none.
+    result = backend.run(f"exec sh -c {shlex.quote(_list_script(base))}", timeout=timeout)
     if result.exit_code != 0:
         raise OSError(result.stderr.strip() or f"listing the trash exited {result.exit_code}")
     return _parse_listing(result.stdout, where)

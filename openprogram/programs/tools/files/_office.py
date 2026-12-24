@@ -32,10 +32,12 @@ import os
 from pathlib import Path
 import posixpath
 import re
+import struct
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 from typing import Any, NamedTuple, Protocol
 import xml.etree.ElementTree as ET
 import zipfile
@@ -65,6 +67,9 @@ MAX_CHART_ROWS = 5000
 
 NO_CELLS = "Error: cells names a part of a workbook (.xlsx, .xls, .ods), and {} is not one"
 
+
+#: What a reader of a damaged file raises.
+DAMAGED = (OSError, RuntimeError, ValueError, EOFError, LookupError, ArithmeticError, struct.error, zlib.error)
 
 PASSWORD = "it is protected by a password; ask for a copy without one"
 _NO_PROGRAM = ("{}. LibreOffice (free, libreoffice.org) or Microsoft Office can convert it, and neither was found on this "
@@ -259,7 +264,7 @@ def opened(source: str | bytes, path: str) -> Iterator[Document | Deck | Book]:
     except RuntimeError as exc:  # an encrypted archive member
         raise Unreadable(PASSWORD if "password" in str(exc) else str(exc),
                          "password" if "password" in str(exc) else "damaged") from exc
-    except (OSError, ValueError, EOFError, IndexError, NotImplementedError, zlib.error) as exc:
+    except DAMAGED as exc:
         raise Unreadable(str(exc) or type(exc).__name__) from exc
     yield reader
 
@@ -299,21 +304,58 @@ _CONVERT_TIMEOUT_S = 380
 #: The last files converted, by the digest of the old one: a file is read in several pages.
 _CONVERTED: OrderedDict[str, tuple[bytes, str]] = OrderedDict()
 _CONVERTED_BYTES = 64 * 1024 * 1024
-_CONVERT_LOCK = threading.Lock()
+#: Conversions that run, with the suffix of each file. PowerPoint works on one file at a time.
+_CONVERTING: dict[str, str] = {}
+_MOST_CONVERSIONS = 2
+_CONVERTING_CHANGED = threading.Condition()
+#: Why a conversion failed that took longer than ``_SLOW_FAILURE_S``, and when: it is not tried again for
+#: ``_FAILED_FOR_S``. One that fails at once is, since a program may have been installed since.
+_FAILED: OrderedDict[str, tuple[float, str, str]] = OrderedDict()
+_SLOW_FAILURE_S, _FAILED_FOR_S = 20, 600
 
 
 def _converted(source: str | bytes, suffix: str, reason: str) -> tuple[bytes, str]:
     """The file in the present format, made by LibreOffice or Microsoft Office. No window opens."""
+    from openprogram.host.cancellation import check_cancelled
+
     data = _bytes(source)
     key = hashlib.sha256(suffix.encode() + b"\0" + data).hexdigest()
-    with _CONVERT_LOCK:  # the viewer and the agent often ask for the same file at once
+    def waits() -> bool:
+        # The viewer and the agent often ask for the same file at once.
+        return key in _CONVERTING or len(_CONVERTING) >= _MOST_CONVERSIONS or (
+            suffix in PRESENTATIONS and any(other in PRESENTATIONS for other in _CONVERTING.values()))
+
+    with _CONVERTING_CHANGED:
+        while key not in _CONVERTED and waits():
+            check_cancelled()
+            _CONVERTING_CHANGED.wait(0.2)
         if key in _CONVERTED:
             _CONVERTED.move_to_end(key)
-        else:
-            _CONVERTED[key] = _convert(data, suffix, reason)
-            while len(_CONVERTED) > 1 and sum(len(held) for held, _path in _CONVERTED.values()) > _CONVERTED_BYTES:
-                _CONVERTED.popitem(last=False)
-        return _CONVERTED[key]
+            return _CONVERTED[key]
+        when, why, code = _FAILED.get(key, (0.0, "", ""))
+        if why and time.monotonic() - when < _FAILED_FOR_S:
+            raise Unreadable(why, code)
+        _CONVERTING[key] = suffix
+    begun, made, failed = time.monotonic(), None, None
+    try:
+        made = _convert(data, suffix, reason)
+        return made
+    except Unreadable as exc:
+        failed = exc
+        raise
+    finally:
+        with _CONVERTING_CHANGED:
+            del _CONVERTING[key]
+            _FAILED.pop(key, None)
+            if made is not None:
+                _CONVERTED[key] = made
+                while len(_CONVERTED) > 1 and sum(len(held) for held, _path in _CONVERTED.values()) > _CONVERTED_BYTES:
+                    _CONVERTED.popitem(last=False)
+            elif failed is not None and time.monotonic() - begun > _SLOW_FAILURE_S:
+                _FAILED[key] = time.monotonic(), str(failed), failed.code
+                while len(_FAILED) > 100:
+                    _FAILED.popitem(last=False)
+            _CONVERTING_CHANGED.notify_all()
 
 
 def _convert(data: bytes, suffix: str, reason: str) -> tuple[bytes, str]:
@@ -328,16 +370,28 @@ def _convert(data: bytes, suffix: str, reason: str) -> tuple[bytes, str]:
         try:
             done = run_command([sys.executable, "-B", str(_CONVERTER), "modern", old_path, new_path],
                                tree=ProcessTreeOwner(), shell=False, timeout=_CONVERT_TIMEOUT_S)
-        except subprocess.TimeoutExpired as exc:
-            raise Unreadable(f"{reason}, and its conversion took more than {_CONVERT_TIMEOUT_S} seconds",
-                             "needs_program") from exc
-        check_cancelled()  # a stop of the turn ends the program, and nothing is to be said of the file
+            check_cancelled()  # a stop of the turn ends the program, and nothing is to be said of the file
+        except BaseException as exc:
+            _end_office()
+            if isinstance(exc, subprocess.TimeoutExpired):
+                raise Unreadable(f"{reason}, and its conversion took more than {_CONVERT_TIMEOUT_S} seconds",
+                                 "needs_program") from exc
+            raise
         if done.returncode == _NOTHING_FOUND:
             raise Unreadable(_NO_PROGRAM.format(reason, new), "needs_program")
         if done.returncode or not os.path.isfile(new_path):
             said = one_line(done.stderr.strip())[:600]
             raise Unreadable(f"{reason}, and it could not be converted ({said or 'no file was written'})", "needs_program")
         return Path(new_path).read_bytes(), new_path
+
+
+def _end_office() -> None:
+    """End the Microsoft Office program of a conversion that was ended: it is not among the processes of ``convert.py``."""
+    if sys.platform != "win32":
+        return
+    with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+        subprocess.run([sys.executable, "-B", str(_CONVERTER), "leftovers"], stdin=subprocess.DEVNULL, capture_output=True,
+                       timeout=30, creationflags=subprocess.CREATE_NO_WINDOW, check=False)
 
 
 #: The exit code of ``convert.py modern`` when the computer has no program for it.
@@ -364,7 +418,7 @@ def read_office(source: str | bytes, size: int, offset: int, limit: int, cells: 
         reason = str(exc)
     except ET.ParseError as exc:
         reason = f"its XML is damaged ({exc})"
-    except (OSError, RuntimeError, ValueError, EOFError, IndexError, zlib.error) as exc:
+    except DAMAGED as exc:
         reason = str(exc) or type(exc).__name__
     media = mimetypes.guess_type(path)[0] or "application/octet-stream"
     return f"{lead}# {shown} (binary, {size} bytes, {media})\nIts text cannot be read: {reason}."

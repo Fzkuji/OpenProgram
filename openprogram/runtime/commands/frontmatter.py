@@ -129,6 +129,18 @@ def parse(text: str, default_name: str) -> ParsedCommand:
     return out
 
 
+def named(text: str, name: str) -> str:
+    """``text`` as the command ``name``: a name in its front matter is replaced,
+    and a file without one is returned as it is, for it is called after its file."""
+    fields, body = _parse_fm(text)
+    if not fields.get("name"):
+        return text
+    import yaml
+
+    head = yaml.safe_dump({**fields, "name": name}, sort_keys=False, allow_unicode=True, width=10_000)
+    return f"---\n{head}---\n{body}"
+
+
 def _normalise_arguments(raw: Any) -> list[dict[str, Any]]:
     """``arguments:`` may be a list of strings (just names) or a list of
     dicts (with description/required). Normalise both to dicts.

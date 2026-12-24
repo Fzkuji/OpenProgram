@@ -30,6 +30,7 @@ The requests wait in one thread, which ends when none is left.
 from __future__ import annotations
 
 import asyncio
+import importlib
 import logging
 import threading
 import time
@@ -60,6 +61,7 @@ class _Rest:
     """A resting conversation whose cache is kept."""
 
     session_id: str
+    branch_id: Optional[str]
     anchor_id: str
     prompt: int  # tokens
     lifetime: float
@@ -101,7 +103,7 @@ def _lifetime(source: fork.ForkSource) -> Optional[float]:
     return float(lifetime)
 
 
-def _resting(source: fork.ForkSource, session_id: str) -> Optional[_Rest]:
+def _resting(source: fork.ForkSource, session_id: str, branch_id: Optional[str]) -> Optional[_Rest]:
     """The conversation that rests after ``source``, or None when keeping its
     cache cannot save enough."""
     from openprogram.models.providers.types import AssistantMessage
@@ -116,7 +118,7 @@ def _resting(source: fork.ForkSource, session_id: str) -> Optional[_Rest]:
         return None
     prompt = usage.input + usage.cache_read + usage.cache_write
     rest = _Rest(
-        session_id, source.anchor_id, prompt, lifetime,
+        session_id, branch_id, source.anchor_id, prompt, lifetime,
         read=prompt * cost.cache_read / 1_000_000, write=prompt * cost.cache_write / 1_000_000,
         refreshed_at=source.sent_at,
     )
@@ -148,7 +150,7 @@ def _turn_ended(req: Any, anchor_id: Optional[str]) -> None:
     attributed = current_usage_context()
     if source is None or attributed.call_kind != CALL_KIND_CHAT:
         return
-    rest = _resting(source, req.session_id)
+    rest = _resting(source, req.session_id, getattr(req, "branch_id", None))
     if rest is None or not setting_value("models.prompt_cache_refresh"):
         return
     rest = replace(rest, usage={name: getattr(attributed, name) for name in _ATTRIBUTION})
@@ -226,6 +228,8 @@ def _refresh(rest: _Rest) -> Optional[_Rest]:
         _not_kept.add(source.model_key)
         _log.info("%s did not keep its prompt cache; it is not refreshed again", source.model_key)
         return None
+    from openprogram.models.listing import auto_model
+    auto_model.cache_read(rest.session_id, rest.branch_id, source.model)
     return replace(rest, refreshed_at=now, sent=rest.sent + 1)
 
 
@@ -233,13 +237,15 @@ async def _send(source: fork.ForkSource, rest: _Rest) -> Any:
     """Send the request of ``source`` again as it was, for one token of output."""
     from openprogram.models.usage import usage_scope
     from openprogram.models.usage.event import CALL_KIND_CACHE_REFRESH
-    from openprogram.runtime.context.compaction.bounded_summary import summary_reply
 
+    # It loads the token counter's library.
+    bounded_summary = await asyncio.to_thread(
+        importlib.import_module, "openprogram.runtime.context.compaction.bounded_summary")
     # The reply is remembered with its request; the request ended before it.
     context = source.context.model_copy(update={"messages": list(source.context.messages[:-1])})
     options = source.sent.model_copy(update={"max_tokens": 1, "idempotency_key": None})
     with usage_scope(call_kind=CALL_KIND_CACHE_REFRESH, session_id=rest.session_id, **rest.usage):
-        return await summary_reply(source.model, context, options, idle_s=_ANSWER_S)
+        return await bounded_summary.summary_reply(source.model, context, options, idle_s=_ANSWER_S)
 
 
 def _pauses(now: float) -> list[float]:

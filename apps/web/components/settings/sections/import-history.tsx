@@ -18,12 +18,13 @@ import { showToast } from "@/lib/format-utils/toast";
 import { useTranslation } from "@/lib/i18n";
 import { pushPath } from "@/lib/nav/shallow-nav";
 import { jsonFetch } from "@/lib/net/fetch-client";
-import { refreshSettings, useSettingsData } from "@/lib/prefs/settings-cache";
-import { IMPORT_KINDS, type ImportOutcome, type ImportRun, type UndoOutcome } from "@/lib/settings/app-import";
+import { refreshSettings, useSettingsData, useSettingsFailure } from "@/lib/prefs/settings-cache";
+import { IMPORT_KINDS, renamedOf, type ImportOutcome, type ImportRun, type UndoOutcome } from "@/lib/settings/app-import";
 import { APP_IMPORT_HISTORY_URL, APP_IMPORT_UNDO_URL, APP_IMPORT_URL, SETTINGS_URL } from "@/lib/settings/settings-urls";
 import { cn } from "@/lib/utils";
+import { ReadFailed } from "../read-failed";
 import { SettingsSection } from "../settings-ui";
-import { countedKinds, failureText, undoText } from "./import-words";
+import { countedKinds, failureText, renamedText, undoText } from "./import-words";
 
 const POLL_MS = 1500;
 
@@ -110,6 +111,9 @@ export function ImportReport({ outcome, conversations, undo, undoing, onClose }:
           <span className="text-destructive">{failureText(r, text)}</span>
         </p>
       ))}
+      {done.flatMap((r) => renamedOf(r).map((name) => (
+        <p key={r.id + name.from} className="py-3 text-fs-base text-text-muted">{renamedText(name, text)}</p>
+      )))}
       {kinds.includes("hook") ? (
         <div className="flex flex-wrap items-center justify-between gap-3 py-3">
           <span className="text-fs-base text-text-muted">
@@ -185,6 +189,14 @@ function ImportedServers({ names }: { names: string[] }) {
 export function ImportHistory({ undo, undoing }: { undo: Undo; undoing: string }) {
   const { text } = useTranslation();
   const runs = useSettingsData<{ runs: ImportRun[] }>(APP_IMPORT_HISTORY_URL)?.runs;
+  const failure = useSettingsFailure(APP_IMPORT_HISTORY_URL);
+  if (failure) return (
+    <SettingsSection title={text("Imports", "导入记录")}>
+      <ReadFailed url={APP_IMPORT_HISTORY_URL} reason={failure}>
+        {text("Couldn't read the list of imports.", "无法读取导入记录。")}
+      </ReadFailed>
+    </SettingsSection>
+  );
   if (!runs?.length) return null;
   return (
     <SettingsSection
@@ -231,8 +243,11 @@ function RunRow({ run, undo, undoing }: { run: ImportRun; undo: Undo; undoing: s
         <ul className="flex flex-col gap-2 py-2 pl-3">
           {run.items.map((item) => (
             <li key={item.id} className="flex min-w-0 items-baseline justify-between gap-3 text-fs-xs text-text-muted">
-              <span className="min-w-0 truncate">
-                <span className="text-text-primary">{item.name}</span>{" · "}{item.folder || item.app_label}{" · "}{kinds.get(item.kind)}
+              <span className="flex min-w-0 flex-col gap-0.5">
+                <span className="truncate">
+                  <span className="text-text-primary">{item.name}</span>{" · "}{item.folder || item.app_label}{" · "}{kinds.get(item.kind)}
+                </span>
+                {item.undo ? null : renamedOf(item).map((name) => <span key={name.from}>{renamedText(name, text)}</span>)}
               </span>
               <span className="shrink-0">
                 {item.undo ? undoText(item.undo, text) : item.status === "updated" ? text("Updated", "已更新") : text("Added", "已添加")}

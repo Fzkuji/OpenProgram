@@ -33,7 +33,8 @@ class TooLarge(Exception):
 class Notes(NamedTuple):
     """What a snapshot does not hold, and what Git does not keep of what it holds. Paths are relative, with ``/``."""
 
-    #: Each path left out, with ``folder``, ``link``, ``special``, ``name``, ``away`` or ``["large", size, mtime]``.
+    #: Each path left out, with ``folder``, ``["link", target]``, ``special``, ``name``, ``away`` or
+    #: ``["large", size, mtime]``. A link whose target cannot be read is only ``link``.
     #: What lies below a folder named here is not known either.
     left_out: dict[str, str | list]
     #: Files and folders that could not be read.
@@ -68,6 +69,18 @@ class Listing(NamedTuple):
     files: dict[str, tuple[int, int, int]]
     notes: Notes
     bytes: int
+
+
+def kind_of(reason: str | list | None) -> str | None:
+    """The kind of a reason in :attr:`Notes.left_out`."""
+    return reason[0] if isinstance(reason, list) else reason
+
+
+def _link(path: str) -> str | list:
+    try:
+        return ["link", os.readlink(path)]
+    except OSError:
+        return "link"
 
 
 def _refused(name: str) -> bool:
@@ -126,7 +139,7 @@ def list_folder(
                         unread.append(path)
                         continue
                     if entry.is_symlink() or entry.is_junction():
-                        left_out[path] = "link"
+                        left_out[path] = _link(entry.path)
                     elif stat.S_ISDIR(info.st_mode):
                         if name in SKIP_DIRS or (own is not None and os.path.normcase(path) == own):
                             left_out[path] = "folder"
@@ -192,4 +205,4 @@ def _ordinary(base: str, path: str, linked: dict[str, bool]) -> os.stat_result |
     return info if stat.S_ISREG(info.st_mode) and not is_link_metadata(info) else None
 
 
-__all__ = ["Listing", "MAX_BYTES", "MAX_FILES", "MAX_FILE_BYTES", "Notes", "TooLarge", "list_folder"]
+__all__ = ["Listing", "MAX_BYTES", "MAX_FILES", "MAX_FILE_BYTES", "Notes", "TooLarge", "kind_of", "list_folder"]

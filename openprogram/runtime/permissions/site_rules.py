@@ -30,7 +30,9 @@ Design: docs/reference/design/runtime/security/permission-decision.html
 """
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
+import contextlib
+from contextvars import ContextVar
 from dataclasses import dataclass
 import logging
 import re
@@ -66,19 +68,27 @@ class Site:
 _NO_HOST = re.compile(r"^(?:about|blob|chrome[\w-]*|data|devtools|edge|file|javascript|vbscript|view-source):", re.I)
 
 
+#: The scheme of a web address and any number of slashes after it: a browser opens ``https:a.com`` and
+#: ``https:///a.com`` as ``https://a.com``.
+_WEB_SCHEME = re.compile(r"(https?):/*", re.I)
+
+
 def host_of(url: Any) -> str:
     """The host of a web address in its ASCII form, or an empty string for an address without one."""
     from openprogram.runtime.permissions.rule import ascii_host
 
-    # A browser reads a backslash as a slash, so ``https://a\\@b`` is host a.
-    text = str(url or "").strip().replace("\\", "/")
+    # A browser reads a backslash as a slash, so ``https://a\\@b`` is host a, and passes over
+    # line breaks and tabs.
+    text = re.sub(r"[\t\r\n]", "", str(url or "")).strip().replace("\\", "/")
     if not text or _NO_HOST.match(text):
         return ""
-    if "://" not in text:
+    if written := _WEB_SCHEME.match(text):
+        text = f"{written[1]}://{text[written.end():]}"
+    elif "://" not in text:
         text = "https://" + text.lstrip("/")
     try:
         parts = urllib.parse.urlsplit(text)
-        return ascii_host(parts.hostname or "") if parts.scheme.lower() in ("http", "https") else ""
+        return ascii_host(urllib.parse.unquote(parts.hostname or "")) if parts.scheme.lower() in ("http", "https") else ""
     except ValueError:
         return ""
 
@@ -286,7 +296,31 @@ def card_text(asked: Iterable[tuple[str, str]]) -> str:
             f"网站规则要求先询问：{'、'.join(chinese)}。")
 
 
+def answered_by(asked: Iterable[tuple[str, str]]) -> frozenset[str]:
+    """What a yes to the questions ``asked`` covers: their hosts, and the rules that name one site."""
+    return frozenset(name for host, why in asked for name in ((host, why) if _one_site(why) else (host,)))
+
+
+def not_answered(asked: Iterable[tuple[str, str]], answers: frozenset[str]) -> list[tuple[str, str]]:
+    return [(host, why) for host, why in asked if host not in answers and why not in answers]
+
+
 # -- where a call runs -----------------------------------------------------------
+
+#: What the user was asked about and allowed for the call that runs (:func:`answered_by`); None where nothing
+#: decided about it.
+_answers: ContextVar[frozenset[str] | None] = ContextVar("site_answers", default=None)
+
+
+@contextlib.contextmanager
+def decided(asked: Iterable[tuple[str, str]]) -> Iterator[None]:
+    """Run a call whose permission decision asked the user about ``asked`` and nothing else."""
+    token = _answers.set(answered_by(asked))
+    try:
+        yield
+    finally:
+        _answers.reset(token)
+
 
 @dataclass
 class Gate:
@@ -326,6 +360,9 @@ def gates(tool_name: str, session_id: str, request: Any) -> Callable[[Iterable[S
     ``request`` is the turn of the call (``get_turn_request()``, read on its
     thread), or None. Without a turn (a client of the gateway, a paired device) no decision was made here,
     so nothing is admitted. The result builds ``None`` when no rule is set.
+
+    A tab can have moved since the decision. A site found now that asks the user, and was not among
+    those they were asked about, is not admitted.
     """
     from openprogram.runtime.permissions.rule import load_merged_rules
 
@@ -342,6 +379,7 @@ def gates(tool_name: str, session_id: str, request: Any) -> Callable[[Iterable[S
         rules, can_ask = getattr(current, "permission_rules", None), can_approve(current)
         session_id = getattr(current, "session_id", None) or session_id
     owner = SiteRules(tool_name, rules, session_id)
+    answers = _answers.get()
 
     def build(settled: Iterable[Site]) -> Gate | None:
         if not owner.active:
@@ -349,8 +387,10 @@ def gates(tool_name: str, session_id: str, request: Any) -> Callable[[Iterable[S
         admitted: set[str] = set()
         if request is not None:
             sites = tuple(settled)
-            admitted = {host_of(site.url) for site in sites} - {""}
-            admitted |= {why for _, why in owner.asked(sites) if _one_site(why)}
+            asked = owner.asked(sites)
+            new = [] if answers is None else not_answered(asked, answers)
+            admitted = {host_of(site.url) for site in sites} - {"", *(host for host, _ in new)}
+            admitted |= answered_by(item for item in asked if item not in new)
         return Gate(owner, frozenset(admitted), can_ask)
     return build
 
@@ -392,7 +432,7 @@ def with_site(rules: Mapping[str, Iterable[str]], host: str, behavior: str | Non
 
 __all__ = [
     "Gate", "PAYMENT", "SENSITIVE_SETTING", "SETTINGS_PLACE", "SIGN_IN", "Site", "SiteRules", "TOOLS",
-    "allowed_in_conversation", "asks_about_site", "asks_on_sensitive_pages", "card_text", "conversation_rule",
-    "gates", "host_of", "is_domain", "matches",
+    "allowed_in_conversation", "answered_by", "asks_about_site", "asks_on_sensitive_pages", "card_text",
+    "conversation_rule", "decided", "gates", "host_of", "is_domain", "matches", "not_answered",
     "page_kind", "questions", "rule_for", "rule_host", "sensitive_question", "sites_of", "with_site",
 ]

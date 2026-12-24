@@ -127,8 +127,8 @@ def _record_turn_end(ev, tally: _TurnTally, *, req, on_event, ordered_blocks_out
                      model=None) -> None:
     """Fold one provider call's message into the turn's text, usage and ordered cards.
 
-    ``model`` is the Model the turn resolved; its context-usage report names
-    it and its window, so occupancy shows the window compaction reads.
+    ``model`` is the Model the turn resolved. The context-usage report names
+    it and its window, or those of the backup that answered in its place.
     """
     tally.usage_total["provider_request_count"] += 1
     tally.usage_total["agent_iteration_count"] += 1
@@ -142,6 +142,7 @@ def _record_turn_end(ev, tally: _TurnTally, *, req, on_event, ordered_blocks_out
     if getattr(msg, "stop_reason", None) == "error":
         _raise_provider_error(msg)
     _note_switch(req, msg)
+    model = _answering_model(req, msg, model)
     text = _extract_text(msg)
     _add_response_text(tally, msg)
     if text:
@@ -206,6 +207,15 @@ def _note_switch(req, msg) -> None:
            for item in tried]
     req.model_switch = {"tried": [*before, *(item for item in now if item not in before)],
                         "answered": f"{msg.provider}/{msg.model}"}
+
+
+def _answering_model(req, msg, model):
+    """The Model that wrote this response: ``model``, or the backup the turn went on to."""
+    switch = getattr(req, "model_switch", None)
+    if not switch or switch["answered"] != f"{getattr(msg, 'provider', '')}/{getattr(msg, 'model', '')}":
+        return model
+    from openprogram.models.providers.catalog.models import get_model
+    return get_model(msg.provider, msg.model) or model
 
 
 def _add_response_text(tally: _TurnTally, msg) -> None:

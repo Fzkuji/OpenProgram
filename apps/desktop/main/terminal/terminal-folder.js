@@ -6,6 +6,8 @@
 // itself. A program can print the same sequence, so a report only ever names
 // a folder on a drive, and a new shell starts in it only where it exists.
 
+const os = require("node:os");
+
 const MAX_REPORT = 4096;
 // eslint-disable-next-line no-control-regex
 const REPORT = /\x1b\](?:9;9;|7;)([^\x07\x1b]{1,4096})(?:\x07|\x1b\\)/g;
@@ -43,11 +45,16 @@ function withFolderReports(launch, platform = process.platform) {
   return launch;
 }
 
+/** A computer's name without its domain. */
+const nameOf = (host) => host.toLowerCase().split(".")[0];
+
 /** A reported folder as this computer, or the shell's distribution, writes it; null for anything else. */
-function reportedFolder(value, { platform, shell = "" }) {
+function reportedFolder(value, { platform, shell = "", host = "" }) {
   let folder = value.replace(/^"(.*)"$/, "$1");
-  const url = /^file:\/\/[^/]*(\/.*)$/.exec(folder);
-  if (url) { try { folder = decodeURIComponent(url[1]); } catch { return null; } }
+  const url = /^file:\/\/([^/]*)(\/.*)$/.exec(folder);
+  // A shell reached through ssh names its own computer. A distribution may have another name than Windows.
+  if (url && host && platform !== "win32" && !["", "localhost", nameOf(host)].includes(nameOf(url[1]))) return null;
+  if (url) { try { folder = decodeURIComponent(url[2]); } catch { return null; } }
   // eslint-disable-next-line no-control-regex
   if (/[\x00-\x1f]/.test(folder)) return null;
   if (platform !== "win32" || shell.startsWith("wsl:")) return folder.startsWith("/") ? folder : null;
@@ -59,13 +66,13 @@ function reportedFolder(value, { platform, shell = "" }) {
 }
 
 /** Reads the reports in a terminal's output, which comes in pieces. */
-function createFolderReports({ platform, shell }) {
+function createFolderReports({ platform, shell, host = os.hostname() }) {
   let held = "", folder = null;
   return {
     feed(chunk) {
       if (!held && !chunk.includes("\x1b")) return;
       const text = held + chunk;
-      for (const match of text.matchAll(REPORT)) folder = reportedFolder(match[1], { platform, shell }) ?? folder;
+      for (const match of text.matchAll(REPORT)) folder = reportedFolder(match[1], { platform, shell, host }) ?? folder;
       const start = text.lastIndexOf("\x1b]"), rest = start < 0 ? "" : text.slice(start);
       // eslint-disable-next-line no-control-regex
       held = rest && rest.length <= MAX_REPORT && !/\x07|\x1b\\/.test(rest) ? rest : text.endsWith("\x1b") ? "\x1b" : "";

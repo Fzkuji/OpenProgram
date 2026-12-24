@@ -15,7 +15,8 @@ that runs other code than this Worker, is given up until the Worker restarts:
 what somebody waits for then runs here, scheduled jobs do not run.
 
 :data:`bulk` runs the finite jobs. :class:`_Follow` is the other process: it reads
-what other apps write, for ``external_import.live.run``.
+what other apps write, for ``external_import.live.run``. :func:`own_process` starts one for
+a single long job, so that no other job waits behind it.
 """
 from __future__ import annotations
 
@@ -32,7 +33,7 @@ import time
 from collections import deque
 from concurrent.futures import Future, InvalidStateError
 from dataclasses import dataclass, field
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 
 from openprogram.host._platform.dev_releases import own_interpreter
 from openprogram.host._platform.process_ownership import (
@@ -90,6 +91,8 @@ class _Run:
     #: How often the child ended during this run, and the file it last named.
     crashes: int = 0
     file: str | None = None
+    #: What a job that reports said last.
+    progress: Any = None
 
 
 @dataclass
@@ -230,6 +233,11 @@ class UtilityHost:
             return False
         return True
 
+    def progress(self, name: str) -> Any:
+        """What job ``name`` reported last in the run that goes on now; None before its first report."""
+        run = self._current
+        return run.progress if run is not None and run.name == name else None
+
     @property
     def given_up(self) -> bool:
         """Whether the child is not started again until the Worker restarts."""
@@ -239,6 +247,10 @@ class UtilityHost:
         """Run a job in steps once the first page is served. Its function takes
         ``seconds`` and answers ``{"more": True}`` until nothing is left."""
         return self._submit(name, {**(args or {}), "seconds": STEP_SECONDS}, scheduled=True)
+
+    @property
+    def stopping(self) -> bool:
+        return self._stopping
 
     def allow_scheduled(self) -> None:
         """The first page is served."""
@@ -375,6 +387,8 @@ class UtilityHost:
         if job.reads_files:
             skipped = self._skipped_files(after=1)  # what ended a process is not tried in the Worker
             args["starting"] = lambda path: path is None or os.fspath(path) not in skipped
+        if job.reports:
+            args["report"] = lambda value: self._reported_here(run, value)
         began, cpu = time.monotonic(), time.thread_time()
         value = code = None
         try:
@@ -385,13 +399,19 @@ class UtilityHost:
         cost = {"cpu": time.thread_time() - cpu, "peak": resident_bytes() or 0}
         self._finish(run, value, code, began, cost, "worker")
 
+    def _reported_here(self, run: _Run, value: Any) -> None:
+        if self._stopping:
+            raise JobFailed(run.name, "stopping")
+        run.progress = value
+
     def _run_in_child(self, run: _Run) -> None:
         child = self._child or self._start()
         if child is None:
             self._again(run)
             return
         began, limit = time.monotonic(), self._jobs[run.name].limit
-        run.file, parts = None, []
+        heard = began
+        run.file, run.progress, parts = None, None, []
         self._call_ids += 1
         try:
             skipped = self._skipped_files()
@@ -405,7 +425,7 @@ class UtilityHost:
             return
         while True:
             try:
-                message = child.messages.get(timeout=max(0.0, began + limit - time.monotonic()))
+                message = child.messages.get(timeout=max(0.0, heard + limit - time.monotonic()))
             except queue.Empty:
                 self._crashed(run, "time limit", began)
                 return
@@ -415,6 +435,8 @@ class UtilityHost:
             kind = message.get("type")
             if kind == "file":
                 run.file = message.get("path")
+            elif kind == "progress":
+                run.progress, heard = message["value"], time.monotonic()
             elif kind == "part":
                 parts.append(message["text"])
             elif kind == "result":
@@ -683,6 +705,23 @@ class _Follow:
 
 follow = _Follow()
 
+#: The hosts of :func:`own_process` that have work now.
+_own: set[UtilityHost] = set()
+
+
+@contextlib.contextmanager
+def own_process(process: str) -> Iterator[UtilityHost]:
+    """A host for one long job. Its process ends with the block, and when the Worker stops."""
+    host = UtilityHost(process)
+    _own.add(host)
+    try:
+        if bulk.stopping:  # looked at after the line above, so ``begin_stop`` finds this host or it is seen here
+            raise JobFailed(process, "stopping")
+        yield host
+    finally:
+        host.stop()
+        _own.discard(host)
+
 
 def install() -> None:
     """The Worker's searches for moved projects go through this process's host."""
@@ -692,16 +731,20 @@ def install() -> None:
 
 
 def begin_stop() -> None:
-    """The Worker is stopping: answer everybody who waits and let both processes end themselves."""
+    """The Worker is stopping: answer everybody who waits and let the processes end themselves."""
     bulk.begin_stop()
     follow.begin_stop()
+    for host in tuple(_own):
+        host.begin_stop()
 
 
 def stop() -> None:
-    """Both processes are gone when this returns, at most about two seconds later."""
+    """The processes are gone when this returns, about a second later for each at most."""
     begin_stop()
     bulk.stop()
     follow.end()
+    for host in tuple(_own):
+        host.stop()
 
 
 def first_page_served() -> None:
@@ -714,4 +757,4 @@ def first_page_served() -> None:
 
 
 __all__ = ["JobFailed", "UtilityHost", "begin_stop", "bulk", "first_page_served", "follow", "harness_report",
-           "import_summaries", "import_transcript", "install", "stop"]
+           "import_summaries", "import_transcript", "install", "own_process", "stop"]

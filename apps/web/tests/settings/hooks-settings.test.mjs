@@ -103,3 +103,25 @@ test("a new hook is saved with what its kind and event use, and a refusal stays 
   assert.deepEqual(state.hooks, { "tool.finished": [{ command: "npm run lint", matcher: "Edit|Write", timeout: 30 }] });
   await view.unmount();
 });
+
+test("refusing when a hook gives no answer is offered for a rule too, and not where a refusal has the agent go on", async () => {
+  const state = server({
+    "tool.before": [{ type: "prompt", prompt: "no deletions" }], "turn.stop": [{ command: "tests", fail_closed: true }],
+  });
+  const view = await render(h(HooksSettings));
+  await view.act(settle);
+  const refuses = () => [...view.container.querySelectorAll("label")].find((l) => /Refuse when it cannot run/.test(l.textContent));
+  const save = () => view.act(async () => {
+    view.container.querySelector("form").dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true }));
+    await settle(); await settle(); await settle();
+  });
+  await press(view, "Edit no deletions");
+  await view.act(async () => { refuses().querySelector("button").click(); await settle(); });
+  await save();
+  assert.deepEqual(state.hooks["tool.before"], [{ type: "prompt", prompt: "no deletions", fail_closed: true }]);
+  await press(view, "Edit tests");
+  assert.equal(refuses(), undefined);
+  await save();
+  assert.deepEqual(state.hooks["turn.stop"], [{ command: "tests" }]);
+  await view.unmount();
+});

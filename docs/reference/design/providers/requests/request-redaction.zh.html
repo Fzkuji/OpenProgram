@@ -30,8 +30,10 @@
 <tr><th scope="row">覆盖</th><td>系统提示、用户文本、助手文本和思考、工具调用参数、工具结果、工具定义</td></tr>
 <tr><th scope="row">跳过</th><td>图片和媒体的 <code translate="no">data</code>、<code translate="no">thought_signature</code>、<code translate="no">thinking_signature</code>、id、<code translate="no">cache_control</code></td></tr>
 <tr><th scope="row">原 <code translate="no">Context</code></th><td>不修改；未变部分共享</td></tr>
-<tr><th scope="row">精度</th><td>赋值只在看起来随机时才算。变量、调用、类型名、模板、路径、普通单词和文档示例（<code translate="no">sk-ant-xxxx</code>、<code translate="no">your-api-key</code>）保持原样</td></tr>
+<tr><th scope="row">精度</th><td>赋值只在看起来随机时才算。变量、调用、类型名、模板、路径、普通单词和文档示例（<code translate="no">sk-ant-xxxx</code>、<code translate="no">your-api-key</code>）保持原样。以路径或引用的首字符（<code translate="no">/</code>、<code translate="no">@</code>、<code translate="no">&amp;</code>、<code translate="no">&lt;</code>）开头的值，在分隔符之间没有单词时也算，因为 Base64 也使用斜杠</td></tr>
+<tr><th scope="row">没有引号的值</th><td>到逗号或分号为止，且不含括号，与代码一致。像 <code translate="no">.env</code> 文件那样整行只有 <code translate="no">NAME=value</code> 时，取整个值</td></tr>
 <tr><th scope="row">所有出现处</th><td>找到一次的值，在整个请求里都会替换，包括周围没有任何标志表明它是密钥的地方</td></tr>
+<tr><th scope="row">每条消息只查找一次</th><td>由第一个包含该消息的请求查找；只有用户自己的条目或邮箱设置变化时才重新查找。之后的请求只查找新增的消息；新出现的值会在全部消息里查找一次。保存的内容见<a href="request-build.zh.html">请求构建</a></td></tr>
 <tr><th scope="row">带签名的思考</th><td>只替换在请求其他位置已知的值，签名因此保持有效</td></tr>
 <tr><th scope="row">占位符 id</th><td>值的 HMAC 的八位十六进制数字，密钥保存在 profile 的 <code translate="no">secrets/redaction.key</code>。一个值在每次请求里都是同一个占位符：提示缓存有效，较早的消息被移除后，加密的推理内容仍指向正确的值</td></tr>
 <tr><th scope="row">说明文字</th><td>含有占位符的请求，会在系统提示末尾加一段文字，要求模型原样复制占位符</td></tr>
@@ -54,7 +56,7 @@
 <p>参数里仍写着占位符的工具调用不会运行（<code translate="no">misnamed_placeholder</code>，由 <code translate="no">GuardedToolCall</code> 检查）：没有对应值的占位符，或缺少方括号的已知占位符。模型读到原因后重新复制占位符。会话自己的消息或文件里作为文字出现的占位符（例如本页）不算错误。</p>
 
 <h2 id="lifetime">生命周期</h2>
-<p>每次提供商调用一个 vault，从真实值的历史构建。进程还会记住最多 4096 个替换过的值，供回复提到来源已离开对话的值时使用。</p>
+<p>每次提供商调用一个 vault，从真实值的历史构建。进程还会记住最多 4096 个替换过的值，供回复提到来源已离开对话的值时使用。回复只会得到为同一方隐去的值：模型网关上的同一个 Agent，或 OpenProgram 自己的会话。</p>
 <p>含有加密内容（带签名的思考、加密的推理、远程压缩）的请求还会把它的值用占位符密钥加密后保存，下一个进程因此可以还原。每个会话保留自己的一份，随会话一起删除，或在该会话最后一次发送含加密内容的请求 30 天后删除。</p>
 
 <h2 id="records-and-allowances">记录与允许</h2>

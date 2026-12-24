@@ -40,6 +40,11 @@ def image_case(tmp_path, monkeypatch):
     return path
 
 
+def _pictures(name, path):
+    """What the tool reads; with a picture ``image_generate`` would edit it, which another backend does."""
+    return {"image_paths": [str(path)]} if name == "image_analyze" else {}
+
+
 @pytest.mark.parametrize("name", ["image_analyze", "image_generate", "mixture_of_agents"])
 def test_missing_prompt_is_typed_failure(name, image_case):
     result = invoke(name)
@@ -49,7 +54,7 @@ def test_missing_prompt_is_typed_failure(name, image_case):
 
 @pytest.mark.parametrize("name", ["image_analyze", "image_generate"])
 def test_unavailable_image_provider_is_typed_failure(name, image_case, tmp_path):
-    result = invoke(name, prompt="owned input", image_paths=[str(image_case)], output_dir=str(tmp_path / "unused"))
+    result = invoke(name, prompt="owned input", **_pictures(name, image_case), output_dir=str(tmp_path / "unused"))
     assert result.is_error
     assert "No " + name + " provider is available" in text(result)
     assert not (tmp_path / "unused").exists()
@@ -57,7 +62,7 @@ def test_unavailable_image_provider_is_typed_failure(name, image_case, tmp_path)
 
 @pytest.mark.parametrize("name", ["image_analyze", "image_generate"])
 def test_unknown_image_provider_is_typed_failure(name, image_case):
-    result = invoke(name, prompt="owned input", image_paths=[str(image_case)], provider="unknown-controlled")
+    result = invoke(name, prompt="owned input", **_pictures(name, image_case), provider="unknown-controlled")
     assert result.is_error
     assert "not registered" in text(result)
 
@@ -134,7 +139,7 @@ def test_image_provider_exception_is_typed_failure(name, module, image_case, mon
     def fail(*args, **kwargs):
         raise RuntimeError("controlled service unavailable")
     monkeypatch.setattr(module, "post_json", fail)
-    result = invoke(name, prompt="owned input", image_paths=[str(image_case)], provider="openai")
+    result = invoke(name, prompt="owned input", **_pictures(name, image_case), provider="openai")
     assert result.is_error
     assert "RuntimeError: controlled service unavailable" in text(result)
 
@@ -146,7 +151,7 @@ def test_cancelled_image_provider_call_remains_cancellation(name, module, image_
         raise asyncio.CancelledError
     monkeypatch.setattr(module, "post_json", cancel)
     with pytest.raises(asyncio.CancelledError):
-        invoke(name, prompt="cancelled owned input", image_paths=[str(image_case)], provider="openai")
+        invoke(name, prompt="cancelled owned input", **_pictures(name, image_case), provider="openai")
 
 
 @pytest.mark.parametrize("name", ["image_analyze", "image_generate"])

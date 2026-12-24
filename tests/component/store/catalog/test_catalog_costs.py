@@ -51,7 +51,8 @@ def test_the_work_of_the_list_does_not_grow_with_it(root: Path, full: Catalog) -
         "one": lambda: full.conversation("c00007"),
         "no change": lambda: full.changes(1 << 60),
         "left open": full.left_open}
-    limits = {"first hundred": 2800, "of a project": 600, "one": 45, "no change": 25, "left open": 25}
+    limits = {"first hundred": 2800, "of a project": 600, "one": 45, "no change": 25,
+              "left open": 32}  # at 5 conversations as at 5000; the number differs by version of SQLite
     for name, ask in questions.items():
         ask()
         steps, _statements = count(ask)

@@ -74,7 +74,7 @@ def test_what_code_does_to_the_files_comes_back(store, project, unconfined, run)
 def left(tools, tmp_path, monkeypatch, project, unconfined):  # noqa: F811
     """Start a command with ``bash`` that is left running and deletes one file once ``go()`` is called."""
     _, call, bash, write_stdin, processes = tools
-    monkeypatch.setattr("openprogram.host.processes.ProcessStore", lambda: processes)
+    monkeypatch.setattr("openprogram.host.processes.store.ProcessStore", lambda: processes)
     go, script = tmp_path / "go", tmp_path / "later.py"
 
     def start(path):

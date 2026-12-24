@@ -38,6 +38,7 @@
 <thead><tr><th scope="col">Kept</th><th scope="col">For</th><th scope="col">Code</th></tr></thead>
 <tbody>
 <tr><th scope="row">Token counts, sizes, loaded tools and guides, as running totals</th><td>Budget, occupancy, compaction check, fitting a request, tools array</td><td><code translate="no">shared/message_history.py</code>, <code translate="no">runtime/context/request_history.py</code></td></tr>
+<tr><th scope="row">The secrets a message holds, and the message with placeholders</th><td>Request redaction</td><td><code translate="no">request_hygiene/redaction.py</code></td></tr>
 <tr><th scope="row">Wire items, one segment per reply</th><td>Every adapter</td><td><code translate="no">shared/wire_history.py</code></td></tr>
 <tr><th scope="row">Digests and encoded sizes of the wire items</th><td>Prefix check, request record, Codex continuation over WebSocket</td><td><code translate="no">wire_history.item_values</code></td></tr>
 </tbody>

@@ -5,6 +5,7 @@
 tests/component/config/windows/test_windows_install_contract.py
 tests/component/config/test_conversational_update_capability.py
 tests/component/config/windows/test_windows_cli_launchers.py
+tests/component/self_update/versions/test_direct_edit_capture.py
 tests/component/self_update/versions/test_launcher_windows.py
 tests/component/config/windows/test_windows_release_transaction.py
 tests/component/runtime/test_windows_process.py
@@ -31,6 +32,7 @@ tests/component/webui/files/test_turn_files_ws.py
 tests/component/config/test_upgrade_cmd.py
 tests/component/store/test_backup_command.py
 tests/component/store/test_backup_staged_restore.py
+tests/component/worker/test_backup_process.py
 tests/component/store/file_history/test_long_windows_paths.py
 tests/component/programs/tools/test_command_sessions_windows.py
 tests/component/agent/security/test_find_delete_windows.py

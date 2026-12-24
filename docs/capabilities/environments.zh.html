@@ -51,7 +51,7 @@
 </table>
 <p class="note">ID 由小写字母、数字、<code translate="no">-</code> 或 <code translate="no">_</code> 组成，不会改变；只能改名称。旧配置里的 <code translate="no" data-claim="example">environments</code> 部分不再读取：请把那些地方重新添加为机器。</p>
 <p>每台机器只有一种连接方式，它决定这台机器用来做什么。SSH 主机、WSL 发行版和 Docker 容器运行命令。OSWorld 虚拟机（<code translate="no">openprogram machines add lab osworld url=http://192.168.64.2:5000</code>）给<a href="computer-use.zh.html">操控电脑</a>提供它的屏幕。</p>
-<p>另一台电脑的 OpenProgram 通过配对添加，它的对话显示在这里、在那边运行。那边打开<strong>允许已配对设备操作这台电脑</strong>后，操控电脑还能操作它的窗口、整屏和浏览器。</p>
+<p>另一台电脑的 OpenProgram 通过配对添加，它的对话显示在这里、在那边运行。那边打开<strong>允许配对的设备操作这台电脑</strong>后，操控电脑还能操作它的窗口、整屏和浏览器。</p>
 <h2 id="ssh-requirements">要求</h2>
 <span id="docker-requirements"></span>
 <table class="stack fixed">
@@ -79,12 +79,18 @@
 </tbody>
 </table>
 <h2 id="limits">限制</h2>
-<ul>
-<li>一轮的撤销也会恢复 OpenProgram 自己的 agent 用文件工具在 SSH 主机上或 WSL 发行版里改动的文件。由 shell 命令或第三方 agent 在那里改动的文件不在它的记录里：回退对话框会说明这一点，可用那里的 Git 恢复。</li>
-<li>SSH 主机上或 WSL 发行版里的项目没有自动提交和<strong>在文件管理器中显示</strong>。git 标签、审阅、工作树和 PR 使用那里的 <code translate="no">git</code>、<code translate="no">gh</code> 和 GitHub 登录。文件面板和 <code translate="no">@</code> 文件搜索读的是那台机器上的文件夹；其中的文件可以编辑，但没有版本历史，拖放进来的文件会被拒绝。</li>
-<li>Claude Code、Codex、Gemini CLI、Hermes 和 ACP 智能体<a href="#agents">在项目所在的机器上</a>运行。DeepSeek Harness、Antigravity 和 Cursor 只能在这台电脑上运行。在 Docker 项目里，所有第三方 agent 都在这台电脑上、在项目文件夹里运行。</li>
-<li>停止 SSH 主机上或 WSL 发行版里的命令时，会在那里结束它和它启动的所有进程。如果那时机器没有响应，它启动的进程可能继续运行。</li>
-<li>在 SSH 主机上或 WSL 发行版里，文件必须先读取再编辑；读取后主机上有变化时，编辑被拒绝。附加到会话的文件留在这台电脑上，<code translate="no">read</code> 直接读取它；命令需要用到它时，agent 把它复制到主机上。</li>
-<li>本地沙箱只作用于这台电脑。SSH、WSL 和 Docker 的权限是远程账号、发行版用户或容器的权限。</li>
-<li>机器被删除或关闭后，即使在回合中途，会话的下一条命令或文件调用也会报错停止，绝不回退到这台电脑。用相同 ID 加回来、重新打开，或在另一台机器上打开项目的文件夹。</li>
-</ul>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">方面</th><th scope="col">限制</th></tr></thead>
+<tbody>
+<tr><th scope="row">撤销</th><td>一轮的撤销也会恢复 OpenProgram 自己的 agent 用文件工具在 SSH 主机上或 WSL 发行版里改动的文件。由 shell 命令或第三方 agent 在那里改动的文件不在它的记录里：回退对话框会说明这一点，可用那里的 Git 恢复。</td></tr>
+<tr><th scope="row">Git</th><td>SSH 主机上或 WSL 发行版里的项目没有自动提交和<strong>在文件管理器中显示</strong>。git 标签、审阅、工作树和 PR 使用那里的 <code translate="no">git</code>、<code translate="no">gh</code> 和 GitHub 登录。</td></tr>
+<tr><th scope="row">文件面板</th><td>文件面板和 <code translate="no">@</code> 文件搜索读的是那台机器上的文件夹；其中的文件可以编辑，但没有版本历史；添加的文件会复制到那台机器上。保存时，那台机器在写入的同一步里比较文件：如果期间有人在那里改过它，就报告冲突，不覆盖任何内容。</td></tr>
+<tr><th scope="row">大文件</th><td>视频、图片和下载不限大小，边读边传。文档最大 64 MiB，和在这台电脑上一样。</td></tr>
+<tr><th scope="row">第三方 agent</th><td>Claude Code、Codex、Gemini CLI、Hermes 和 ACP 智能体<a href="#agents">在项目所在的机器上</a>运行。DeepSeek Harness、Antigravity 和 Cursor 只能在这台电脑上运行。在 Docker 项目里，所有第三方 agent 都在这台电脑上、在项目文件夹里运行。</td></tr>
+<tr><th scope="row">停止</th><td>停止 SSH 主机上或 WSL 发行版里的命令时，会在那里结束它和它启动的所有进程。如果那时机器没有响应，它启动的进程可能继续运行。</td></tr>
+<tr><th scope="row">agent 的编辑</th><td>在 SSH 主机上或 WSL 发行版里，文件必须先读取再编辑；读取后主机上有变化时，编辑被拒绝。</td></tr>
+<tr><th scope="row">附加的文件</th><td>附加到会话的文件或文件夹留在这台电脑上，<code translate="no">read</code>、<code translate="no">list</code>、<code translate="no">glob</code> 和 <code translate="no">grep</code> 直接读取它；命令需要用到某个文件时，agent 把它复制到主机上。</td></tr>
+<tr><th scope="row">沙箱</th><td>本地沙箱只作用于这台电脑。SSH、WSL 和 Docker 的权限是远程账号、发行版用户或容器的权限。</td></tr>
+<tr><th scope="row">机器被删除或关闭</th><td>机器被删除或关闭后，即使在回合中途，会话的下一条命令或文件调用也会报错停止，绝不回退到这台电脑。用相同 ID 加回来、重新打开，或在另一台机器上打开项目的文件夹。</td></tr>
+</tbody>
+</table>

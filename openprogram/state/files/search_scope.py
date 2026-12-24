@@ -38,6 +38,35 @@ SKIPPED_FOLDERS = VERSION_CONTROL | {
     "node_modules", ".venv", "venv", "__pycache__", ".next", ".cache", ".tox",
     ".mypy_cache", ".pytest_cache", ".ruff_cache",
 }
+#: What the ``file_type`` of a search stands for.
+FILE_TYPE_ENDINGS: dict[str, tuple[str, ...]] = {
+    "py": (".py", ".pyi"),
+    "python": (".py", ".pyi"),
+    "ts": (".ts", ".tsx", ".mts", ".cts"),
+    "tsx": (".tsx",),
+    "js": (".js", ".jsx", ".mjs", ".cjs"),
+    "jsx": (".jsx",),
+    "rust": (".rs",),
+    "rs": (".rs",),
+    "go": (".go",),
+    "java": (".java",),
+    "kotlin": (".kt", ".kts"),
+    "swift": (".swift",),
+    "c": (".c", ".h"),
+    "cpp": (".cc", ".cpp", ".cxx", ".hpp", ".hh", ".h"),
+    "cs": (".cs",),
+    "rb": (".rb",),
+    "php": (".php",),
+    "sh": (".sh", ".bash", ".zsh"),
+    "yaml": (".yml", ".yaml"),
+    "json": (".json", ".jsonl"),
+    "toml": (".toml",),
+    "md": (".md", ".mdx"),
+    "markdown": (".md", ".mdx"),
+    "html": (".html", ".htm"),
+    "css": (".css", ".scss", ".less"),
+    "sql": (".sql",),
+}
 _LIST_SECONDS = 30
 _WALK_SECONDS = 60  # Reading each folder and its ignore files takes several times as long.
 
@@ -89,6 +118,19 @@ def matcher(pattern: str) -> Callable[[str], bool] | None:
         return None
     by_path = "/" in glob
     return lambda path: (names.fullmatch(path if by_path else path.rpartition("/")[2]) is None) is excludes
+
+
+def file_type_endings(file_type: str) -> tuple[str, ...]:
+    """The endings of the file names that ``file_type`` stands for."""
+    name = file_type.strip().lower().lstrip(".")
+    return FILE_TYPE_ENDINGS.get(name, (f".{name}",))
+
+
+def rg_file_type(file_type: str) -> list[str]:
+    """The options that make ripgrep read only files with these endings, in either case."""
+    globs = ("*" + "".join(f"[{char}{char.upper()}]" if char.isalpha() else char for char in ending)
+             for ending in file_type_endings(file_type))
+    return [*(option for glob in globs for option in ("--type-add", f"asked:{glob}")), "-t", "asked"]
 
 
 class SearchScope:
@@ -246,6 +288,6 @@ class SearchScope:
 
 
 __all__ = [
-    "SKIPPED_FOLDERS", "VERSION_CONTROL", "SearchScope", "SearchTimeout", "is_home_or_drive_root", "matcher",
-    "normalized_glob",
+    "FILE_TYPE_ENDINGS", "SKIPPED_FOLDERS", "VERSION_CONTROL", "SearchScope", "SearchTimeout", "file_type_endings",
+    "is_home_or_drive_root", "matcher", "normalized_glob", "rg_file_type",
 ]

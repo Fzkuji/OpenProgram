@@ -17,6 +17,8 @@ from openprogram.host._platform.process_ownership import run_with_deadline
 from openprogram.runtime.permissions import refusal
 from openprogram.runtime.permissions.authority import owner_principal_id
 from openprogram.state.authority import normalize_authority
+from openprogram.state.files.git_line_endings import line_ending_options
+from openprogram.state.files.git_long_paths import LONG_PATH_OPTIONS
 
 
 _GIT_TIMEOUT_SECONDS = 10
@@ -59,8 +61,8 @@ def git(cwd: Path, *args: str) -> str:
     command = ["git", "--no-optional-locks"]
     for value in _GIT_CONFIG_OVERRIDES:
         command.extend(("-c", value))
-    command.extend(args)
     try:
+        command.extend((*LONG_PATH_OPTIONS, *line_ending_options(cwd), *args))
         result = run_with_deadline(
             command,
             cwd=str(cwd),

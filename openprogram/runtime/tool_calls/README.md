@@ -31,5 +31,6 @@ Design: docs/reference/design/runtime/core-boundary.html
 - **`running.py`** — The tool calls in progress, here and on the other workers
 - **`screening.py`** — What a tool result goes through before the model, or the code that asked, reads it
 - **`threads.py`** — A tool's blocking work, in a thread that hears when nobody waits for it any more
+- **`unreported.py`** — The files that a tool changes without saying which
 
 _Auto-generated from `__init__.py` docstring — keep that as the source of truth; re-run `python scripts/generators/gen_dir_readmes.py` from the repo root to refresh._

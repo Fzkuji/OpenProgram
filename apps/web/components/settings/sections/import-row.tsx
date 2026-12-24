@@ -6,7 +6,8 @@ import { Button } from "@/components/ui/button";
 import { useTranslation } from "@/lib/i18n";
 import { pushPath } from "@/lib/nav/shallow-nav";
 
-type State = "new" | "updated" | "imported" | "empty";
+/** `unchecked`: read before, by an agent that gives no time; only an import tells whether it went on. */
+type State = "new" | "updated" | "imported" | "empty" | "unchecked";
 
 export interface Candidate {
   /** `claude-code`, `codex`, or an ACP agent's harness id. */
@@ -60,16 +61,21 @@ export function ImportRow({
       ) : null}
       {row.state === "empty" ? (
         <span className="shrink-0 text-fs-xs text-text-muted">{text("No replies", "没有回复")}</span>
-      ) : row.state === "imported" && row.session_id ? (
-        <Button variant="ghost" onClick={() => pushPath(`/s/${encodeURIComponent(row.session_id!)}`)}>
-          {text("Open", "打开")}
-        </Button>
       ) : (
-        <Button variant="elevated" disabled={busy} onClick={onImport}>
-          {busy
-            ? text("Importing…", "正在导入…")
-            : row.state === "updated" ? text("Update", "更新") : text("Import", "导入")}
-        </Button>
+        <>
+          {(row.state === "imported" || row.state === "unchecked") && row.session_id ? (
+            <Button variant="ghost" onClick={() => pushPath(`/s/${encodeURIComponent(row.session_id!)}`)}>
+              {text("Open", "打开")}
+            </Button>
+          ) : null}
+          {row.state === "imported" && row.session_id ? null : (
+            <Button variant="elevated" disabled={busy} onClick={onImport}>
+              {busy
+                ? text("Importing…", "正在导入…")
+                : row.state === "updated" || row.state === "unchecked" ? text("Update", "更新") : text("Import", "导入")}
+            </Button>
+          )}
+        </>
       )}
     </div>
   );

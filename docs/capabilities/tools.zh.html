@@ -20,8 +20,8 @@
 <table class="stack fixed">
 <thead><tr><th scope="col">格式</th><th scope="col">文件窗口里</th></tr></thead>
 <tbody>
-<tr><th scope="row">支持的 UTF-8 文本</th><td>预览，然后编辑。自动保存；<code translate="no">Ctrl/Cmd+S</code> 立即写入。切换保留撤销历史。</td></tr>
-<tr><th scope="row">PDF</th><td>翻页、缩放、文本搜索（前 500 页，更长的文档会说明）。只读。</td></tr>
+<tr><th scope="row">支持的文本</th><td>预览，然后编辑。按文件原有的编码自动保存；编码无法确定的文件只显示，不保存。<code translate="no">Ctrl/Cmd+S</code> 立即写入。切换保留撤销历史。</td></tr>
+<tr><th scope="row">PDF</th><td>翻页、缩放、文本搜索。项目文件可以加高亮、文字批注、手绘和图片批注，保存在 PDF 里。</td></tr>
 <tr><th scope="row">PSD</th><td>8 位 RGB 的合成图和图层名。只读。</td></tr>
 <tr><th scope="row">TIFF</th><td>第一页。只读。</td></tr>
 <tr><th scope="row">常见图片</th><td>默认预览。</td></tr>
@@ -53,7 +53,8 @@
 <li><code translate="no">write(file_path="/absolute/final.docx", source_path="/absolute/staged.docx")</code> 发布单独的临时结果，用于 Word、PowerPoint、PDF、图片等二进制文件。<code translate="no">source_path</code> 和 <code translate="no">content</code> 互斥；来源是不超过 64 MiB 的普通本地文件。已存在的目标要先读取；读取二进制文件会建立同样的新鲜度检查。</li>
 <li>在该轮文件历史里记录完整的前后字节，重新打开和重启后仍在。撤销和重做拒绝覆盖之后的冲突修改。新文件也能撤销。不需要 Git 仓库。本地生成器用同一接口。</li>
 <li>之后的历史提交失败时保留之前发布的版本。写入中断时报告结果未确认并阻止精确恢复。历史损坏时阻止继续记录，不用空记录替换。首次失败后先重新读取再试。版本遵循该轮的保留策略。</li>
-<li>二进制版本保留格式和媒体；Review 不比较版式，也不显示 Word 修订。Shell 直接覆盖最终文件不被记录，未记录的版本无法从卡片或输出重建：写单独结果再发布。</li>
+<li>二进制版本保留格式和媒体；Review 不比较版式，也不显示 Word 修订。</li>
+<li>在项目里，shell 命令覆盖的版本保存在<a href="../server/configuration.zh.html">项目快照</a>中，每个文件最大 10 MB，保留 30 天；占用空间见<strong>设置 → 备份</strong>。在其他地方只记录 512 KB 以内的文件，未记录的版本无法从卡片或输出重建：写单独结果再发布。</li>
 </ul>
 </details>
 <details>
@@ -164,7 +165,7 @@
 <li>按消息生效。自带搜索的服务商（ChatGPT 订阅、OpenAI Responses API、Anthropic）通过服务商搜索：每次搜索一个“Searched the web”步骤和来源，回答带来源行，不提供本地 <code translate="no">web_search</code>。</li>
 <li>其他服务商，包括 Gemini（其 grounding 不能与函数工具同用），使用本地工具。</li>
 <li>关闭时两者都排除，自动工具模式也一样。打开后 schema 立即可用，包括 Tools 关闭时，并仍遵守禁用工具和权限。工具配置属于每个对话，切标签和刷新后保留。</li>
-<li>首次使用配置时会导入支持的搜索 API 密钥。之后可以在<strong>设置 → 搜索</strong>中添加或更换密钥，下次调用生效。保存的默认不可用时回退；点名的不可用服务商给出原因并列出可用的。</li>
+<li>首次使用配置时会导入支持的搜索 API 密钥。之后可以在<strong>设置 → 网页搜索</strong>中添加或更换密钥，下次调用生效。保存的默认不可用时回退；点名的不可用服务商给出原因并列出可用的。</li>
 <li>未指定时先试保存的默认，再试其他可用的网络后端（arXiv 只在点名时）。全部失败且没有配置密钥时，错误指向 <strong>Settings > Search</strong>。</li>
 <li>DuckDuckGo 读取无 JavaScript 页面，返回第一页约十条；机器人验证或无法读取时是错误，不是空结果。</li>
 <li><code translate="no">combine="race"</code> 返回第一个非空成功结果；不能运行的 <code translate="no">providers</code> 被跳过，全部不能运行时列出原因。<code translate="no">combine="rrf"</code> 保留截止时间前完成的结果。全部失败是错误，和空结果不同。已发出的请求按传输超时结束。</li>

@@ -4,6 +4,8 @@ from contextlib import contextmanager
 import os
 from pathlib import Path
 import sys
+import threading
+import time
 
 import pytest
 
@@ -212,23 +214,25 @@ def _configuration_kept():
     project unless it points the state elsewhere. What a test leaves there
     (the model used last, the default permission) would decide what a later
     test's new conversation starts with."""
+    from openprogram.host._platform.filesystem import retry_sharing_violation
     from openprogram.state.paths import get_state_dir
     from openprogram.state.store.project import project_store
     from openprogram.state.user import config
 
     def content(path):
-        return path.read_bytes() if path.exists() else None
+        return retry_sharing_violation(path.read_bytes) if path.exists() else None
 
     project = get_state_dir() / "projects" / project_store.DEFAULT_PROJECT_ID / "settings.json"
     before = {path: content(path) for path in (config.get_config_path(), project)}
     yield
     left = [path for path in before if content(path) != before[path]]
     for path in left:
+        # Windows refuses both while another thread, or a scanner, has the file open for a moment.
         if before[path] is None:
-            path.unlink()
+            retry_sharing_violation(lambda path=path: path.unlink(missing_ok=True))
         else:
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(before[path])
+            retry_sharing_violation(lambda path=path: path.write_bytes(before[path]))
     if left:
         config.clear_config_cache()
         project_store.clear_project_settings_cache()
@@ -562,6 +566,9 @@ def _capture_shipped_registry():
 _SHIPPED_REGISTRY = _capture_shipped_registry()
 
 
+_ON_WINDOWS = sys.platform == "win32"  # before a test gives itself another platform
+
+
 @pytest.hookimpl(hookwrapper=True)
 def pytest_runtest_call(item):
     """Treat WinError 1314 as a missing test-host capability.
@@ -572,7 +579,7 @@ def pytest_runtest_call(item):
     Patch only during the test call: pytest itself creates best-effort temp-dir
     symlinks while setting up ``tmp_path`` and already handles that failure.
     """
-    if sys.platform != "win32":
+    if not _ON_WINDOWS:
         yield
         return
 
@@ -852,6 +859,11 @@ def _own_execution_store(tmp_path_factory, monkeypatch):
     its database there; only the shared home is replaced. The replacement
     sits outside ``tmp_path`` so tests that list their own temporary
     directory do not see it.
+
+    The thread of an Agent turn still releases its attempt after the
+    execution is recorded as over. It finds the store by the state directory
+    of that moment, so in the next test it would read the previous test's
+    session "p1" into the next test's tables. The test ends after it.
     """
     from openprogram.state import paths
 
@@ -864,6 +876,19 @@ def _own_execution_store(tmp_path_factory, monkeypatch):
         return Path(state) / "executions.db"
 
     monkeypatch.setattr(paths, "get_run_state_path", execution_db_path)
+    yield
+    _agent_threads_end()
+
+
+def _agent_threads_end(wait: float = 10.0) -> None:
+    """Wait for the threads of Agent turns (named in ``production_driver/activation.py``).
+
+    One that a test left blocked is given up after ``wait`` seconds in all.
+    """
+    end = time.monotonic() + wait
+    for thread in threading.enumerate():
+        if thread.name.startswith("openprogram-agent-"):
+            thread.join(max(0.0, end - time.monotonic()))
 
 
 @pytest.fixture(autouse=True)

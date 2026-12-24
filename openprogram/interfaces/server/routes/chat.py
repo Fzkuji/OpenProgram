@@ -191,6 +191,20 @@ def _quick_entry_targets(recent_limit: int = 5) -> dict:
     }
 
 
+def _create_private(session_id: str, project_id: str | None) -> None:
+    from openprogram.interfaces.server import server as _s
+    from openprogram.interfaces.server.server_runtime.private_chats import session_fields
+    from openprogram.runtime.context.session_database import default_db
+
+    default_db().create_session(session_id, _s._default_agent_id(), project_id=project_id, **session_fields(True))
+
+
+def _stop_previews(session_id: str) -> None:
+    from openprogram.host.web_preview import stop_conversation
+
+    stop_conversation(session_id)
+
+
 def register(app):
     @app.get("/api/chat/quick-entry/targets")
     async def get_quick_entry_targets(request: Request, limit: int = 5):
@@ -373,8 +387,7 @@ def register(app):
         if archived:
             from openprogram.programs.applications.browser.tabs import close_conversation_tabs_soon
             close_conversation_tabs_soon(session_id)
-            from openprogram.host.web_preview import stop_conversation
-            stop_conversation(session_id)
+            await asyncio.to_thread(_stop_previews, session_id)
         with _s._sessions_lock:
             conv = _s._sessions.get(session_id)
             if conv is not None:
@@ -494,6 +507,9 @@ def register(app):
                                            read_summaries=import_summaries)
         except JobFailed as exc:
             return JSONResponse(content={"error": str(exc)}, status_code=503)
+        except Exception as exc:  # noqa: BLE001 - Settings > Import shows it beside Try again
+            _log.warning("the conversations of other apps were not listed", exc_info=True)
+            return JSONResponse(content={"error": f"{type(exc).__name__}: {exc}"}, status_code=500)
         return JSONResponse(content={"candidates": rows})
 
     @app.post("/api/sessions/import")
@@ -687,13 +703,9 @@ def register(app):
                 dispatch_options["fork_of_node"] = fork_of
         if body.get("private") is True and session_id:
             # Before the function creates it: it is private from its first record on.
-            from openprogram.interfaces.server import server as _srv
-            from openprogram.interfaces.server.server_runtime.private_chats import session_fields
-            from openprogram.runtime.context.session_database import default_db
             from openprogram.state.store.session.conversation_work import run_for_conversation
 
-            await run_for_conversation(session_id, lambda: default_db().create_session(
-                session_id, _srv._default_agent_id(), project_id=project_id or None, **session_fields(True)))
+            await run_for_conversation(session_id, _create_private, session_id, project_id or None)
         # Session creation, the run slot and the call's records all take the
         # conversation's lock (the slot waits up to the store's budget):
         # off the event loop, so a held conversation delays this call only.

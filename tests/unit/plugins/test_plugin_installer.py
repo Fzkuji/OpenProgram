@@ -104,6 +104,16 @@ def test_uninstall_removes_a_git_clone_and_it_installs_again(plugin_home, monkey
         loader.rescan()
 
 
+def test_a_plugin_that_takes_the_name_of_an_uninstalled_one_is_not_trusted(plugin_home):
+    write_plugin(paths.plugins_dir() / "demo", "demo")
+    write_plugin(paths.plugins_dir() / "other", "other")
+    for name in ("demo", "other"):
+        trust.set_trust(name, "verified")
+    loader.rescan()
+    assert installer.uninstall("demo")["success"]
+    assert (trust.get_trust("demo"), trust.get_trust("other")) == ("untrusted", "verified")
+
+
 def test_a_clone_whose_checkout_fails_leaves_nothing_behind(plugin_home, monkeypatch):
     def clone(cmd, cwd=None):
         _read_only_object(write_plugin(Path(cmd[-1]), "demo"))
@@ -142,6 +152,7 @@ def test_uninstall_reports_files_it_could_not_remove(plugin_home, monkeypatch):
         loader.load_plugin("demo")
 
     monkeypatch.setattr(installer, "remove_tree", remove_tree)
+    assert trust.get_trust("demo") == "community", "it is still there"
     assert installer.uninstall("demo")["success"]
     assert pins.get_pin("plugin", "demo") is None
 

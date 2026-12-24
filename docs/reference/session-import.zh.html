@@ -39,6 +39,7 @@
 <tr><th scope="row">HTTP</th><td><code translate="no">GET /api/harnesses/{id}/sessions</code>、<code translate="no">POST /api/harnesses/{id}/sessions/import</code>，仅限所有者</td></tr>
 <tr><th scope="row">不提供此功能的智能体</th><td>智能体需要支持 Agent Client Protocol 的 <code translate="no">session/list</code> 和 <code translate="no">session/load</code>。不支持的智能体会在查找时说明</td></tr>
 <tr><th scope="row">时间</th><td>协议不提供每条消息的时间，所以所有消息都显示对话最后活动的时间</td></tr>
+<tr><th scope="row">不提供时间的智能体</th><td>只有读取后才知道对话是否有新内容。这类对话列为 <code translate="no">unchecked</code>；选<strong>更新</strong>，或在终端执行同一导入命令，会重新读取它并添加新内容</td></tr>
 <tr><th scope="row">从 OpenProgram 启动的会话</th><td>在这里的对话中运行过的会话显示为已导入</td></tr>
 </tbody>
 </table>
@@ -102,6 +103,8 @@
 <tr><th scope="row">密钥或令牌</th><td>只列出名称，不显示值，勾选后才复制（<code translate="no">--with-secrets</code>）。不复制时，服务器以停用状态添加，文本中标为 <code translate="no">[secret removed]</code>。记忆从不带入密钥</td></tr>
 <tr><th scope="row">变量在这台电脑上没有值</th><td>列出名称；服务器以停用状态添加。Claude Desktop 为扩展加密保存的值也是如此</td></tr>
 <tr><th scope="row">名称已被另一项占用</th><td>保留你的那一项；副本以 <code translate="no">name-claude-code</code> 添加</td></tr>
+<tr><th scope="row">OpenProgram 自己使用这个名称，或列表中另一项已使用</th><td>Codex 中名为 <code translate="no">/review</code> 的命令或技能以 <code translate="no">/review-codex</code> 添加，因为 <code translate="no">/review</code> 运行的是 OpenProgram 自己的命令。插件中的命令或技能改为 <code translate="no">/plugin:review</code>，与这里的 Agent 同名的 Agent 改称 <code translate="no">plugin-name</code>。导入前列表显示新名称，导入后在导入结果和<strong>导入记录</strong>中显示</td></tr>
+<tr><th scope="row">无法查找其他应用的内容</th><td>页面和终端中的 <code translate="no">/import</code> 会说明原因，并提供<strong>重试</strong></td></tr>
 <tr><th scope="row">以前导入过</th><td>显示为已在这里，你修改过副本时也一样。新增的记忆单独列出</td></tr>
 <tr><th scope="row">之后在原应用中有改动</th><td>作为同一副本的<strong>更新</strong>列出：技能、命令、输出风格、插件、hook、服务器和指令。服务器保留你在这里设置的值、登录和启用状态。你修改过的副本默认不勾选</td></tr>
 <tr><th scope="row">在这里移除过，或撤销了那次导入</th><td>再次列出，默认不勾选</td></tr>
@@ -111,7 +114,7 @@
 </tbody>
 </table>
 <p class="note">只计数、不列出：使用 OpenProgram 没有的事件的 hook，例如 Claude Code 的 <code translate="no">SessionEnd</code> 或 Cursor 中关于输入建议的事件，以及类型为 <code translate="no">agent</code> 或 <code translate="no">mcp_tool</code> 的 hook；在这里会放行更多操作的权限规则。</p>
-<p class="note">不读取：快捷键，两边的操作不同；项目的 <code translate="no">.claude/settings.json</code> 中的 hook，它们会对打开该仓库的任何人运行；应用保存在云端的记忆。项目的 <code translate="no">AGENTS.md</code> 或 <code translate="no">CLAUDE.md</code> 和 <code translate="no">.claude/agents</code> 里的子 agent 会在原位置直接读取。</p>
+<p class="note">不读取：快捷键，两边的操作不同；项目的 <code translate="no">.claude/settings.json</code> 中的 hook，它们会对打开该仓库的任何人运行；应用保存在云端的记忆。项目的 <code translate="no">AGENTS.md</code> 或 <code translate="no">CLAUDE.md</code> 和 <code translate="no">.claude/agents</code> 里的子 agent 会在原位置直接读取；与内置 Agent 同名的用它的 id 调用，例如 <code translate="no">md:explorer</code>。</p>
 
 <h2>其他 App 里的对话</h2>
 <p>Codex App 和 Codex CLI、Claude App 的 Code 标签页、DeepSeek Harness、Antigravity（App 和 <code translate="no">agy</code>）、Cursor（编辑器里的智能体对话和 <code translate="no">cursor-agent</code>）、Hermes Agent 里的对话不用导入。</p>

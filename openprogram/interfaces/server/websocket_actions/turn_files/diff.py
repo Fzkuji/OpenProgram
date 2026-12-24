@@ -97,7 +97,7 @@ def _git_output(
 def _checkout_prefix(root: Path) -> str:
     """Where the project's folder is in its Git checkout: "pkg/app/", or ""
     at the top. A status and a patch name files from the top."""
-    return _git_output(root, "rev-parse", "--show-prefix").decode("utf-8", errors="replace").removesuffix("\n")
+    return _git_output(root, *_PREFIX).decode("utf-8", errors="replace").removesuffix("\n")
 
 
 # The index and tree entry of a submodule: the id is a commit of that other
@@ -108,23 +108,41 @@ _SUBMODULE_MODE = b"160000"
 _MAX_FILE_LIST_BYTES = 64 * 1024 * 1024
 
 
+def _git_entries(vector: bytes) -> dict[str, tuple[bytes, bytes]]:
+    """The mode and the object of each path that ``ls-tree -z`` or ``ls-files --stage -z`` printed."""
+    result = {}
+    for record in vector.split(b"\0"):
+        if not record:
+            continue
+        header, path = record.split(b"\t", 1)
+        fields = header.split()
+        # ls-tree: mode kind oid; ls-files: mode oid stage.
+        oid = fields[2] if fields[1] in {b"blob", b"tree", b"commit"} else fields[1]
+        result.setdefault(path.decode("utf-8", errors="replace"), (fields[0], oid))
+    return result
+
+
+#: What a listing asks Git whatever has changed. On another machine one command answers all of it.
+_PREFIX = ("rev-parse", "--show-prefix")
+_STATUS = ("status", "--porcelain=v1", "-z", "--untracked-files=all", "--", ".")
+_HEAD = ("rev-parse", "--revs-only", "HEAD", "HEAD^{tree}")
+_INDEX = ("ls-files", "--stage", "-z")
+_TREE_THERE = ("ls-tree", "-r", "-z", "HEAD")
+_AUTOCRLF = ("config", "--default", "false", "--get", "core.autocrlf")
+
+
+def _line_counts(segment: str) -> tuple[str, ...]:
+    # Without a commit named, --cached is against HEAD, or against nothing
+    # before the first commit.
+    return "diff", "--relative", "--numstat", "-z", *(("--cached",) if segment == "staged" else ()), "--"
+
+
 def _workspace_git_states(root, head, index_vector, files, budget):
     """Read immutable Git objects in batches, not processes per changed file."""
-    tree_vector = _git_output(root, "ls-tree", "-r", "-z", head, max_bytes=_MAX_FILE_LIST_BYTES) if head else b""
-
-    def entries(vector):
-        result = {}
-        for record in vector.split(b"\0"):
-            if not record:
-                continue
-            header, path = record.split(b"\t", 1)
-            fields = header.split()
-            # ls-tree: mode kind oid; ls-files: mode oid stage.
-            oid = fields[2] if fields[1] in {b"blob", b"tree", b"commit"} else fields[1]
-            result.setdefault(path.decode("utf-8", errors="replace"), (fields[0], oid))
-        return result
-
-    tree, index = entries(tree_vector), entries(index_vector)
+    # There the tree was read together with the commit itself.
+    tree_args = _TREE_THERE if isinstance(root, MachineFolder) else (*_TREE_THERE[:-1], head)
+    tree_vector = _git_output(root, *tree_args, max_bytes=_MAX_FILE_LIST_BYTES) if head else b""
+    tree, index = _git_entries(tree_vector), _git_entries(index_vector)
     pairs = [(tree.get(row.get("old_rel") or row["rel"]), index.get(row["rel"]))
              for row in files]
     ids = sorted({entry[1] for pair in pairs for entry in pair if entry and entry[0] != _SUBMODULE_MODE})
@@ -190,9 +208,7 @@ def _eol_actions(root: Path, rels: list[str]) -> dict[str, str]:
     if not rels:
         return {}
     try:
-        autocrlf = _git_output(
-            root, "config", "--default", "false", "--get", "core.autocrlf",
-        ).decode().strip().lower()
+        autocrlf = _git_output(root, *_AUTOCRLF).decode().strip().lower()
         raw = _git_output(
             root, "check-attr", "-z", "--stdin", "text", "eol",
             input_data=b"\0".join(rel.encode() for rel in rels) + b"\0",
@@ -376,14 +392,8 @@ def _workspace_changes(root: Path | MachineFolder, segment: str) -> tuple[list[d
     contents it keeps for diffs and staging."""
     there = isinstance(root, MachineFolder)
     prefix = _checkout_prefix(root)
-    raw_status = _git_output(
-        root, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--", ".",
-    )
-    # Without a commit named, --cached is against HEAD, or against nothing
-    # before the first commit.
-    raw_stats = _git_output(
-        root, "diff", "--relative", "--numstat", "-z", *(("--cached",) if segment == "staged" else ()), "--",
-    )
+    raw_status = _git_output(root, *_STATUS)
+    raw_stats = _git_output(root, *_line_counts(segment))
     stats: dict[str, tuple[int | None, int | None, str | None]] = {}
     stat_chunks = raw_stats.decode("utf-8", errors="replace").split("\0")
     stat_position = 0
@@ -451,10 +461,8 @@ def _workspace_changes(root: Path | MachineFolder, segment: str) -> tuple[list[d
     if len(files) > _setting("_MAX_REVIEW_SNAPSHOT_ITEMS"):
         raise _OutputLimitError("too many changed files")
     # The commit checked out and its tree; a new repository has neither yet.
-    head_identity, head_tree_identity = _git_output(
-        root, "rev-parse", "--revs-only", "HEAD", "HEAD^{tree}",
-    ).decode().split() or ("", "")
-    index_vector = _git_output(root, "ls-files", "--stage", "-z", max_bytes=_MAX_FILE_LIST_BYTES)
+    head_identity, head_tree_identity = _git_output(root, *_HEAD).decode().split() or ("", "")
+    index_vector = _git_output(root, *_INDEX, max_bytes=_MAX_FILE_LIST_BYTES)
     index_identity = "sha256:" + hashlib.sha256(index_vector).hexdigest()
     candidate_states: dict[str, dict] = {}
     snapshot_basis = []
@@ -526,10 +534,10 @@ def _unlisted_scope(segment: str, reason: str | None, error: str) -> dict:
     }
 
 
-def _no_checkout(root: Path | MachineFolder | None) -> tuple[str | None, str] | None:
+def _no_checkout(root: Path | MachineFolder | None, segment: str) -> tuple[str | None, str] | None:
     """Why ``root`` has no uncommitted changes to list, or None when Git can be asked."""
     if isinstance(root, MachineFolder):
-        return root.problem()
+        return root.problem((_PREFIX, _STATUS, _line_counts(segment), _HEAD, _INDEX, _TREE_THERE, _AUTOCRLF))
     if root is None or not root.is_dir():
         return "no_folder", "the folder is not on this computer"
     if not any((place / ".git").exists() for place in (root, *root.parents)):
@@ -557,7 +565,7 @@ def _workspace_scope(
         raise ValueError(f"unknown workspace segment {segment!r}")
     root = folder or _project_root(session_id) or project_folder(session_id)
     try:
-        problem = _no_checkout(root)
+        problem = _no_checkout(root, segment)
     except ConnectionError as exc:
         problem = "unreachable", str(exc)
     if problem:
@@ -606,7 +614,10 @@ def _render_diff(
     if state != "available":
         return {"diff": "", "diff_state": state}
     name = os.path.basename(path)
-    return _page_diff_lines(_unified_diff(before_raw, after_raw, f"a/{name}", f"b/{name}"), cursor)
+    page = _page_diff_lines(_unified_diff(before_raw, after_raw, f"a/{name}", f"b/{name}"), cursor)
+    # A command can change only the permission bits, and the diff has no line then.
+    modes = [before.get("mode"), after.get("mode")]
+    return {**page, "modes": modes} if all(modes) and modes[0] != modes[1] else page
 
 
 _HUNK_HEADER = re.compile(r"@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
@@ -840,16 +851,17 @@ def _workspace_file_diff(
         rel = candidate.relative_to(root).as_posix()
     except (OSError, ValueError):
         return {"diff": "", "diff_state": "unavailable", "error": "path is outside workspace"}
-    scope = _workspace_scope(
-        session_id,
-        segment=segment,
-        folder=root,
-        category=snapshot.get("category", "All"),
-        query=snapshot.get("query", ""),
-        sort=snapshot.get("sort", "path"),
-    )
-    if scope.get("status") != "ready" or scope.get("snapshot_id") != snapshot_id:
-        return {"diff": "", "diff_state": "unavailable", "error": "STALE_SNAPSHOT"}
+    if not there:
+        scope = _workspace_scope(
+            session_id,
+            segment=segment,
+            folder=root,
+            category=snapshot.get("category", "All"),
+            query=snapshot.get("query", ""),
+            sort=snapshot.get("sort", "path"),
+        )
+        if scope.get("status") != "ready" or scope.get("snapshot_id") != snapshot_id:
+            return {"diff": "", "diff_state": "unavailable", "error": "STALE_SNAPSHOT"}
     member = next(
         (row for row in snapshot.get("files", []) if absolute(row["path"]) == candidate),
         None,
@@ -864,9 +876,24 @@ def _workspace_file_diff(
             "error": "workspace path is not a regular file",
         }
     content = snapshot.get("workspace", {}).get("candidates", {}).get(member["path"])
-    if content is None:
+    if content is None or (
+            there and None not in _workspace_sides(content, segment)
+            and not _as_listed_there(root, member, snapshot["workspace"]["head_identity"], segment)):
         return {"diff": "", "diff_state": "unavailable", "error": "STALE_SNAPSHOT"}
     return _render_workspace_content_diff(content, rel, cursor, segment)
+
+
+def _as_listed_there(root: MachineFolder, member: dict, head: str, segment: str) -> bool:
+    """Whether both sides of a file's diff still are what the listing found, asked for this file alone: a
+    listing of the whole folder takes several connections."""
+    now, index, worktree = root.now(member["rel"], largest=_MAX_DIFF_BYTES)
+    mode, oid = _git_entries(index).get(member["rel"], (b"", b""))
+    listed = member["index"]
+    if (listed.get("mode", ""), listed.get("digest", "git:")) != (mode.decode(), f"git:{oid.decode()}"):
+        return False
+    if segment == "staged":
+        return now == head
+    return all(worktree.get(key) == member["worktree"].get(key) for key in ("kind", "mode", "digest"))
 
 
 __all__ = [

@@ -184,14 +184,17 @@
 </table>
 <p class="note">当前所在文件夹与被移动的文件夹不可选。</p>
 
-<h2 id="desktop-files">从桌面拖入</h2>
+<h2 id="desktop-files">添加文件</h2>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">方面</th><th scope="col">行为</th></tr></thead>
 <tbody>
 <tr><th scope="row">目标</th><td>指针下的文件夹、指针下文件所在的文件夹或项目根目录。树显示描边，提示标签写明目标。</td></tr>
-<tr><th scope="row">传输</th><td>浏览器读取拖入的文件，逐个以项目相对路径流式发送到 <code translate="no">POST /api/files/upload</code>。不传本地路径，不打开项目以外的内容。</td></tr>
+<tr><th scope="row">不用拖放</th><td>工具栏和行菜单里的<strong>添加文件…</strong>，菜单里的<strong>添加文件夹…</strong>。手机上没有拖放</td></tr>
+<tr><th scope="row">传输</th><td>浏览器读取文件，同时最多四个，以项目相对路径流式发送到 <code translate="no">POST /api/files/upload</code>。不传本地路径，不打开项目以外的内容。文件夹在 SSH 主机上或 WSL 里时，服务器把每一段转交给那台机器（<a href="../../runtime/session/environments.zh.html#file-tools">远程文件工具</a>）。</td></tr>
 <tr><th scope="row">文件夹</th><td>按其中的文件上传，并创建缺少的父目录。</td></tr>
-<tr><th scope="row">同名项</th><td>从不覆盖：上传拒绝，提示中统计未改动的数量。</td></tr>
+<tr><th scope="row">同名项</th><td><code translate="no">POST /api/files/upload/check</code> 在发送之前给出它们。只问一次：两者都保留（第一个可用的“name 2.ext”）、替换或跳过。替换时发送 <code translate="no">replace=1</code>：新文件完整后，旧文件移入回收站。期间才被占用的名称会被拒绝。</td></tr>
+<tr><th scope="row">进度</th><td><code translate="no">lib/files/uploads.ts</code> 独立于文件树保存每次上传，显示其他面板或项目时它继续进行。文件树下方的卡片显示字节数、文件数和“取消”；取消结束各个请求，不留下不完整的文件。机器没有响应时上传结束，其余文件列为失败。</td></tr>
+<tr><th scope="row">失败</th><td>列出原因，直到关闭；重试只发送这些文件。</td></tr>
 <tr><th scope="row">上限</th><td>单个文件 1 GiB。</td></tr>
 <tr><th scope="row">输入框</th><td>拖放停留在文件树内，不进入附件拖放。</td></tr>
 </tbody>

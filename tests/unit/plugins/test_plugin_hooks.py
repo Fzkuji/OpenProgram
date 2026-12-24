@@ -133,6 +133,20 @@ def test_the_plugin_folder_is_written_as_bash_reads_it(source, text):
     assert hook.command == text
 
 
+def test_the_data_folder_is_written_as_the_program_or_shell_reads_it():
+    data = "/it's data"
+    entries = [{"command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/save.js", "${CLAUDE_PLUGIN_DATA}/state.json"]},
+               {"command": "node x.js '${CLAUDE_PLUGIN_DATA}/state.json'"},
+               {"command": "node x.js \"${CLAUDE_PLUGIN_DATA}/state.json\"", "shell": "powershell"},
+               {"command": "node x.js '${CLAUDE_PLUGIN_DATA}/state.json'", "shell": "powershell"}]
+    program, bash, powershell, literal = command_hooks({"tool.before": entries}, "/demo", data)
+    assert program.args == ("/demo/save.js", "/it's data/state.json")
+    assert bash.command == "node x.js '/it'\"'\"'s data/state.json'"
+    # Without a bash, Windows PowerShell runs it: there ``${NAME}`` names no environment variable.
+    assert bash.powershell_command == literal.command == "node x.js '/it''s data/state.json'"
+    assert powershell.command == 'node x.js "${env:CLAUDE_PLUGIN_DATA}/state.json"'
+
+
 @pytest.mark.parametrize("command", [
     "bash -c '${CLAUDE_PLUGIN_ROOT}/a.sh'",
     "cd x && /bin/sh -ec 'echo '\"'\"'a'\"'\"'; sh ${CLAUDE_PLUGIN_ROOT}/a.sh'",

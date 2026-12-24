@@ -90,7 +90,7 @@ export function PullRequestList({ page, which, words, branch, reading, onWhich, 
                 {row.updated_at ? ` · ${formatRelativeTime(Date.parse(row.updated_at) / 1000, locale)}` : ""}
               </span>
             </span>
-            {row.branch === branch ? <Badge variant="muted">{text("this branch", "当前分支")}</Badge> : null}
+            {row.branch === branch && row.in_origin !== false ? <Badge variant="muted">{text("this branch", "当前分支")}</Badge> : null}
             {row.state === "MERGED" ? <Badge variant="success">{text("merged", "已合并")}</Badge> : null}
             {row.is_draft ? <Badge variant="muted">{text("draft", "草稿")}</Badge> : null}
             {row.review_decision === "APPROVED" ? <Badge variant="success">{text("approved", "已批准")}</Badge> : null}

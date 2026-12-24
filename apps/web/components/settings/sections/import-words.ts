@@ -1,5 +1,5 @@
 /** The words of the setup import: what an item is called, and what a person should know of it. */
-import type { ImportFailure, ImportItem, ImportKind, ImportNote, ImportScan, UndoStatus } from "@/lib/settings/app-import";
+import type { ImportFailure, ImportItem, ImportKind, ImportNote, ImportScan, Renamed, UndoStatus } from "@/lib/settings/app-import";
 
 type Text = (en: string, zh: string) => string;
 
@@ -27,6 +27,8 @@ export function itemDetail(item: ImportItem, text: Text): string {
 export function noteText(note: ImportNote, text: Text): string {
   switch (note.code) {
     case "renamed": return text(`Another one has this name here. Added as ${note.name}.`, `这里已有同名的另一项，将以 ${note.name} 添加。`);
+    case "own_name": return text(`OpenProgram uses this name itself. Added as ${note.name}.`, `OpenProgram 自己使用这个名称，将以 ${note.name} 添加。`);
+    case "same_name": return text(`Another one in this list has this name. Added as ${note.name}.`, `列表中的另一项使用这个名称，将以 ${note.name} 添加。`);
     case "edited": return text("You edited the copy here. The update replaces it; the import can be undone.", "你修改过这里的副本。更新会替换它，可以撤销这次导入。");
     case "removed_here": return text("Imported before, and removed here.", "之前导入过，已在这里移除。");
     case "plugin_taken": return text("Another plugin of this name is installed. Uninstall it first.", "已安装同名的另一个插件，请先卸载它。");
@@ -45,6 +47,11 @@ export function noteText(note: ImportNote, text: Text): string {
         : rules;
     }
   }
+}
+
+/** What has another name here than in the app it is from. */
+export function renamedText({ from, to }: Renamed, text: Text): string {
+  return text(`${from} is ${to} here.`, `${from} 在这里的名称是 ${to}。`);
 }
 
 export function leftOutText({ app, count, reason }: ImportScan["left_out"][number], label: string, text: Text): string {
@@ -74,6 +81,9 @@ export function failureText({ code, values, error }: ImportFailure, text: Text):
     case "link": return text(
       `${values?.path} is a link to another file. Add the text there yourself.`, `${values?.path} 是指向另一个文件的链接，请自行在那里添加文本。`);
     case "style_first": return text("Choose the output style of that name as well.", "请同时选择同名的输出风格。");
+    case "memory_partly": return text(
+      `${values?.saved} of ${values?.records} records were saved. Import it again for the rest. ${values?.reason}`,
+      `已保存 ${values?.records} 条记录中的 ${values?.saved} 条，请再次导入其余记录。${values?.reason}`);
     case "gone": return text("It is no longer in the other app.", "它已不在另一个应用中。");
     default: return error ?? "";
   }

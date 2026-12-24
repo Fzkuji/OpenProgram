@@ -555,11 +555,17 @@ def register(app):
             "input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens",
             "total_tokens", "cost_total", "cost_source",
         ]
+        from datetime import datetime, timezone
+
+        def utc(seconds) -> str:
+            """The time as spreadsheets read it; ``ts`` keeps the exact value."""
+            return datetime.fromtimestamp(float(seconds), timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+
         buf = io.StringIO()
         writer = csv.writer(buf)
-        writer.writerow(cols)
+        writer.writerow([*cols, "time_utc"])
         for ev in events:
-            writer.writerow([ev.get(c, "") if ev.get(c) is not None else "" for c in cols])
+            writer.writerow([*(ev.get(c, "") if ev.get(c) is not None else "" for c in cols), utc(ev["ts"])])
         return Response(
             content=buf.getvalue(),
             media_type="text/csv; charset=utf-8",

@@ -72,7 +72,7 @@
 <tr><th scope="row">Disabled</th><td>With the reason: no <code translate="no">origin</code>, detached HEAD, or on the default branch</td></tr>
 <tr><th scope="row">GitHub not reached</th><td>A note with the reason; an answer read before stays. No <code translate="no">gh</code> or sign-in is not read as "no pull request"</td></tr>
 <tr><th scope="row"><code translate="no">gh</code> keeps its sign-in in macOS' keychain</th><td>"Look up this branch's pull request" and the reason. The menu does not look it up as it opens: <code translate="no">gh</code> then runs only on this row and in the window</td></tr>
-<tr><th scope="row">Uncommitted changes</th><td>"Commit &amp; open PR with the agent…" places an instruction in the composer, unsent</td></tr>
+<tr><th scope="row">Uncommitted changes</th><td>"Commit &amp; open PR with the agent…" adds an instruction below the draft in the composer, unsent</td></tr>
 <tr><th scope="row"><code translate="no">origin</code></th><td>"All pull requests…" opens the pull request window</td></tr>
 </tbody>
 </table>
@@ -108,6 +108,7 @@
 <tr><th scope="row">Carry</th><td>Runs stash (untracked included), switch, pop</td></tr>
 <tr><th scope="row">Pop conflicts</th><td>The switch stands and the changes stay in the latest stash, which the card says</td></tr>
 <tr><th scope="row">Not offered</th><td>Force-switch or discard</td></tr>
+<tr><th scope="row">The repository belongs to another user</th><td>Git refuses it ("dubious ownership"), as on a network share. The status has <code translate="no">code: dubious_ownership</code>, git's words and the command it names; the pill reads <strong>Git blocked</strong>, and its menu is only that reason, the command to copy and <strong>Try again</strong>. On Windows the folder is put in double quotes, which every shell there reads. OpenProgram writes nothing to <code translate="no">safe.directory</code></td></tr>
 </tbody>
 </table>
 

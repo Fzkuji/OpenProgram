@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import logging
 import asyncio
+import importlib
 import json
 import threading
 import uuid
@@ -331,7 +332,6 @@ async def handle_side_question(ws, cmd: dict):
     background so the socket stays free.
     """
     from openprogram.interfaces.server import server as _s
-    from openprogram.runtime.conversation.turn_runtime import side_question
 
     if isinstance(cmd.get("stop"), str):
         stop_side_questions(ws, cmd["stop"])
@@ -342,6 +342,9 @@ async def handle_side_question(ws, cmd: dict):
 
     async def run():
         reply: dict = {}
+        # A page may ask before the first turn has loaded what a turn needs.
+        side_question = await asyncio.to_thread(
+            importlib.import_module, "openprogram.runtime.conversation.turn_runtime.side_question")
         try:
             reply["text"], reply["model"] = await asyncio.wait_for(
                 asyncio.to_thread(side_question.answer_by_model, session_id, cmd.get("question"), cmd.get("earlier"),

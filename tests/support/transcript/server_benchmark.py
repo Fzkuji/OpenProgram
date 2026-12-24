@@ -15,7 +15,6 @@ import gc
 import json
 import os
 import platform
-import resource
 import statistics
 import subprocess
 import sys
@@ -103,6 +102,11 @@ def _open(session_id: str, socket, **request) -> None:
 
 
 def _rss_mb() -> float:
+    if sys.platform == "win32":
+        from openprogram.host._platform.processes import resident_bytes
+        return round((resident_bytes(os.getpid()) or 0) / (1024 * 1024), 1)
+    import resource
+
     # ru_maxrss is bytes on macOS and kilobytes on Linux.
     value = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
     return round(value / (1024 * 1024 if platform.system() == "Darwin" else 1024), 1)

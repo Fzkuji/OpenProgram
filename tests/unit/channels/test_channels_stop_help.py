@@ -153,7 +153,21 @@ def test_a_limited_conversation_says_when_it_goes_on_and_takes_continue(monkeypa
     assert channel.sent[-1][1] == _limits.NOTHING_TO_CONTINUE
 
 
-@pytest.mark.parametrize("command", ["/stop", "/continue", "/help"])
+def test_pull_requests_answers_for_the_conversation_of_the_chat(monkeypatch) -> None:
+    from openprogram.operations import pull_request_command
+
+    _no_dispatch(monkeypatch)
+    asked: list[tuple[str, str]] = []
+    monkeypatch.setattr(pull_request_command, "run",
+                        lambda args, *, session_id: asked.append((args, session_id)) or "#7 is closed.")
+    channel = _FakeChannel()
+    channel._dispatch_and_reply(_direct("/pull-requests 7 close"))
+    assert asked == [("7 close", SESSION)] and channel.sent[0][1] == "#7 is closed."
+    channel._dispatch_and_reply(_direct("/help"))
+    assert "/pull-requests" in channel.sent[1][1]
+
+
+@pytest.mark.parametrize("command", ["/stop", "/continue", "/pull-requests 7 close", "/help"])
 def test_group_member_without_full_access_is_refused(command, monkeypatch) -> None:
     _no_dispatch(monkeypatch)
     _set_group_level(monkeypatch, "chat")

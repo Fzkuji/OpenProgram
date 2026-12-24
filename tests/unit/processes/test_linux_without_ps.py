@@ -59,7 +59,8 @@ def test_process_identity_on_linux_reads_proc_not_ps(monkeypatch):
     monkeypatch.setattr(store.sys, "platform", "linux")
     monkeypatch.setattr(platform_processes._subprocess, "run", _no_ps)
     monkeypatch.setattr(platform_processes, "process_start_token", lambda pid: f"proc:{pid}00")
-    monkeypatch.setattr(store.Path, "read_text", lambda path, **_kw: f"{path.name}-1\n")
+    monkeypatch.setattr(platform_processes, "open", raising=False,
+                        value=lambda path, **_kw: io.StringIO(f"{os.path.basename(path)}-1\n"))
     assert store.process_identity(42) == "proc:4200:boot_id-1"
 
 

@@ -48,7 +48,7 @@
 <tr><th scope="row"><code translate="no">if</code></th><td>One permission rule in Claude Code's notation, on tool events: <code translate="no">Bash(git *)</code>, <code translate="no">Edit(src/**)</code></td></tr>
 <tr><th scope="row"><code translate="no">timeout</code></th><td>Seconds, 60 when left out, 300 at most</td></tr>
 <tr><th scope="row"><code translate="no">async</code></th><td><code translate="no">true</code>: runs in the background and decides nothing</td></tr>
-<tr><th scope="row"><code translate="no">fail_closed</code></th><td><code translate="no">true</code>: refuse when the hook cannot run, fails or takes too long. Otherwise the action goes ahead</td></tr>
+<tr><th scope="row"><code translate="no">fail_closed</code></th><td><code translate="no">true</code>: refuse when the hook cannot run, fails, takes too long or, for a rule, when the model gives no usable answer. Otherwise the action goes ahead. It has no effect on <code translate="no">turn.stop</code>, where a refusal starts another reply</td></tr>
 <tr><th scope="row"><code translate="no">enabled</code></th><td><code translate="no">false</code>: kept and not run</td></tr>
 </tbody>
 </table>

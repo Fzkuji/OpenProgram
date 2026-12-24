@@ -490,21 +490,25 @@ class ClaudeTurn:
         on another machine."""
         if self.machine is None:
             return {}
-        import shlex
+        import hashlib
 
         from openprogram.host.machines.remote import RemoteFS
         fs = RemoteFS(self.machine)
         path = f"{machines.tools(self.machine).home}/.claude/settings.json"
+        was_read = ""
 
         def read() -> Optional[dict]:
+            nonlocal was_read
             try:
-                doc = json.loads(fs.read_bytes(path))
+                raw = fs.read_bytes(path)
+                doc = json.loads(raw)
             except (OSError, ValueError):
                 return None
+            was_read = hashlib.sha256(raw).hexdigest()
             return doc if isinstance(doc, dict) else None
 
-        # In place: the file can be a link, and it keeps its mode.
-        return {"read": read, "write": lambda text: fs.run(f"cat > {shlex.quote(path)}", text.encode("utf-8"), 30)}
+        # Replaced in one step, and only while it is what was read; a write that fails leaves it as it is.
+        return {"read": read, "write": lambda text: fs.write_bytes(path, text.encode("utf-8"), expected=was_read or None)}
 
     def _configure(self, live: client.Live) -> None:
         """Bring a running process to the branch's model, effort and permission mode."""
@@ -1032,7 +1036,8 @@ class ClaudeTurn:
             assert self.process is not None
             steer_uuid = str(uuid.uuid4())
             self.own.append(steer_uuid)
-            self.process.send(self._user_message(steer.text, priority="next", uuid=steer_uuid))
+            text = machines.message_text(self.req, self.machine, text=steer.text)
+            self.process.send(self._user_message(text, priority="next", uuid=steer_uuid))
             self.last_steer_at = time.monotonic()
             self.held_id = steer.message_id
 

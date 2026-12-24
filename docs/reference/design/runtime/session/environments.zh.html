@@ -104,6 +104,8 @@
 <tr><th scope="row"><code translate="no">stat</code></th><td>一条 <code translate="no">test</code> 命令：存在、目录、大小</td></tr>
 <tr><th scope="row"><code translate="no">read_bytes</code></th><td><code translate="no">cat</code>，上限 32 MiB</td></tr>
 <tr><th scope="row"><code translate="no">write_bytes</code></th><td><code translate="no">mkdir -p</code>，在同一文件夹写临时文件，权限与被替换的文件相同，再 <code translate="no">mv</code> 覆盖目标；符号链接仍指向原来的位置</td></tr>
+<tr><th scope="row">比较并写入</th><td>给出 <code translate="no">expected</code>（SHA-256，或 <code translate="no">absent</code>）时，写入的那条命令同时比较：在 <code translate="no">mv</code> 之前用 <code translate="no">sha256sum</code>、<code translate="no">shasum</code> 或 <code translate="no">openssl</code> 计算，必须是新文件的用硬链接。<code translate="no">ChangedThere</code> 表示文件已是另一个版本；文件面板、文档查看器和 agent 的工具都这样写入。没有这些程序的机器，由这里提前一条命令比较字节</td></tr>
+<tr><th scope="row"><code translate="no">put</code></th><td>分段发送一个文件（<code translate="no">Backend.feed</code>）：<code translate="no">cat</code> 到目标文件夹里的临时文件，检查大小，再用绝不替换已有名称的硬链接命名。连接提前结束时大小不符，shell 删除临时文件。<code translate="no">POST /api/files/upload</code> 收到一段就转交一段</td></tr>
 <tr><th scope="row">编码</th><td><code translate="no">state/files/text_encoding.py</code>，和本地文件一样：字节顺序标记、UTF-8，或 Windows 上的 ANSI 代码页。编辑保留编码、标记和换行符</td></tr>
 <tr><th scope="row">撤销</th><td>改动前后的字节以 <code translate="no">machine://&lt;id&gt;/&lt;path&gt;</code> 存入本轮的检查点；撤销前先检查那台机器上的文件，之后又变化过的文件不恢复。那里的 shell 命令和第三方 agent 的改动不记录：它们在 <code translate="no">shell_gaps</code> 里留下原因 <code translate="no">other_machine</code> 或 <code translate="no">third_party_agent</code>，由回退对话框说明</td></tr>
 <tr><th scope="row">停止</th><td><code translate="no">Backend.marked</code> 给受管命令的环境加一个标记，并给出结束带该标记进程的启动参数。命令被停止或中断时，监督进程执行它，并结束客户端</td></tr>
@@ -114,7 +116,8 @@
 <tr><th scope="row"><code translate="no">list</code></th><td>Shell 循环</td></tr>
 <tr><th scope="row">读 PDF</th><td>字节复制到本地临时文件，用本地读取器</td></tr>
 <tr><th scope="row">先读后改</th><td>按（session、机器、路径）记 sha256，存在分支上，键为 <code translate="no">machine:&lt;id&gt;</code>。覆盖文件的 <code translate="no">write</code>、<code translate="no">edit</code>、<code translate="no">apply_patch</code> 在未读过或已变化时拒绝</td></tr>
-<tr><th scope="row"><code translate="no">write</code> 的 <code translate="no">source_path</code></th><td>SSH 和 WSL 下拒绝：它会悄悄跨机器</td></tr>
+<tr><th scope="row"><code translate="no">write</code> 的 <code translate="no">source_path</code></th><td>附加到对话的文件，或那台机器上的文件</td></tr>
+<tr><th scope="row">附件</th><td><code translate="no">kept_here</code> 找到附加的内容：对话保存的文件，或留在这台电脑原处的文件夹和超过 32 MiB 的文件，后者由对话记录在 <code translate="no">attached_here</code> 中，只有从客户端发送的消息会增加它。<code translate="no">read</code>、<code translate="no">list</code>、<code translate="no">glob</code> 和 <code translate="no">grep</code> 随后读取这台电脑</td></tr>
 </tbody>
 </table>
 

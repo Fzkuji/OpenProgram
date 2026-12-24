@@ -3,11 +3,14 @@ from __future__ import annotations
 
 import datetime
 import importlib
+import os
 from pathlib import Path
 import re
+import shutil
 import socket
 import subprocess
 import sys
+import threading
 import urllib.error
 import urllib.request
 import zipfile
@@ -50,6 +53,32 @@ def test_a_formula_has_the_result_excel_shows_or_none(scripts, formula, wanted):
     result = scripts["formulas"].calculate({"Data": DATA, "Here": [[formula]]}).get(("Here", 1, 1))
     assert result == wanted if not isinstance(wanted, float) else abs(result - wanted) < 1e-9
     assert isinstance(result, bool) == isinstance(wanted, bool)
+
+
+#: Codes as an exported table holds them, among numbers and other texts. ``s`` marks a text in a cell.
+CODES = [["Code", "Name", "Day", "Month"], ["s1001", "sa", datetime.date(2026, 1, 1), "s1\u6708"],
+         ["s007", "sb", datetime.date(2026, 2, 1), "s10\u6708"], [1001, "sc", None, "sQ1"], ["s1,200", "sd", True, "sa*b"],
+         ["s110101199001011234", "se", None, "saxb"]]
+
+
+@pytest.mark.parametrize("formula, wanted", [
+    # A lookup of a text finds that text, and one of a number that number.
+    ('=VLOOKUP("1001",C!A2:B6,2,FALSE)', "a"), ('=MATCH("007",C!A2:A6,0)', 2), ('=XLOOKUP("1001",C!A2:A6,C!B2:B6)', "a"),
+    ("=MATCH(1001,C!A2:A6,0)", 3), ("=MATCH(7,C!A2:A6,0)", "#N/A"),
+    ('=MATCH("a?b",C!D2:D6,0)', 4), ('=XLOOKUP("a?b",C!D2:D6,C!B2:B6,"none")', "none"),
+    # A condition counts a text that is a number as that number, of which fifteen digits are kept.
+    ('=COUNTIF(C!A2:A4,"1001")', 2), ("=COUNTIF(C!A2:A4,C!A2)", 2), ("=COUNTIF(C!A2:A4,7)", 1), ('=COUNTIF(C!A2:A4,"<>7")', 2),
+    ('=SUMIF(C!A2:A4,"1001",C!A2:A4)', 1001), ('=COUNTIF(C!A2:A6,">5")', 1), ('=COUNTIF(C!A6,"110101199001011999")', 1),
+    ('=COUNTIF(C!C2:C5,">=2026-01-15")', 1), ('=COUNTIF(C!C2:C3,"2026-01-01")', 1), ('=COUNTIF(C!C2:C6,"TRUE")', 1),
+    ('=COUNTIF(C!D2:D6,"1\u6708")', 1), ('=COUNTIF(C!D2:D6,"Q1")', 1),
+    # What a text with separators or a date in the order of a country is depends on the language: no result.
+    ("=COUNTIF(C!A2:A5,1001)", None), ('=COUNTIF(C!C2:C3,">=1/15/2026")', None), ('=VALUE("1,200")', None), ('="3/4/2026"+1', None),
+    ('="$5"*2', None), ('="2026-01-01"+1', 46024), ('="5%"+1', 1.05), ('="Q1"+1', "#VALUE!"), ('=""+1', "#VALUE!"), ('="inf"+1', "#VALUE!"),
+])
+def test_a_text_that_looks_like_a_number_is_what_excel_takes_it_for(scripts, formula, wanted):
+    said = scripts["formulas"].Said
+    codes = [[said(value[1:]) if isinstance(value, str) and value[0] == "s" else value for value in row] for row in CODES]
+    assert scripts["formulas"].calculate({"C": codes, "Here": [[formula]]}).get(("Here", 1, 1)) == wanted
 
 
 def test_a_column_where_one_value_belongs_means_the_cell_beside_the_formula(scripts):
@@ -302,6 +331,108 @@ def test_a_program_that_takes_too_long_ends_with_those_it_started(scripts, monke
                 assert connection.recv(1) == b"", "the connection of a program that has ended is closed"
             except ConnectionResetError:
                 pass
+
+
+#: Stands for COM: Windows, and not the script, starts the program. ``Open`` does what the test says.
+_NEW_OBJECT = """
+function New-Object {
+  if ($env:STAND_IN_STARTS) {
+    [IO.File]::WriteAllText($env:STAND_IN_STARTS, '')
+    while (-not (Test-Path "$env:STAND_IN_STARTS.done")) { Start-Sleep -Milliseconds 50 }
+  }
+  $files = [pscustomobject]@{ Count = 0 }
+  $files | Add-Member ScriptMethod Open { OPEN }
+  $app = [pscustomobject]@{ Presentations = $files }
+  $app | Add-Member ScriptProperty DisplayAlerts { 2 } { Add-Content $env:STAND_IN_LOG "alerts $($args[0])" }
+  $app | Add-Member ScriptProperty AutomationSecurity { 1 } { Add-Content $env:STAND_IN_LOG "macros $($args[0])" }
+  $app | Add-Member ScriptMethod Quit { Add-Content $env:STAND_IN_LOG 'quit' }
+  $app
+}
+"""
+
+
+@pytest.fixture
+def powerpoint(scripts, tmp_path, monkeypatch):
+    """``run(open)`` converts with a stand-in for PowerPoint whose process has its own name, and gives that process."""
+    convert, program = scripts["convert"], tmp_path / f"op{tmp_path.stat().st_ino % 10**8}.exe"
+    shutil.copyfile(Path(os.environ["SystemRoot"], "System32", "ping.exe"), program)
+    starts, processes, over = tmp_path / "starts", [], threading.Event()
+
+    def start() -> None:
+        processes.append(subprocess.Popen([program, "-n", "120", "127.0.0.1"], stdout=subprocess.DEVNULL,
+                                          creationflags=subprocess.CREATE_NO_WINDOW))
+
+    def serve() -> None:
+        while not over.wait(0.05):
+            if starts.exists():
+                start()
+                return (tmp_path / "starts.done").touch()
+
+    def run(opens: str, *, open_already: bool = False) -> subprocess.Popen:
+        if open_already:
+            start()
+        else:
+            monkeypatch.setenv("STAND_IN_STARTS", str(starts))
+            threading.Thread(target=serve, daemon=True).start()
+        monkeypatch.setattr(convert, "_SAY_WHY", convert._SAY_WHY + _NEW_OBJECT.replace("OPEN", opens))
+        (tmp_path / "old.ppt").write_bytes(b"x")
+        try:
+            convert.modern(tmp_path / "old.ppt", tmp_path / "new.pptx")
+        except RuntimeError as exc:
+            run.said = str(exc)
+        return processes[0]
+
+    monkeypatch.setenv("STAND_IN_LOG", str(tmp_path / "log"))
+    monkeypatch.setattr(convert.tempfile, "tempdir", str(tmp_path))
+    monkeypatch.setattr(convert, "microsoft_office", lambda: ["PowerPoint"])
+    monkeypatch.setattr(convert, "libreoffice", lambda: "")
+    monkeypatch.setitem(convert._PROCESSES, "PowerPoint", program.stem)
+    yield run
+    over.set()
+    for process in processes:
+        process.kill()
+        process.wait()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Microsoft Office is automated on Windows")
+def test_an_office_program_that_hangs_ends_with_its_conversion(scripts, powerpoint, tmp_path, monkeypatch):
+    monkeypatch.setattr(scripts["convert"], "TIMEOUT_S", 8)
+    process = powerpoint("Start-Sleep 60")
+    assert process.wait(timeout=5) is not None
+    assert list((tmp_path / "openprogram-office").iterdir()) == []
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Microsoft Office is automated on Windows")
+def test_a_powerpoint_the_user_has_open_stays_open_with_its_settings(powerpoint, tmp_path):
+    process = powerpoint(
+        "$file = [pscustomobject]@{}; $file | Add-Member ScriptMethod SaveAs { throw 'no disk' }; "
+        "$file | Add-Member ScriptMethod Close { Add-Content $env:STAND_IN_LOG 'closed' }; $file", open_already=True)
+    assert process.poll() is None and "no disk" in powerpoint.said
+    assert (tmp_path / "log").read_text().split("\n") == ["alerts 1", "macros 3", "closed", "alerts 2", "macros 1", ""], "and not quit"
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Microsoft Office is automated on Windows")
+def test_what_a_conversion_ended_from_outside_left_is_ended_by_the_next(scripts, powerpoint, tmp_path):
+    convert = scripts["convert"]
+    records = tmp_path / "openprogram-office"
+    records.mkdir()
+    process = subprocess.Popen(["ping", "-n", "120", "127.0.0.1"], stdout=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW)
+    try:
+        since = subprocess.run(["powershell", "-NoProfile", "-Command", f"(Get-Process -Id {process.pid}).StartTime.ToFileTimeUtc()"],
+                               capture_output=True, text=True, check=True).stdout.strip()
+        (records / "a.txt").write_text(f"{process.pid} {int(since) + 1}")
+        (records / "a.held").touch()
+        convert.end_leftovers()
+        assert process.poll() is None, "another process has the number now"
+        (records / "b.txt").write_text(f"{process.pid} {since}")
+        with open(records / "b.held", "w"):
+            convert.end_leftovers()
+            assert process.poll() is None, "its conversion goes on"
+        assert convert.main(["leftovers"]) == 0
+        assert process.wait(timeout=5) is not None and list(records.iterdir()) == []
+    finally:
+        process.kill()
+        process.wait()
 
 
 def test_an_old_file_becomes_a_new_one_with_libreoffice_after_office_failed(scripts, tmp_path, monkeypatch):

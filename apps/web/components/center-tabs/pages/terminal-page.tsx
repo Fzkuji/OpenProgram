@@ -212,8 +212,8 @@ export function TerminalPage({ preset, tab, shell }: {
       if (disposed) return;
       if (history?.runs.length) {
         await replayTerminalHistory(terminal, history, () => fit.fit(), textRef.current(
-          "The program above has ended. This is its text from before the restart.",
-          "以上程序已结束，这是重启之前的文本。",
+          "The program above has ended. A new one starts below.",
+          "以上程序已结束，下面是新启动的程序。",
         ));
         if (disposed) return;
       }

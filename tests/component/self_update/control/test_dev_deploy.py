@@ -134,7 +134,7 @@ def test_the_controller_never_inherits_a_session_or_a_profile():
     })
     assert "OPENPROGRAM_SESSION_ID" not in environment and "OPENPROGRAM_PROFILE" not in environment
     assert "ANTHROPIC_API_KEY" not in environment and "PYTHONPATH" not in environment
-    assert environment["PATH"].split(":")[0] == "/custom/bin"
+    assert environment["PATH"].split(os.pathsep)[0] == "/custom/bin"
     assert environment["OPENPROGRAM_SOURCE_REPO"] == "/repo"
 
 

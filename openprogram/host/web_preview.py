@@ -60,6 +60,11 @@ _WEB_PACKAGES = frozenset({
     "next", "nuxt", "vite", "react-scripts", "@angular/core", "@vue/cli-service", "astro", "gatsby", "express",
     "fastify", "koa", "hono", "@hono/node-server", "@nestjs/core", "@sveltejs/kit", "webpack-dev-server", "parcel",
 })
+#: Scripts of a server that neither reads PORT nor moves to a free port when it has nobody to ask: it takes
+#: ``--port``. Of more than one command in a script nobody can tell which gets the arguments.
+_NEEDS_PORT_OPTION = re.compile(
+    r"ng\s+serve|gatsby\s+develop|docusaurus\s+start|storybook\s+dev|start-storybook|next\b.*\s(?:-p|--port)\b")
+_SEVERAL_COMMANDS = re.compile(r"[&|;<>]")
 _PORT_IN_SCRIPT = re.compile(r"(?:--port[= ]|(?:^|\s)-p[= ]?|\bPORT=)(\d{2,5})\b")
 _URL = re.compile(
     r"https?://(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[(?:::1?)\])(?::\d{1,5})?(?:/[^\s\"'<>)\]]*)?", re.I)
@@ -85,6 +90,8 @@ class Found:
     installed_command: str = ""
     #: ``True``: another port may be passed in ``PORT``. ``False``: this port only.
     auto_port: bool | None = None
+    #: What goes between the command and a port to serve on that one, for a server that does not read ``PORT``.
+    port_option: str = ""
     source: str = ""
 
     def public(self) -> dict[str, Any]:
@@ -181,11 +188,16 @@ def _node(folder: Path, root: Path, label: str) -> list[Found]:
         given = _PORT_IN_SCRIPT.search(script)
         port = int(given[1]) if given else port
         manager = _package_manager(folder, root)
+        # npm keeps for itself what stands before a ``--``; the others pass everything on.
+        option = " -- --port " if manager == "npm" else " --port "
         installed = not needs or any((place / "node_modules").is_dir() or (place / ".pnp.cjs").is_file()
                                      for place in _within(folder, root))
         return [Found(name=f"{label}: {name}" if label else name, command=f"{_program(manager)} run {name}",
                       folder=str(folder), port=port, install="" if installed else f"{_program(manager)} install",
-                      install_from="" if installed else "package.json", source="package.json")]
+                      install_from="" if installed else "package.json",
+                      port_option=option if _NEEDS_PORT_OPTION.search(script)
+                      and not _SEVERAL_COMMANDS.search(script) else "",
+                      source="package.json")]
     return []
 
 
@@ -278,17 +290,19 @@ def _python_install(folder: Path, root: Path, modules: tuple[str, ...]) -> tuple
 def _other(folder: Path, root: Path, label: str) -> list[Found]:
     """A server of a framework outside Node, or the folder's own pages."""
     def found(name: str, words: list[str], port: int | None, source: str, modules: tuple[str, ...] = (),
-              install: str = "", install_from: str = "") -> list[Found]:
+              install: str = "", install_from: str = "", port_option: str = "") -> list[Found]:
         """``modules``: the Python packages the server needs; ``words`` then begin with the Python."""
         after = ""
         if modules:
             install, install_from, python = _python_install(folder, root, modules)
             after = _line([python, *words[1:]]) if install and python != words[0] else ""
         return [Found(name=f"{label}: {name}" if label else name, command=_line(words), folder=str(folder),
-                      port=port, install=install, install_from=install_from, installed_command=after, source=source)]
+                      port=port, install=install, install_from=install_from, installed_command=after,
+                      port_option=port_option, source=source)]
 
     if (folder / "manage.py").is_file():
-        return found("django", [_python(folder, root), "manage.py", "runserver"], 8000, "manage.py", ("django",))
+        return found("django", [_python(folder, root), "manage.py", "runserver"], 8000, "manage.py", ("django",),
+                     port_option=" ")
     for file in ("app.py", "main.py", "server.py", "streamlit_app.py"):
         text = _read_text(folder / file)
         if not text:
@@ -299,10 +313,10 @@ def _other(folder: Path, root: Path, label: str) -> list[Found]:
                                        "--server.headless", "true"], 8501, file, ("streamlit",))
         if match := re.search(r"^(\w+)\s*(?::\s*\w+\s*)?=\s*FastAPI\(", text, re.M):
             return found("fastapi", [_python(folder, root), "-m", "uvicorn", f"{module}:{match[1]}", "--reload"],
-                         8000, file, ("fastapi", "uvicorn"))
+                         8000, file, ("fastapi", "uvicorn"), port_option=" --port ")
         if match := re.search(r"^(\w+)\s*=\s*Flask\(", text, re.M):
             return found("flask", [_python(folder, root), "-m", "flask", "--app", f"{module}:{match[1]}", "run",
-                                   "--debug"], 5000, file, ("flask",))
+                                   "--debug"], 5000, file, ("flask",), port_option=" --port ")
         if re.search(r"^\s*(?:import gradio|from gradio)\b", text, re.M):
             return found("gradio", [_python(folder, root), file], 7860, file, ("gradio",))
     if (folder / "bin" / "rails").is_file():
@@ -314,7 +328,8 @@ def _other(folder: Path, root: Path, label: str) -> list[Found]:
     if any((folder / name).is_file() for name in ("hugo.toml", "hugo.yaml", "hugo.json")):
         return found("hugo", ["hugo", "server"], 1313, "hugo")
     if (folder / "_config.yml").is_file() and (folder / "Gemfile").is_file():
-        return found("jekyll", ["bundle", "exec", "jekyll", "serve"], 4000, "_config.yml")
+        return found("jekyll", ["bundle", "exec", "jekyll", "serve"], 4000, "_config.yml",
+                     port_option=" --port ")
     if (folder / "index.html").is_file():
         # The runtime's own Python serves plain pages, on a port the system picks.
         return found("static pages", [sys.executable, "-I", "-u", "-m", "http.server", "0", "--bind", "127.0.0.1"],
@@ -509,6 +524,10 @@ def _in_turn(first: str, then: str) -> str:
     return f"{first} && {then}"
 
 
+#: From the look for one that runs to the record of the new one: two starts of the same server are one.
+_starting = threading.Lock()
+
+
 def start(found: Found, *, run_command: str | None = None, folder: str | None = None,
           report_exit: bool = True, install: bool = False) -> dict[str, Any]:
     """Run ``found`` for the conversation of this context and return its state without waiting for the server.
@@ -532,35 +551,46 @@ def start(found: Found, *, run_command: str | None = None, folder: str | None = 
     command, folder = run_command or (installs and found.installed_command) or found.command, folder or found.folder
     if not os.path.isdir(folder):
         raise NotStarted(f"The folder {folder} does not exist.", "folder_missing", folder)
-    store = ProcessStore()
-    for record in _records(store, session_id):
-        served = record["preview"].get("command") or record["command"]
-        if record["status"] in LIVE and served == command and record["preview"]["folder"] == folder:
-            return describe(store, record)
-    port = found.port
-    # A server started for an agent opens no browser window of its own and writes its output unbuffered.
-    env = {"BROWSER": "none", "PYTHONUNBUFFERED": "1", **found.env}
-    if port and _answers(port):
-        if found.auto_port is False:
-            raise NotStarted(f"Port {port} is in use by another program, and this configuration allows no other port.",
-                             "port_taken", str(port))
-        # Most servers take PORT or move to the next free port themselves; the address they print says which.
-        free = _free_port()
-        env["PORT"] = str(free)
-        port = free
-    elif port and found.auto_port:
-        env["PORT"] = str(port)
-    try:
-        record = start_process(_in_turn(found.install, command) if installs else command, folder, store=store, env=env)
-    except (OSError, ValueError, RuntimeError) as exc:
-        raise NotStarted(f"The command could not be started: {exc}", "command_failed", str(exc)) from exc
-    record = store.update(record["id"], background=True, title=f"Web preview: {found.name}"[:120],
-                          **({} if report_exit else {"reported": True}),
-                          preview={"name": found.name, "folder": folder, "port": port,
-                                   "command": command, "installs": installs,
-                                   "worker": _computer(), "app": _app_open(), "url": ""})
+    with _starting:
+        store = ProcessStore()
+        for record in _records(store, session_id):
+            served = record["preview"].get("command") or record["command"]
+            if record["status"] in LIVE and served == command and record["preview"]["folder"] == folder:
+                return describe(store, record)
+        port, line = found.port, command
+        # A server started for an agent opens no browser window of its own and writes its output unbuffered.
+        env = {"BROWSER": "none", "PYTHONUNBUFFERED": "1", **found.env}
+        if port and (_answers(port) or (found.auto_port is not False and _about_to_serve(port))):
+            if found.auto_port is False:
+                raise NotStarted(
+                    f"Port {port} is in use by another program, and this configuration allows no other port.",
+                    "port_taken", str(port))
+            # Most servers take PORT or move to the next free port themselves; the address they print says
+            # which. The others are told in their own way, unless another command was approved than the one found.
+            port = _free_port()
+            env["PORT"] = str(port)
+            if found.port_option and command in (found.command, found.installed_command):
+                line = f"{command}{found.port_option}{port}"
+        elif port and found.auto_port:
+            env["PORT"] = str(port)
+        try:
+            record = start_process(_in_turn(found.install, line) if installs else line, folder, store=store, env=env)
+        except (OSError, ValueError, RuntimeError) as exc:
+            raise NotStarted(f"The command could not be started: {exc}", "command_failed", str(exc)) from exc
+        record = store.update(record["id"], background=True, title=f"Web preview: {found.name}"[:120],
+                              **({} if report_exit else {"reported": True}),
+                              preview={"name": found.name, "folder": folder, "port": port,
+                                       "command": command, "installs": installs,
+                                       "worker": _computer(), "app": _app_open(), "url": ""})
     _signal(session_id)
     return describe(store, record)
+
+
+def _about_to_serve(port: int) -> bool:
+    """Whether a preview started on this computer is expected on ``port`` and does not answer yet."""
+    here = _computer()
+    return bool(_live_where(lambda record: record["preview"].get("port") == port and not record["preview"].get("url")
+                            and record["preview"].get("worker") == here))
 
 
 def wait(preview_id: str, seconds: float) -> dict[str, Any]:
@@ -606,10 +636,16 @@ def stop(session_id: str, preview_id: str = "") -> list[str]:
 
 
 def stop_conversation(session_id: str) -> None:
-    """The conversation was deleted or archived: its previews stop, on a thread of their own."""
+    """The conversation was deleted or archived: its previews and those of its sub-agents stop, on a
+    thread of their own."""
     def run() -> None:
+        from openprogram.host.processes import ProcessStore
+
         try:
-            _stop_where(lambda record: record["session_id"] == session_id)
+            if not _recorded():
+                return
+            own = {record["id"] for record in _records(ProcessStore(), session_id)}
+            _stop_where(lambda record: record["id"] in own)
         except Exception:
             _log.warning("previews of conversation %s not stopped", session_id, exc_info=True)
 

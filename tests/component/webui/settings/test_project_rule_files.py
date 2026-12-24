@@ -63,6 +63,25 @@ def test_what_there_is_and_when_each_applies(project):
     assert project_rules.matches(found[".github/instructions/py.instructions.md"], "deep/er/b.py")
 
 
+@pytest.mark.parametrize("path, head, applies", [
+    (".windsurf/rules/a.md", "trigger: always_on", "always"),
+    (".windsurf/rules/a.md", "trigger: model_decision\ndescription: Release work", "described"),
+    (".windsurf/rules/a.md", "trigger: manual\ndescription: Release work", "described"),
+    (".windsurf/rules/a.md", "trigger: glob\nglobs: *.py", "files"),
+    (".windsurf/rules/a.md", "title: Style", "always"),
+    # A file rule whose files are missing is not for everything.
+    (".windsurf/rules/a.md", "trigger: glob\nglobs:", "described"),
+    (".github/instructions/a.instructions.md", "description: Database work", "described"),
+    (".claude/rules/a.md", "description: Style", "always"),
+])
+def test_a_rule_applies_as_its_own_agent_applies_it(tmp_path, path, head, applies):
+    (tmp_path / path).parent.mkdir(parents=True)
+    (tmp_path / path).write_text(f"---\n{head}\n---\nPublish on Fridays.\n", encoding="utf-8")
+    rule = project_rules.read(tmp_path, path)
+    assert rule.applies == applies
+    assert "manual" not in head or not rule.about
+
+
 def test_only_chosen_rules_reach_the_model_and_only_in_that_project(project):
     prompt = lambda session: _in(session, lambda: agents_md.system_prompt_block(project.folder))  # noqa: E731
     assert "Always tabs." not in prompt("s-work")

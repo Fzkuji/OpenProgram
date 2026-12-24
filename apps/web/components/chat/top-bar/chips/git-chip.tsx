@@ -31,6 +31,10 @@
  * distribution) is read by the git there (`machineId`), and its pull
  * requests are asked of GitHub by the `gh` there.
  *
+ * A repository that git does not open because it belongs to another user,
+ * as on a network share, keeps its segment: the menu then says why and has
+ * the command that allows it, to copy. Nothing here changes git's settings.
+ *
  * State is read on demand — on mount, when the menu opens, when a turn
  * ends, when the window regains focus and after any pill's mutation —
  * never polled. The pill's own read leaves out what only the menu shows; the
@@ -45,6 +49,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { HoverTip, TipBody } from "@/components/ui/tooltip";
 import { useTranslation } from "@/lib/i18n";
 import { wsRequest } from "@/lib/net/ws/ws-request";
+import { addToDraft } from "@/lib/chat/add-to-draft";
 import { useSessionStore } from "@/lib/session-store";
 import { useCenterTabs } from "@/lib/tabs/center-tabs-store";
 import { folderName } from "@/lib/files/prose-file-paths";
@@ -55,6 +60,8 @@ import { GROUP_LABEL, MENU_PANEL, MENU_SEPARATOR, MENU_TAG, itemCls } from "@/co
 import { checksLabel, fixChecksPrompt, type PrChecks } from "@/lib/git/pr-checks";
 import { describeProblem, type Refusal } from "@/lib/git/github-problems";
 import type { PullRequestRepair } from "@/lib/git/pull-requests";
+import { findMachine, useMachines } from "@/lib/machines/store";
+import { ProblemCard } from "../pull-requests/problem-card";
 import type { PullRequestPlace } from "../pull-requests/pull-requests-view";
 
 const PullRequestsDialog = lazy(() => import("../pull-requests/pull-requests-dialog").then((m) => ({ default: m.PullRequestsDialog })));
@@ -113,7 +120,11 @@ export interface GitWorktree {
 export interface GitFolderStatus {
   path: string;
   is_repo: boolean;
+  /** Git did not finish, or with a `code` refuses the repository. */
   error?: string;
+  code?: string;
+  detail?: string;
+  command?: string;
   root?: string;
   repo_name?: string;
   branch?: string | null;
@@ -186,9 +197,9 @@ export function GitChip({
    *  facts of this repository, and the pull request of this branch. A read
    *  git did not finish leaves all of it. */
   const show = useCallback((read: GitFolderStatus) => {
-    if (read.is_repo && read.error) return;
+    if (read.is_repo && read.error && !read.code) return;
     setStatus((prev) => {
-      const next = prev && prev.root === read.root
+      const next = prev && read.root && prev.root === read.root
         ? {
           ...prev, ...read, pr: read.pr ?? (prev.branch === read.branch ? prev.pr : undefined),
           pr_problem: prev.branch === read.branch ? prev.pr_problem : null,
@@ -264,10 +275,12 @@ export function GitChip({
     return () => window.removeEventListener("topbar-close-menus", close);
   }, []);
 
+  const blocked = Boolean(status?.is_repo && status.code);
+  const machineName = useMachines((s) => findMachine(s.items, machineId)?.name || machineId);
   const visible = useGitRepoClaim(id, status?.is_repo ? status.root ?? null : null, order);
   const openPullList = useCallback(() => { setOpen(false); setPullsOpen("list"); }, []);
   // Until the menu is read it is not known whether there is a remote; the window then says so.
-  usePullRequestsOpener(id, chatKey, order, visible && status?.is_repo && status.has_remote !== false ? openPullList : null);
+  usePullRequestsOpener(id, chatKey, order, visible && !blocked && status?.is_repo && status.has_remote !== false ? openPullList : null);
 
   function onOpenChange(next: boolean) {
     if (next) {
@@ -378,10 +391,10 @@ export function GitChip({
     setPullsOpen(place);
   }
 
-  /** Put an instruction in the composer (not sent). */
+  /** Put an instruction in the composer (not sent), below what is typed there. */
   function draft(prompt: string) {
     const store = useSessionStore.getState();
-    store.setComposerInputFor(chatKey ?? store.activeChatKey, prompt);
+    addToDraft(chatKey ?? store.activeChatKey, prompt);
     store.focusComposer();
     setOpen(false);
     setPullsOpen(null);
@@ -407,6 +420,36 @@ export function GitChip({
   const branches = needle ? allBranches.filter((b) => b.toLowerCase().includes(needle)) : allBranches;
 
   if (!path || !status?.is_repo || !visible) return null;
+
+  if (blocked) {
+    const refusal: Refusal = {
+      error: status.error ?? "", code: status.code, detail: status.detail, command: status.command, ...(machineId ? { machine: machineName } : {}),
+    };
+    const label = text("Git blocked", "Git 已拒绝");
+    return (
+      <>
+        <span className="folder-pill-divider" aria-hidden="true" />
+        <Popover open={open} onOpenChange={onOpenChange}>
+          <HoverTip label={<TipBody title={describeProblem(refusal, text).title} detail={text("Click to see how to allow it", "点击查看如何允许")} />}>
+            <PopoverTrigger asChild>
+              <button type="button" className="folder-pill-seg git-seg git-seg-blocked" aria-label={label}>
+                <SolarIcon name="git-branch" size={16} fit="fill" className="git-icon" />
+                <span className="git-seg-label">{label}</span>
+              </button>
+            </PopoverTrigger>
+          </HoverTip>
+          <PopoverContent side="top" align="start" sideOffset={10} className="w-[360px] max-w-[calc(100vw-24px)] border-0 bg-transparent p-0 shadow-none">
+            <div className={`${MENU_PANEL} git-menu`}>
+              <ProblemCard refusal={refusal} busy={busy === "read"} onRetry={() => {
+                setBusy("read");
+                void refresh(true).finally(() => setBusy(null));
+              }} />
+            </div>
+          </PopoverContent>
+        </Popover>
+      </>
+    );
+  }
 
   const changes = status.changes ?? { files: 0, untracked: 0, conflicts: 0, insertions: 0, deletions: 0 };
   const branchLabel = status.branch ?? status.head ?? text("detached", "游离");
@@ -506,11 +549,10 @@ export function GitChip({
 
           {changes.files ? (
             <MenuAction
-              className={cn(status.remote && "cursor-default")}
-              blocked={!sessionId || status.remote}
-              data-tip={sessionId || status.remote ? undefined : text("Send a message first to review changes.", "发送消息后才能审阅修改。")}
+              blocked={!sessionId}
+              data-tip={sessionId ? undefined : text("Send a message first to review changes.", "发送消息后才能审阅修改。")}
               onClick={() => {
-                if (!sessionId || status.remote) return;
+                if (!sessionId) return;
                 // Review shows the project's folder unless it is told another.
                 openReviewTab(sessionId, undefined, "unstaged", undefined, order ? path : undefined);
                 setOpen(false);

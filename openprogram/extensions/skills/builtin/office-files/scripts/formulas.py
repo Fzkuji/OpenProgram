@@ -12,6 +12,8 @@ the program that opens the file calculates it.
 from __future__ import annotations
 
 import datetime
+import decimal
+import functools
 import math
 import re
 import statistics
@@ -204,11 +206,39 @@ def _number(value: object) -> float:
         return int(value)
     if isinstance(value, (int, float)):
         return value
-    text = str(value).strip()
-    try:
-        return float(text[:-1]) / 100 if text.endswith("%") else float(text)
-    except ValueError:
-        raise _Failed("#VALUE!") from None
+    number = _read(str(value))
+    if number is _UNSURE:
+        raise Unknown("a text that may be a number")
+    if number is None:
+        raise _Failed("#VALUE!")
+    return number
+
+
+_PLAIN = re.compile(r"([+-]?(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[Ee][+-]?[0-9]+)?) *(%?)")
+_ISO_DAY = re.compile(r"([0-9]{4})-([0-9]{1,2})-([0-9]{1,2})")
+#: An amount, a date, a time or a fraction. Which number it is depends on the language of the system.
+_READ_BY_LANGUAGE = re.compile(
+    r"(?=.*[0-9])(?:[0-9\s.,:/()+$%\u20a0-\u20bf\u00a2-\u00a5\uffe5\u5e74\u6708\u65e5\u65f6\u5206\u79d2-]|[\u4e0a\u4e0b]\u5348"
+    r"|jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?"
+    r"|nov(?:ember)?|dec(?:ember)?|am|pm|usd|eur|gbp|cny|jpy)+", re.IGNORECASE | re.DOTALL)
+_UNSURE = object()
+#: Excel keeps fifteen digits of a number and makes the others zero.
+_FIFTEEN = decimal.Context(prec=15, rounding=decimal.ROUND_DOWN)
+
+
+@functools.lru_cache(maxsize=65536)
+def _read(text: str) -> object:
+    """The number a text stands for: None when it is no number, ``_UNSURE`` when that is not decided here."""
+    text = text.strip(" ")
+    if match := _PLAIN.fullmatch(text):
+        number = float(_FIFTEEN.create_decimal(match[1]))
+        return None if math.isinf(number) else number / 100 if match[2] else number
+    if (match := _ISO_DAY.fullmatch(text)) and int(match[1]) > 1900:
+        try:
+            return serial(datetime.date(*map(int, match.groups())))
+        except ValueError:
+            return None
+    return _UNSURE if _READ_BY_LANGUAGE.fullmatch(text) else None
 
 
 def _text(value: object) -> str:
@@ -265,30 +295,63 @@ def _numbers(arguments: list) -> list:
     return out
 
 
+def _pattern(text: str, marks: bool = True):
+    """Whether a cell holds the text; ``*``, ``?`` and ``~`` have their meaning with ``marks``. Case does not count."""
+    parts = re.findall(r"~[*?~]|.", text, re.DOTALL) if marks else []
+    pattern = "".join(re.escape(mark[1:]) if len(mark) > 1 else {"*": ".*", "?": "."}.get(mark, re.escape(mark)) for mark in parts)
+    fits = re.compile(pattern if marks else re.escape(text), re.IGNORECASE | re.DOTALL)
+    return lambda value: isinstance(value, str) and not isinstance(value, Error) and fits.fullmatch(value) is not None
+
+
+def _alike(wanted: object):
+    """Whether a cell counts as equal to ``wanted`` in a condition: a text that is a number equals that number."""
+    fits = _pattern(wanted) if isinstance(wanted, str) else lambda _value: False
+    number = _read(wanted) if isinstance(wanted, str) else wanted
+
+    def test(value: object) -> bool:
+        if value is None:
+            return False
+        if isinstance(value, (bool, Error)) or isinstance(wanted, bool):
+            return isinstance(value, (bool, Error)) and _text(wanted).upper() == (value if isinstance(value, Error) else _text(value))
+        if fits(value) or number is None:
+            return fits(value)
+        other = _read(value) if isinstance(value, str) else value
+        if other is None:
+            return False
+        if number is _UNSURE and other is _UNSURE:
+            # Two dates or amounts written in the same way are different when their digits are.
+            forms = [re.sub("[0-9]+", "0", text.casefold()) for text in (wanted, value)]
+            digits = [[int(part) for part in re.findall("[0-9]+", text)] for text in (wanted, value)]
+            if forms[0] == forms[1] and digits[0] != digits[1]:
+                return False
+        if number is _UNSURE or other is _UNSURE:
+            raise Unknown("a text that may be a number")
+        return other == number
+
+    return test
+
+
 def _condition(rule: object):
     """The test ``">=10"``, ``"north*"`` or ``5`` of SUMIF, COUNTIF and their like."""
     rule = _plain(rule)
-    sign, wanted = "=", rule
+    sign, wanted = "=", 0 if rule is None else rule
     if isinstance(rule, str) and (match := re.match(r"<>|<=|>=|=|<|>", rule)):
         sign, wanted = match.group(), rule[match.end():]
-    if isinstance(wanted, str):
-        try:
-            wanted = float(wanted)
-        except ValueError:
-            pass
-    if isinstance(wanted, str) and sign in ("=", "<>") and wanted:
-        pattern = "".join(re.escape(mark[1:]) if len(mark) > 1 else {"*": ".*", "?": "."}.get(mark, re.escape(mark))
-                          for mark in re.findall(r"~[*?~]|.", wanted, re.DOTALL))
-        fits = re.compile(pattern, re.IGNORECASE | re.DOTALL)
-        return lambda value: (isinstance(value, str) and fits.fullmatch(value) is not None) == (sign == "=")
+    if wanted == "":
+        return lambda value: (value in (None, "")) == (sign == "=")
+    if sign in ("=", "<>"):
+        same = _alike(wanted)
+        return lambda value: same(value) == (sign == "=")
+    number = _read(wanted)
 
     def test(value: object) -> bool:
-        if wanted == "":
-            return (value in (None, "")) == (sign == "=")
-        if isinstance(value, Error) or value is None or isinstance(value, bool) != isinstance(wanted, bool) \
-                or isinstance(value, str) != isinstance(wanted, str):
-            return sign == "<>"
-        return _compared(sign, value, wanted)
+        if value is None or isinstance(value, (bool, Error)):
+            return False
+        if number is _UNSURE:
+            raise Unknown("a condition that may be a number")
+        if isinstance(value, str) != (number is None):
+            return False
+        return _compared(sign, value, wanted if number is None else number)
 
     return test
 
@@ -411,12 +474,13 @@ def _weekday(value: object, kind: object = 1) -> int:
     return {1: (day + 1) % 7 + 1, 2: day + 1, 3: day}[kind]
 
 
-def _match(wanted: object, area: object, kind: float = 1) -> int:
+def _match(wanted: object, area: object, kind: float = 1, marks: bool = True) -> int:
     if not isinstance(area, _Range):
         raise Unknown("MATCH in something else than a range")
     wanted, values = _plain(wanted), area.flat()
     if kind == 0:
-        test = _condition(wanted) if isinstance(wanted, str) and not re.match(r"[<>=]", wanted) else (
+        # A text finds that text and never a number, in contrast to a condition.
+        test = _pattern(wanted, marks) if isinstance(wanted, str) else (
             lambda value: value is not None and _order(value) == _order(wanted))
         found = next((n for n, value in enumerate(values, 1) if test(value)), 0)
     else:
@@ -456,7 +520,7 @@ def _xlookup(wanted: object, keys: object, area: object, missing: object = None,
     if _number(mode) != 0 or not isinstance(area, _Range) or not isinstance(keys, _Range):
         raise Unknown("XLOOKUP")
     try:
-        at = _match(wanted, keys, 0)
+        at = _match(wanted, keys, 0, marks=False)
     except _Failed:
         if missing is None:
             raise

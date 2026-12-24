@@ -1076,12 +1076,12 @@ def _register_completion_and_log_routes(app: FastAPI) -> None:
         caller can render ``completion.values`` (the list of
         suggestions) directly.
         """
-        client = (await _loaded_registry()).get_client(name)
+        registry = await _loaded_registry()
+        client = registry.get_client(name)
         if client is None:
             raise HTTPException(status_code=404,
                                 detail=f"server '{name}' not loaded")
-        from openprogram.extensions.mcp.client import available
-        if not available(client):
+        if not registry.available(client):
             raise HTTPException(
                 status_code=409,
                 detail={"code": "mcp_server_unavailable", "kind": "runtime"},
@@ -1366,7 +1366,9 @@ def _register_test_and_config_path_routes(app: FastAPI) -> None:
         folder = await asyncio.to_thread(tempfile.TemporaryDirectory, prefix="openprogram-mcp-test-")
         try:
             client = _one_shot_client(cfg, folder.name)
+            # blocking-ok: the registry has loaded it
             from openprogram.extensions.mcp.oauth_flow import unattended
+            # blocking-ok: the registry has loaded it
             from openprogram.extensions.mcp.token_storage import SignInNeeded
             from openprogram.host import sandbox
             attended = unattended.set(True)

@@ -112,10 +112,9 @@ def _mcp_hub_servers():
 
 async def _mcp_call_tool(server: str, tool: str, arguments):
     from openprogram.extensions.mcp import registry
-    from openprogram.extensions.mcp.client import available
 
     client = registry.get_client(server)
-    if client is None or not available(client) or getattr(client.config, "projects", None):
+    if client is None or not registry.available(client) or getattr(client.config, "projects", None):
         raise LookupError(f"OpenProgram isn't connected to an MCP server called {server}")
     result = await client.call_tool(tool, arguments or {})
     return result.model_dump(by_alias=True, exclude_none=True, mode="json")

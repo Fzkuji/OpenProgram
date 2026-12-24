@@ -18,6 +18,7 @@ def action_goal(tmp_path, monkeypatch, as_owner):
     from openprogram.runtime.execution.store import ExecutionStore
     from openprogram.runtime.execution.model import ExecutionStatus
 
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: db)
     executions = ExecutionStore(tmp_path / "executions.db")
     revision = executions.create_revision(manifest={"entrypoint": "goal"})
     prior = executions.create_execution(
@@ -35,7 +36,6 @@ def action_goal(tmp_path, monkeypatch, as_owner):
     )
     monkeypatch.setattr("openprogram.runtime.execution.default_store", lambda: executions)
     monkeypatch.setattr(package, "_db", lambda: db)
-    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: db)
     monkeypatch.setattr(package, "_emit_goal_update", lambda *_a: None)
     package.save_goal(
         "actions",
@@ -109,7 +109,7 @@ def test_tui_resume_is_bound_to_the_observed_goal(action_goal, monkeypatch):
     from openprogram.programs.tools.planning.goal import chat
 
     result = package.handle_goal_command("actions", "resume")
-    assert result["send_text"] and "invoke" not in result
+    assert result["send_text"] and "invoke" not in result, result
     observed = package.load_goal("actions")
     request = TurnRequest(
         "actions",

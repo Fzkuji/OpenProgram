@@ -170,6 +170,16 @@ describe("explorer header search", () => {
     assert.ok(focused.length === 1 && focused[0] === view.container.querySelector("input"), "the opened field takes focus");
   });
 
+  test("a search asked for while it is open takes focus again", async () => {
+    view = await render(createElement(Harness, { initial: { searchOpen: true }, searchRequest: 1 }));
+    const focused = [];
+    view.container.querySelector("input").focus = function focus() { focused.push(this); };
+    await view.rerender(createElement(Harness, { initial: { searchOpen: true }, searchRequest: 1 }));
+    assert.equal(focused.length, 0);
+    await view.rerender(createElement(Harness, { initial: { searchOpen: true }, searchRequest: 2 }));
+    assert.equal(focused.length, 1);
+  });
+
   test("Escape in the field closes search and clears the query; so does the close button", async () => {
     view = await render(createElement(Harness, { initial: { searchOpen: true, query: "paper" } }));
     const input = view.container.querySelector("input");

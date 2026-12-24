@@ -1,15 +1,19 @@
 /** What /api/app-import answers: the setup of other agents on this computer. */
+import { readLocal, removeLocal, writeLocal } from "../storage/local-storage.ts";
 
 export type ImportKind =
   "mcp" | "skill" | "command" | "plugin" | "hook" | "instructions" | "rule_file" | "memory" | "setting";
 
 export type ImportNote =
-  | { code: "renamed"; name: string }
+  | { code: "renamed" | "own_name" | "same_name"; name: string }
   | { code: "replaces"; value: string }
   | { code: "cwd"; folder: string }
   | { code: "edited" | "removed_here" | "plugin_taken" | "rule_files" | "rule_described" | "off" | "sign_in" | "extension" }
   | { code: "size"; kilobytes: number; limit: number }
   | { code: "rules"; rules: string[]; left_out: number };
+
+/** The name something has in its app, and the one it has here. */
+export interface Renamed { from: string; to: string }
 
 export interface ImportItem {
   id: string;
@@ -29,6 +33,8 @@ export interface ImportItem {
    *  imported before and changed in the other app since. */
   state: "new" | "present" | "taken" | "update";
   target: string;
+  /** What is called differently here: the item itself, or parts of a plugin. */
+  renamed?: Renamed[];
   /** The app that has the same thing, listed before this one. */
   same_as: string;
   /** The folder of the project it is for; "" for every project. */
@@ -45,7 +51,7 @@ export interface ImportScan {
 
 /** Why an item was not copied: a reason the page has words for, and what the server says. */
 export interface ImportFailure {
-  code?: "hook_secret" | "name_taken" | "folder_name" | "plugin_taken" | "link" | "style_first" | "gone";
+  code?: "hook_secret" | "name_taken" | "folder_name" | "plugin_taken" | "link" | "style_first" | "memory_partly" | "gone";
   values?: Record<string, string>;
   error?: string;
 }
@@ -53,7 +59,7 @@ export interface ImportFailure {
 export interface ImportOutcome {
   results: (ImportFailure & {
     id: string; kind?: ImportKind; name?: string;
-    status: "added" | "updated" | "present" | "failed"; target?: string;
+    status: "added" | "updated" | "present" | "failed"; target?: string; renamed?: Renamed[];
   })[];
   /** The MCP servers it added or changed; the worker starts them afterwards. */
   servers: string[];
@@ -76,7 +82,7 @@ export interface ImportRun {
   undone_at: number | null;
   conversations: number;
   items: { id: string; app_label: string; kind: ImportKind; name: string; folder: string;
-    status: "added" | "updated"; undo: UndoStatus | "" }[];
+    status: "added" | "updated"; renamed?: Renamed[]; undo: UndoStatus | "" }[];
 }
 
 export interface UndoOutcome {
@@ -118,6 +124,31 @@ export function byApp(items: ImportItem[]): ImportGroup[] {
     groups.set(key, group);
   }
   return [...groups.values()].sort((a, b) => Number(Boolean(a.folder)) - Number(Boolean(b.folder)));
+}
+
+const UNRECORDED_KEY = "openprogram.importUnrecorded";
+
+/** Conversations an import brought whose second request failed: no import lists
+ *  them for its undo yet. Kept in the browser, since a restarting Worker is the
+ *  usual reason and the page is loaded again after it. */
+export const unrecordedConversations = {
+  read(): string[] {
+    try {
+      const ids: unknown = JSON.parse(readLocal(UNRECORDED_KEY) ?? "[]");
+      return Array.isArray(ids) ? ids.filter((id): id is string => typeof id === "string") : [];
+    } catch {
+      return [];
+    }
+  },
+  keep(ids: string[]): void {
+    if (ids.length) writeLocal(UNRECORDED_KEY, JSON.stringify(ids));
+    else removeLocal(UNRECORDED_KEY);
+  },
+};
+
+/** None from an OpenProgram on another version of the answer. */
+export function renamedOf(row: { renamed?: Renamed[] }): Renamed[] {
+  return row.renamed ?? [];
 }
 
 /** Whether an item is ticked: as the person set it, else as suggested. */

@@ -250,8 +250,8 @@ def wrap_with_approval(
         import os
         from openprogram.runtime.permissions.rule import exact_rule_for_call
         scopes = ["once"]
-        asked_sites = _asked_sites(req, name, args) if reason == "SITE_ASK" else []
-        if asked_sites:
+        asked_sites = _asked_sites(req, name, args)
+        if asked_sites and reason == "SITE_ASK":
             # A yes to a website: for this call, or for that site in this conversation.
             scopes.append("session")
         elif reason != "AUTO_REFUSAL_FALLBACK" and not one_shot_approval(name, args) and exact_rule_for_call(name, args) is not None:
@@ -278,6 +278,7 @@ def wrap_with_approval(
                 "risk_level": _risk_level(name, args),
                 "approval_reason": reason,
                 **({"reason": warning} if warning else {}),
+                **({"asked_sites": asked_sites} if asked_sites else {}),
                 "allowed_scopes": scopes,
                 "permission_version": getattr(req, "_permission_version", 0),
                 "file_preconditions": capture_file_state(name, args),
@@ -360,16 +361,17 @@ def wrap_with_approval(
         )
         return value if isinstance(value, dict) else None
 
-    async def _run_original(call_id, args, cancel, on_update):
+    async def _run_original(call_id, args, cancel, on_update, *, asked_sites=()):
+        """Run the tool; ``asked_sites`` are the websites the user was asked about and allowed."""
         from openprogram.runtime.permissions.execution import current_execution
         from openprogram.runtime.permissions.file_reservations import reserve
 
         # A user may take time to answer. Acquire only once the call is allowed,
         # then recheck the files the approval pinned under that reservation.
         async with reserve(current_execution.get() or object(), agent_tool, args, cancel):
-            return await _run_approved(call_id, args, cancel, on_update)
+            return await _run_approved(call_id, args, cancel, on_update, asked_sites)
 
-    async def _run_approved(call_id, args, cancel, on_update):
+    async def _run_approved(call_id, args, cancel, on_update, asked_sites):
         try:
             from openprogram.runtime.permissions.approvals.file_state import check_current, current_files
             check_current()
@@ -386,8 +388,11 @@ def wrap_with_approval(
         check_stop(cancel)
         from openprogram.runtime.permissions.recovery import uncertain_notice
         notice = uncertain_notice(req, agent_tool)
-        with file_scope():
-            result = await orig_execute(call_id, args, cancel, on_update)
+        from openprogram.runtime import permission_link
+        async with permission_link.recorded_files(agent_tool, args) as files:
+            check_stop(cancel)
+            with file_scope(), site_rules.decided(asked_sites):
+                result = files.result = await orig_execute(call_id, args, cancel, on_update)
         if notice and isinstance(result, AgentToolResult):
             result.content = [TextContent(text=notice), *result.content]
         sandbox = _sandbox_metadata(result)
@@ -467,8 +472,9 @@ def wrap_with_approval(
             if not targets or not all(_persist_always_allow_rule(target_sid, name, args) for target_sid in targets):
                 return _denied(refusal.stale("APPROVAL_RULE_SAVE_FAILED",
                                              "Could not save the project approval rule, so the operation was not executed. Ask again."))
-        asked_sites = _asked_sites(req, name, args) if scope == "session" and code == "SITE_ASK" else []
-        if asked_sites:
+        # Each of them was on the card: ``await_user_approval`` has compared them.
+        asked_sites = _asked_sites(req, name, args)
+        if asked_sites and scope == "session" and code == "SITE_ASK":
             targets = _approval_sessions(req)
             if not targets or not all(_persist_session_rule(sid, site_rules.conversation_rule(name, host, why))
                                       for sid in targets for host, why in asked_sites):
@@ -483,7 +489,7 @@ def wrap_with_approval(
         if _fallback(call_id, args) and prepared is not None and prepared.history is not None:
             prepared.history.record(blocked=False, reason="owner approved operation",
                                code="AUTO_OWNER_APPROVED", approved=True)
-        return await _run_original(call_id, args, cancel, on_update)
+        return await _run_original(call_id, args, cancel, on_update, asked_sites=asked_sites)
 
     async def _decide_then_run(call_id, args, cancel, on_update):
         ckey = str(call_id)
@@ -619,8 +625,14 @@ def _json_form(value):
 
 
 def _asked_sites(req, name: str, args) -> list[tuple[str, str]]:
-    """The websites this call is asked about, each with why."""
-    return site_rules.questions(name, args, getattr(req, "permission_rules", None), getattr(req, "session_id", None))
+    """The websites this call is asked about, each with why. A call that runs another tool touches that one's."""
+    calls = [(name, args)]
+    if (other := tool_profiles.named_call(name, args)) is not None:
+        held = args.get(other.held_in)
+        calls.append((other.tool.name, {**other.arguments, **held} if isinstance(held, dict) else other.arguments))
+    rules, session_id = getattr(req, "permission_rules", None), getattr(req, "session_id", None)
+    return list(dict.fromkeys(item for called, given in calls
+                              for item in site_rules.questions(called, given, rules, session_id)))
 
 
 def _no_sandbox_warning(tool_name: str) -> str:
@@ -701,6 +713,11 @@ async def await_user_approval(
                 validate(dict(wait.request.get("file_preconditions") or {}))
             except (OSError, ValueError) as exc:
                 return False, str(exc), "once"
+            # The user or a redirect can have taken the tab to another site while the card was shown.
+            on_card = [tuple(item) for item in wait.request.get("asked_sites") or ()]
+            if moved := site_rules.not_answered(_asked_sites(req, tool_name, args), site_rules.answered_by(on_card)):
+                return False, (f"the call now touches {', '.join(host for host, _ in moved)}, which the user was not "
+                               "asked about; repeat it and they are asked"), "once"
             value = wait.answer
             answer, scope = (
                 (value.get("answer"), value.get("scope", "once"))

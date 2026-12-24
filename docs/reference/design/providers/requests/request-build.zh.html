@@ -38,6 +38,7 @@
 <thead><tr><th scope="col">保留什么</th><th scope="col">用于</th><th scope="col">代码</th></tr></thead>
 <tbody>
 <tr><th scope="row">token 数、大小、已加载的工具和指南，按累计值保存</th><td>预算、占用量、压缩检查、让请求放得下、工具数组</td><td><code translate="no">shared/message_history.py</code>、<code translate="no">runtime/context/request_history.py</code></td></tr>
+<tr><th scope="row">一条消息里的密钥，以及换成占位符后的消息</th><td>请求脱敏</td><td><code translate="no">request_hygiene/redaction.py</code></td></tr>
 <tr><th scope="row">线上形式的条目，每条回复一段</th><td>每个适配器</td><td><code translate="no">shared/wire_history.py</code></td></tr>
 <tr><th scope="row">线上条目的摘要值和编码后大小</th><td>前缀检查、请求记录、Codex 在 WebSocket 上的续接</td><td><code translate="no">wire_history.item_values</code></td></tr>
 </tbody>

@@ -108,8 +108,8 @@ def test_the_saved_patch_applies_to_the_versions_commit(layout, tmp_path):
     work = tmp_path / "work"
     (work / "openprogram").mkdir(parents=True)
     (work / "apps" / "desktop").mkdir(parents=True)
-    (work / "openprogram" / "module.py").write_text("value = 1\n")
-    (work / "apps" / "desktop" / "main.js").write_text("exports.start = () => {};\n")
+    (work / "openprogram" / "module.py").write_bytes(b"value = 1\n")
+    (work / "apps" / "desktop" / "main.js").write_bytes(b"exports.start = () => {};\n")
     subprocess.run(["git", "init", "-q", str(work)], check=True, env=environment)
     edit_and_capture(layout, files=3)
     capture = unapplied.all_captures(layout)[0]
@@ -121,6 +121,21 @@ def test_the_saved_patch_applies_to_the_versions_commit(layout, tmp_path):
     assert (work / "openprogram" / "module.py").read_text() == "value = 'edited'\n"
     assert (work / "openprogram" / "added.py").read_text() == "new = True\n"
     assert not (work / "apps" / "desktop" / "main.js").exists()
+
+
+def test_a_line_of_the_saved_patch_ends_where_git_ends_one(layout, tmp_path):
+    text = b"first\x0cstill first\r\nsecond\n"
+    site = paths.site_packages(make_version(layout, "v1", files={"page.py": text}), BASE) / "openprogram"
+    (site / "page.py").write_bytes(text + b"third")
+    restore_tool.capture(layout.root, "v1")
+    (tmp_path / "work" / "openprogram").mkdir(parents=True)
+    (tmp_path / "work" / "openprogram" / "page.py").write_bytes(text)
+    environment = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+    subprocess.run(["git", "init", "-q"], check=True, env=environment, cwd=tmp_path / "work")
+    done = subprocess.run(["git", "apply", str(unapplied.all_captures(layout)[0].patch)],
+                          capture_output=True, text=True, env=environment, cwd=tmp_path / "work")
+    assert done.returncode == 0, done.stderr
+    assert (tmp_path / "work" / "openprogram" / "page.py").read_bytes() == text + b"third"
 
 
 def test_the_version_is_clean_after_the_capture(layout):

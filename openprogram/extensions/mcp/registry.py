@@ -37,6 +37,7 @@ from .config import DEFAULT_IDLE_MINUTES, LOCAL, MCPServerConfig, load_configs, 
 from .disclosure import shown_address, shown_argument
 from .oauth_flow import unattended
 from .scope import shown_projects
+from .token_storage import FileTokenStorage, sign_in_identity
 
 _log = logging.getLogger(__name__)
 
@@ -54,6 +55,9 @@ _registered_tool_names: dict[str, list[str]] = {}
 #: Held while a server's tools are registered or removed: the routes that
 #: approve a pin do it in a thread, a new connection does it on the loop.
 _tools_lock = threading.RLock()
+# Servers taken out of ``_clients`` whose process or connection has not ended
+# yet, by name: the next one of the name starts after them.
+_ending: dict[str, set[asyncio.Task]] = {}
 _loaded = False
 _loaded_lock = threading.Lock()
 _lifecycle_lock: asyncio.Lock | None = None
@@ -269,9 +273,9 @@ async def shutdown_mcp_servers() -> None:
         _loaded = False
     background.suspend()
     async with _get_lifecycle_lock():
-        for name in list(_clients.keys()):
-            await _stop_and_unregister(name)
-        _clients.clear()
+        while _clients or _ending:  # one added during a stop is stopped too
+            for name in [*_clients, *_ending]:
+                await _stop_and_unregister(name)
         _registered_tool_names.clear()
         with _loaded_lock:
             _loaded = False
@@ -292,9 +296,6 @@ async def add_server(cfg: MCPServerConfig, *, from_cache: bool = False, newly_ad
     """
     attended = unattended.set(from_cache or unattended.get())
     try:
-        if cfg.name in _clients:
-            await _end_calls(cfg.name, cfg)
-            await _stop_and_unregister(cfg.name)
         await _spawn_and_register(cfg, from_cache=from_cache, newly_added=newly_added)
     finally:
         unattended.reset(attended)
@@ -307,18 +308,15 @@ async def remove_server(name: str) -> bool:
 
     Returns True if the server existed, False otherwise.
     """
-    if name not in _clients:
-        return False
-    await _end_calls(name, None)
-    await _stop_and_unregister(name)
-    return True
+    known = name in _clients
+    await _replace(name, None)
+    return known
 
 
-async def _end_calls(name: str, successor: Optional[MCPServerConfig]) -> None:
+async def _end_calls(client: MCPClient, successor: Optional[MCPServerConfig]) -> None:
     """End the background calls that cannot go on with ``successor``, what the
     server is replaced by. A remote task goes on at its server and is followed
     through the next connection (``background.server_connected``)."""
-    client = _clients[name]
     if successor is None:
         reason = "the MCP server was removed while this call ran"
     elif not successor.enabled:
@@ -332,7 +330,7 @@ async def _end_calls(name: str, successor: Optional[MCPServerConfig]) -> None:
     try:
         await background.end_calls(client, reason)
     except Exception:  # noqa: BLE001 - the calls end with the connection
-        _log.warning("background calls of server '%s' were not ended", name, exc_info=True)
+        _log.warning("background calls of server '%s' were not ended", client.config.name, exc_info=True)
 
 
 async def restart_server(name: str,
@@ -351,9 +349,6 @@ async def restart_server(name: str,
         cfg = next((c for c in configured if c.name == name), None)
         if cfg is None:
             raise KeyError(name)
-    if name in _clients:
-        await _end_calls(name, cfg)
-        await _stop_and_unregister(name)
     await _spawn_and_register(cfg)
     await _sync_prompts()
     if new_cfg is not None and _clients[name].config is not new_cfg:
@@ -370,21 +365,20 @@ def answer_sign_in(name: str, address: str) -> None:
 
 async def sign_in_again(name: str) -> dict[str, Any]:
     """Sign in to ``name`` anew, also with another account. The sign-in of a
-    connected server stays valid until then: it is used again when the new one
-    is cancelled (:func:`cancel_sign_in`) or refused, and ``sign_in_error``
-    says why. ``KeyError`` for an unknown server, and when it was cancelled."""
-    from .token_storage import FileTokenStorage, sign_in_identity
-
+    connected server stays valid until then, also when this is asked again while
+    the new one waits: it is used again when the new one is cancelled
+    (:func:`cancel_sign_in`) or refused, and ``sign_in_error`` says why.
+    ``KeyError`` for an unknown server, and when it was cancelled."""
     client = _clients.get(name)
     storage = FileTokenStorage(name)
-    was_connected = client is not None and client.is_ready
-    if was_connected:
+    kept = client is not None and (client.is_ready or await asyncio.to_thread(storage.has_former))
+    if kept:
         await asyncio.to_thread(storage.set_aside, *sign_in_identity(client.config))
     else:
         await asyncio.to_thread(storage.clear)
     status = await restart_server(name, new_cfg=client.config if client is not None else None)
     refused = _clients[name].error_detail
-    if not was_connected or status["ready"] or not refused:
+    if not kept or status["ready"] or not refused:
         return status
     attended = unattended.set(True)
     try:
@@ -461,13 +455,13 @@ async def _spawn_and_register(cfg: MCPServerConfig, *, from_cache: bool = False,
 async def _spawn(cfg: MCPServerConfig, *, from_cache: bool = False, newly_added: bool = False) -> None:
     client = MCPClient(cfg)
     client.newly_added = newly_added
-    # Pending clients must remain visible to management and shutdown.
-    _clients[cfg.name] = client
-    _registered_tool_names.setdefault(cfg.name, [])
     client.on_tools_changed(lambda _tools, srv=cfg.name, cli=client: _sync_client_tools(srv, cli))
     if not cfg.enabled:
         # Track but don't start, so the UI can flip it back on later.
         client.error = "disabled"
+    # Pending clients must remain visible to management and shutdown.
+    await _replace(cfg.name, client)
+    if not cfg.enabled or _clients.get(cfg.name) is not client:
         return
 
     if from_cache and cfg.type == LOCAL and not cfg.keep_running:
@@ -524,19 +518,55 @@ async def stop_idle_servers(max_idle_s: float) -> list[str]:
 
 
 async def _stop_and_unregister(name: str) -> None:
-    """Internal helper — stop the server + remove its tools from the
-    shared AgentTool registry."""
-    client = _clients.pop(name, None)
-    if client is not None:
-        try:
-            await client.stop()
-        except Exception:  # noqa: BLE001
-            _log.warning("stop '%s' failed", name, exc_info=True)
+    """Internal helper — stop the server + remove its tools from the shared
+    AgentTool registry, when OpenProgram ends: nobody took the server away, so
+    its background calls end as ``background.suspend`` leaves them."""
+    await _replace(name, None, end_calls=False)
+
+
+async def _replace(name: str, client: Optional[MCPClient], *, end_calls: bool = True) -> None:
+    """Make ``client``, or nothing, the server ``name``, and wait until every
+    server that had the name has stopped.
+
+    The entry and its tools change before anything is awaited. A request that
+    comes during a stop therefore finds the present server and replaces it in
+    turn, and the end of a former one takes nothing away from it. After the
+    wait the caller looks whether ``client`` is still the server ``name``.
+    """
     with _tools_lock:
+        former = _clients.get(name)
         tool_names = _registered_tool_names.pop(name, [])
-    signal("mcp", name)
-    if tool_names:
+        if client is None:
+            _clients.pop(name, None)
+        else:
+            _clients[name] = client
+            _registered_tool_names[name] = []
         # A conversation that loaded one keeps its definition; a call of it
         # says the server is disconnected (deferred-tools.html).
         for tname in tool_names:
             program_host.host().unregister(tname, reason=f"MCP server '{name}' is disconnected")
+    signal("mcp", name)
+    if former is not None:
+        # A task of its own: it goes on when the request that asked for it is cancelled.
+        ending = asyncio.create_task(_end(former, client and client.config, end_calls))
+        _ending.setdefault(name, set()).add(ending)
+        ending.add_done_callback(lambda task: _ended(name, task))
+    while ending_now := _ending.get(name):
+        await asyncio.wait(set(ending_now))
+
+
+async def _end(client: MCPClient, successor: Optional[MCPServerConfig], end_calls: bool) -> None:
+    """End a server that was replaced, and first its calls when ``end_calls``."""
+    if end_calls:
+        await _end_calls(client, successor)
+    try:
+        await client.stop()
+    except Exception:  # noqa: BLE001
+        _log.warning("stop '%s' failed", client.config.name, exc_info=True)
+
+
+def _ended(name: str, task: asyncio.Task) -> None:
+    ending = _ending.get(name, set())
+    ending.discard(task)
+    if not ending:
+        _ending.pop(name, None)

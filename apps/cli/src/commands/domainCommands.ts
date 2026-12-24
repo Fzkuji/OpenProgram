@@ -227,7 +227,13 @@ async function importConversations(ctx: SessionPickerContext, id: string, ids: s
   if ('error' in listed) { say(`/harness import failed: ${listed.error}`); return; }
   const rows = listed.data.candidates;
   const open = rows.filter(row => row.state === 'new' || row.state === 'updated');
+  // Read before, by an agent that gives no time: only an import tells whether they went on.
+  const unchecked = rows.filter(row => row.state === 'unchecked');
   if (!ids.length) {
+    const again = unchecked.length
+      ? `The agent does not say when its conversations were last active. /harness import ${id} all reads the ${unchecked.length} that were read before again, and adds what is new.`
+      : '';
+    if (!open.length && again) { say(again); return; }
     if (!open.length) { say(rows.length ? 'Its conversations are all here already.' : 'No conversations found on this computer.'); return; }
     const shown = open.slice(0, 20).map(row => [
       row.source_id, row.state, row.updated_at ? new Date(row.updated_at * 1000).toLocaleDateString() : '-', row.title,
@@ -236,10 +242,11 @@ async function importConversations(ctx: SessionPickerContext, id: string, ids: s
       `${open.length} to import:`, ...formatTableLines(shown),
       ...(open.length > shown.length ? [`… and ${open.length - shown.length} more`] : []),
       `Import them with /harness import ${id} all, or /harness import ${id} <session id>.`,
+      ...(again ? [again] : []),
     ].join('\n'));
     return;
   }
-  const wanted = ids[0] === 'all' ? open.map(row => row.source_id) : ids;
+  const wanted = ids[0] === 'all' ? [...open, ...unchecked].map(row => row.source_id) : ids;
   const unknown = ids[0] === 'all' ? [] : ids.filter(one => !rows.some(row => row.source_id === one));
   if (unknown.length) { say(`Not one of its conversations: ${unknown.join(', ')}`); return; }
   if (!wanted.length) { say('Nothing new to import.'); return; }

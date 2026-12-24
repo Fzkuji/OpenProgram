@@ -41,7 +41,7 @@ import sqlite3
 import stat
 import tarfile
 import time
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from contextlib import ExitStack, contextmanager
 from datetime import date, datetime
 from decimal import Decimal
@@ -185,7 +185,9 @@ REGENERATED: tuple[str, ...] = (
     "tailnet",  # this computer's Tailscale node key; another computer signs in as itself
     "standalone",  # only in an exported application's own data folder (interfaces/standalone)
     ".restore.lock", ".restore-journal.d", ".restore-journal.json", ".write-test",
-    ".restore-request.json", ".restore-result.json",  # a restore asked for in the App, and how it ended
+    # a restore asked for in the App, the one that runs, and how it ended
+    ".restore-request.json", ".restore-running.json", ".restore-result.json",
+    ".backup-result.json",  # the last backup made by the App or by schedule, and how it ended
     ".master.key.lock", ".master.keyring.lock",
 )
 
@@ -329,16 +331,120 @@ def _snapshot_record(folder: Path, target: Path) -> bool:
     return True
 
 
+def _remove_unfinished(state: Path) -> None:
+    """Delete what a backup that was ended half way left. The caller holds the state lock, so none is being made."""
+    folder = state / "backups"
+    for left in folder.glob(".holding-*"):
+        remove_tree(left, ignore_errors=True)
+    # The archive as ``_private_atomic_write`` writes it, and the lock it takes for that name.
+    for pattern in (".*.tar.gz.*.tmp", "*.tar.gz.lock"):
+        for left in folder.glob(pattern):
+            try:
+                left.unlink()
+            except OSError:
+                _log.debug("%s was not deleted", left, exc_info=True)
+
+
+def remove_unfinished() -> bool:
+    """Delete what an ended backup left, unless a backup or a restore is running. Whether it looked."""
+    state = _state_dir()
+    if not (state / "backups").is_dir():
+        return True
+    try:
+        with _restore_state_lock(state):
+            _remove_unfinished(state)
+    except RestoreBusyError:
+        return False
+    return True
+
+
 @contextmanager
 def _holding_folder(state: Path):
-    """An empty folder on the volume of the state directory. One that a killed backup left goes first."""
-    for left in (state / "backups").glob(".holding-*"):
-        remove_tree(left, ignore_errors=True)
+    """An empty folder on the volume of the state directory. What an ended backup left goes first."""
+    _remove_unfinished(state)
     made = make_staging_directory(backups_dir(), ".holding-")
     try:
         yield made
     finally:
         remove_tree(made, ignore_errors=True)
+
+
+class _Counted:
+    """A file whose reads are counted by a :class:`Meter`."""
+
+    def __init__(self, handle, meter: Meter) -> None:
+        self._handle, self._meter = handle, meter
+
+    def read(self, size: int = -1) -> bytes:
+        block = self._handle.read(size)
+        self._meter.add(len(block))
+        return block
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._handle, name)
+
+
+class Meter:
+    """Tells ``report`` how far a backup is, at most every :data:`EVERY_SECONDS`.
+
+    A report is ``{"phase", "done", "total"}`` in bytes. The phases are ``writing``, where
+    ``total`` is the size of what is archived, and ``checking``, where it is the archive's.
+    What ``report`` raises ends the backup.
+    """
+
+    EVERY_SECONDS = 0.5
+
+    def __init__(self, report: Callable[[dict[str, Any]], object]) -> None:
+        self._report = report
+        self._phase, self._done, self._total = "", 0, 0
+        self._next = 0.0
+
+    def begin(self, phase: str, total: int) -> None:
+        self._phase, self._done, self._total = phase, 0, total
+        self._tell()
+
+    def add(self, size: int) -> None:
+        self._done += size
+        if time.monotonic() >= self._next:
+            self._tell()
+
+    def reading(self, handle) -> _Counted:
+        return _Counted(handle, self)
+
+    def _tell(self) -> None:
+        self._next = time.monotonic() + self.EVERY_SECONDS
+        # A file can grow after it was measured.
+        self._report({"phase": self._phase, "done": min(self._done, self._total), "total": self._total})
+
+
+def _size_to_archive(state: Path, names: Iterable[str]) -> int:
+    """The bytes of the files that these entries hold, from the folder listings alone."""
+    size, folders = 0, []
+
+    def count(path: Path, entry: os.DirEntry | Path) -> None:
+        nonlocal size
+        try:
+            if _excluded(path):
+                return
+            if entry.is_dir():
+                folders.append(path)
+            else:
+                size += entry.stat().st_size
+        except OSError:
+            pass    # a writer removed it, or it cannot be read; the archive decides about it
+
+    for name in names:
+        root = deep_directory(state / name)
+        count(root, root)
+    while folders:
+        folder = folders.pop()
+        try:
+            with os.scandir(folder) as found:
+                for entry in found:
+                    count(folder / entry.name, entry)
+        except OSError:
+            continue
+    return size
 
 
 # Most of an archive is conversation logs. At this level they come out
@@ -353,8 +459,9 @@ def create_backup(
     _lock_held: bool = False,
     object_store: ObjectStore | None = None,
     upload_remote: bool = False,
+    meter: Meter | None = None,
 ) -> Path:
-    """Write a tar.gz of the in-scope state and return its path.
+    """Write a tar.gz of the in-scope state and return its path. ``meter`` counts what is read for it.
 
     Raises OSError if the archive can't be written or read back, or
     RestoreBusyError while a restore owns the profile state lock.
@@ -369,6 +476,7 @@ def create_backup(
                 _lock_held=True,
                 object_store=object_store,
                 upload_remote=upload_remote,
+                meter=meter,
             )
     out_dir = backups_dir()
     stamp = time.strftime("%Y%m%d-%H%M%S")
@@ -464,7 +572,7 @@ def create_backup(
     def _add_file(tar: tarfile.TarFile, source: Path, info: tarfile.TarInfo) -> None:
         with open(source, "rb") as handle:
             info.size = os.fstat(handle.fileno()).st_size
-            tar.addfile(info, handle)
+            tar.addfile(info, handle if meter is None else meter.reading(handle))
 
     def _add_conversation(tar: tarfile.TarFile, folder: Path, arcname: str) -> None:
         """The record and the files it names as they are at one moment, then what lies beside it."""
@@ -614,6 +722,8 @@ def create_backup(
             info.mtime = int(time.time())
             tar.addfile(info, io.BytesIO(payload))
 
+    if meter is not None:
+        meter.begin("writing", _size_to_archive(state, _entries_to_archive(state, include_credentials)))
     with _holding_folder(state) as holding:
         _private_atomic_write(target, _write_archive, root=state)
     from openprogram.host._platform.filesystem import restrict_to_user
@@ -624,9 +734,13 @@ def create_backup(
     return target
 
 
-def _archive_summary(path: Path) -> tuple[int, list[str]]:
+def _archive_summary(path: Path, meter: Meter | None = None) -> tuple[int, list[str]]:
     """Return (member count, sorted top-level names). Raises on unreadable."""
-    with tarfile.open(path, "r:gz") as tar:
+    with open(path, "rb") as handle, tarfile.open(
+        fileobj=handle if meter is None else meter.reading(handle), mode="r:gz"
+    ) as tar:
+        if meter is not None:
+            meter.begin("checking", path.stat().st_size)
         names = [name for name in tar.getnames() if name != _MANIFEST_NAME]
     tops = sorted({n.split("/", 1)[0] for n in names})
     return len(names), tops
@@ -1493,7 +1607,7 @@ def _stage(staged_file: Path, blocks: Iterable[bytes]) -> None:
 
 
 def restore_archive(
-    archive: Path, state: Path, *, _lock_held: bool = False
+    archive: Path, state: Path, *, _lock_held: bool = False, on_published: Callable[[], object] = lambda: None
 ) -> list[str]:
     """Validate an archive completely, then publish it or change nothing.
 
@@ -1502,7 +1616,8 @@ def restore_archive(
     there: containment, member type, registered-secret JSON shape, and
     manifest presence. Only once the whole archive passes does anything
     become visible, and each publish is journalled so a mid-restore
-    failure reverses the targets already written.
+    failure reverses the targets already written. ``on_published`` is
+    called once everything is in place, before the lists are read again.
     """
 
     from openprogram.models.auth.credentials import (
@@ -1515,7 +1630,7 @@ def restore_archive(
     state = Path(state).resolve()
     if not _lock_held:
         with _restore_state_lock(state):
-            return restore_archive(archive, state, _lock_held=True)
+            return restore_archive(archive, state, _lock_held=True, on_published=on_published)
     recover_interrupted_restore(state, _lock_held=True)
     # Document history and file recovery are archived from below 260
     # characters on Windows, and the writers add to a name.
@@ -1680,6 +1795,7 @@ def restore_archive(
                 raise RestoreRollbackCompletedError(
                     "publication failed; rollback complete"
                 ) from exc
+        on_published()
         _index_restored(state, published)
         return published
     finally:
@@ -1733,7 +1849,8 @@ def _private_sessions_to_remove(state: Path) -> set[str]:
 
     noted = read_json_or_none(state / "private-chats.json")
     rows = noted.get("sessions") if isinstance(noted, dict) else None
-    return {f"{row[0]}:{row[1]}" for row in rows or [] if isinstance(row, list) and len(row) == 2}
+    # A row is [agent, id, cwd, machine]; the last two can be absent.
+    return {f"{row[0]}:{row[1]}" for row in rows or [] if isinstance(row, list) and len(row) >= 2}
 
 
 def _leave_out_sessions(database: Path, sessions: set[str]) -> None:

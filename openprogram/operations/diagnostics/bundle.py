@@ -63,13 +63,14 @@ def log_files() -> list[tuple[str, Path]]:
 
 
 def _without_home(text: str) -> str:
-    """``text`` with the home directory as ``~``, however its separators are written."""
+    """``text`` with the home directory as ``~``, however its separators are written, also where
+    JSON writes what is outside ASCII as ``\\uXXXX``."""
     home = str(Path.home())
     if len(home) < 4:       # a root of a drive or of the file system names nobody
         return text
-    parts = [re.escape(part) for part in re.split(r"[\\/]+", home)]
+    parts = ["|".join(dict.fromkeys(map(re.escape, (part, json.dumps(part)[1:-1])))) for part in re.split(r"[\\/]+", home)]
     flags = re.IGNORECASE if sys.platform in ("win32", "darwin") else 0
-    return re.sub(r"[\\/]+".join(parts) + r"(?![\w-]|\.\w)", "~", text, flags=flags)
+    return re.sub(r"[\\/]+".join(f"(?:{part})" for part in parts) + r"(?![\w-]|\.\w)", "~", text, flags=flags)
 
 
 def _version_info() -> dict[str, Any]:

@@ -94,7 +94,7 @@ ROLES = {
             "host.backend", "host.cancellation", "host.errors", "host.runtime_facts",
             "host.sandbox", "host.security", "host.worker", "interfaces", "interfaces.a2a",
             "interfaces.channels", "interfaces.cli", "interfaces.mcp_server",
-            "interfaces.server", "interfaces.speech", "models", "models.auth",
+            "interfaces.server", "interfaces.speech", "models", "models.auth", "models.auto_ref",
             "models.catalogue_read", "models.listing", "models.part_ports", "models.providers",
             "models.usage", "operations", "operations.collab", "operations.forge",
             "operations.forge_plane", "operations.mesh", "operations.pr_watchdog",

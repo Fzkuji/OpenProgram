@@ -110,7 +110,58 @@ def test_a_hook_that_changed_there_takes_the_place_of_its_copy(home, state):  # 
     entries = _config(state)["hooks"]["tool.before"]
     assert [(e["command"], e.get("enabled", True)) for e in entries] == [("check --new", False), ("mine", True)]
     app_import.undo()
-    assert [e["command"] for e in _config(state)["hooks"]["tool.before"]] == ["check --old", "mine"]
+    entries = _config(state)["hooks"]["tool.before"]
+    assert [(e["command"], e.get("enabled", True)) for e in entries] == [("check --old", False), ("mine", True)]
+
+
+def test_a_skill_of_a_plugin_is_no_copy_of_an_import(home, state, monkeypatch):  # noqa: F811
+    from types import SimpleNamespace
+
+    from openprogram.extensions.skills import loader
+
+    text = "---\nname: docx\ndescription: Word files.\n---\nOne.\n"
+    plugin = _write(state / "plugins" / "office" / "skills" / "docx" / "SKILL.md", text)
+    monkeypatch.setattr(loader, "all_skills", lambda: [SimpleNamespace(name="docx", path=str(plugin))])
+    source = _write(home / ".claude" / "skills" / "docx" / "SKILL.md", text)
+    _write(home / ".claude" / "CLAUDE.md", "Use tabs.\n")
+    assert _items()["claude-code/skill/docx"]["state"] == "present"
+    app_import.bring(["claude-code/instructions/CLAUDE.md", "claude-code/skill/docx"])
+
+    source.write_text(text.replace("One.", "Two."), encoding="utf-8")
+    item = _items()["claude-code/skill/docx"]
+    assert (item["state"], item["target"], item["suggested"]) == ("taken", "docx-claude-code", False)
+    assert _statuses(app_import.bring([item["id"]])) == {item["id"]: "added"}
+    assert "Two." in (state / "skills" / "docx-claude-code" / "SKILL.md").read_text(encoding="utf-8")
+    assert "One." in plugin.read_text(encoding="utf-8")
+
+
+def test_records_saved_before_a_failure_can_be_taken_back(home, state, monkeypatch):  # noqa: F811
+    from openprogram.models.gateway.mcp import memory
+    from openprogram.state.memory import store
+
+    _write(home / ".codex" / "memories" / "MEMORY.md", "\n\n".join(f"# H{n}\n\nFact {n}." for n in range(3)))
+    monkeypatch.setattr(memory, "RECORDS_AT_ONCE", 2)
+    save, calls = memory.save_records, []
+
+    def second_fails(caller, texts, kind):
+        calls.append(texts)
+        if len(calls) == 2:
+            raise OSError("another writer holds the memory")
+        return save(caller, texts, kind)
+
+    monkeypatch.setattr(memory, "save_records", second_fails)
+    ident = "codex/memory/memories"
+    outcome = app_import.bring([ident])
+    [row] = outcome["results"]
+    assert (row["status"], row["code"]) == ("failed", "memory_partly")
+    assert (row["values"]["saved"], row["values"]["records"]) == ("2", "3") and "another writer" in row["error"]
+    assert _items()[ident]["detail"] == "1", "the rest is offered again"
+    facts = store.ensure() / "topics" / memory.KIND_TOPICS[memory.FACT]
+    assert "Fact 0" in facts.read_text(encoding="utf-8")
+
+    assert _statuses(app_import.undo(outcome["run"])) == {ident: "undone"}
+    assert not facts.exists() or "Fact" not in facts.read_text(encoding="utf-8")
+    assert _items()[ident]["detail"] == "3"
 
 
 def test_cursors_hooks_keep_their_event_and_their_folder(home, state):  # noqa: F811
@@ -394,6 +445,23 @@ def test_imported_memories_are_forgotten_and_offered_again(home, state):  # noqa
     assert app_import.undo()["results"][0]["status"] == "undone"
     assert not facts.exists() or "Uses short names" not in facts.read_text(encoding="utf-8")
     assert _items()[ident]["state"] == "new"
+
+
+def test_undo_leaves_a_record_that_was_here_before_and_starts_the_same(home, state):  # noqa: F811
+    from openprogram.models.gateway.mcp import memory
+    from openprogram.state.memory import store
+
+    caller = memory.Caller()
+    caller.agent = "codex"
+    memory.save(caller, {"text": "Uses pnpm, never npm here", "kind": memory.FACT})
+    facts = store.ensure() / "topics" / memory.KIND_TOPICS[memory.FACT]
+    _write(home / ".codex" / "memories" / "MEMORY.md", "Uses pnpm\n")
+    run = app_import.bring(["codex/memory/memories"])["run"]
+    assert facts.read_text(encoding="utf-8").count("Uses pnpm") == 2
+
+    assert _statuses(app_import.undo(run)) == {"codex/memory/memories": "undone"}
+    left = facts.read_text(encoding="utf-8")
+    assert "Uses pnpm, never npm here" in left and left.count("Uses pnpm") == 1
 
 
 def test_only_the_person_can_read_the_record_of_imports(home, state):  # noqa: F811

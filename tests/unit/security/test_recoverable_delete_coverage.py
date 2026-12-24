@@ -361,7 +361,7 @@ class _Listing:
         from openprogram.host.backend.base import RunResult
 
         self.commands.append(command)
-        if command.startswith("_op_base="):
+        if command.startswith("exec sh -c ") and "_op_base=" in command:
             return RunResult(0, self.output, "")
         return RunResult(self.restore_code, "", "")
 

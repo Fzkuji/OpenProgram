@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 
 from openprogram.runtime.agent_registry import manager
 from openprogram.interfaces.server.routes.catalog import agents
+from openprogram.host._platform import filesystem
 
 
 def _client(tmp_path, monkeypatch, *, raise_server_exceptions: bool = True) -> TestClient:
@@ -538,13 +539,13 @@ def test_agent_serialization_failure_cleans_partial_temp_files(tmp_path, monkeyp
     original = manager.get("main")
     path = manager._agent_file("main")
     before = path.read_bytes()
-    dump = json.dump
-    def failing_dump(data, stream, *args, **kwargs):
-        if operation == "patch" or Path(stream.name).parent == tmp_path:
-            stream.write('{"partial":')
+    replace = filesystem.replace_file
+    def failing_replace(temporary, target, *args, **kwargs):
+        if operation == "patch" or Path(target).parent == tmp_path:
+            assert Path(temporary).is_file()
             raise OSError("storage full")
-        return dump(data, stream, *args, **kwargs)
-    monkeypatch.setattr(manager.json, "dump", failing_dump)
+        return replace(temporary, target, *args, **kwargs)
+    monkeypatch.setattr(filesystem, "replace_file", failing_replace)
     response = (client.patch("/api/agents/main", json={"expected_revision": original.revision, "name": "Changed"})
                 if operation == "patch" else client.post("/api/agents", json={"name": "New agent"}))
     assert response.status_code == 500

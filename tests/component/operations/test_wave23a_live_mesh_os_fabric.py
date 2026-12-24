@@ -421,7 +421,7 @@ def test_wave23a_live_e2ee_nat_relay_rpc_bootstrap_and_sync(tmp_path: Path):
 
     proj_b = tmp_path / "nat_repo_b"
     proj_b.mkdir()
-    (proj_b / "hello.txt").write_text("from nat peer b\n", encoding="utf-8")
+    (proj_b / "hello.txt").write_bytes(b"from nat peer b\n")
     mpid_b = _reg_proj(st_b, "nat_proj", proj_b, repo_fp="fp_nat_1")
 
     ss_a = SessionStore(tmp_path / "nat_ss_a")

@@ -200,6 +200,7 @@ def test_git_clean_on_a_remote_host_moves_untracked_files_to_the_trash(state, sh
     assert names == ["u1", "ud"]
 
 
+@pytest.mark.skipif(os.name == "nt", reason="node of Windows starts no shell script, which a host reached over SSH has as its rm")
 @pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
 def test_node_deletions_on_a_remote_host_go_to_the_trash(state):
     home = state / "home"

@@ -11,7 +11,9 @@ the repository beforehand, except that a missing ``hooks`` folder is made, which
 
 Two things stay open. While the command runs, a Git outside the sandbox reads
 what it made. And what the user makes in one of these places outside the sandbox
-during that time is moved away too, since nothing tells the two apart.
+during that time is moved away too, since nothing tells the two apart; the
+sentence that says so names the place it is kept at. For a background command
+and a language server this is the whole time it runs.
 
 :func:`prepare` writes a record of the places in the state folder, and the
 process that runs the command holds a lock on it until it has looked. When that
@@ -58,8 +60,23 @@ def _records() -> Path:
     return Path(get_state_dir()) / "sandbox" / "repository-watch"
 
 
+_UNREADABLE = "unreadable"
+#: How often a file that cannot be read is tried again, and after how long: on Windows a
+#: virus scanner or another Git opens one for a moment without sharing it.
+_TRIES, _PAUSE_SECONDS = 10, 0.05
+
+
 def _content(path: str) -> str | None:
     """What stands at ``path``, to compare; None when nothing does."""
+    for _ in range(_TRIES):
+        content = _read(path)
+        if content != _UNREADABLE:
+            return content
+        time.sleep(_PAUSE_SECONDS)
+    return _UNREADABLE
+
+
+def _read(path: str) -> str | None:
     from openprogram.host._platform.filesystem import filesystem_path
     path = filesystem_path(path)
     try:
@@ -72,7 +89,7 @@ def _content(path: str) -> str | None:
     except FileNotFoundError:
         return None
     except OSError:
-        return "unreadable"
+        return _UNREADABLE
 
 
 def prepare(cwd: str, policy: Any) -> str | None:
@@ -123,6 +140,11 @@ def _look(record: dict[str, Any]) -> list[str]:
             continue  # Git takes no folder of this name.
         if os.path.normcase(os.path.realpath(folder)) != os.path.normcase(folder):
             continue  # The command put a link in its place: the file belongs to another repository.
+        if before == _UNREADABLE:
+            # Nothing to compare with or to put back: without the file Git fails in that worktree.
+            said.append(f"{path} could not be read before the command, so whether the command changed it is not "
+                        "known. Look at it before you use Git there: Git reads as configuration what it names.")
+            continue
         from openprogram.host.sandbox.recoverable_delete import move_to_trash
         try:
             moved = move_to_trash(path, trash_root=record["trash"])
@@ -135,7 +157,8 @@ def _look(record: dict[str, Any]) -> list[str]:
             continue
         said.append(f"{path} is not kept, because Git outside the sandbox runs or reads as configuration what it "
                     f"names. It is in the trash now: {moved['trash_path'] if moved else ''}"
-                    + (". Its earlier content is back." if before is not None else ""))
+                    + (". Its earlier content is back." if before is not None else
+                       ". If you made it yourself in the meantime, move it back from there."))
     return said
 
 

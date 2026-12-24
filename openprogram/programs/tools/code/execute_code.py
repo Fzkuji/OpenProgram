@@ -109,13 +109,15 @@ def execute(
     # / ``<stdin>`` frames read as <string>); remote backends fall
     # back to ``python -`` + stdin since the tempfile lives on the
     # host filesystem and isn't reachable from docker/ssh.
-    from openprogram.host.backend import LocalBackend
+    from openprogram.host.backend import LocalBackend, keeps_own_files
     from openprogram.host.backend.workdir import prepare_command
     from openprogram.host.machines import get_active_backend
     from openprogram.host._platform.command_shell import resolve_shell
     from openprogram.host.sandbox import SandboxPathDenied, resolve_policy, unconfined_note
     from openprogram.runtime.permissions import refusal
-    from openprogram.state.store.snapshot.checkpoint.helpers import prepare_bash_checkpoint, record_bash_mutations
+    from openprogram.state.store.snapshot.checkpoint.helpers import (
+        note_unrecorded_changes, prepare_bash_checkpoint, record_bash_mutations,
+    )
     from openprogram.state.worktree.context import current_worktree_path
 
     backend = get_active_backend()
@@ -197,6 +199,8 @@ def execute(
             raise refusal.sandbox("execute_code", exc.violation) from exc
         except (OSError, ValueError, RuntimeError) as exc:
             return ToolReturn(text=f"Error: invalid cwd: {exc}", is_error=True)
+        if keeps_own_files(backend):
+            note_unrecorded_changes("other_machine")
         completed = backend.run(shell_cmd, timeout=timeout, cwd=run_cwd)
         if completed.timed_out:
             return ToolReturn(text=(
@@ -225,8 +229,12 @@ def execute(
                 raise refusal.sandbox("execute_code", exc.violation) from exc
             except (OSError, ValueError, RuntimeError) as exc:
                 return ToolReturn(text=f"Error: invalid cwd: {exc}", is_error=True)
-        proc = backend.spawn(shell_cmd)
+        folder = backend.host_folder(cwd)  # What a container has mounted of this computer.
+        before = prepare_bash_checkpoint(folder, worktree=current_worktree_path(), tool=NAME)
+        if keeps_own_files(backend):
+            note_unrecorded_changes("other_machine")
         try:
+            proc = backend.spawn(shell_cmd)
             stdout_text, _ = proc.communicate(input=code, timeout=timeout)
         except subprocess.TimeoutExpired as e:
             try:
@@ -250,6 +258,8 @@ def execute(
                 f"(elapsed {elapsed:.1f}s) via {backend.backend_id}\n\n"
                 f"## stdout (partial)\n{partial[:4000]}"
             ), is_error=True)
+        finally:
+            record_bash_mutations(folder, before, tool=NAME)
         return_code = proc.returncode
         stdout_b = stdout_text.encode("utf-8") if isinstance(stdout_text, str) \
                    else (stdout_text or b"")

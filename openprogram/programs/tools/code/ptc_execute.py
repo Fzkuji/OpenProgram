@@ -14,7 +14,7 @@ from openprogram.programs._host.runtime import ToolReturn, _allowed_tool_names, 
 from openprogram.runtime.ptc import PTCToolBroker, run_ptc_code
 from openprogram.runtime.ptc.protocol import MAX_BATCH_CONCURRENCY, MAX_OPS, MEMORY_LIMIT_MB
 from openprogram.runtime.tool_calls.call import current_call
-from openprogram.state.store.snapshot.checkpoint.helpers import prepare_bash_checkpoint, record_bash_mutations
+from openprogram.state.store.snapshot.checkpoint.helpers import prepare_bash_checkpoint, prepared_in_thread, record_bash_mutations
 from openprogram.state.worktree.context import current_worktree_path
 
 _log = logging.getLogger(__name__)
@@ -147,7 +147,7 @@ async def _ptc_execute_impl(
     )
     # The code writes in ``cwd``, and without a sandbox wherever the user can: in the project too.
     folder = current_worktree_path() or drive_path(cwd)
-    before = await asyncio.to_thread(
+    before = await prepared_in_thread(
         prepare_bash_checkpoint, folder, worktree=current_worktree_path(), tool="ptc_execute")
     try:
         res = await run_ptc_code(

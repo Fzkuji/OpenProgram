@@ -47,7 +47,7 @@
 <tr><th scope="row">6. 很大的构建文件夹</th><td><code translate="no">rm</code>：回收站。其他方式：没有保存，也不提示</td><td>相同。列表会说明这个文件夹不在快照范围内</td></tr>
 <tr><th scope="row">7. 二进制文件</th><td>被 <code translate="no">rm</code> 删除：回收站。被覆盖且超过 512 KB：丢失</td><td>被覆盖：可恢复，限制同第 2 行</td></tr>
 <tr><th scope="row">8. 对话已被删除</th><td>检查点随对话删除。回收站和用户自己的保存还在</td><td>项目内的改动在列表里保留 30 天。编辑工具在项目外的改动随对话消失</td></tr>
-<tr><th scope="row">9. 远程电脑</th><td>SSH：在那台主机的回收站里。远程命令没有扫描</td><td>相同。挂载进本机容器的项目文件夹应能覆盖，未测试</td></tr>
+<tr><th scope="row">9. 远程电脑</th><td>SSH：在那台主机的回收站里。远程命令没有扫描</td><td>相同。挂载进本机容器的项目文件夹与这台电脑上的文件夹一样覆盖</td></tr>
 <tr><th scope="row">10. Agent 改过之后用户又改了</th><td>Undo 和整个代码回退都被拒绝</td><td>这个文件保持不动并列出名字，其他文件照常恢复。它也可以单独恢复，恢复前先保存当前内容</td></tr>
 </tbody>
 </table>
@@ -124,7 +124,7 @@
 <tr><th scope="row">权限、空文件夹</th><td>与只读标记一起记在快照旁边，恢复时重新设置。修改时间是恢复时的时间</td><td>Git 只保存可执行位。私有的 <code translate="no">.env</code> 恢复后可能变成其他账户也能读</td></tr>
 <tr><th scope="row">链接和嵌套检出</th><td>不跟随指向文件夹的链接。项目内的其他 Git 检出或工作树，文件与其他文件一样逐个保存，因此计入下面的上限；其中的 <code translate="no">.git</code> 不包含</td><td>Git 会跟随 Windows 的目录联接，恢复时可能写到项目外。对嵌套检出，Git 只保存提交编号，而现有扫描会读取其中的文件</td></tr>
 <tr><th scope="row">保留时间</th><td>30 天；现有对话的 Rewind 恢复点还需要它时更久（最近 100 轮，与现在相同）。所有项目合计 5 GB，超过时先删最大项目的最旧快照</td><td>30 天和 5 GB 与回收站的数值相同。只按时间删除，一个大项目就会挤掉其他项目的历史</td></tr>
-<tr><th scope="row">项目大小上限</th><td>50,000 个文件和 2 GB，并且磁盘剩余空间是项目大小的两倍。第一次复制之前检查，之后也检查</td><td>占满磁盘是其他框架最常见的投诉。这些数值是建议，由第 5 步测量确定</td></tr>
+<tr><th scope="row">项目大小上限</th><td>50,000 个文件和 2 GB，并且磁盘剩余空间是项目大小的两倍。第一次复制之前检查，之后也检查。更大的项目使用扫描，Rewind 会说明</td><td>占满磁盘是其他框架最常见的投诉。<a href="#cost">超过 50,000 个文件</a>时每条命令等待太久</td></tr>
 </tbody>
 </table>
 <p id="without">三种情况不做快照，继续使用现有扫描及其限制：用户主目录，没有绑定项目的对话就在这里工作；没有安装 Git 的电脑（App 自带 Git）；超过大小上限的项目。列表会在那里说明。在这些地方用 PowerShell 删除有 100 个文件的文件夹，仍然只存下 64 个。</p>
@@ -142,7 +142,19 @@
 </table>
 <p class="note">一台 Windows 11 电脑，NTFS，病毒防护开启，同时有其他工作运行；同一项测量最多相差到六倍。生成的文本文件，共 5.5 和 120 MB。第一次快照为单次运行，其余为 3 到 7 次运行。</p>
 <p class="note">改动的 10 个文件，扫描记录了 9 个，第十个超过了它的 4 MB。快照各行不含读取权限和空文件夹的时间，20,000 个文件为 0.05–0.17 秒。</p>
-<p>速度不能决定选哪一个：没有改动时两者用时相近。有改动时扫描更慢，因为它把每个文件写多次：64 个文件 4 到 12 秒。没有 Git 时，扫描到 4,096 个文件为止。没有测量：macOS、Linux 和更大的项目。</p>
+<p>速度不能决定选哪一个：没有改动时两者用时相近。有改动时扫描更慢，因为它把每个文件写多次：64 个文件 4 到 12 秒。没有 Git 时，扫描到 4,096 个文件为止。没有测量：macOS 和 Linux。</p>
+<table class="stack">
+<caption>文件数上限，同一台电脑，生成的文本文件，平均 1.5 KB</caption>
+<thead><tr><th scope="col"></th><th scope="col">49,500 个文件，78 MB</th><th scope="col">100,000 个文件，157 MB，取消上限</th></tr></thead>
+<tbody>
+<tr><th scope="row">第一次复制，读取每个文件</th><td>82 秒</td><td>190 秒</td></tr>
+<tr><th scope="row">没有改动：前后各一次快照</th><td>4.6–5.2 秒</td><td>11.5 秒</td></tr>
+<tr><th scope="row">改动 10 个文件：之前一次，之后一次并列出改动</th><td>4.9 秒</td><td>10.9 秒</td></tr>
+<tr><th scope="row">进程内存最高</th><td>141 MB</td><td>180 MB</td></tr>
+<tr><th scope="row">存储</th><td>35 MB</td><td>71 MB</td></tr>
+</tbody>
+</table>
+<p>有这个上限时，100,000 个文件的项目约一秒内被拒绝，扫描覆盖其中 4,096 个文件。它的第一条命令等待约 2 秒，因为病毒防护会检查每个被读取的文件；之后每条命令等待 0.4 秒。</p>
 <p>快照仓库里有当前全部文件的压缩副本：120 MB 的项目 71 MB，OpenProgram 自己的仓库 85 MB。每个工作树各有一份。恢复一个有 100 个文件的已删除文件夹用 62 毫秒，恢复一个被覆盖的 3 MB 二进制文件用 25 毫秒。</p>
 
 <h3 id="alternative">更简单的选择：提高扫描的限制</h3>
@@ -270,7 +282,7 @@
 <tr><th scope="row">5. 有些文件之后变过时，Rewind 是否仍恢复其他文件？</th><td>是，并列出没有动的文件</td><td>与现在相同：有一个冲突就全部停止</td></tr>
 <tr><th scope="row">6. Rewind 是否不经询问就恢复命令的改动？</th><td>否。与现在一样由用户选择，但可以一次选中整条命令</td><td>是，与 OpenCode 相同：少一步操作，但用户在命令执行期间的保存也会被撤销</td></tr>
 <tr><th scope="row">7. 对话删除后，文件内容是否继续保留？</th><td>是，30 天</td><td>随对话一起删除：磁盘上留得更少，但第 8 种丢失仍在</td></tr>
-<tr><th scope="row">8. 这些限制是否合适：每个项目 50,000 个文件和 2 GB，单个文件 10 MB，合计 5 GB，20,000 个文件时每条命令最多用时 1.3 秒，文件更多则更久？</th><td>是，直到第 5 步测量之后</td><td>改小：占用磁盘和时间更少，但有更多项目只剩扫描</td></tr>
+<tr><th scope="row">8. 这些限制是否合适：每个项目 50,000 个文件和 2 GB，单个文件 10 MB，合计 5 GB，20,000 个文件时每条命令最多用时 1.3 秒，文件更多则更久？</th><td>是。<a href="#cost">测量结果</a>：文件数上限处 4.8 秒，100,000 个文件时 11.5 秒</td><td>改小：占用磁盘和时间更少，但有更多项目只剩扫描</td></tr>
 <tr><th scope="row">9. 是否保存被忽略的小文件，包括 <code translate="no">.env</code>？</th><td>是，只有用户自己的账户可读</td><td>不保存：没有机密内容的副本，但被删的 <code translate="no">.env</code> 找不回来。现有扫描和回收站已经会复制它</td></tr>
 </tbody>
 </table>
@@ -278,13 +290,15 @@
 <h2 id="status">实现状态</h2>
 <p>第 5 步已实现，代码在 <code translate="no">state/store/snapshot/project_snapshots</code>：在命令工具前后建立快照，由 Rewind、Review 里的对比和文档历史读取。<a href="../operations/file-management.zh.html#project-snapshots">命令前后的快照</a>说明了它们。设置项 <code translate="no">execution.file_snapshots</code> 可以改回扫描，也可以两种都运行，并把只有扫描发现的改动写入日志。</p>
 <p>第 6 步已实现：<code translate="no">execute_code</code>、<code translate="no">ptc_execute</code>、<code translate="no">write_stdin</code>、仍在后台运行的命令、从一轮的第一次编辑到这一轮结束，以及 Claude Code 或 Codex 这类外部智能体的整轮；这些智能体在自己的进程里修改文件。</p>
+<p>挂载了项目的容器中的命令，以及不报告文件改动的工具（例如 MCP 服务器的工具）也已包括在内。</p>
+<p>Rewind 对话框、Review 和终端里的 <code translate="no">/rewind</code> 会说明项目为什么没有快照、同一时间还有哪个对话在这个文件夹里工作，以及恢复文件夹里的文件之前要移走哪个链接或文件。<a href="../../../../server/backup.zh.html#project-snapshots">设置 → 备份</a>显示每个项目占用的空间，并可删除它的快照。</p>
 <p>尚未完成的部分：</p>
 <ul>
-<li>大小上限、过期清理和用时只在一台 Windows 电脑上测过，最多 20,000 个文件；没有在 macOS 和 Linux 上测，也没有用 100,000 个文件测。</li>
-<li>一轮只通过不报告文件改动的工具（例如 MCP 服务器的工具）修改文件时，没有第一次编辑，因此也没有快照。</li>
+<li>大小上限、过期清理和用时只在一台 Windows 电脑上测过，没有在 macOS 和 Linux 上测。</li>
+<li>容器里的命令用模拟的 Docker 环境测试，没有用运行中的 Docker 测试。</li>
 <li>没有快照时，一轮留下的后台工作在这一轮之后的改动不会记录。</li>
-<li>Rewind 对话框还没有说明某个项目没有快照，也没有说明同一时间哪个对话在运行命令。快照存储已经记录这两项，供第 3 步的列表使用。</li>
+<li>扫描不会发现仅改变权限位或链接的操作。首次复制期间改动过的文件，之后命令对它的改动也由扫描负责。</li>
+<li>文件夹中已记录的改动（<code translate="no">project_snapshots.history</code>、<code translate="no">changes_of</code>）为第 3 步的列表保留；目前还没有界面显示它们。</li>
 <li>在 Windows 上，程序用同样多的字节覆盖文件并把时间改回原值时不会被发现。扫描同样发现不了。</li>
-<li>文件夹的位置被链接或文件占用时，其中的文件会列出名字，但在占用者移走之前不能恢复。</li>
 </ul>
 <p>其他正在使用的机制见<a href="../security/recoverable-delete.zh.html">可恢复删除</a>和<a href="../operations/file-management.zh.html">文件变更、Review 与恢复</a>。</p>

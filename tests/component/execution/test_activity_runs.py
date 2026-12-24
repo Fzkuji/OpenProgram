@@ -671,6 +671,8 @@ def client(tmp_path, monkeypatch):
     writer = SessionNodeWriter(database, SESSION)
     writer.append(Call(id="u1", role="user", created_at=T0, predecessor="ROOT", output="hello"))
     writer.append(Call(id="a1", role="llm", created_at=T0 + 1, predecessor="u1", output="hi"))
+    # First, so that the run is written into the conversation the route reads.
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: database)
     store = ExecutionStore(tmp_path / "executions.sqlite3")
     attempts = AttemptStore(store)
     store.create_revision(revision_id="r1", manifest={"entrypoint": "agent"})
@@ -693,7 +695,6 @@ def client(tmp_path, monkeypatch):
         {"id": "via-execution", "execution": {"session_id": SESSION}},
         {"id": "theirs", "session_id": "other"},
     ]
-    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: database)
     monkeypatch.setattr("openprogram.runtime.execution.default_store", lambda: store)
     monkeypatch.setattr(lifecycle, "_actor_and_session", lambda _: ({}, SESSION))
     monkeypatch.setattr("openprogram.runtime.execution.authorization.authorize_session_action", lambda *_: None)

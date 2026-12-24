@@ -748,8 +748,11 @@ def save_records(c: Caller, texts: list[str], kind: str) -> list[str]:
             memory_changes=[{"op": "create_record", "content": line, "time": None, "destination": destination,
                              "sources": [{"source": source, "label": "import"}]} for line in lines],
             commit_message=f"memory: {len(lines)} records of {c.agent} imported", current_ref=source)
+    # By the message they cite, which no other record does: a text alone can be that of an older record.
+    from openprogram.state.memory.markdown.parser import read_topic_tree
     layer = "project:" if c.project is not None else ""
-    return [layer + said[1:said.index("]")] for line in lines if (said := _already(root, line))]
+    return [f"{layer}topics/{unit.topic_path.removeprefix('topics/')}#^{unit.memory_id}"
+            for unit in read_topic_tree(root / "topics").units if source in unit.source_refs]
 
 
 def _already(root: Path, text: str) -> str:

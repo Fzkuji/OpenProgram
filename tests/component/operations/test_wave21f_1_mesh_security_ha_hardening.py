@@ -5,6 +5,7 @@ import asyncio
 import base64
 import hashlib
 import os
+import sys
 import time
 from pathlib import Path
 from typing import Any
@@ -223,7 +224,7 @@ def test_pty_remote_exec_gate_ownership_fd_cleanup_and_ws_errors(tmp_path: Path)
             r_owner_pty = tc.post(
                 f"/api/mesh/nodes/{local_nid}/pty",
                 headers=hdrs_owner,
-                json={"project_id": "p1", "command": ["/bin/sh", "-c", "sleep 2"]},
+                json={"project_id": "p1", "command": [sys.executable, "-c", "import time; time.sleep(2)"]},
             )
             assert r_owner_pty.status_code == 201
             owner_pty_id = r_owner_pty.json()["pty"]["pty_id"]
@@ -241,7 +242,7 @@ def test_pty_remote_exec_gate_ownership_fd_cleanup_and_ws_errors(tmp_path: Path)
             r_peer_pty = tc.post(
                 f"/api/mesh/nodes/{local_nid}/pty",
                 headers=hdrs_exec,
-                json={"project_id": "p1", "command": ["/bin/sh", "-c", "sleep 2"]},
+                json={"project_id": "p1", "command": [sys.executable, "-c", "import time; time.sleep(2)"]},
             )
             assert r_peer_pty.status_code == 201
             peer_pty_id = r_peer_pty.json()["pty"]["pty_id"]
@@ -262,7 +263,7 @@ def test_pty_remote_exec_gate_ownership_fd_cleanup_and_ws_errors(tmp_path: Path)
             r_short = tc.post(
                 f"/api/mesh/nodes/{local_nid}/pty",
                 headers=hdrs_owner,
-                json={"project_id": "p1", "command": ["/bin/sh", "-c", "exit 0"]},
+                json={"project_id": "p1", "command": [sys.executable, "-c", "pass"]},
             )
             assert r_short.status_code == 201
             short_id = r_short.json()["pty"]["pty_id"]

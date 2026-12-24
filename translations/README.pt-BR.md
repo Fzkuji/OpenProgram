@@ -103,6 +103,7 @@ Mais opções: [todos os downloads](https://openprogram.io/docs/install/download
 <tr><td><b>Um grafo, não uma transcrição</b></td><td>Cada turno, chamada ao modelo e chamada de função é um nó que você pode inspecionar, ramificar e reproduzir. Subagentes trabalham no próprio ramo e devolvem só o resultado.</td></tr>
 <tr><td><b>Decisões verificadas</b></td><td>O modelo escolhe em um menu fixo e o código valida a escolha antes de qualquer execução.</td></tr>
 <tr><td><b>Um só espaço de trabalho</b></td><td>Chats, arquivos, terminais e um navegador embutido lado a lado, no App de desktop, na interface web, numa interface de terminal ou na CLI.</td></tr>
+<tr><td><b>Seus outros agentes também</b></td><td>Claude Code, Codex, Gemini CLI, OpenCode, Goose e outros respondem nos mesmos chats, neste computador, por SSH ou no WSL. A importação traz a configuração e as conversas deles.</td></tr>
 <tr><td><b>Opera o seu computador</b></td><td>Controla apps de desktop, páginas do navegador e VMs remotas em segundo plano, sem tomar a sua tela.</td></tr>
 <tr><td><b>Sempre ativo</b></td><td>Tarefas agendadas, objetivos que sobrevivem a reinícios e chat pelo Telegram, Discord, Slack e WeChat.</td></tr>
 <tr><td><b>Qualquer modelo</b></td><td>Mais de 300 provedores e modelos locais; várias chaves por provedor, com troca automática ao atingir um limite.</td></tr>

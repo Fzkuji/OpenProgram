@@ -269,23 +269,34 @@ def _agent_definitions(plugin: Plugin, value: Any) -> list[dict[str, Any]]:
     return rows
 
 
+def agent_name(plugin: str, label: str) -> tuple[str, str]:
+    """The id and the name of the Agent a plugin calls ``label``. Under a name
+    another Agent has here only that one would be found, so it is called by its id."""
+    import re
+    from openprogram.runtime.agent_registry import manager
+    from openprogram.runtime.agent_registry.delegation import name_taken
+
+    agent_id = re.sub(r"[^a-z0-9_-]+", "-", f"{plugin}-{label}".lower()).strip("-")[:40]
+    if not agent_id[:1].isalpha():
+        agent_id = f"p-{agent_id}"[:40]
+    here = manager.get(agent_id)
+    return agent_id, here.name if here is not None else agent_id if name_taken(label) else label
+
+
 def _install_agents(ctx: Any, plugin: Plugin, value: Any) -> None:
     """Create the plugin's Agents that do not exist yet.
 
     Agents are user records with their own sessions, so they stay when the
     plugin is disabled; enabling again reuses them untouched.
     """
-    import re
     from openprogram.runtime.agent_registry import manager
     for definition in _agent_definitions(plugin, value):
         label = str(definition.get("name") or "").strip()
         if not label:
             continue
-        agent_id = re.sub(r"[^a-z0-9_-]+", "-", f"{plugin.name}-{label}".lower()).strip("-")[:40]
-        if not agent_id[:1].isalpha():
-            agent_id = f"p-{agent_id}"[:40]
+        agent_id, name = agent_name(plugin.name, label)
         if manager.get(agent_id) is None:
-            manager.create(agent_id, name=label, system_prompt=str(definition.get("prompt") or ""))
+            manager.create(agent_id, name=name, system_prompt=str(definition.get("prompt") or ""))
             patch: dict[str, Any] = {"description": str(definition.get("description") or "")}
             tools = definition.get("tools")
             if isinstance(tools, str) and tools.strip():
@@ -365,7 +376,7 @@ def _activate(plugin: Plugin) -> str:
             for c in _md_commands(plugin, cmds):
                 ctx.command(c["name"], c["prompt"], c["description"])
         for hooks_ep in _hook_values(plugin, ep.get("hooks")):
-            for hook in _hooks.command_hooks(hooks_ep, mf.root):
+            for hook in _hooks.command_hooks(hooks_ep, mf.root, str(paths.data_dir(mf.name))):
                 notice = _hooks.mount(ctx, hook) or notice
         for server, entry in _mcp_entries(plugin, ep.get("mcpServers")).items():
             ctx.mcp_server(server, entry)

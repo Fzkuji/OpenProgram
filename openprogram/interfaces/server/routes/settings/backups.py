@@ -1,8 +1,10 @@
 """Settings > Backup, and the diagnostic file of a problem report.
 
 Endpoints, all for the owner alone:
-  GET    /api/backups                    the archives, the schedule, how the last restore ended
-  POST   /api/backups                    {include_credentials} → a new archive
+  GET    /api/backups                    the archives, the schedule, the backup being made and how
+                                         the last backup and the last restore ended
+  POST   /api/backups                    {include_credentials} → a new archive, once it is made
+  POST   /api/backups/cancel             ends the backup being made
   POST   /api/backups/upload             body = an archive from elsewhere → kept among them
   GET    /api/backups/{name}/download    the archive
   POST   /api/backups/{name}/restore     restored by the worker that replaces this one
@@ -34,7 +36,7 @@ backup_requests = on_use("openprogram.operations.backup_requests")
 
 _log = logging.getLogger(__name__)
 _HEADERS = {"Cache-Control": "no-store"}
-_STATUS = {"not_found": 404, "busy": 409}
+_STATUS = {"not_found": 404, "busy": 409, "cancelled": 409, "unreadable": 422, "disk_full": 507}
 
 
 class CreateBackup(BaseModel):
@@ -57,11 +59,20 @@ def _failure(exc: Exception) -> JSONResponse:
     from openprogram.operations.backup import RestoreBusyError
 
     if isinstance(exc, backup_requests.BackupError):
-        return _refusal(_STATUS.get(exc.code, 422), str(exc), exc.code)
+        return _refusal(_STATUS.get(exc.code, 500), str(exc), exc.code)
     if isinstance(exc, RestoreBusyError):
         return _refusal(409, "Another backup or restore is running.", "busy")
     _log.warning("a backup request failed", exc_info=exc)
     return _refusal(500, f"{type(exc).__name__}: {exc}")
+
+
+def _upload_file() -> tuple[int, Path]:
+    """An open file for an archive that arrives. In the backups directory, so keeping it is a rename; the suffix
+    keeps it out of the list."""
+    from openprogram.operations.backup import backups_dir
+
+    descriptor, name = tempfile.mkstemp(prefix=".upload-", suffix=".part", dir=backups_dir())
+    return descriptor, Path(name)
 
 
 def _failures() -> tuple[type[Exception], ...]:
@@ -73,19 +84,30 @@ def register(app):
     def api_backups(request: Request):
         if (refused := _not_owner(request)) is not None:
             return refused
-        from openprogram.operations.backup import backups_dir
+        from openprogram.state.paths import get_state_dir
         from openprogram.state.settings import setting_value
 
+        # Looked at before the outcome: a backup that ends in between is in the list, not still being made.
+        running = backup_requests.running()
+        folder_error = None
+        try:
+            backups = backup_requests.list_backups()
+        except OSError as exc:
+            backups, folder_error = [], str(backup_requests.explain(exc))
         return JSONResponse({
-            "backups": backup_requests.list_backups(),
-            "directory": str(backups_dir()),
+            "backups": backups,
+            "directory": str(get_state_dir() / "backups"),
+            "folder_error": folder_error,
+            "running": running,
+            "last_backup": backup_requests.last_backup(),
             "automatic": setting_value(backup_requests.SCHEDULE_SETTING),
             "automatic_kept": backup_requests.AUTOMATIC_KEPT,
             "pending_restore": backup_requests.pending_restore(),
             "last_restore": backup_requests.last_restore(),
         }, headers=_HEADERS)
 
-    # Sync (``def``): an archive can take minutes; FastAPI runs it in its thread pool.
+    # Sync (``def``): it waits for the process that makes the archive, for minutes; FastAPI runs it in its
+    # thread pool.
     @app.post("/api/backups")
     def api_backup_create(request: Request, body: CreateBackup):
         if (refused := _not_owner(request)) is not None:
@@ -95,16 +117,17 @@ def register(app):
         except _failures() as exc:
             return _failure(exc)
 
+    @app.post("/api/backups/cancel")
+    def api_backup_cancel(request: Request):
+        if (refused := _not_owner(request)) is not None:
+            return refused
+        return JSONResponse({"cancelled": backup_requests.cancel()}, headers=_HEADERS)
+
     @app.post("/api/backups/upload")
     async def api_backup_upload(request: Request):
         if (refused := await asyncio.to_thread(_not_owner, request)) is not None:
             return refused
-        from openprogram.operations.backup import backups_dir
-
-        directory = await asyncio.to_thread(backups_dir)
-        # In the backups directory, so keeping it is a rename; the suffix keeps it out of the list.
-        descriptor, name = tempfile.mkstemp(prefix=".upload-", suffix=".part", dir=directory)
-        temporary = Path(name)
+        descriptor, temporary = await asyncio.to_thread(_upload_file)
         try:
             with os.fdopen(descriptor, "wb") as target:
                 async for chunk in request.stream():

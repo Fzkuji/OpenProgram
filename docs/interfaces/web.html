@@ -33,9 +33,9 @@
 <thead class="sr"><tr><th scope="col">Settings group</th><th scope="col">Holds</th></tr></thead>
 <tbody>
 <tr><th scope="row">Personal</th><td>General (language, suggestions, code editor, user, startup, notifications, web server), Permissions (with this computer's system access), Features, Appearance, Keyboard shortcuts</td></tr>
-<tr><th scope="row">Models and abilities</th><td>Model Services (<a href="../models/README.html">models</a>, credentials, routing, behavior), Token Usage (<strong>Export CSV</strong> saves the calls of the shown period, one row each, 50,000 at most), <a href="../models/third-party-harnesses.html">Third-Party Harnesses</a>, <a href="../capabilities/hooks.html">Hooks</a>, Memory, Web Search, Voice</td></tr>
+<tr><th scope="row">Models and abilities</th><td>Model Services (<a href="../models/README.html">models</a>, credentials, routing, behavior), Token Usage (<strong>Export CSV</strong> saves the calls of the shown period, one row each with its time in UTC, 50,000 at most), <a href="../models/third-party-harnesses.html">Third-Party Clients</a>, <a href="../capabilities/hooks.html">Hooks</a>, Memory, Web Search, Voice</td></tr>
 <tr><th scope="row">Computers and connections</th><td>Devices, Browser, Channels</td></tr>
-<tr><th scope="row">Data</th><td>Import (<a href="../reference/session-import.html#setup">setup</a> and conversations of other apps), <a href="../server/backup.html#app">Backup</a>, Versions and Updates (app version and updates, kept versions, Report a problem)</td></tr>
+<tr><th scope="row">Data</th><td>Import (<a href="../reference/session-import.html#setup">setup</a> and conversations of other apps), <a href="../server/backup.html#app">Backup</a> (with the snapshots of project folders), Versions and Updates (app version and updates, kept versions, Report a problem)</td></tr>
 </tbody>
 </table>
 <details>
@@ -276,7 +276,7 @@
 <tr><th scope="row">Long paste</th><td>Over 2,000 characters becomes <strong>Pasted · N lines</strong>: hover to preview, Backspace removes. Fully sent; the message shows a chip you can expand. <strong>lost</strong> means re-paste.</td></tr>
 <tr><th scope="row"><code translate="no">@path</code></th><td>Searched in the working directory: worktree or project folder, else the default project; a new chat uses its chosen project. Ignored files are not listed: <a href="../capabilities/tools.html#files-and-code">rules</a>. The menu says when a folder was too large or slow to list whole, or its machine cannot be reached. Becomes a chip.</td></tr>
 <tr><th scope="row"><code translate="no">@</code> pages, windows and apps</th><td>Above files: every web page this conversation's Resources lists (not other conversations' pages), windows of other applications shown in tabs, and running apps, matching title, address, name or bundle id. <code translate="no">/</code> in the query searches only files. Apps the agent may never operate are hidden.</td></tr>
-<tr><th scope="row">Secrets</th><td>Tokens and keys display masked with an eye toggle: GitHub, OpenAI and Anthropic <code translate="no">sk-</code>, AWS <code translate="no">AKIA</code>, Slack, Stripe, Google, Hugging Face, npm, GitLab, JWTs, PEM. Display only: the model gets the full text.</td></tr>
+<tr><th scope="row">Secrets</th><td>Tokens and keys display masked with an eye toggle: GitHub, OpenAI and Anthropic <code translate="no">sk-</code>, AWS <code translate="no">AKIA</code>, Slack, Stripe, Google, Hugging Face, npm, GitLab, JWTs, PEM. This masks the display. What the model provider gets instead: <a href="../models/providers.html#redacting-secrets-in-requests">Redacting secrets in requests</a></td></tr>
 <tr><th scope="row">Quote</th><td>Select text, <strong>Add to chat</strong>: into that pane's draft</td></tr>
 <tr><th scope="row">Hide a text</th><td>Select it, <strong>Hide from providers</strong>: from the next request on they get a <a href="../models/providers.html#hide-something-of-your-own">placeholder</a></td></tr>
 <tr><th scope="row"><strong>Edit message</strong></th><td>Text, URLs, attachments, <code translate="no">@</code> mentions. Cmd/Ctrl+Enter saves, Escape cancels; failures keep your edits.</td></tr>
@@ -333,12 +333,12 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Item</th><th scope="col">Needs or does</th></tr></thead>
 <tbody>
-<tr><th scope="row">Git half</th><td>On a folder inside a Git checkout: branch, and the folder's line counts. Crowded rows shorten names, hide branches, then show a half-coloured dot.</td></tr>
+<tr><th scope="row">Git half</th><td>On a folder inside a Git checkout: branch, and the folder's line counts. Crowded rows shorten names, hide branches, then show a half-coloured dot. <strong>Git blocked</strong>: Git does not open the repository because it belongs to another user, as is usual on a network share. The menu shows Git's reason and the command that allows it; OpenProgram does not run it.</td></tr>
 <tr><th scope="row">Menu</th><td>Opens Review on this folder, counts files changed outside it, switches or creates branches, moves onto a worktree; a started chat adds it as an additional folder</td></tr>
 <tr><th scope="row"><strong>Create pull request</strong></th><td>Opens the form of a new one, on a non-default branch with an <code translate="no">origin</code> remote</td></tr>
-<tr><th scope="row"><strong>Commit &amp; open PR with the agent</strong></th><td>With uncommitted changes; fills the composer, unsent</td></tr>
+<tr><th scope="row"><strong>Commit &amp; open PR with the agent</strong></th><td>With uncommitted changes; adds the instruction below what you have typed in the composer, unsent</td></tr>
 <tr><th scope="row"><strong>View pull request</strong></th><td>Opens the branch's own one in the window; under it, failed, running and passed CI counts, read on open, and the state of its automatic repair</td></tr>
-<tr><th scope="row"><strong>Fix failing checks with the agent</strong></th><td>Fills the composer, unsent</td></tr>
+<tr><th scope="row"><strong>Fix failing checks with the agent</strong></th><td>Adds the instruction to the composer in the same way</td></tr>
 <tr><th scope="row"><strong>All pull requests</strong></th><td>Opens the window below. Needs an <code translate="no">origin</code> remote.</td></tr>
 </tbody>
 </table>
@@ -426,6 +426,7 @@
 <tr><th scope="row">Files a command changed</th><td>Listed in the dialog and left as they are unless selected. A deleted file comes back with its folder. Selecting the new path of a moved file deletes it there and puts the file back at its old path.</td></tr>
 <tr><th scope="row"><strong>Rewind to here</strong> availability</th><td>Every sent user message; disabled, with the reason in its tip, while its branch runs or files upload. Message and attachments return above any draft.</td></tr>
 <tr><th scope="row">What it restores</th><td>Edit-tool changes. A file that changed while a shell command or an outside agent such as Claude Code ran may be your own work, so the dialog lists it and leaves it as it is unless you select it. Inside a project that works for every such file up to 10 MB, and for any size when Git tracks the file; elsewhere for small files. Commits stay. Files another conversation changed later are left alone and listed. What a command or an outside agent changed on <a href="../capabilities/environments.html#limits">another machine</a> is not restored; the dialog says so.</td></tr>
+<tr><th scope="row">What the dialog says about the project</th><td>Why there are no <a href="../server/backup.html#project-snapshots">snapshots</a> of it, so that only small files come back: too large, no Git, switched off, or a chat without a project. Which other conversation worked in the folder at the same time: some changes can be its own. <strong>Review changes</strong> says both for a turn. Which link or file has the place of a folder: move or rename it, then rewind again.</td></tr>
 <tr><th scope="row"><strong>Rewound here</strong>, <strong>Undo rewind</strong>, <strong>Redo rewind</strong></th><td>Rewound turns are kept and the row marks the spot. Sending again adds a version beside them. Undo and redo move the conversation only.</td></tr>
 <tr><th scope="row"><strong>Fork from here</strong></th><td>New conversation with the history through this message and its reply; this one stays. Its <strong>Branched from</strong> banner quotes the message, and <strong>Back to original</strong> returns to it. Also, with Rewind, in the right-click menu.</td></tr>
 <tr><th scope="row">‹ N / M ›</th><td>Switches version; never deletes</td></tr>
@@ -458,8 +459,8 @@
 <tr><th scope="row"><strong>Revert</strong> refuses</th><td>Files outside the project and the folders added to the chat, the Staged scope, files on another computer, blocks split across pages, whole added or deleted files</td></tr>
 <tr><th scope="row"><strong>Stage</strong>, <strong>Stage file</strong></th><td>In Unstaged: adds the block or file to the next commit. In Staged they read <strong>Unstage</strong>, <strong>Unstage file</strong>. In a project on an SSH host or in WSL, the Git there stages it. Not for the files of another computer's OpenProgram. Waits during a turn.</td></tr>
 <tr><th scope="row">Comment button on a line</th><td>The comment stays under its line, with <strong>Edit</strong> and <strong>Delete</strong>, and is kept for the conversation until sent. ⌘Enter saves, Escape cancels.</td></tr>
-<tr><th scope="row">File button on a line, or <kbd>F</kbd></th><td>Shows the whole file as it is now, at that line; <strong>Back to the changes</strong> or Escape returns</td></tr>
-<tr><th scope="row">Editor button on a line, or <kbd>E</kbd></th><td>Opens the line in your code editor (Desktop App)</td></tr>
+<tr><th scope="row">File button on a line, or <kbd>F</kbd></th><td>Shows the whole file as it is now, at that line; <strong>Back to the changes</strong> or Escape returns, also to a comment you were writing</td></tr>
+<tr><th scope="row">Editor button on a line, or <kbd>E</kbd></th><td>Opens the line in your code editor (Desktop App); not for a project on an SSH host or in WSL</td></tr>
 <tr><th scope="row">Bottom bar</th><td><strong>N comments</strong>: <strong>Send to agent</strong> sends them all as one message (file, line, quoted line, comment); <strong>Discard</strong> drops them</td></tr>
 <tr><th scope="row"><strong>Review with agent</strong></th><td>The conversation's model reviews the shown scope. Findings appear under their lines with a severity: <strong>Fix</strong> asks the agent to fix one, <strong>Dismiss</strong> hides it. It is in the <strong>…</strong> menu at the right of the header, beside <strong>File type</strong>; the scope menu on the left shows the scope and its totals. While it runs the header shows <strong>Reviewing</strong> with the time so far and a stop button.</td></tr>
 </tbody>
@@ -563,12 +564,13 @@
 <tr><th scope="row"><strong>Text in files</strong></th><td>A button of the same search: every line with the text, under its file, also on the phone page. A click opens the file at that line. <strong>Match case</strong> and <strong>Regular expression</strong> (ripgrep syntax) narrow it. At most 2,000 lines and 60 seconds; the panel says when that left something out. Each new letter ends the search before.</td></tr>
 <tr><th scope="row">Search keys</th><td>With the file list focused, <code translate="no">Ctrl+F</code> (<code translate="no">⌘F</code>) searches names and <code translate="no">Ctrl+Shift+F</code> (<code translate="no">⌘⇧F</code>) text. <code translate="no">↑</code> <code translate="no">↓</code> move through the results, <code translate="no">Enter</code> opens one, <code translate="no">Escape</code> closes the search.</td></tr>
 <tr><th scope="row"><strong>Search in Folder</strong></th><td>In a folder's right-click menu: limits both searches to it, until its name in the search field is clicked</td></tr>
-<tr><th scope="row">Toolbar</th><td>Search, New File, New Folder, Refresh, Sort and display (hidden, Git-ignored, folders first), Get Info. Settings persist per project.</td></tr>
+<tr><th scope="row">Toolbar</th><td>Search, New File, New Folder, Add Files, Refresh, Sort and display (hidden, Git-ignored, folders first), Get Info. Settings persist per project.</td></tr>
 <tr><th scope="row">Move</th><td>Drag onto a folder or empty space. <strong>Move to…</strong> (⇧⌘M, Ctrl+Shift+M): type a name or path, Tab steps in, <strong>Create … and move here</strong> makes it. Each has <strong>Undo</strong>; refused moves revert.</td></tr>
 <tr><th scope="row">Select</th><td>⌘-click, Shift-click</td></tr>
 <tr><th scope="row">Keys</th><td>⌘C ⌘X ⌘V, ⌘Backspace or Delete with confirmation, F2 renames</td></tr>
 <tr><th scope="row">New, Rename</th><td>Inline; Enter or clicking away keeps, Escape or empty cancels</td></tr>
-<tr><th scope="row">Add from the OS</th><td>Drag onto the tree, up to 1 GiB each; existing files are left and counted</td></tr>
+<tr><th scope="row">Add from the OS</th><td>Drag files and folders onto the tree, or <strong>Add Files…</strong> in the toolbar, <strong>Add Files…</strong> and <strong>Add Folder…</strong> in the right-click menu; the phone page has them too. Up to 1 GiB each. Below the tree a bar shows how much has arrived, with <strong>Cancel</strong>. In a project on an SSH host or in WSL they are copied there</td></tr>
+<tr><th scope="row">Names that are taken</th><td>One question for all of them: <strong>Keep both</strong>, <strong>Replace</strong> (the old file goes to the trash) or <strong>Skip</strong>. Files that could not be added are listed with the reason and <strong>Try again</strong></td></tr>
 <tr><th scope="row">Delete</th><td>Recoverable: <code translate="no">openprogram trash list</code>, <code translate="no">openprogram trash restore &lt;entry_id&gt;</code>, with <code translate="no">--machine &lt;id&gt;</code> for a folder on an SSH machine (<a href="../capabilities/permissions.html#deleted-files">deleted files</a>). Restore never overwrites. Deleting or renaming a symlink acts on the link, not its target.</td></tr>
 <tr><th scope="row">Unsaved file</th><td>Delete asks to save, export or discard. Export keeps the draft; reopen after restoring.</td></tr>
 <tr><th scope="row">Open in your editor</th><td>In the desktop app, right-click a file or folder: <a href="desktop.html#code-editor">code editor</a></td></tr>
@@ -598,6 +600,7 @@
 <tr><th scope="row">Mermaid &amp; SVG</th><td>Zoom, pan, rotate, canvas backgrounds, and PNG export. Mermaid diagrams include <strong>Preview | Split | Edit</strong>; SVG includes an interactive vector canvas editor, an isolated sandbox, and <strong>Source</strong>.</td></tr>
 <tr><th scope="row">HTML</th><td>Sandboxed <strong>Page preview</strong> with responsive viewports and live <strong>Split</strong> editing. In the Desktop App, also opens natively in a browser tab through <code translate="no">file://</code>.</td></tr>
 <tr><th scope="row">PDF</th><td>Continuous reader with thumbnails, outline, fit, search, download. Project files take highlights and notes as standard annotations. Local decoder, up to 64 MiB. Copy removes layout line breaks by default.</td></tr>
+<tr><th scope="row">Office files</th><td>Word, Excel, PowerPoint and OpenDocument: editable with the ONLYOFFICE application, else the content read-only, without the layout. <a href="../capabilities/tools.html#document-versions">Formats and conversion</a></td></tr>
 </tbody>
 </table>
 <table class="stack fixed">

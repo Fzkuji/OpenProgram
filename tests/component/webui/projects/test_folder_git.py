@@ -387,3 +387,48 @@ def test_open_pr_reports_checks_from_gh(repo: Path, monkeypatch) -> None:
     pr = folder_git._open_pr(str(repo), "feature")
     assert "statusCheckRollup" in seen["argv"][-1]
     assert pr["number"] == 7 and pr["checks"]["failed"] == [{"name": "unit", "url": None}]
+
+
+SAID = """fatal: detected dubious ownership in repository at '//nas/work/app'
+'//nas/work/app' is owned by:
+\t'S-1-5-21-1'
+but the current user is:
+\t'S-1-5-21-2'
+To add an exception for this directory, call:
+
+\tgit config --global --add safe.directory '%(prefix)///nas/work/app'"""
+
+
+def test_a_repository_of_another_user_names_the_reason_and_what_allows_it(repo: Path, monkeypatch) -> None:
+    from openprogram.state.worktree import pull_requests
+
+    settings = repo.parent / "gitconfig"
+    settings.write_text("", encoding="utf-8")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(settings))
+    monkeypatch.setenv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
+    status = folder_git.folder_status(str(repo))
+    assert (status["is_repo"], status["code"]) == (True, "dubious_ownership")
+    assert "dubious ownership" in status["detail"]
+    assert status["command"].startswith("git config --global --add safe.directory ") and "proj" in status["command"]
+    assert folder_git.checkout_root(str(repo)) is None
+    with pytest.raises(folder_git.FolderGitError) as refused:
+        pull_requests.list_open(str(repo))
+    assert refused.value.as_dict()["command"] == status["command"]
+    assert settings.read_text(encoding="utf-8") == "", "the person allows it, not OpenProgram"
+
+    # The command does what it says.
+    subprocess.run(status["command"], shell=True, check=True, cwd=repo.parent)
+    assert folder_git.folder_status(str(repo))["branch"] == "main"
+
+
+@pytest.mark.parametrize("platform, folder, shown", [
+    ("win32", "'%(prefix)///nas/work/my app'", '"%(prefix)///nas/work/my app"'),
+    ("win32", "'%(prefix)///nas/C$/app'", "'%(prefix)///nas/C$/app'"),
+    ("win32", "D:/app", "D:/app"),
+    ("linux", "'/mnt/nas/my app'", "'/mnt/nas/my app'"),
+])
+def test_the_command_holds_for_every_windows_shell(monkeypatch, platform, folder, shown) -> None:
+    monkeypatch.setattr(folder_git.sys, "platform", platform)
+    said = SAID.replace("'%(prefix)///nas/work/app'", folder)
+    assert folder_git._allow_command(said) == f"git config --global --add safe.directory {shown}"
+    assert folder_git._allow_command("fatal: something else") is None

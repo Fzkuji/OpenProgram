@@ -13,6 +13,7 @@ import {
   followKeptDrafts, openWebPreview, previewErrorText, reachesPreviews, readWebPreviews, startWebPreview, stopWithDraft,
   type FoundPreview, type WebPreview,
 } from "@/lib/execution/web-preview";
+import { showToast } from "@/lib/format-utils/toast";
 import { useTranslation } from "@/lib/i18n";
 import { stopProcess } from "@/lib/net/execution/process-client";
 import { useChanged } from "@/lib/net/ws/changes";
@@ -68,6 +69,7 @@ export function PreviewChip() {
     setFound([]);
     setPreviews([]);
     setError(null);
+    setBusy(null);
     awaited.current = null;
     const read = () => void refresh(true).catch(() => undefined);
     read();
@@ -104,8 +106,13 @@ export function PreviewChip() {
     setBusy(key);
     setError(null);
     try { await work(); await refresh(false); }
-    catch (failure) { setError(previewErrorText(failure, text)); setOpen(true); }
-    finally { setBusy(null); }
+    catch (failure) {
+      const reason = previewErrorText(failure, text);
+      // The chat was left meanwhile: the menu is another one's.
+      if (shown.current !== sessionId) return void showToast(reason, { tone: "error" });
+      setError(reason);
+      setOpen(true);
+    } finally { if (shown.current === sessionId) setBusy(null); }
   };
   const start = (item: FoundPreview) => act(item.name, async () => {
     let install = false;
@@ -123,6 +130,7 @@ export function PreviewChip() {
       install = answer === "confirm";
     }
     const { preview } = await startWebPreview(sessionId, item.name, { projectId, install });
+    if (shown.current !== sessionId) return;
     awaited.current = preview.id;
     setPreviews((rows) => [preview, ...rows.filter((row) => row.id !== preview.id)]);
   });

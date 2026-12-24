@@ -220,7 +220,7 @@
 </details>
 
 <h2 id="summary-request">Summary request</h2>
-<p>The summary sends the last request again with the summary prompt as one user message more (<code translate="no">compaction/fork.py</code>): same system prompt, tools and cache key, so the provider reads the prefix from its cache. A tool call in the reply is not run; the summary is asked once more.</p>
+<p>The summary sends the last request again with the summary prompt as one user message more (<code translate="no">compaction/fork.py</code>): same system prompt, tools, provider-side search and cache key, and for Claude the same thinking, speed and tool choice, so the provider reads the prefix from its cache. A tool call in the reply is not run; the summary is asked once more.</p>
 <p>That message opens by saying it comes from the system, not the user (<code translate="no">FORK_SUMMARY_PROMPT</code>): it is left out of every section, and the latest request quoted under Next step is the user message before it. The summary covers the whole conversation up to it, kept turns included; the kept turns still render raw after it.</p>
 <p>It reads the covered text instead when the model differs, the request plus the summary would not fit, the request is not on the chain, history was left out of the request to fit the window (its summary would lose what the user said there), or the compaction recovers from an overflow.</p>
 <p>A remembered request holds its images and credential, so few are kept: a branch's latest, plus the turn before's while a turn runs (a mid-turn compaction forks that one); 4 per conversation, 64 and 128 MB in all, two hours at most. Compacting the chain or deleting the conversation drops them.</p>

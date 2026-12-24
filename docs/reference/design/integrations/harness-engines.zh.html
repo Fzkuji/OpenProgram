@@ -170,7 +170,7 @@
 <tr><th scope="row">OpenProgram 的模型</th><td>在 WSL 里通过网关访问，地址由 <code translate="no">gateway/agents/wsl_net.py</code> 找到，密钥放在程序的环境变量里。SSH 主机无法访问网关：<code translate="no">gateway: false</code>，模型菜单不列出 OpenProgram 的模型并说明原因，指定这种模型的一轮会被拒绝</td></tr>
 <tr><th scope="row">会话</th><td>分支的记录里还有 <code translate="no">machine</code>。保存在另一台机器上的会话不恢复：新会话从到目前为止的对话开始。归档对话不改变那里的会话。删除私密对话的会话时，使用 <code translate="no">session/delete</code>、agent 自己的命令，Claude Code 和 Codex 则删除那里的会话文件（<code translate="no">session_removal.py</code>）</td></tr>
 <tr><th scope="row">机器被移除或停用</th><td>列表返回带代码的 <code translate="no">machine_error</code>，Harness 菜单和输入框上方的提示说明原因。不会改在这台电脑上运行</td></tr>
-<tr><th scope="row">消息里的文件</th><td>用那里的路径表示：在 SSH 主机上复制到 <code translate="no">~/.cache/openprogram/attachments</code>，在 WSL 里用挂载后的路径。图片放在消息里发送</td></tr>
+<tr><th scope="row">消息里的文件</th><td>用那里的路径表示：在 SSH 主机上复制到 <code translate="no">~/.cache/openprogram/attachments</code>，在 WSL 里用挂载后的路径。副本在最后一次作为附件使用 30 天后，于下次向该主机复制文件时删除；私密对话的副本随对话一起删除。轮次运行期间发送的消息按同样方式处理。图片放在消息里发送</td></tr>
 <tr><th scope="row">停止</th><td>先用智能体自己协议的中断，再在那里结束带该程序标记的所有进程</td></tr>
 <tr><th scope="row">OpenProgram 的工具</th><td>没有：<a href="#host-tools">提供它们的服务</a>在这台电脑上运行</td></tr>
 <tr><th scope="row">辅助智能体</th><td><code translate="no">agent</code> 工具和 <code translate="no">manage_session</code> 列出并检查对话所在机器上的智能体</td></tr>
@@ -294,7 +294,7 @@
 <tbody>
 <tr><th scope="row">Codex</th><td>启动参数中给出 Worker 的 MCP 地址，密钥放在环境变量中</td></tr>
 <tr><th scope="row">Claude Code</th><td>引擎通过 Claude Code 自己的 stdio 应答的服务器（<code translate="no">mcp_message</code>）</td></tr>
-<tr><th scope="row">DeepSeek Harness、Gemini CLI、Hermes 和 ACP 智能体</th><td>在 <code translate="no">session/new</code> 和 <code translate="no">session/load</code> 中给出 stdio 服务器 <code translate="no">tools_relay.py</code>，它把每条消息转给 Worker。<code translate="no">pi-acp</code> 接受这个服务器，但不交给 Pi</td></tr>
+<tr><th scope="row">DeepSeek Harness、Gemini CLI、Hermes 和 ACP 智能体</th><td>在 <code translate="no">session/new</code> 和 <code translate="no">session/load</code> 中给出 stdio 服务器 <code translate="no">tools_relay.py</code>，它把每条消息转给 <code translate="no">127.0.0.1</code> 上的 Worker；它不使用代理，也不跟随重定向，因此密钥不会发往别处。<code translate="no">pi-acp</code> 接受这个服务器，但不交给 Pi</td></tr>
 <tr><th scope="row">Cursor、Antigravity</th><td>没有：两者只从自己的配置文件读取 MCP 服务器，而一轮对话不改动这些文件</td></tr>
 <tr><th scope="row">另一台机器上的智能体</th><td>没有：页面和 App 都在这台电脑上</td></tr>
 </tbody>
@@ -327,7 +327,8 @@
 <tr><th scope="row">这台电脑上缺少</th><td>没有安装的智能体，以及未登录的 Codex、Claude Code、Gemini CLI 或 Hermes，其条目带 <code translate="no">setup</code>，与<a href="#machines">其他机器</a>上相同，但没有机器和终端命令。检查时重新查找程序；此外，没有找到的查找结果保留五分钟，登录 shell 的 PATH 保留一小时</td></tr>
 <tr><th scope="row">登录</th><td>不读取任何凭据。智能体在 <code translate="no">auth/status</code>、新会话或被拒绝的一轮中说明的状态保存在 <code translate="no">cache/acp/&lt;id&gt;.status.json</code>；没有说明过的视为可用。未登录的智能体仍在 Harness 菜单中，可以选择：对话会在输入框上方显示它的登录命令，选<strong>重新检查</strong>时再次询问。命令取文档写明的，否则取智能体在 <code translate="no">authMethods</code> 中描述的 <code translate="no">terminal</code> 方式。智能体用 <code translate="no">auth_required</code> 拒绝某一轮时，也提示这个命令。只对 Grok Build 调用 <code translate="no">authenticate</code>，它的文档要求客户端选择 <code translate="no">xai.api_key</code> 或 <code translate="no">cached_token</code>；不启动需要打开浏览器的登录</td></tr>
 <tr><th scope="row">审批</th><td>权限请求用智能体给出的单次选项回答，由对话的权限模式或用户决定。与工具无关、带有多个单次选项的请求是提问（Pi 的扩展这样提问），任何模式下都交给用户。Goose、OpenCode 和 Pi 请求多少批准取决于它们自己的设置</td></tr>
-<tr><th scope="row">卡片</th><td>参数未知就先宣布的调用，得到参数后才打开卡片。更新只写变化的部分，所以最后一次发来的内容就是结果</td></tr>
+<tr><th scope="row">决定的依据</th><td>调用自己的更新和请求合在一起读取，因为请求可以省略调用已经说明的内容。需要由命令规则或 Auto 决定、而智能体没有发来命令时，询问用户</td></tr>
+<tr><th scope="row">卡片</th><td>参数未知就先宣布的调用，得到参数后才打开卡片。更新只写变化的部分，所以最后一次发来的内容就是结果；没有时用随调用一起发来的内容</td></tr>
 <tr><th scope="row">文件和终端</th><td>不提供给智能体（<code translate="no">fs</code> 和 <code translate="no">terminal</code> 为 false）：它用自己的工具，和在自己的终端里一样</td></tr>
 <tr><th scope="row">作为辅助智能体</th><td>agent 工具列出所有已安装的智能体，包括用户添加的，并把它作为子智能体运行；辅助对话的 Harness 芯片显示它的名称</td></tr>
 <tr><th scope="row">它自己的对话</th><td>不同步。用户要求时，用 <code translate="no">session/list</code> 列出，用 <code translate="no">session/load</code> 重放（<code translate="no">acp/history.py</code>），再按<a href="../../session-import.zh.html#acp">会话导入</a>写入。不读取任何智能体的会话文件：其格式没有文档。某一轮运行过的会话记在它的对话里，不会再次导入</td></tr>

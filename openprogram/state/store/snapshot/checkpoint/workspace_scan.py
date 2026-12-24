@@ -20,6 +20,7 @@ from __future__ import annotations
 
 from bisect import bisect_left
 from collections import OrderedDict, deque
+from concurrent.futures import ThreadPoolExecutor
 import logging
 import os
 from pathlib import Path
@@ -64,6 +65,11 @@ _ENTRY_BYTES = 600
 _TICK_NS = 20_000_000
 _COARSE_TICK_NS = 2_000_000_000
 _GIT_SECONDS = 20
+#: Contents read at the same time. A virus scanner looks at a file when it is
+#: opened: on Windows 2,500 small files took 25 s one after another and 2 s so.
+_READERS = 8
+#: Fewer files than this are read one after another.
+_FEW_FILES = 16
 #: Windows' attributes ``OFFLINE`` and ``RECALL_ON_DATA_ACCESS``: the content is
 #: not on this computer, and reading it makes OneDrive or the like download it.
 _NOT_HERE = 0x1000 | 0x400000
@@ -613,14 +619,18 @@ class Workspace:
             left_untracked = max_total_bytes if self._tracked_files else 0
             kept = 0
             seen = scan.files
-            for path, item in sorted(seen.items(), key=lambda row: row[1].signature[0], reverse=True):
+            files = sorted(seen.items(), key=lambda row: row[1].signature[0], reverse=True)
+            ahead = self._read_ahead(files, left, left_untracked, until)
+            for path, item in files:
                 content = None
                 untracked = item.size > left and path not in self._tracked_files
                 if item.size <= min(left_untracked if untracked else left, MAX_FILE_BYTES):
                     content = item.content
-                    late = late or (until is not None and time.monotonic() > until)
-                    if content is None and not late:
-                        content = self._read(path, item)
+                    if content is None and path in ahead:
+                        content = ahead[path]
+                    elif content is None:
+                        late = late or (until is not None and time.monotonic() > until)
+                        content = None if late else self._read(path, item)
                 if content is not item.content:
                     seen[path] = item._replace(content=content)
                 if untracked:
@@ -630,6 +640,33 @@ class Workspace:
                 kept += len(content or b"")
             if scan.files is self._files:
                 self._kept_for, self._content_bytes = None if late else max_total_bytes, kept
+
+    def _read_ahead(
+        self, files: list[tuple[str, SeenFile]], left: int, left_untracked: int, until: float | None,
+    ) -> dict[str, bytes | None]:
+        """The contents :meth:`keep_contents` goes on to hold, read by several threads. Not there: too late."""
+        wanted = []
+        for path, item in files:
+            untracked = item.size > left and path not in self._tracked_files
+            if item.size > min(left_untracked if untracked else left, MAX_FILE_BYTES):
+                continue
+            if untracked:
+                left_untracked -= item.size
+            else:
+                left -= item.size
+            if item.content is None:
+                wanted.append((path, item))
+        if len(wanted) < _FEW_FILES:
+            return {}
+        ahead: dict[str, bytes | None] = {}
+
+        def read(row: tuple[str, SeenFile]) -> None:
+            if until is None or time.monotonic() <= until:
+                ahead[row[0]] = self._read(*row)
+
+        with ThreadPoolExecutor(_READERS, thread_name_prefix="workspace-read") as readers:
+            list(readers.map(read, wanted))
+        return ahead
 
     def _read(self, path: str, item: SeenFile) -> bytes | None:
         content = read_seen(path, item)

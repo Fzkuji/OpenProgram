@@ -101,6 +101,41 @@ def test_a_rewind_puts_the_files_of_a_turn_back_on_the_machine(box):
     assert box.fs.mode(f"{box.project.path}/gone.sh") == "755"
 
 
+def test_a_patch_deletes_only_a_file_as_it_was_read(box):
+    _fill(box)
+    fs, delete = box.fs, [("delete", f"{box.project.path}/a.py", [])]
+    assert "before changing it" in _remote.apply_patch(fs, delete), "never read"
+    _remote.read(fs, "a.py", 1, 100)
+    (box.folder / "a.py").write_bytes(b"mine\n")
+    assert "changed on its machine since it was last read" in _remote.apply_patch(fs, delete)
+    assert (box.folder / "a.py").read_bytes() == b"mine\n"
+    _remote.read(fs, "a.py", 1, 100)
+    assert _remote.apply_patch(fs, delete).startswith("Deleted") and not (box.folder / "a.py").exists()
+
+
+def test_the_undo_says_that_code_ran_on_the_machine(box):
+    from openprogram.host import machines
+    from openprogram.programs.tools.code.execute_code import execute
+    from openprogram.state.store.snapshot.checkpoint.prompt_checkpoints import PromptCheckpoints
+
+    def run() -> None:
+        environment = machines.bind_turn_environment(box.machine())
+        try:
+            result = execute("open('made.txt', 'w').close()", cwd=box.project.path, python=Path(sys.executable).as_posix())
+        finally:
+            machines.reset_turn_environment(environment)
+        assert "exit=0" in str(result) and (box.folder / "made.txt").exists(), result
+
+    _turn(box.sessions, run)
+    assert PromptCheckpoints(box.sessions._session_dir("s")).shell_gaps(["u1"]) == (["other_machine"], [])
+
+
+def test_every_machine_that_keeps_its_files_is_named_by_the_undo():
+    from openprogram.host.backend import SHELLS, keeps_own_files
+
+    assert {name for name in SHELLS if keeps_own_files(SimpleNamespace(backend_id=name))} == {"ssh", "wsl", "remote_sandbox", "mesh"}
+
+
 def test_undo_and_redo_leave_a_file_changed_since(box):
     from openprogram.state.store.snapshot.checkpoint import CheckpointStore
     _fill(box)
@@ -129,6 +164,15 @@ def test_a_file_keeps_its_mode_and_a_link_to_it(box):
         assert box.fs.shell(f"[ -L '{box.project.path}/link.sh' ]")[0] == 0
         assert box.fs.read_bytes(script) == b"three\n"
     assert not [path for path in box.folder.iterdir() if "openprogram-tmp" in path.name]
+
+
+def test_a_file_its_owner_may_not_write_is_written_and_stays_so(box):
+    path = f"{box.project.path}/vendored.txt"
+    box.fs.write_bytes(path, b"one\n", "444")  # an undone deletion
+    assert box.fs.read_bytes(path) == b"one\n" and box.fs.shell(f"[ -w '{path}' ]")[0] == 1
+    box.fs.write_bytes(path, b"two\n")
+    assert box.fs.read_bytes(path) == b"two\n" and box.fs.mode(path) == "444"
+    assert not [entry for entry in box.folder.iterdir() if "openprogram-tmp" in entry.name]
 
 
 def _git(folder: Path, *args: str) -> str:
@@ -209,6 +253,56 @@ def test_review_lists_shows_reverts_and_stages_changes_there(box, monkeypatch):
     again = _ask(actions.handle_review_revert_hunk, **asked, path=path, snapshot_id=scope["snapshot_id"],
                  hunk=done["undo"], undo=True)
     assert again["status"] == "conflict"
+
+
+def test_a_diff_takes_one_connection_and_a_listing_five(box, monkeypatch):
+    """On Windows every command to an SSH host sets up a connection of its own."""
+    from openprogram.interfaces.server.websocket_actions import turn_files as actions
+    _repository(box)
+    box.sessions.create_session("s", "main")
+    listed = box.folder / "pkg" / "a b.txt"
+    listed.write_bytes(b"one\nzwei\nthree\n")
+    (box.folder / "new.txt").write_bytes(b"1\n")
+    _git(box.folder, "add", "new.txt")
+    commands = []
+    run = RemoteFS.run
+    monkeypatch.setattr(RemoteFS, "run", lambda fs, command, data, timeout: commands.append(command) or run(fs, command, data, timeout))
+
+    def count(handler, **cmd):
+        commands.clear()
+        return _ask(handler, session_id="s", **cmd), len(commands)
+
+    def diff(scope, listing, row=0):
+        return count(actions.handle_review_file_diff, scope=scope, path=listing["files"][row]["path"],
+                     snapshot_id=listing["snapshot_id"])
+
+    unstaged, asked = count(actions.handle_review_scope, scope="unstaged")
+    assert unstaged["status"] == "ready" and [row["rel"] for row in unstaged["files"]] == ["pkg/a b.txt"]
+    assert asked <= 5, commands
+    staged, asked = count(actions.handle_review_scope, scope="staged")
+    assert [row["rel"] for row in staged["files"]] == ["new.txt"] and asked <= 5
+    shown, asked = diff("unstaged", unstaged)
+    assert "-two\n+zwei\n" in shown["diff"] and asked == 1
+    shown, asked = diff("staged", staged)
+    assert "+1\n" in shown["diff"] and asked == 1
+    # A change to another file leaves this diff as it is; one to this file asks for a new listing.
+    (box.folder / "gone.txt").write_bytes(b"y\n")
+    assert "+zwei" in diff("unstaged", unstaged)[0]["diff"]
+    listed.write_bytes(b"one\ndrei\nthree\n")
+    assert diff("unstaged", unstaged)[0]["error_code"] == "STALE_SNAPSHOT"
+    # The staged side is the index against the commit.
+    assert "+1\n" in diff("staged", staged)[0]["diff"]
+    (box.folder / "new.txt").write_bytes(b"2\n")
+    _git(box.folder, "add", "new.txt")
+    assert diff("staged", staged)[0]["error_code"] == "STALE_SNAPSHOT"
+    staged = _ask(actions.handle_review_scope, session_id="s", scope="staged")
+    _git(box.folder, "commit", "-q", "-m", "more")
+    assert diff("staged", staged)[0]["error_code"] == "STALE_SNAPSHOT"
+    # A listing of this conversation is no other one's.
+    fresh = _ask(actions.handle_review_scope, session_id="s", scope="unstaged")
+    other = _ask(actions.handle_review_file_diff, session_id="t", scope="unstaged", path=fresh["files"][0]["path"],
+                 snapshot_id=fresh["snapshot_id"])
+    assert other["error_code"] == "STALE_SNAPSHOT" and not other["diff"]
 
 
 def test_review_of_a_turn_names_files_as_the_project_does(box):

@@ -39,6 +39,8 @@ _TIMEOUT = 600.0
 def _note(note: dict[str, Any]) -> str:
     return {
         "renamed": "another one has this name here; added as {name}",
+        "own_name": "OpenProgram uses this name itself; added as {name}",
+        "same_name": "another one in this list has this name; added as {name}",
         "edited": "the copy here was edited; an update replaces it",
         "removed_here": "imported before and removed here",
         "plugin_taken": "another plugin of this name is installed; uninstall it first",
@@ -85,8 +87,16 @@ def _print(items: list[dict[str, Any]], chosen: set[str]) -> None:
             print(f"             no value here: {', '.join(item['missing'])}")
         if item["same_as"]:
             print(f"             the same as in {item['same_as']}")
-        for note in filter(None, map(_note, item["notes"])):
+        for note in _notes(item):
             print(f"             {note}")
+
+
+def _notes(item: dict[str, Any]) -> list[str]:
+    notes = list(filter(None, map(_note, item["notes"])))
+    if item["state"] == "present" or item["kind"] == "plugin":
+        # A plugin's parts have no note each, and what is here already has none.
+        notes += [f"{name['from']} is {name['to']} here" for name in item["renamed"]]
+    return notes
 
 
 def _worker():
@@ -118,7 +128,7 @@ def _show(ident: str, ask: Any, as_json: bool) -> int:
         emit_json(item)
         return 0
     print(f"{_title(item)}\n{item['source']}")
-    for note in filter(None, map(_note, item["notes"])):
+    for note in _notes(item):
         print(f"  {note}")
     for part in item["parts"]:
         print(f"\n--- {part['name']}")
@@ -144,7 +154,8 @@ def _show_history(ask: Any, as_json: bool) -> int:
         print(f"{run['id']}  {when}{'  undone' if run['undone_at'] else ''}")
         for row in run["items"]:
             said = _UNDONE.get(row["undo"], row["status"])
-            print(f"  {row['app_label']} · {_KINDS[row['kind']]} · {row['name']}: {said}")
+            here = "".join(f", {name['from']} is {name['to']}" for name in row["renamed"]) if not row["undo"] else ""
+            print(f"  {row['app_label']} · {_KINDS[row['kind']]} · {row['name']}: {said}{here}")
         if run["conversations"]:
             print(f"  {run['conversations']} conversations")
     return 0
@@ -259,6 +270,9 @@ def cmd_import(args) -> int:
                 item["missing"] or item["secrets"] and not secrets):
             print(f"  {result['target']} is switched off until it has "
                   f"{', '.join(dict.fromkeys([*item['secrets'], *item['missing']]))} (MCP page).")
+    for result in results:
+        for name in result.get("renamed") or ():
+            print(f"  {name['from']} is {name['to']} here.")
     print(f"Imported {sum(r['status'] in ('added', 'updated') for r in results)}.")
     if outcome["run"]:
         print("`openprogram import --undo` takes it back.")

@@ -19,6 +19,7 @@ import {
   Info,
   FolderPlus,
   RotateCw,
+  Upload,
 } from "lucide-react";
 
 import { useTranslation } from "@/lib/i18n";
@@ -57,7 +58,9 @@ import { HoverTip } from "@/components/ui/tooltip";
 import { Button } from "@/components/ui/button";
 import styles from "../files-panel.module.css";
 import { PierreFileTree, PierreSearchTree, type PierreTreeEntry, type PierreTreeHandle } from "../explorer/pierre-file-tree";
-import { collectDroppedFiles, uploadDroppedFiles } from "./file-tree-drop";
+import { uploadFiles, type IncomingFile } from "@/lib/files/uploads";
+import { chosenFiles, collectDroppedFiles } from "./file-tree-drop";
+import { UploadStatus } from "./upload-status";
 import { ProjectLocationNotice } from "../project-location-notice";
 import { showToast } from "@/lib/format-utils/toast";
 
@@ -138,6 +141,9 @@ export const FileTree = memo(function FileTree({
   onOpenFile?: (path: string, line?: number) => void;
 }) {
   const { text } = useTranslation();
+  const filesInput = useRef<HTMLInputElement>(null);
+  const folderInput = useRef<HTMLInputElement>(null);
+  const uploadFolder = useRef("");
   const openFileTab = useCenterTabs((s) => s.openFileTab);
   const recordFileNavigation = useCenterTabs((s) => s.recordFileNavigation);
   const fileNavigationEntry = useCenterTabs(s => s.fileNavigationRestore);
@@ -195,6 +201,8 @@ export const FileTree = memo(function FileTree({
   const [searchHasMore, setSearchHasMore] = useState(false);
   const [searchError, setSearchError] = useState<SearchProblem | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
+  const [searchRequest, setSearchRequest] = useState(0);
+  const openSearch = () => { setSearchOpen(true); setSearchRequest((count) => count + 1); };
   const [searchMode, setSearchMode] = useState<ExplorerSearchMode>("filter");
   const [fuzzySearch, setFuzzySearch] = useState(true);
   const [searchIgnored, setSearchIgnored] = useState(false);
@@ -775,22 +783,25 @@ export const FileTree = memo(function FileTree({
   }
 
   async function dropFromDesktop(transfer: DataTransfer, dir: string) {
-    const files = await collectDroppedFiles(transfer);
+    const { files, unreadable } = await collectDroppedFiles(transfer);
+    if (unreadable.length) showToast(text(`Could not read ${unreadable.join(", ")}`, `无法读取 ${unreadable.join("、")}`), { tone: "error", duration: 6000 });
+    else if (!files.length) showToast(text("There are no files in it to add", "其中没有可添加的文件"));
+    await addFiles(files, dir);
+  }
+
+  async function addFiles(files: IncomingFile[], dir: string) {
     if (!files.length) return;
-    if (files.length > 1) showToast(text(`Adding ${files.length} files…`, `正在添加 ${files.length} 个文件…`));
-    const outcome = await uploadDroppedFiles(projectId, dir, files);
-    window.dispatchEvent(new CustomEvent("project-files-changed", { detail: { project_id: projectId } }));
     if (dir) expandChain(dir);
-    const where = dir || text("the project root", "项目根目录");
-    if (outcome.added) showToast(text(`Added ${outcome.added} file${outcome.added === 1 ? "" : "s"} to ${where}`, `已添加 ${outcome.added} 个文件到 ${where}`));
-    if (outcome.existing.length) showToast(text(
-      `${outcome.existing.length} already existed and were left unchanged`,
-      `${outcome.existing.length} 个同名文件已存在，未覆盖`,
-    ), { tone: "warn", duration: 6000 });
-    if (outcome.failed.length) showToast(text(
-      `${outcome.failed.length} could not be added`,
-      `${outcome.failed.length} 个文件添加失败`,
-    ), { tone: "error", duration: 6000 });
+    await uploadFiles(projectId, dir, files, text);
+  }
+
+  /** Opens the system's file dialog; the choice is added to `dir`. */
+  function chooseFiles(dir: string, folder: boolean) {
+    const input = (folder ? folderInput : filesInput).current;
+    if (!input) return;
+    uploadFolder.current = dir;
+    input.value = "";
+    input.click();
   }
 
   /** "Move to…": the chosen folder is remembered for next time and
@@ -827,7 +838,7 @@ export const FileTree = memo(function FileTree({
     } else if (mod && event.shiftKey && key === "m" && paths.length) {
       setMoveTargets(paths);
     } else if (mod && key === "f") {
-      setSearchOpen(true);
+      openSearch();
       setSearchMode(event.shiftKey ? "contents" : searchMode === "contents" ? "filter" : searchMode);
     } else if (key === "f2" && primary && paths.length <= 1) {
       fileContextActions(primary.path, primary.type).rename();
@@ -843,9 +854,11 @@ export const FileTree = memo(function FileTree({
     return {
       info: () => setDetailsPath(path),
       reveal: () => void fileOp("reveal", { path }, []),
-      searchIn: () => { setSearchFolder(path); setSearchOpen(true); },
+      searchIn: () => { setSearchFolder(path); openSearch(); },
       newFile: () => startCreate("file", targetDir),
       newFolder: () => startCreate("dir", targetDir),
+      addFiles: () => chooseFiles(targetDir, false),
+      addFolder: () => chooseFiles(targetDir, true),
       copyPath: () => void copyPathTo(path, true),
       copyRelativePath: () => void copyPathTo(path, false),
       cut: () => { treeClipboard.current = { op: "cut", projectId, paths: actionTargets(path) }; },
@@ -912,6 +925,8 @@ export const FileTree = memo(function FileTree({
             onSearchIn={menuTarget?.type === "dir" && menuTarget.path ? webMenuActions.searchIn : undefined}
             onNewFile={webMenuActions.newFile}
             onNewFolder={webMenuActions.newFolder}
+            onAddFiles={webMenuActions.addFiles}
+            onAddFolder={webMenuActions.addFolder}
             onCopyPath={webMenuActions.copyPath}
             onCopyRelativePath={webMenuActions.copyRelativePath}
             onCut={webMenuActions.cut}
@@ -1210,6 +1225,7 @@ export const FileTree = memo(function FileTree({
         rootPath={projectRoot}
         searchOpen={searchOpen}
         onSearchOpenChange={setSearchOpen}
+        searchRequest={searchRequest}
         query={filter}
         onQueryChange={setFilter}
         mode={searchMode}
@@ -1244,6 +1260,15 @@ export const FileTree = memo(function FileTree({
               aria-label={text("New Folder", "新建文件夹")}
             >
               <FolderPlus />
+            </Button></HoverTip>
+            <HoverTip label={text("Add Files…", "添加文件…")}><Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              onClick={() => chooseFiles(!selected ? "" : selected.type === "dir" ? selected.path : parentOf(selected.path), false)}
+              aria-label={text("Add Files…", "添加文件…")}
+            >
+              <Upload />
             </Button></HoverTip>
             <HoverTip label={text("Refresh", "刷新")}><Button
               type="button"
@@ -1286,6 +1311,10 @@ export const FileTree = memo(function FileTree({
           </>
         )}
       </div>
+
+      <UploadStatus projectId={projectId} />
+      <input ref={filesInput} type="file" multiple hidden onChange={event => void addFiles(chosenFiles(event.currentTarget), uploadFolder.current)} />
+      <input ref={folderInput} type="file" multiple hidden {...{ webkitdirectory: "" }} onChange={event => void addFiles(chosenFiles(event.currentTarget), uploadFolder.current)} />
 
       {detailsPath !== null ? <FileDetails key={`${projectId}:${detailsPath}`} projectId={projectId} path={detailsPath} inline={detailsInline} onClose={() => setDetailsPath(null)} /> : null}
 

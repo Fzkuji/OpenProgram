@@ -87,3 +87,31 @@ def test_a_thread_a_branch_left_is_still_named(acp):  # noqa: F811
     # The person's own session in the app is not one the conversation made.
     handoff.write_record(db, "s1", "codex-harness", "x", {"thread_id": "own", "shared": True})
     assert "own" not in {row["id"] for row in handoff.threads_of(db.get_session("s1"))}
+
+
+def test_a_thread_left_behind_keeps_its_own_machine_and_folder(acp):  # noqa: F811
+    """The conversation was compacted, or its project moved: the thread is still where it ran."""
+    db = acp.sessions
+    handoff.write_record(db, "s1", "goose-harness", "main", {"thread_id": "a", "cwd": "/w", "machine": "box"})
+    handoff.reset_branch(db, "s1", "goose-harness", "main")
+    assert handoff.threads_of(db.get_session("s1")) == [
+        {"provider": "goose-harness", "id": "a", "cwd": "/w", "machine": "box"}]
+    handoff.write_record(db, "s1", "goose-harness", "main", {"thread_id": "b", "cwd": "C:/w"})
+    handoff.write_record(db, "s1", "goose-harness", "main", {"thread_id": "c", "cwd": "/v", "machine": "other"})
+    assert {row["id"]: (row["cwd"], row["machine"]) for row in handoff.threads_of(db.get_session("s1"))} == {
+        "a": ("/w", "box"), "b": ("C:/w", ""), "c": ("/v", "other")}
+
+
+def test_the_thread_after_a_compaction_is_continued(acp):  # noqa: F811
+    db = acp.sessions
+    handoff.write_record(db, "s1", "goose-harness", "main", {"thread_id": "a", "cwd": "/w", "seen": "m0"})
+    handoff.reset_branch(db, "s1", "goose-harness", "main")
+    history = [{"id": "m1", "role": "user", "content": "one"}, {"id": "m1_reply", "role": "assistant", "content": "two"}]
+
+    def plan():
+        return handoff.plan_thread(handoff.read_records(db, "s1", "goose-harness"), "main", history)
+
+    assert plan().action == "start"
+    handoff.write_record(db, "s1", "goose-harness", "main", {"thread_id": "b", "cwd": "/w"})
+    handoff.write_record(db, "s1", "goose-harness", "main", {"thread_id": "b", "seen": "m1_reply"})
+    assert (plan().action, plan().thread_id, plan().missed) == ("resume", "b", [])

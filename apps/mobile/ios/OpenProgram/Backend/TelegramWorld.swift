@@ -2157,8 +2157,8 @@ final class TelegramWorld {
     // MARK: Request / Response & Waits
 
     /// Sends a WS frame carrying a `request_id` and invokes `completion` when
-    /// a matching frame arrives (or with `"timeout"` after 15s).
-    func request(_ frame: [String: Any], completion: @escaping (String, [String: Any]) -> Void) {
+    /// a matching frame arrives (or with `"timeout"` after `wait` seconds).
+    func request(_ frame: [String: Any], wait: Double = 15.0, completion: @escaping (String, [String: Any]) -> Void) {
         let requestId = ((frame["request_id"] as? String) ?? UUID().uuidString).lowercased()
         var payload = frame
         payload["request_id"] = requestId
@@ -2168,7 +2168,7 @@ final class TelegramWorld {
             done = true
             completion(type, (data as? [String: Any]) ?? [:])
         }
-        self.queue.asyncAfter(deadline: .now() + 15.0) { [weak self] in
+        self.queue.asyncAfter(deadline: .now() + wait) { [weak self] in
             guard !done else { return }
             done = true
             self?.pendingRequests.removeValue(forKey: requestId)

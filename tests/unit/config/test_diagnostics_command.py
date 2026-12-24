@@ -103,6 +103,28 @@ def test_no_secret_survives_into_the_bundle(isolated_home, tmp_path):
             assert secret not in body, f"{label} leaked verbatim into {name}"
 
 
+@pytest.mark.parametrize("name", ["home", "张三", "Žofie O'Neil"])
+def test_the_home_folder_is_in_no_file_of_the_bundle(isolated_home, tmp_path, monkeypatch, name):
+    """Its name is usually the person's, and the JSON files write what is outside ASCII as escapes."""
+    from openprogram.operations.diagnostics import bundle
+
+    home = tmp_path / "users" / name
+    home.mkdir(parents=True)
+    monkeypatch.setattr(bundle.Path, "home", staticmethod(lambda: home))
+    monkeypatch.setattr(bundle, "_config_snapshot", lambda: {"folder": str(home / "work"), "other": str(home) + "2"})
+    monkeypatch.setattr(bundle, "_environment_probes", lambda: {"state": str(home / ".openprogram")})
+    log = json.dumps({"cwd": str(home)}) + "\n" + str(home / "x.py")
+    monkeypatch.setattr(bundle, "_log_excerpts", lambda _lines: [("logs/worker.log", log)])
+    out = tmp_path / "b.zip"
+    bundle.build_bundle(out)
+    with zipfile.ZipFile(out) as zf:
+        config = json.loads(zf.read("config.json"))
+        assert config["folder"].replace("\\", "/") == "~/work" and config["other"] == str(home) + "2"
+        assert json.loads(zf.read("environment.json"))["state"].replace("\\", "/") == "~/.openprogram"
+        lines = zf.read("logs/worker.log").decode("utf-8").splitlines()
+        assert json.loads(lines[0]) == {"cwd": "~"} and lines[1].replace("\\", "/") == "~/x.py"
+
+
 def test_credential_files_are_not_collected(isolated_home, tmp_path):
     """The auth store is reported by provider name, never by content."""
     from openprogram.interfaces.cli.commands.maintenance.diagnostics import build_bundle

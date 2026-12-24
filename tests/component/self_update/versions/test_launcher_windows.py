@@ -91,7 +91,10 @@ def windows_launcher(tmp_path_factory):
     spec = importlib.util.spec_from_file_location("build_launcher", REPOSITORY / "scripts/release/build-launcher.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    return module.build_executable(tmp_path_factory.mktemp("launcher"))
+    try:
+        return module.build_executable(tmp_path_factory.mktemp("launcher"))
+    except SystemExit as missing:
+        pytest.skip(str(missing))
 
 
 def _developer_root(directory: Path) -> Path:

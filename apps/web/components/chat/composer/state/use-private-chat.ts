@@ -2,7 +2,8 @@
 
 import { useSyncExternalStore } from "react";
 
-import { deleteAttachments } from "@/components/chat/composer/attach/attach-idb";
+import { forgetStoredAttachments } from "@/components/chat/composer/attach/attach-idb";
+import { pasteStore, referencedPasteIds } from "@/components/chat/composer/paste/paste-store";
 import { useHarness } from "@/components/chat/top-bar/menus/harness-menu";
 import { privateChats, setPrivateChat, subscribePrivateChats } from "@/lib/chat/private-chats";
 import { updateSessionDraftState } from "@/lib/chat/send/session-draft-persistence";
@@ -48,10 +49,12 @@ export function usePrivateChat() {
     if (!chatKey) return;
     setPrivateChat(chatKey, !on);
     useCenterTabs.getState().renameSessionTab(chatKey, on ? "" : privateChatTitle());
+    const draft = useSessionStore.getState().composerDrafts[chatKey] ?? "";
+    pasteStore.keepInMemory(referencedPasteIds(draft), !on);
     if (on) return;
     // What the browser kept of the unsent message.
     updateSessionDraftState((state) => state);
-    void deleteAttachments(chatKey);
+    void forgetStoredAttachments(chatKey);
   }
 
   const what = text(

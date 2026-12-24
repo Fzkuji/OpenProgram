@@ -1,5 +1,6 @@
-import { spawnSync } from 'child_process';
-import { existsSync, readdirSync, realpathSync } from 'fs';
+import { execFile } from 'child_process';
+import { realpathSync } from 'fs';
+import { access, readdir } from 'fs/promises';
 import { homedir } from 'os';
 import { dirname, isAbsolute, join, posix, relative, resolve, sep } from 'path';
 import { backendBase, backendFetch } from './backend.js';
@@ -17,87 +18,137 @@ const SKIPPED_FOLDERS = new Set([
   '.git', '.hg', '.svn', '.jj', 'node_modules', '.venv', 'venv', '__pycache__', '.next', '.cache', '.tox',
   '.mypy_cache', '.pytest_cache', '.ruff_cache',
 ]);
+/** A listing serves the letters typed meanwhile; one that took longer than that is kept longer. */
 const LISTING_KEPT_MS = 3000;
-let listing: { cwd: string; at: number; entries: FileMatch[] } | null = null;
+const SLOW_LISTING_KEPT_MS = 60_000;
+const GIT_MS = 10_000;
+const WALK_MS = 5_000;
+/** Entries handled before a key or a frame gets its turn. */
+const ENTRIES_AT_ONCE = 20_000;
+/** Matches ordered first; more are ordered only when too many of these are deleted files. */
+const NEAREST = 200;
+
+interface Entry { path: string; isDir: boolean; lower: string; depth: number }
+interface Listing { entries: Entry[]; incomplete?: 'LIMIT_EXCEEDED' | 'TIMEOUT' }
+let listing: { cwd: string; until: number; read: Promise<Listing> } | null = null;
+
+const turn = () => new Promise<void>((resolve) => setImmediate(resolve));
+const entryOf = (path: string, isDir: boolean): Entry =>
+  ({ path, isDir, lower: path.toLowerCase(), depth: path.split('/').length });
 
 /** The files Git does not ignore, or null outside a repository and without Git. */
-function gitFiles(cwd: string): string[] | null {
-  const git = spawnSync('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard'], {
-    cwd, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, timeout: 3000, windowsHide: true,
-    stdio: ['ignore', 'pipe', 'ignore'],
+function gitFiles(cwd: string): Promise<{ files: string[] | null; late: boolean }> {
+  return new Promise((resolve) => {
+    execFile('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard'], {
+      cwd, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, timeout: GIT_MS, windowsHide: true,
+    }, (error, stdout) => resolve({ files: error ? null : stdout.split('\0').filter(Boolean), late: error?.killed === true }));
   });
-  return git.status === 0 ? git.stdout.split('\0').filter(Boolean) : null;
 }
 
 /** Breadth first, so a large folder still offers what is near its top. */
-function walkedEntries(cwd: string, maxScan: number): FileMatch[] {
+async function walkedEntries(cwd: string, maxScan: number): Promise<Listing> {
   // Hidden files belong to a project; in the home folder and the root of a drive they hold programs' data.
   const hidden = dirname(cwd) !== cwd && resolve(cwd) !== resolve(homedir());
-  const out: FileMatch[] = [];
+  const entries: Entry[] = [];
   const queue: string[] = [cwd];
-  while (queue.length > 0 && out.length < maxScan) {
-    const dir = queue.shift()!;
-    let entries;
-    try {
-      entries = readdirSync(dir, { withFileTypes: true });
-    } catch {
-      continue;
-    }
-    for (const entry of entries) {
+  const end = Date.now() + WALK_MS;
+  for (let next = 0; next < queue.length; next += 1) {
+    if (entries.length >= maxScan) return { entries, incomplete: 'LIMIT_EXCEEDED' };
+    if (Date.now() > end) return { entries, incomplete: 'TIMEOUT' };
+    const dir = queue[next]!;
+    for (const entry of await readdir(dir, { withFileTypes: true }).catch(() => [])) {
       if (SKIPPED_FOLDERS.has(entry.name) || (!hidden && entry.name.startsWith('.')) || entry.isSymbolicLink()) continue;
       const full = join(dir, entry.name);
-      out.push({ path: mentionPath(relative(cwd, full)), isDir: entry.isDirectory() });
+      entries.push(entryOf(mentionPath(relative(cwd, full)), entry.isDirectory()));
       if (entry.isDirectory()) queue.push(full);
     }
   }
-  return out;
+  return { entries };
 }
 
-function entriesOf(cwd: string, maxScan: number): FileMatch[] {
-  if (listing && listing.cwd === cwd && Date.now() - listing.at < LISTING_KEPT_MS) return listing.entries;
-  const files = gitFiles(cwd)?.filter((path) => !path.split('/').some((part) => SKIPPED_FOLDERS.has(part)));
-  let entries: FileMatch[];
-  if (files) {
-    const folders = new Set<string>();
-    for (const file of files) {
-      for (let dir = posix.dirname(file); dir !== '.' && !folders.has(dir); dir = posix.dirname(dir)) folders.add(dir);
-    }
-    entries = [...[...folders].map((path) => ({ path, isDir: true })), ...files.map((path) => ({ path, isDir: false }))];
-  } else {
-    entries = walkedEntries(cwd, maxScan);
+async function listed(cwd: string, maxScan: number): Promise<Listing> {
+  const { files, late } = await gitFiles(cwd);
+  if (!files) {
+    const walked = await walkedEntries(cwd, maxScan);
+    return late ? { ...walked, incomplete: 'TIMEOUT' } : walked;
   }
-  listing = { cwd, at: Date.now(), entries };
-  return entries;
+  const folders = new Set<string>();
+  const kept: Entry[] = [];
+  for (const [index, file] of files.entries()) {
+    if (index % ENTRIES_AT_ONCE === ENTRIES_AT_ONCE - 1) await turn();
+    if (file.split('/').some((part) => SKIPPED_FOLDERS.has(part))) continue;
+    for (let dir = posix.dirname(file); dir !== '.' && !folders.has(dir); dir = posix.dirname(dir)) folders.add(dir);
+    kept.push(entryOf(file, false));
+  }
+  for (const folder of folders) kept.push(entryOf(folder, true));
+  return { entries: kept };
+}
+
+/** One listing at a time: letters typed while a folder is read wait for the same one. */
+function listingOf(cwd: string, maxScan: number): Promise<Listing> {
+  if (listing?.cwd === cwd && Date.now() < listing.until) return listing.read;
+  const began = Date.now();
+  const mine = { cwd, until: Infinity, read: listed(cwd, maxScan) };
+  listing = mine;
+  void mine.read.finally(() => {
+    mine.until = Date.now() + (Date.now() - began > LISTING_KEPT_MS ? SLOW_LISTING_KEPT_MS : LISTING_KEPT_MS);
+  });
+  return mine.read;
+}
+
+interface Found extends Entry { rank: number }
+const nearestFirst = (a: Found, b: Found) => a.rank - b.rank || a.depth - b.depth || (a.path < b.path ? -1 : 1);
+
+/** The first `count` in order, without ordering all of a large folder. */
+function nearest(found: Found[], count: number): Found[] {
+  const first: Found[] = [];
+  for (const one of found) {
+    if (first.length === count && nearestFirst(first[count - 1]!, one) < 0) continue;
+    let at = first.length;
+    while (at > 0 && nearestFirst(one, first[at - 1]!) < 0) at -= 1;
+    first.splice(at, 0, one);
+    if (first.length > count) first.pop();
+  }
+  return first;
+}
+
+/** Git also names tracked files that were deleted. */
+async function existing(found: Found[], cwd: string, limit: number): Promise<FileMatch[]> {
+  const out: FileMatch[] = [];
+  for (const { path, isDir } of found) {
+    if (out.length >= limit) break;
+    if (await access(join(cwd, path)).then(() => true, () => false)) out.push({ path, isDir });
+  }
+  return out;
 }
 
 /**
  * The files and folders under `cwd` whose name or path contains the needle
  * (case-insensitive), at most `limit`: a match in the name before one in the
  * path, at its start before inside it, and of equal ones the nearest to the top,
- * as `/api/file-search` orders them. Ignored files are left out as there.
+ * as `/api/file-search` orders them. Ignored files are left out as there. The
+ * folder is read in the background: typing and the screen go on meanwhile.
  */
-export function fileCompletions(
+export async function fileCompletions(
   needle: string,
   cwd: string = process.cwd(),
   limit = 12,
   maxScan = 20_000,
-): FileMatch[] {
+): Promise<FoundFiles> {
   const lower = needle.toLowerCase();
-  const found: { rank: number; depth: number; match: FileMatch }[] = [];
-  for (const match of entriesOf(cwd, maxScan)) {
-    const path = match.path.toLowerCase();
-    const name = posix.basename(path);
-    const rank = name.startsWith(lower) ? 0 : name.includes(lower) ? 1 : path.includes(lower) ? 2 : -1;
-    if (rank >= 0) found.push({ rank, depth: path.split('/').length, match });
+  const { entries, incomplete } = await listingOf(cwd, maxScan);
+  const found: Found[] = [];
+  for (const entry of entries) {
+    const at = entry.lower.lastIndexOf(lower);
+    if (at < 0) continue;
+    const name = entry.lower.lastIndexOf('/') + 1;
+    const rank = entry.lower.startsWith(lower, name) ? 0 : at >= name ? 1 : 2;
+    found.push({ ...entry, rank });
   }
-  found.sort((a, b) => a.rank - b.rank || a.depth - b.depth || (a.match.path < b.match.path ? -1 : 1));
-  const out: FileMatch[] = [];
-  for (const { match } of found) {
-    if (out.length >= limit) break;
-    // Git also names tracked files that were deleted.
-    if (existsSync(join(cwd, match.path))) out.push(match);
-  }
-  return out;
+  let matches = await existing(nearest(found, NEAREST), cwd, limit);
+  if (matches.length < limit && found.length > NEAREST) matches = await existing(found.sort(nearestFirst), cwd, limit);
+  const problem = searchProblem(incomplete);
+  return { matches, ...(problem ? { problem } : {}) };
 }
 
 /** Whether two spellings name the same folder on this computer. */
@@ -165,7 +216,7 @@ export async function conversationFiles(
     // Files of another folder than the conversation's would be wrong ones.
     if (late.aborted) return { matches: [], problem: searchProblem('TIMEOUT') };
   }
-  return { matches: signal.aborted ? [] : fileCompletions(needle, cwd) };
+  return signal.aborted ? { matches: [] } : fileCompletions(needle, cwd);
 }
 
 /** What a pick writes: a path with a space is quoted, as `/api/file-search`'s other client and

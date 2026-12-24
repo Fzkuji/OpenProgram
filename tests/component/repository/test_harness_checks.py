@@ -6,6 +6,7 @@ from xml.etree import ElementTree
 import pytest
 
 from scripts.testing import harness
+from tests.support.needs import node
 
 
 @pytest.mark.parametrize("event", ["skipped", "failure", "error"])
@@ -194,6 +195,7 @@ def test_real_command_contract_includes_both_clients_and_cannot_ignore_a_runner(
     assert summary["revision"] == "revision"
 
 
+@node
 @pytest.mark.parametrize("second", [
     "// no cases",
     "describe('named empty suite', () => {});",
@@ -225,6 +227,7 @@ def test_an_empty_or_pending_node_file_beside_real_cases_must_block_the_group(tm
         assert result["groups"]["web"]["skipped"] == 1
 
 
+@node
 @pytest.mark.parametrize("body,name,reason", [
     # A stub without a name its module imports fails the file before any case runs.
     ('import { absent } from "node:fs";\ntest("case", () => absent());', "b.test.mjs",

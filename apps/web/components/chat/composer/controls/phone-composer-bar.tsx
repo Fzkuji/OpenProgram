@@ -345,6 +345,8 @@ function PhoneSettingsRows({ model, permission, permissionLabel, showEffort, hea
   const harnessAgents = useHarnessAgents(harness, () => {});
   const models = useModelChoices(model);
   const privateChat = usePrivateChat();
+  // An outside agent refuses to run while the sandbox is on, so its switch stays reachable then.
+  const sandboxBlocks = !!harness.harness && props.sandboxEnabled;
   const askedAside = useSideQuestions((s) => (privateChat.sessionId && s.asked[privateChat.sessionId]?.length) || 0);
   const efforts = props.thinkingOptions.map((option) => ({ value: option.value, label: formatEffortLabel(option.value) }));
 
@@ -438,7 +440,10 @@ function PhoneSettingsRows({ model, permission, permissionLabel, showEffort, hea
         {props.fastSupported ? <ToggleRow title={text("Fast mode", "高速模式")} on={props.fastEnabled} flip={props.toggleFast} /> : null}
         {/* An outside agent searches and runs commands its own way. */}
         {harness.harness ? null : <ToggleRow title={text("Web search", "网页搜索")} on={props.webSearchEnabled} flip={props.toggleWebSearch} />}
-        {props.sandboxAvailable && !harness.harness ? <ToggleRow title={text("Sandbox", "沙箱")} note={props.sandboxWritesOnly ? text(
+        {props.sandboxAvailable && (!harness.harness || sandboxBlocks) ? <ToggleRow title={text("Sandbox", "沙箱")} note={sandboxBlocks ? text(
+          "This agent does not run while Sandbox is on.",
+          "沙箱开启时，这个 Agent 不能运行。",
+        ) : props.sandboxWritesOnly ? text(
           "Commands write only in the project folder and a temporary folder. Reading and the network are not limited.",
           "命令只能写入项目文件夹和一个临时文件夹。读取和网络不受限制。",
         ) : undefined} on={props.sandboxEnabled} flip={props.toggleSandbox} /> : null}

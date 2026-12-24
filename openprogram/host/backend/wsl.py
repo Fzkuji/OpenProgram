@@ -30,7 +30,7 @@ import time
 from openprogram.host._platform import environment
 from openprogram.host._platform.process_ownership import no_window_creation_flags
 from openprogram.host.backend.base import (
-    Backend, RunResult, decode_maybe, long_command, run_client, running_on, spawned_on, write_script,
+    Backend, RunResult, decode_maybe, long_command, run_client, running_on, spawned_on, start_feed, write_script,
 )
 
 #: Exit code of a connection that could not be made, as ``ssh`` reports it.
@@ -221,6 +221,16 @@ class WslBackend(Backend):
             said = _plain(decode_maybe(proc.stderr)) or _plain(decode_maybe(proc.stdout)) or "wsl.exe failed"
             return UNREACHABLE, b"", said.encode("utf-8")
         return proc.returncode, proc.stdout, proc.stderr
+
+    def feed(self, command: str) -> subprocess.Popen:
+        reason = unavailable(self.distro)
+        if reason:
+            raise RuntimeError(reason)
+        argv, script = long_command(self._argv("sh", "-c", f"cd 2>/dev/null\n{command}"))
+        try:
+            return start_feed(self.machine_id, argv, script, env=_env(), creationflags=no_window_creation_flags())
+        except FileNotFoundError as exc:
+            raise RuntimeError("wsl.exe is not on PATH") from exc
 
     def program_client(self, command: str) -> tuple[list[str], dict[str, str] | None]:
         reason = unavailable(self.distro)

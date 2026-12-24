@@ -161,6 +161,22 @@ describe('handleSlash', () => {
     expect(sent[1]).toMatchObject({ type: 'http', auth: { kind: 'bearer', token: 'abc' } });
   });
 
+  it('/mcp add leaves --bearer to a command, and refuses it where it would be lost', async () => {
+    vi.stubEnv('OPENPROGRAM_BACKEND_URL', 'http://backend.test');
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ enabled: true, ready: true, error: null, tool_count: 1 }) });
+    vi.stubGlobal('fetch', fetchMock);
+    handleSlash('/mcp add x npx some-server --bearer abc --timeout 9', makeCtx());
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    expect(JSON.parse(fetchMock.mock.calls[0]![1].body))
+      .toMatchObject({ type: 'local', command: ['npx', 'some-server', '--bearer', 'abc'], timeout_seconds: 9 });
+    const ctx = makeCtx();
+    handleSlash('/mcp add x https://mcp.example/mcp extra --bearer abc', ctx);
+    handleSlash('/mcp add x --bearer abc npx some-server', ctx);
+    expect(vi.mocked(ctx.pushSystem).mock.calls.map(([line]) => line)).toEqual([
+      expect.stringContaining('here extra does'), expect.stringContaining('--bearer is for an address')]);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
   it('/agent with no arg opens agent picker', () => {
     const ctx = makeCtx();
     handleSlash('/agent', ctx);

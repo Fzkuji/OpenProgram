@@ -12,7 +12,8 @@ processes in ``FAKE_CODEX_STATE``), each a list of steps:
 * ``{"exit": 3}`` exits the process.
 
 The turn completes with ``{"complete": "<status>"}`` or, after the last
-step, as ``completed``. Every line read and written is appended to
+step, as ``completed``. ``FAKE_CODEX_LIMITS`` is the JSON of the plan limits
+``account/rateLimits/read`` answers with; without it that is an error. Every line read and written is appended to
 ``FAKE_CODEX_LOG``.
 """
 from __future__ import annotations
@@ -91,6 +92,8 @@ def answer_simple(message: dict) -> bool:
     elif method == "account/read":
         send({"id": request_id, "result": {"account": {"type": "chatgpt", "planType": "plus",
                                                         "email": "someone@example.com"}}})
+    elif method == "account/rateLimits/read" and os.environ.get("FAKE_CODEX_LIMITS"):
+        send({"id": request_id, "result": {"rateLimits": json.loads(os.environ["FAKE_CODEX_LIMITS"])}})
     elif method in ("thread/start", "thread/fork"):
         _threads += 1
         send({"id": request_id, "result": {"thread": {"id": f"thread-{os.getpid()}-{_threads}"}}})

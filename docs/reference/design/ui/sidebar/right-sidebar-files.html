@@ -184,14 +184,17 @@
 </table>
 <p class="note">The current folder and the moved folders are disabled.</p>
 
-<h2 id="desktop-files">Files from the desktop</h2>
+<h2 id="desktop-files">Adding files</h2>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Aspect</th><th scope="col">Behaviour</th></tr></thead>
 <tbody>
 <tr><th scope="row">Destination</th><td>The folder under the pointer, the folder of the file under it, or the project root. The tree outlines itself and a chip names the destination.</td></tr>
-<tr><th scope="row">Transfer</th><td>The browser reads the dropped files and streams each to <code translate="no">POST /api/files/upload</code> with a project-relative path. No local path is sent; nothing outside the project is opened.</td></tr>
+<tr><th scope="row">Without a drag</th><td><strong>Add Files…</strong> in the toolbar and in a row's menu, <strong>Add Folder…</strong> in the menu. A phone has no drag</td></tr>
+<tr><th scope="row">Transfer</th><td>The browser reads the files and streams each, four at a time, to <code translate="no">POST /api/files/upload</code> with a project-relative path. No local path is sent; nothing outside the project is opened. For a folder on an SSH host or in WSL the server hands each piece on to the machine (<a href="../../runtime/session/environments.html#file-tools">remote file tools</a>).</td></tr>
 <tr><th scope="row">Folders</th><td>Arrive as their files, with missing parents created.</td></tr>
-<tr><th scope="row">Existing name</th><td>Never replaced: the upload refuses it and a toast counts what was left unchanged.</td></tr>
+<tr><th scope="row">Names that are taken</th><td><code translate="no">POST /api/files/upload/check</code> names them before anything is sent. One question for all: Keep both (the first free "name 2.ext"), Replace, or Skip. Replace sends <code translate="no">replace=1</code>: the old file moves to the trash once the new one is complete. A name taken in between is refused.</td></tr>
+<tr><th scope="row">Progress</th><td><code translate="no">lib/files/uploads.ts</code> keeps each upload apart from the tree, so it goes on while another panel or project is shown. The card below the tree has bytes, files and Cancel, which ends the requests and leaves no part of a file. A machine that does not answer ends the upload; the rest is listed as failed.</td></tr>
+<tr><th scope="row">Failures</th><td>Listed with the reason until dismissed; Try again sends only those.</td></tr>
 <tr><th scope="row">Limit</th><td>1 GiB per file.</td></tr>
 <tr><th scope="row">Composer</th><td>The drop stays in the tree and does not reach the attachment drop.</td></tr>
 </tbody>

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import shlex
 import types
 
 import pytest
@@ -54,7 +55,8 @@ def test_a_long_command_travels_on_stdin_on_windows(launched, monkeypatch):
     backend.run(LONG, timeout=5)
     backend.run_bytes(LONG, data=b"the command's own input", timeout=5)
     text, raw = launched
-    assert text["args"][-1] == raw["args"][-1] == argument
+    assert text["args"][-1] == argument
+    assert raw["args"][-1] == f"exec sh -c {shlex.quote(argument)}", "a script of OpenProgram's own runs in sh"
     assert text["input"] == LONG.encode()
     assert raw["input"] == LONG.encode() + b"the command's own input"
     spec = backend.spawn_spec(LONG)

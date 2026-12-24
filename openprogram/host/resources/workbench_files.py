@@ -15,6 +15,8 @@ import time
 from collections import deque
 from typing import Any
 
+from openprogram.host._platform.filesystem import filesystem_path
+
 MAX_ENTRIES = 200_000
 MAX_SECONDS = 4.0
 MAX_RESULTS = 500
@@ -77,7 +79,7 @@ def find_workbenches(root: str, *, max_entries: int = MAX_ENTRIES, max_seconds: 
     while pending:
         relative = pending.popleft()
         try:
-            with os.scandir(os.path.join(root, relative) if relative else root) as entries:
+            with os.scandir(filesystem_path(os.path.join(root, relative) if relative else root)) as entries:
                 children = list(entries)
         except OSError:
             continue
@@ -88,7 +90,7 @@ def find_workbenches(root: str, *, max_entries: int = MAX_ENTRIES, max_seconds: 
                 pending.clear()
                 break
             try:
-                if entry.is_symlink():
+                if entry.is_symlink() or entry.is_junction():
                     continue
                 rel = f"{relative}/{entry.name}" if relative else entry.name
                 if entry.is_dir(follow_symlinks=False):

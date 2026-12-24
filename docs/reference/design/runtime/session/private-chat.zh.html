@@ -19,6 +19,7 @@
 <tr><th scope="row">执行记录、文件历史、容器</th><td>由普通删除流程移除</td><td><code translate="no">websocket_actions/session/lifecycle.py</code></td></tr>
 <tr><th scope="row">命令及其输出</th><td>结束时停止并删除</td><td><code translate="no">processes.db</code></td></tr>
 <tr><th scope="row">等待用量限制重置的自动继续</th><td>结束时删除。只有编号和时间，没有文字</td><td><code translate="no">limit_continuations.json</code></td></tr>
+<tr><th scope="row">命令前后的项目快照</th><td>结束时删除它的改动，以及只有这些改动指向的内容；删除失败时在一天内补做。其他对话同一时间在该文件夹中记录的改动保留</td><td><code translate="no">project-snapshots/</code></td></tr>
 <tr><th scope="row">事件日志</th><td>在对话记录文件夹里。结束之后才到的事件不写入</td><td><code translate="no">runtime/events/event_log.py</code></td></tr>
 <tr><th scope="row">固定的资源、浏览器页面</th><td>结束时删除</td><td><code translate="no">session-resources.db</code></td></tr>
 <tr><th scope="row">智能体启动的对话、副本和分叉</th><td>也是私密对话。智能体启动的随它结束</td><td><code translate="no">private_of</code></td></tr>
@@ -29,6 +30,7 @@
 <tr><th scope="row">旁支提问</th><td>只在窗口的内存里，不写入它的存储</td><td><code translate="no">lib/chat/side-question.ts</code></td></tr>
 <tr><th scope="row">浏览器存储：草稿、排队消息、附件、长粘贴、界面状态</th><td>不写入；只保存编号</td><td><code translate="no">lib/chat/private-chats.ts</code></td></tr>
 <tr><th scope="row">终端的输入历史和草稿</th><td>只在进程中保留，不写入</td><td><code translate="no">apps/cli/src/screens/repl/usePrivateChat.ts</code></td></tr>
+<tr><th scope="row">文件最后由谁写入</th><td>保留：路径和对话编号，没有文字</td><td><code translate="no">mutation-locks/</code></td></tr>
 <tr><th scope="row">用量账本、运行统计</th><td>保留：编号、模型、token 数、费用，没有文字</td><td>–</td></tr>
 </tbody>
 </table>

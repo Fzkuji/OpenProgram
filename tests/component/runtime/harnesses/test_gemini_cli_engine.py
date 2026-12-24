@@ -272,6 +272,18 @@ def test_a_permission_request_opens_its_card_and_waits_for_the_person(gemini, mo
     assert calls[0]["tool_call_id"] == "c1"
 
 
+def test_the_title_of_a_command_is_what_the_mode_decides_on(gemini, monkeypatch):
+    """Gemini CLI sends no ``rawInput``: the command is the title."""
+    from openprogram.runtime.permissions.approvals import live
+    asked = []
+    monkeypatch.setattr(live, "ask_live_approval", lambda _owner, **kwargs: asked.append(kwargs) or live.LiveDecision("deny"))
+    monkeypatch.setattr(live, "live_owner_from", lambda *_a: object())
+    gemini.sign_in()
+    gemini.script([[{"permission": CALL}, {"permission": {**CALL, "toolCallId": "c2", "title": "rm -rf ~/work"}}, DONE]])
+    _run(_request(mode="auto"))
+    assert [row["arguments"]["command"] for row in asked] == ["rm -rf ~/work"]
+
+
 def test_full_access_allows_without_asking(gemini):
     gemini.sign_in()
     gemini.script([[{"update": {"sessionUpdate": "tool_call", **CALL}}, {"permission": CALL}, DONE]])

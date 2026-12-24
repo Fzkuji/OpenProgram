@@ -260,12 +260,13 @@ def _import_from_acp_agent(harness, ids, since_days, list_only, dry_run):
         print(f"{exc}{hint}", file=sys.stderr)
         sys.exit(1)
     if since_days:
-        rows = [r for r in rows if r["updated_at"] >= time.time() - since_days * 86400]
+        # One without a time may be as new as any.
+        rows = [r for r in rows if not r["updated_at"] or r["updated_at"] >= time.time() - since_days * 86400]
     if ids:
         for missing in sorted(set(ids) - {r["source_id"] for r in rows}):
             print(f"[warn] not one of its conversations: {missing}", file=sys.stderr)
         rows = [r for r in rows if r["source_id"] in ids]
-    pending = [r for r in rows if r["state"] in ("new", "updated")]
+    pending = [r for r in rows if r["state"] in ("new", "updated", "unchecked")]
     if list_only or dry_run:
         shown = rows if list_only else pending
         if not shown:
@@ -275,6 +276,8 @@ def _import_from_acp_agent(harness, ids, since_days, list_only, dry_run):
         for r in shown:
             day = time.strftime("%Y-%m-%d", time.localtime(r["updated_at"])) if r["updated_at"] else "-"
             print(f"  [{r['state']:>8}] {day:<10}  {r['title'][:60]}  {r['source_id']}")
+        if any(r["state"] == "unchecked" for r in shown):
+            print("\nunchecked: the agent does not say when it was last active. An import reads it and adds what is new.")
         return
     if not pending:
         print("Nothing new to import.")

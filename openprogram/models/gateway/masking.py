@@ -22,6 +22,8 @@ import asyncio
 import json
 from typing import Any, Mapping, Optional
 
+from .unrouted import note_masking
+
 
 async def masked(context: Any, agent: str = "") -> tuple[Any, Optional[Any]]:
     """``context`` as it goes upstream, and the vault its real values are
@@ -35,10 +37,9 @@ async def masked(context: Any, agent: str = "") -> tuple[Any, Optional[Any]]:
     )
     if not redaction_enabled():
         return context, None
-    from .unrouted import note_masking
 
     def work() -> tuple[Any, Any]:
-        vault = new_vault()
+        vault = new_vault(agent=agent or "gateway")
         out = redact_context(context, vault)
         note_hidden(vault, context, agent=agent or "gateway")
         return out, vault
@@ -63,14 +64,30 @@ async def masked_json(body: Any, agent: str, *, note: str = "", keep: bool = Fal
     as :func:`masked` masks a conversation: a turn passed on as the agent
     wrote it, an embedding, an image, a speech, a decision. ``note``: the
     turn's protocol, whose instructions tell the model of the placeholders."""
-    from openprogram.models.providers.request_hygiene.raw_requests import hide
+    def work() -> tuple[Any, Any]:
+        from openprogram.models.providers.request_hygiene.raw_requests import hide
 
-    from .unrouted import note_masking
+        return hide(body, note=note, agent=agent or "gateway", keep=keep)
     done = note_masking()
     try:
-        return await asyncio.to_thread(hide, body, note=note, agent=agent or "gateway", keep=keep)
+        return await asyncio.to_thread(work)
     finally:
         done()
+
+
+def protocol_of(path: str) -> str:
+    """The protocol of a turn at a provider's own ``path``; ``""`` for
+    another call (an embedding, an upload), which takes no instructions."""
+    path = path.split("?", 1)[0].rstrip("/")
+    if path.endswith("/responses"):
+        return "responses"
+    if path.endswith("/chat/completions"):
+        return "chat"
+    if path.endswith("/messages"):
+        return "anthropic"
+    if path.endswith((":generateContent", ":streamGenerateContent")):
+        return "gemini"
+    return ""
 
 
 async def masked_bytes(body: bytes, headers: Mapping[str, str], agent: str, *, note: str = "",
@@ -108,6 +125,14 @@ def decoded(body: bytes, encoding: str) -> bytes:
         import zlib
         return zlib.decompress(body)
     raise ValueError(f"a body in {encoding!r} is not one the gateway reads")
+
+
+def restored_json(body: bytes, vault: Optional[Any]) -> bytes:
+    """A provider's whole answer to a masked JSON body, with the real values."""
+    if vault is None:
+        return body
+    from openprogram.models.providers.request_hygiene import raw_requests
+    return raw_requests.restored_json(body, vault)
 
 
 def restored_bytes(chunks: Any, content_type: str, vault: Optional[Any]) -> Any:

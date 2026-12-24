@@ -265,6 +265,86 @@ def test_a_repository_made_while_the_folder_has_labels_is_protected(sandboxed, t
     assert "bad" not in (project / ".git" / "config").read_text(encoding="utf-8", errors="replace")
 
 
+def use_policy(monkeypatch, **fields) -> None:
+    policy = sandbox.SandboxPolicy(**fields)
+    monkeypatch.setattr(sandbox, "resolve_policy", lambda **_kw: policy)
+
+
+def make_repository(folder) -> None:
+    (folder / ".git" / "hooks").mkdir(parents=True)
+    for name in (".git/config", ".git/hooks/pre-commit"):
+        (folder / name).write_text("first", encoding="utf-8")
+
+
+@windows_only
+def test_a_repository_in_a_folder_that_has_labels_is_protected(sandboxed, tmp_path):
+    outer, inner = tmp_path / "dev", tmp_path / "dev" / "inner"
+    make_repository(inner)
+    before = everything(outer)
+    with limit.hold_roots(str(outer), sandbox.SandboxPolicy()):  # A command of another conversation runs there.
+        assert limit.LEVEL in security(inner / ".git" / "hooks" / "pre-commit")
+        for target in (".git\\config", ".git\\hooks\\pre-commit", ".git\\hooks\\post-commit"):
+            assert run(f'"bad" > {target}', inner).exit_code != 0, target
+        assert run("Move-Item inner moved", outer).exit_code != 0
+        assert run('"x" > new.txt', inner).exit_code == 0
+        # The labels of the outer folder are added anew while a command runs in the inner one.
+        limit._record_path(str(outer)).unlink()
+        with limit.hold_roots(str(inner), sandbox.SandboxPolicy()), limit.hold_roots(str(outer), sandbox.SandboxPolicy()):
+            assert limit.LEVEL not in security(inner / ".git" / "config")
+    assert limit.release_idle(now=True) == 0
+    after = everything(outer)
+    assert {path: after[path] for path in before} == before
+
+
+@windows_only
+def test_what_is_protected_since_the_folder_got_its_labels_is_refused(sandboxed, project, monkeypatch):
+    (project / "secrets").mkdir()
+    for name in ("secrets/key", "sub/deep.pem"):
+        (project / name).write_text("first", encoding="utf-8")
+    shutil.rmtree(project / ".vscode")
+    assert run('"x" > new.txt; "first" > secrets\\key', project).exit_code == 0
+
+    (project / ".vscode").mkdir()
+    (project / ".vscode" / "tasks.json").write_text("first", encoding="utf-8")
+    assert run('"bad" > .vscode\\tasks.json', project).exit_code != 0
+
+    use_policy(monkeypatch, deny_write=(f"{project.as_posix()}/secrets/**", "**/*.pem"))
+    for target in ("secrets\\key", "secrets\\new", "sub\\deep.pem"):
+        assert run(f'"bad" > {target}', project).exit_code != 0, target
+    assert run('"x" > sub\\a.txt', project).exit_code == 0
+    # With the pattern gone the file is writable again.
+    use_policy(monkeypatch)
+    assert run('"x" > secrets\\key', project).exit_code == 0
+
+
+@windows_only
+def test_conversations_in_two_repositories_of_one_writable_root_keep_each_others_protection(
+        sandboxed, tmp_path, monkeypatch):
+    first, second = tmp_path / "work" / "first", tmp_path / "work" / "second"
+    make_repository(first)
+    make_repository(second)
+    policy = sandbox.SandboxPolicy(writable_roots=(str(tmp_path / "work"),))
+    walks = []
+    label_tree = limit._label_tree
+    monkeypatch.setattr(limit, "_label_tree", lambda root, protected: walks.append(root) or label_tree(root, protected))
+
+    def protected(folder) -> bool:
+        return not any(limit.LEVEL in security(folder / ".git" / name)
+                       for name in ("config", "hooks", "hooks/pre-commit"))
+
+    with limit.hold_roots(str(first), policy):
+        with limit.hold_roots(str(second), policy):
+            assert protected(first) and protected(second)
+        denied = sandbox.SandboxPolicy(writable_roots=policy.writable_roots, deny_write=("**/*.pem",))
+        with limit.hold_roots(str(second), denied):  # Labels the whole root anew.
+            assert protected(first) and protected(second)
+    before = len(walks)
+    for folder in (first, second, first, second):
+        with limit.hold_roots(str(folder), policy):
+            assert protected(first) and protected(second)
+    assert len(walks) <= before + 3  # Not one for every command: the pattern is gone, and it is one root and two folders.
+
+
 @windows_only
 def test_two_commands_at_once_are_both_refused(sandboxed, project):
     from concurrent.futures import ThreadPoolExecutor

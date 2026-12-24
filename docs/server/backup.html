@@ -1,6 +1,6 @@
 <title>Backup and restore</title>
 <meta name="description" content="Back up and restore OpenProgram memory, conversations, configuration and channel bindings in Settings or with openprogram backup.">
-<meta name="covers" content="openprogram/operations/backup.py openprogram/operations/backup_requests.py">
+<meta name="covers" content="openprogram/operations/backup.py openprogram/operations/backup_requests.py openprogram/interfaces/server/routes/settings/project_snapshots.py">
 <h1>Backup and restore</h1>
 
 <h2 id="app">In the App</h2>
@@ -8,12 +8,49 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Control</th><th scope="col">Effect</th></tr></thead>
 <tbody>
-<tr><th scope="row">Create backup</th><td>One file in the backups folder. <strong>Include keys and sign-ins</strong> adds the <a href="#credentials">credentials</a> as plain text</td></tr>
-<tr><th scope="row">Automatic backup</th><td><code translate="no">backup.automatic</code>: off (default), every day or every week while OpenProgram runs, without credentials. The newest five automatic ones are kept; others are never removed</td></tr>
+<tr><th scope="row">Create backup</th><td>One file in the backups folder. The page shows how far it is; <strong>Cancel</strong> ends it and leaves nothing. A separate process makes the file, so OpenProgram stays usable, and one is made at a time. <strong>Include keys and sign-ins</strong> adds the <a href="#credentials">credentials</a> as plain text</td></tr>
+<tr><th scope="row">Automatic backup</th><td><code translate="no">backup.automatic</code>: off (default), every day or every week while OpenProgram runs, without credentials. The newest five automatic ones are kept; others are never removed. One that fails is tried again after six hours, and one that was cut off when OpenProgram stopped is made after the next start</td></tr>
+<tr><th scope="row">Last backup</th><td>When the last one was made and its size, or why it was not: see <a href="#failures">failures</a></td></tr>
 <tr><th scope="row">Save a copy</th><td>Downloads the file, for another disk or computer</td></tr>
 <tr><th scope="row">Restore, Restore from a file…</th><td>Stops running tasks and restarts OpenProgram, which restores before it opens anything, then loads the page again. The state before is saved as a backup of its own. If it fails, the page says why and the earlier state is put back</td></tr>
+<tr><th scope="row">While a restore runs</th><td>The App's window says so, and neither offers nor makes a restart. When OpenProgram is stopped meanwhile, the next start puts the earlier state back and the page says that the restore was interrupted</td></tr>
+<tr><th scope="row">Last restore</th><td>When it ended and from which backup, or why it failed. The restart signs a page in a browser out: run <code translate="no">openprogram web</code> to open it signed in, and read here how the restore ended</td></tr>
 </tbody>
 </table>
+
+<h3 id="failures">When no backup was made</h3>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Reason</th><th scope="col">What to do</th></tr></thead>
+<tbody>
+<tr><th scope="row">The disk is full</th><td>A backup needs room for the archive and for a copy of the largest conversation or database. Free some space or delete older backups</td></tr>
+<tr><th scope="row">The backups folder cannot be reached, or OpenProgram may not write to it</th><td>The page names the folder: connect its drive, or give your account write permission</td></tr>
+<tr><th scope="row">A file could not be read</th><td>The page names the file. Close the program that uses it, then try again</td></tr>
+<tr><th scope="row">Another backup or restore is running</th><td>Wait for it, or cancel the backup on the page</td></tr>
+<tr><th scope="row">OpenProgram stopped, or the process ended, before it was finished</th><td>What was written is deleted. Create it again; the log says more about a process that ended</td></tr>
+</tbody>
+</table>
+
+<h2 id="project-snapshots">Project snapshots</h2>
+<p>Copies of a project folder from before and after each command, each turn of an outside agent and each turn with a tool that does not say which files it changed, such as one of an MCP server. <a href="../interfaces/web.html">Rewind</a> restores files from them. They are not part of a backup. <strong>Settings → Backup → Project snapshots</strong>:</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Row</th><th scope="col">Effect</th></tr></thead>
+<tbody>
+<tr><th scope="row">Record files around commands</th><td><code translate="no">execution.file_snapshots</code>: snapshots (default), only a scan for files up to 512 KB, or both, with the differences in the log</td></tr>
+<tr><th scope="row">Space used</th><td>Of all projects together. Above 5 GB the oldest changes are deleted; every change goes after 30 days, or later while a conversation still needs it</td></tr>
+<tr><th scope="row">Each project</th><td>Its space, how many turns have changes recorded, and when the last snapshot was taken. A project that gets none says why</td></tr>
+<tr><th scope="row">Delete</th><td>After a question, removes the snapshots of one project. The files of the project stay; Rewind can no longer restore what commands and agents changed or deleted in it until then. Refused while a command or an agent works there. The next command starts a new first copy</td></tr>
+</tbody>
+</table>
+<table class="stack fixed">
+<thead><tr><th scope="col">No snapshots because</th><th scope="col">What to do</th></tr></thead>
+<tbody>
+<tr><th scope="row">The project has more than 50,000 files or 2 GB</th><td>Open a smaller folder as the project. Dependency, cache and build folders do not count, unless Git tracks their files</td></tr>
+<tr><th scope="row">Git was not found</th><td>Install Git; the App brings its own</td></tr>
+<tr><th scope="row">The disk has less free space than twice the project's size</th><td>Free some space</td></tr>
+<tr><th scope="row">The chat has no project</th><td>Move it to a project: the home folder is not recorded</td></tr>
+</tbody>
+</table>
+<p class="note">Without snapshots a scan keeps files up to 512 KB, 64 for each command.</p>
 
 <h2 id="commands">Commands</h2>
 
@@ -21,7 +58,7 @@
 <thead class="sr"><tr><th scope="col">Goal</th><th scope="col">Command</th></tr></thead>
 <tbody>
 <tr><th scope="row">Snapshot now</th><td><code translate="no">openprogram backup create</code></td></tr>
-<tr><th scope="row">See what exists</th><td><code translate="no">openprogram backup list</code></td></tr>
+<tr><th scope="row">See what exists</th><td><code translate="no">openprogram backup list</code><span class="arg">also says why the last one of the App was not made</span></td></tr>
 <tr><th scope="row">See what a restore overwrites</th><td><code translate="no">openprogram backup restore &lt;name&gt; --dry-run</code></td></tr>
 <tr><th scope="row">Restore</th><td><code translate="no">openprogram backup restore &lt;name&gt;</code><span class="arg"><code translate="no">-y</code> skips the confirmation</span></td></tr>
 <tr><th scope="row">In the <a href="../interfaces/tui.html">terminal chat</a></th><td><code translate="no">/backup</code>: create, restore, delete</td></tr>

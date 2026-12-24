@@ -19,6 +19,7 @@
 <tr><th scope="row">Executions, file history, container</th><td>Removed by the ordinary deletion</td><td><code translate="no">websocket_actions/session/lifecycle.py</code></td></tr>
 <tr><th scope="row">Commands and their output</th><td>Stopped and removed at the end</td><td><code translate="no">processes.db</code></td></tr>
 <tr><th scope="row">Continuation that waits for a usage limit</th><td>Removed at the end. Ids and times, no text</td><td><code translate="no">limit_continuations.json</code></td></tr>
+<tr><th scope="row">Snapshots of the project around its commands</th><td>Its changes, and the contents only they name, are removed at the end; when that fails, within a day. What another conversation recorded in the folder at the same time stays</td><td><code translate="no">project-snapshots/</code></td></tr>
 <tr><th scope="row">Event log</th><td>In the record folder. An event that comes after the end is not written</td><td><code translate="no">runtime/events/event_log.py</code></td></tr>
 <tr><th scope="row">Pinned resources, browser pages</th><td>Removed at the end</td><td><code translate="no">session-resources.db</code></td></tr>
 <tr><th scope="row">Conversations its agent starts, copies and forks</th><td>Private too. One an agent started ends with it</td><td><code translate="no">private_of</code></td></tr>
@@ -29,6 +30,7 @@
 <tr><th scope="row">Side questions</th><td>In the window's memory, not in its storage</td><td><code translate="no">lib/chat/side-question.ts</code></td></tr>
 <tr><th scope="row">Browser storage: drafts, queue, attachments, long pastes, view state</th><td>Not written; the ids alone are stored</td><td><code translate="no">lib/chat/private-chats.ts</code></td></tr>
 <tr><th scope="row">Terminal input history and drafts</th><td>Kept in the process; not written</td><td><code translate="no">apps/cli/src/screens/repl/usePrivateChat.ts</code></td></tr>
+<tr><th scope="row">Who wrote a file last</th><td>Kept: the path and the id of the conversation, no text</td><td><code translate="no">mutation-locks/</code></td></tr>
 <tr><th scope="row">Usage ledger, trace analytics</th><td>Kept: ids, model, token counts, cost, no text</td><td>–</td></tr>
 </tbody>
 </table>

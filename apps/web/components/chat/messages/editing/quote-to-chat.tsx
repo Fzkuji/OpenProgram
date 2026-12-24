@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { QuoteIcon } from "@/components/animated-icons";
 import { useActionIconAnimation } from "../bubbles/use-action-icon-animation";
-import { useSessionStore } from "@/lib/session-store";
+import { addToDraft } from "@/lib/chat/add-to-draft";
 import { useTranslation } from "@/lib/i18n";
 import { Button } from "@/components/ui/button";
 import { SolarIcon } from "@/components/solar-icons";
@@ -21,9 +21,7 @@ export function quoteToChat(sessionId: string, content: string) {
 /** Add a block to the end of the session's composer draft. Review line
  *  comments pass focus=false so a run of comments stays in the diff. */
 export function appendToComposer(sessionId: string, block: string, focus = true) {
-  const store = useSessionStore.getState();
-  const draft = store.composerDrafts[sessionId] || "";
-  store.setComposerInputFor(sessionId, `${draft}${draft ? "\n\n" : ""}${block}\n\n`);
+  addToDraft(sessionId, `${block}\n\n`);
   if (!focus) return;
   requestAnimationFrame(() => {
     const host = Array.from(document.querySelectorAll<HTMLElement>("[data-composer-session]"))

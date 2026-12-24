@@ -24,13 +24,17 @@ const ADDED = new Set([
   "origin", "clientRequestId", // who wrote a user row and which send it answers
   "continues", // the cut replies a continuation joins
   "finishedAt", // when a reply ended, which a stopped task block counts its time up to
+  "modelRef", // the model that wrote a reply, which its action bar names
 ]);
 /** Fields only the mapper had: a card named what it covered, which coveredBy now says on each row. */
 const RETIRED = new Set(["coversIds"]);
 const ADDED_IN_BLOCKS = new Set(["id", "index"]);
+/** How long a sub-agent ran, on its result's usage line: "0 s" on an idle machine and "1 s" on a loaded one. */
+const AGENT_RAN_FOR = /(?<=\busage: )\d+(?:\.\d+)? (?:s|min|h)\b/g;
 
 function comparable(value, inBlock = false) {
   if (Array.isArray(value)) return value.map((item) => comparable(item));
+  if (typeof value === "string") return value.replace(AGENT_RAN_FOR, "<duration>");
   if (!value || typeof value !== "object") return value;
   const out = {};
   for (const [key, item] of Object.entries(value)) {

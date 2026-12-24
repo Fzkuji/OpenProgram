@@ -20,7 +20,7 @@
 <tr><th scope="row"><code translate="no">status &lt;provider&gt;</code></th><td>凭据能用吗？</td></tr>
 <tr><th scope="row"><code translate="no">list</code></th><td>每个 Provider 的列表</td></tr>
 <tr><th scope="row"><code translate="no">available [QUERY]</code></th><td>完整的可配置目录，含社区条目</td></tr>
-<tr><th scope="row"><code translate="no">discover</code> <code translate="no">adopt</code></th><td>扫描并导入本机已有凭据：<a href="auth.html">认证</a></td></tr>
+<tr><th scope="row"><code translate="no">discover</code> <code translate="no">adopt</code></th><td>扫描并导入本机已有凭据：<a href="auth.zh.html">认证</a></td></tr>
 <tr><th scope="row"><code translate="no">doctor</code></th><td>过期、刷新、冷却、冲突</td></tr>
 <tr><th scope="row"><code translate="no">aliases</code></th><td>短名</td></tr>
 </tbody>
@@ -58,12 +58,12 @@
 <tr><th scope="row" id="auto-models">可以使用的模型</th><td>默认是全部已启用的模型。在上面的列表里关闭某个模型，或运行 <code translate="no">openprogram models auto --exclude provider/model</code>，自动就不再使用它；<code translate="no">--allow provider/model</code> 和 <code translate="no">--allow-all</code> 恢复。在那里关闭的模型仍在模型菜单里。</td></tr>
 <tr><th scope="row">选中的模型出错</th><td>只要还没有写出内容，就依次再试最多三个模型。回复里的一行会写明由哪个模型回答，以及前面的模型因为什么停下；都没有回答时也会逐个写明。之后的消息继续用回答的那个模型。不需要<a href="providers.zh.html">备用模型设置</a>。</td></tr>
 <tr><th scope="row">不参与</th><td>消息带图片时，不能读图片的模型；上下文窗口放不下当前对话的模型；连续失败三次的模型，最长一分钟</td></tr>
-<tr><th scope="row">何时选</th><td>每条消息选一次：工具调用和回复用同一个模型。五分钟内的下一条消息在得分接近时继续用它，以便用上提示词缓存。</td></tr>
+<tr><th scope="row">何时选</th><td>每条消息选一次：工具调用和回复用同一个模型。提示词缓存有效期间，下一条消息继续用它：从回复结束起五分钟；把 Claude 的缓存设为一小时时为一小时。对它太难的消息改用更强的模型；简单的消息只有在比重新读取整个对话更省时才离开更强的模型。</td></tr>
 <tr><th scope="row">思考强度</th><td>低、中、高；选中的模型取它自己最接近的一档</td></tr>
 <tr><th scope="row">标题、记忆写入</th><td>用上次按名字选的模型；没有时用自动第一次选中的模型</td></tr>
 <tr><th scope="row">命令行</th><td><code translate="no">openprogram --print --model auto/auto "…"</code>；<code translate="no">openprogram models auto</code> 列出等级和允许使用的模型</td></tr>
-<tr><th scope="row">不适用</th><td>由<a href="third-party-harnesses.html">第三方 Harness</a> 运行的对话：交给 Harness 的是一个固定模型</td></tr>
+<tr><th scope="row">不适用</th><td>由<a href="third-party-harnesses.zh.html">第三方 Harness</a> 运行的对话：交给 Harness 的是一个固定模型</td></tr>
 </tbody>
 </table>
 <p class="note">自动选中哪个模型，就按哪个模型计费。不想让它使用的模型请关闭。</p>
-<p class="next"><a href="local-models.html">本地模型</a> · <a href="providers.html">Provider</a> · <a href="auth.html">认证</a> · <a href="several-keys.html">使用多个密钥</a> · <a href="fast-tier.html">Fast 模式</a> · <a href="thinking-effort.html">思考强度</a> · <a href="token-tracking.html">Token 统计</a> · <a href="third-party-harnesses.html">第三方 Harness</a></p>
+<p class="next"><a href="local-models.zh.html">本地模型</a> · <a href="providers.zh.html">Provider</a> · <a href="auth.zh.html">认证</a> · <a href="several-keys.zh.html">使用多个密钥</a> · <a href="fast-tier.zh.html">Fast 模式</a> · <a href="thinking-effort.zh.html">思考强度</a> · <a href="token-tracking.zh.html">Token 统计</a> · <a href="third-party-harnesses.zh.html">第三方 Harness</a></p>

@@ -393,6 +393,8 @@ def _search_match(value: str, query: str, mode: str) -> tuple[bool, int]:
         return True, 0
     if mode == "contains":
         return query in value, 0
+    if mode == "suffix":
+        return value.endswith(tuple(query.split())), 0
     return False, 0
 
 
@@ -411,7 +413,7 @@ def _search_rank(name: str, rel: str, query: str, mode: str) -> int | None:
 
 
 def _remote_search_rows(remote, project_id: str, path: str, query: str, mode: str,
-                        entry_type: str, include_ignored: bool,
+                        entry_type: str, include_ignored: bool, sort: str,
                         ) -> tuple[list[dict], tuple, tuple[str, str] | None]:
     """Search a project folder on its machine: one listing there, matched here."""
     try:
@@ -430,12 +432,13 @@ def _remote_search_rows(remote, project_id: str, path: str, query: str, mode: st
         if rank is not None:
             rows.append((rank, {"name": name, "path": rel, "type": kind, "size": size, "mtime": mtime,
                                 "project_id": project_id, "project_name": remote.project.name}))
-    rows.sort(key=lambda item: (item[0], item[1]["path"].casefold(), item[1]["path"]))
-    return _best_rows(rows), _basis_of(list(basis)), None
+    return _best_rows(rows, sort), _basis_of(list(basis)), None
 
 
-def _best_rows(rows: list[tuple[int, dict]]) -> list[dict]:
-    """The rows a snapshot keeps: all, or the best of a search that matches more than anybody pages through."""
+def _best_rows(rows: list[tuple[int, dict]], sort: str) -> list[dict]:
+    """The rows a snapshot keeps, in order: all, or the best of a search that matches more than anybody pages through."""
+    rows.sort(key=lambda item: (item[0] if sort == "rank_path" else -(item[1]["mtime"] or 0),
+                                item[1]["path"].casefold(), item[1]["path"]))
     return [row for _rank, row in rows[:_setting("_QUERY_MAX_SNAPSHOT_ITEMS")]]
 
 
@@ -452,16 +455,17 @@ _SUPERSEDED = ("SUPERSEDED", "a newer query replaced this one")
 
 def _search_rows(project_id: str, path: str, query: str, mode: str,
                  entry_type: str, include_ignored: bool = False, stopped: Callable[[], bool] = lambda: False,
-                 ) -> tuple[list[dict], tuple, tuple[str, str] | None]:
+                 sort: str = "rank_path") -> tuple[list[dict], tuple, tuple[str, str] | None]:
     """The files and folders whose name or path matches, by the rules of ``state.files.search_scope``.
 
-    ``stopped`` is asked in every folder; the search ends once it answers yes.
+    ``stopped`` is asked in every folder; the search ends once it answers yes. The rows are sorted
+    by how well they match, or with ``sort`` "recent" the last changed first.
     """
     if stopped():
         return [], (), _SUPERSEDED
     remote = _remote.target(project_id)
     if remote is not None:
-        return _remote_search_rows(remote, project_id, path, query, mode, entry_type, include_ignored)
+        return _remote_search_rows(remote, project_id, path, query, mode, entry_type, include_ignored, sort)
     root, project_name, error = _project_info(project_id)
     if error:
         return [], (), ("NOT_FOUND", error)
@@ -560,8 +564,7 @@ def _search_rows(project_id: str, path: str, query: str, mode: str,
         return [], (), (code, message)
     finally:
         directory_close(root_fd)
-    rows.sort(key=lambda item: (item[0], item[1]["path"].casefold(), item[1]["path"]))
-    return _best_rows(rows), _basis_of(basis), None
+    return _best_rows(rows, sort), _basis_of(basis), None
 
 
 def _query_page(snapshot: _QuerySnapshot, offset: int, page_size: int,
@@ -829,7 +832,7 @@ def _search_query(project_id: str, path: object, query: object,
         return _query_error(project_id, canonical_path or "",
                             code="INVALID_REQUEST", message="path is ignored",
                             kind="search")
-    if mode_name not in {"contains", "prefix", "exact", "fuzzy"}:
+    if mode_name not in {"contains", "prefix", "exact", "fuzzy", "suffix"}:
         return _query_error(project_id, canonical_path or "",
                             code="INVALID_REQUEST", message="unsupported match mode",
                             kind="search")
@@ -837,7 +840,7 @@ def _search_query(project_id: str, path: object, query: object,
         return _query_error(project_id, canonical_path or "",
                             code="INVALID_REQUEST", message="unsupported entry type",
                             kind="search")
-    if sort_name != "rank_path":
+    if sort_name not in {"rank_path", "recent"}:
         return _query_error(project_id, canonical_path or "",
                             code="INVALID_REQUEST", message="unsupported sort",
                             kind="search")
@@ -871,7 +874,7 @@ def _search_query(project_id: str, path: object, query: object,
             return _query_error(project_id, canonical_path or "",
                                 code="STALE_SNAPSHOT", kind="search")
         rows, basis, error = _search_rows(
-            project_id, canonical_path or "", query_text, mode_name, type_name, with_ignored, stopped,
+            project_id, canonical_path or "", query_text, mode_name, type_name, with_ignored, stopped, sort_name,
         )
         if error:
             code, message = error
@@ -883,7 +886,7 @@ def _search_query(project_id: str, path: object, query: object,
         return _query_page(snapshot, offset, size, "results", str(cursor))
 
     rows, basis, error = _search_rows(
-        project_id, canonical_path or "", query_text, mode_name, type_name, with_ignored, stopped,
+        project_id, canonical_path or "", query_text, mode_name, type_name, with_ignored, stopped, sort_name,
     )
     if error:
         code, message = error

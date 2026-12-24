@@ -41,6 +41,33 @@ test('a question reads its options and takes one by number or by name', () => {
   assert.deepEqual(request().hear('Skip.', en), { kind: 'decline' });
 });
 
+test('an option is chosen by its name, not by letters or by a sentence that holds it', () => {
+  const heard = (options, said, more = {}) => request({ options, ...more }).hear(said, en);
+  const yes = ['Yes', 'No'];
+  for (const said of ["I don't know yet", 'not sure', 'nothing', 'yesterday', '不知道']) assert.equal(heard(yes, said).kind, 'say', said);
+  for (const said of ['Yes, please.', 'okay, yes']) assert.deepEqual(heard(yes, said), { kind: 'answer', value: 'Yes' }, said);
+  assert.deepEqual(heard(yes, 'No, thanks.'), { kind: 'answer', value: 'No' });
+
+  const stores = ['Postgres (recommended)', 'SQLite'];
+  for (const said of ['postgres', "I'd like Postgres, please", "Let's go with the Postgres option", '用 Postgres 吧', '那就选Postgres']) {
+    assert.deepEqual(heard(stores, said), { kind: 'answer', value: stores[0] }, said);
+  }
+  for (const said of [
+    'not Postgres', "I don't want Postgres", 'anything but SQLite', 'No, Postgres.', '不要用 Postgres', '别用SQLite', '我不想用 Postgres', '用 Postgres 还是 SQLite',
+  ]) {
+    assert.equal(heard(stores, said).kind, 'say', said);
+    assert.deepEqual(heard(stores, said, { allow_custom: true }), { kind: 'answer', value: said }, said);
+    assert.equal(heard(stores, said, { multi: true }).kind, 'say', said);
+  }
+  assert.deepEqual(heard(stores, 'postgres and SQLite', { multi: true }), { kind: 'answer', value: stores });
+
+  // Part of a name does not choose the option that denies it.
+  assert.equal(heard(['Do not deploy', 'Ask me later'], 'deploy').kind, 'say');
+  assert.equal(heard(['不要部署到生产', '稍后再问'], '部署到生产').kind, 'say');
+  assert.deepEqual(heard(['重试', '不重试'], '不重试吧'), { kind: 'answer', value: '不重试' });
+  assert.deepEqual(heard(['Phase one (now)', 'Phase two (later)'], 'phase one'), { kind: 'answer', value: 'Phase one (now)' });
+});
+
 test('what is no option is asked again, twice at most, and never taken for one', () => {
   const asked = request();
   assert.match(asked.hear('yellow', en).words, /I heard: yellow\. That is none of the options\.[\s\S]*1: Red/);

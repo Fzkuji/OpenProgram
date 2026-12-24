@@ -124,7 +124,7 @@ def _resolve_finalize_context(req: TurnRequest) -> tuple[Any, Optional[int]]:
             deepcopy(req.profile_snapshot) if req.profile_snapshot is not None
             else _load_agent_profile(req.agent_id)
         )
-        return profile, _rcw(_resolve_model(profile, req.model_override))
+        return profile, _rcw(_resolve_model(profile, finalize.model_that_answered(req)))
     except Exception:
         return None, None
 

@@ -466,7 +466,7 @@ class CheckpointStore:
             canonical_operation = operation or "modify"
             if canonical_operation in {"write", "edit", "update", "add"}:
                 canonical_operation = "modify"
-        stats, diff_state = _line_stats(before_blob, after_blob)
+        stats, diff_state = self._count(turn_id, before, after, before_blob, after_blob)
         mutation_sequence = self._next_mutation_sequence(
             path=abs_path, session=self.session_dir.name,
         )
@@ -572,13 +572,14 @@ class CheckpointStore:
             if after_state.get("kind") in {"regular", "mesh_file"} and after_state.get("blob_ref")
             else None
         )
-        if before_bytes is None and after_bytes is not None:
+        # Like the line counts, from the state before the turn's first change of the file.
+        if after_bytes is not None and before_state.get("kind") == absent_kind:
             canonical_op = "create"
         elif before_bytes is not None and after_bytes is None:
             canonical_op = "delete"
         else:
             canonical_op = operation or "modify"
-        stats, diff_state = _line_stats(before_blob, after_blob)
+        stats, diff_state = self._count(turn_id, before_state, after_state, before_blob, after_blob)
         mutation_sequence = self._next_mutation_sequence(path=target_path, session=self.session_dir.name)
         manifest.commit(
             manifest_path,
@@ -630,6 +631,8 @@ class CheckpointStore:
                         if int(entry.get("first_sequence") or 0) > since and not self._same_recorded_state(
                                 entry.get("before") or {}, change.before):
                             entry["recoverability"] = "observed"
+                        if change.after.get("mode"):
+                            entry["after"] = {**entry["after"], "mode": change.after["mode"]}
                         continue
                 entry.pop("pending", None)
                 joined.append(entry)
@@ -641,10 +644,11 @@ class CheckpointStore:
                     **({"project_locator": {**project_locator, "path": Path(
                         os.path.relpath(path, project_locator["recorded_root"])).as_posix()}} if project_locator else {}),
                 }
+            first = entry.get("before") or change.before
             entry.update({
                 "status": "committed", "recoverability": "observed", "after": change.after,
-                "operation": "create" if change.before["kind"] == "absent"
-                else "delete" if change.after["kind"] == "absent" else "modify",
+                "operation": "delete" if change.after["kind"] == "absent"
+                else "create" if first["kind"] == "absent" else "modify",
                 "stats": {"added": change.added, "removed": change.removed, "binary": change.diff_state == "binary"},
                 "diff_state": change.diff_state, "mutation_sequence": sequence, "committed_at": moment,
                 "workspace_root": workspace_root,
@@ -667,6 +671,16 @@ class CheckpointStore:
             folder for turn_id in self.with_history(turn_ids)
             for folder in manifest.load(turn_manifest_path(self.session_dir, turn_id)).get("empty_folders") or ()})
 
+    def _count(
+        self, turn_id: str, before: dict, after: dict, before_blob: Path | None, after_blob: Path | None,
+    ) -> tuple[dict, str]:
+        """``(stats, diff_state)`` between two recorded states; the earlier one may be stored in a snapshot."""
+        if not before.get("snapshot"):
+            return _line_stats(before_blob, after_blob)
+        entry = {"before": before, "after": after}
+        self._count_joined(turn_id, [entry])
+        return entry["stats"], entry["diff_state"]
+
     def _count_joined(self, turn_id: str, entries: list[dict]) -> None:
         """Count the lines of files this turn had changed before: from its first state to its last."""
         from openprogram.state.store.snapshot.project_snapshots import contents
@@ -688,7 +702,9 @@ class CheckpointStore:
         for entry in entries:
             before, after = content(entry["before"]), content(entry["after"])
             if before is None or after is None or time.monotonic() > deadline:
-                entry.update(stats={"added": None, "removed": None, "binary": False}, diff_state="timeout")
+                large = any(int(entry[side].get("size") or 0) > _STATS_MAX_BYTES for side in ("before", "after"))
+                entry.update(stats={"added": None, "removed": None, "binary": False},
+                             diff_state="large" if large else "timeout")
             elif b"\0" in before or b"\0" in after:
                 entry.update(stats={"added": None, "removed": None, "binary": True}, diff_state="binary")
             else:
@@ -1746,7 +1762,9 @@ class CheckpointStore:
         """
         actual = self._inspect_state(action["path"])
         if self._state_matches(actual, action["rollback"]):
-            return "source"
+            # An action may change only the permissions, and then the content is that of both.
+            changed = self._state_matches(actual, action["target"]) and actual.get("mode") == action["target"].get("mode")
+            return "target" if changed and actual.get("mode") != action["rollback"].get("mode") else "source"
         if self._state_matches(actual, action["target"]):
             return "target"
         if actual.get("kind") == "absent":

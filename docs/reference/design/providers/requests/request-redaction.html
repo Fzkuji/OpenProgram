@@ -30,8 +30,10 @@
 <tr><th scope="row">Covers</th><td>System prompt, user text, assistant text and thinking, tool-call arguments, tool results, tool definitions</td></tr>
 <tr><th scope="row">Skips</th><td>Image and media <code translate="no">data</code>, <code translate="no">thought_signature</code>, <code translate="no">thinking_signature</code>, ids, <code translate="no">cache_control</code></td></tr>
 <tr><th scope="row">Original <code translate="no">Context</code></th><td>Never changed; unchanged parts are shared</td></tr>
-<tr><th scope="row">Precision</th><td>An assigned value counts only when it looks random. Variables, calls, type names, templates, paths, plain words and documentation examples (<code translate="no">sk-ant-xxxx</code>, <code translate="no">your-api-key</code>) stay as they are</td></tr>
+<tr><th scope="row">Precision</th><td>An assigned value counts only when it looks random. Variables, calls, type names, templates, paths, plain words and documentation examples (<code translate="no">sk-ant-xxxx</code>, <code translate="no">your-api-key</code>) stay as they are. A value that begins like a path or a reference (<code translate="no">/</code>, <code translate="no">@</code>, <code translate="no">&amp;</code>, <code translate="no">&lt;</code>) counts when no word stands between its separators, since Base64 has the slash too</td></tr>
+<tr><th scope="row">Values without quotes</th><td>End at a comma or a semicolon and hold no bracket, as code does. A line that is <code translate="no">NAME=value</code> alone, as in a <code translate="no">.env</code> file, gives its whole value</td></tr>
 <tr><th scope="row">Every occurrence</th><td>A value found once is replaced everywhere in the request, also where nothing around it marks it as a secret</td></tr>
+<tr><th scope="row">Once per message</th><td>A message is searched by the first request that holds it, and again only when the user's own entries or the mail setting change. The next requests search what was added; a new value is looked for in all messages once. What is kept is described in <a href="request-build.html">Request building</a></td></tr>
 <tr><th scope="row">Signed thinking</th><td>Only values known from elsewhere in the request are replaced, so a signature stays valid</td></tr>
 <tr><th scope="row">Placeholder id</th><td>Eight hexadecimal digits of an HMAC of the value, under a key in the profile's <code translate="no">secrets/redaction.key</code>. One value has one placeholder in every request: prompt caches stay valid, and sealed reasoning still names the right value after older messages are dropped</td></tr>
 <tr><th scope="row">Instruction</th><td>A request with a placeholder ends its system prompt with a paragraph that tells the model to copy placeholders exactly</td></tr>
@@ -54,7 +56,7 @@
 <p>A tool call whose arguments still name a placeholder does not run (<code translate="no">misnamed_placeholder</code>, asked by <code translate="no">GuardedToolCall</code>): one of no known value, or a known one without its brackets. The model reads the reason and copies the placeholder again. A placeholder the conversation's own messages or files hold as text, such as this page, is no error.</p>
 
 <h2 id="lifetime">Lifetime</h2>
-<p>One vault per provider call, built from the real-valued history. The process also remembers up to 4096 replaced values for a reply that names a value whose source has left the conversation.</p>
+<p>One vault per provider call, built from the real-valued history. The process also remembers up to 4096 replaced values for a reply that names a value whose source has left the conversation. A reply gets only values hidden for the same side: for one agent of the model gateway, or for OpenProgram's own conversations.</p>
 <p>A request with sealed text (signed thinking, encrypted reasoning, a remote compaction) also stores its values, encrypted with the placeholder key, so the next process can restore them. Each conversation keeps its own copy. It ends with the conversation, or 30 days after the conversation last sent a request with sealed text.</p>
 
 <h2 id="records-and-allowances">Records and allowances</h2>

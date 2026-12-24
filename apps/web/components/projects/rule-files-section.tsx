@@ -6,7 +6,7 @@
  * use it in the project's conversations. They are read where they are, so
  * none is shown when the folder has none.
  */
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import { SettingsRow, SettingsSection } from "@/components/settings/settings-ui";
 import { Switch } from "@/components/ui/switch";
@@ -26,26 +26,36 @@ interface RuleFile {
   missing: boolean;
 }
 
+/** Each project has its own instance, so that an answer for the project shown
+ *  before does not become the list of this one. */
 export function RuleFilesSection({ projectId }: { projectId: string }) {
+  return <ProjectRuleFiles key={projectId} projectId={projectId} />;
+}
+
+function ProjectRuleFiles({ projectId }: { projectId: string }) {
   const { text } = useTranslation();
   const [files, setFiles] = useState<RuleFile[]>([]);
   const [busy, setBusy] = useState("");
+  // A read sent before a switch was used answers with the state before it.
+  const changes = useRef(0);
   const url = `/api/projects/${encodeURIComponent(projectId)}/rule-files`;
 
-  const read = useCallback(async () => {
-    try { setFiles((await jsonFetch<{ files: RuleFile[] }>(url)).files); } catch { /* The next visit reads again. */ }
+  const read = useCallback(() => {
+    const at = changes.current;
+    jsonFetch<{ files: RuleFile[] }>(url).then((answer) => {
+      if (at === changes.current) setFiles(answer.files);
+    }, () => { /* The next visit reads again. */ });
   }, [url]);
   useEffect(() => {
-    setFiles([]);
-    void read();
+    read();
     // An import can switch some on; the folder changes outside OpenProgram.
-    const again = () => void read();
-    window.addEventListener("focus", again);
-    return () => window.removeEventListener("focus", again);
+    window.addEventListener("focus", read);
+    return () => window.removeEventListener("focus", read);
   }, [read]);
 
   async function use(path: string, used: boolean) {
     setBusy(path);
+    changes.current += 1;
     try {
       setFiles((await jsonFetch<{ files: RuleFile[] }>(url, { method: "POST", body: JSON.stringify({ path, used }) })).files);
     } catch {
@@ -59,7 +69,9 @@ export function RuleFilesSection({ projectId }: { projectId: string }) {
     const when = file.applies === "files"
       ? text(`When the agent opens ${file.globs.join(", ")}`, `智能体打开 ${file.globs.join("、")} 时`)
       : file.applies === "described"
-        ? text(`When it fits the task: ${file.about || file.path}`, `与任务相符时：${file.about || file.path}`)
+        ? file.about
+          ? text(`When it fits the task: ${file.about}`, `与任务相符时：${file.about}`)
+          : text("When you name it in a message", "您在消息中指名时")
         : text("In every conversation of this project", "本项目的每个对话");
     return `${file.owner} · ${when}`;
   };

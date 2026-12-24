@@ -359,11 +359,11 @@ SETTINGS: list[SettingSpec] = [
         choice_labels={"snapshots": ("Snapshots of the project", "项目快照"),
                        "compare": ("Both, and log differences", "两种都做并记录差异"),
                        "scan": ("Scan for small files", "扫描小文件")},
-        help="How the files a command or an outside agent such as Claude Code deletes or overwrites are kept for "
-             "Rewind. snapshots: a copy of the project folder before and after each command or turn, for 30 days. "
+        help="How the files a command, a tool of an MCP server or a plugin, or an outside agent such as Claude Code "
+             "deletes or overwrites are kept for Rewind. snapshots: a copy of the project folder before and after each command or turn, for 30 days. "
              "scan: only files up to 512 KB, 64 for each command or turn. compare: both, and what only the scan found is written to the log.",
         label_zh="记录命令前后的文件",
-        help_zh="命令或外部智能体（例如 Claude Code）删除或覆盖的文件怎样保存，供回退使用。"
+        help_zh="命令、MCP 服务器或插件的工具、外部智能体（例如 Claude Code）删除或覆盖的文件怎样保存，供回退使用。"
                 "snapshots：每条命令或每一轮前后各保存一份项目文件夹的快照，保留 30 天。"
                 "scan：只保存 512 KB 以内的文件，每条命令或每一轮最多 64 个。compare：两种都做，只有扫描发现的改动写入日志。",
     ),
@@ -971,9 +971,9 @@ SETTINGS: list[SettingSpec] = [
              "minutes, for 30 minutes at most, so your next message still reads "
              "it from the cache. This happens only when it can save at least "
              "$0.05, and as often as your own pauses of the last 30 days make "
-             "worthwhile. Token usage lists these requests as cache_refresh.",
+             "worthwhile. Token usage lists these requests as Keeping the prompt cache.",
         label_zh="暂停期间保持 5 分钟缓存",
-        help_zh="用于 Anthropic 模型，包括通过 Amazon Bedrock 使用时。对话暂停期间，每隔几分钟重新发送一次它的上一个请求，最长 30 分钟，这样你的下一条消息仍能从缓存读取。只在至少能省 $0.05 时才发送，次数按你最近 30 天的实际停顿决定。用量页把这些请求记为 cache_refresh。",
+        help_zh="用于 Anthropic 模型，包括通过 Amazon Bedrock 使用时。对话暂停期间，每隔几分钟重新发送一次它的上一个请求，最长 30 分钟，这样你的下一条消息仍能从缓存读取。只在至少能省 $0.05 时才发送，次数按你最近 30 天的实际停顿决定。用量页把这些请求记为“保持提示词缓存”。",
     ),
     SettingSpec(
         key="usage.third_party_harnesses", path=("usage", "third_party_harnesses"),
@@ -981,9 +981,9 @@ SETTINGS: list[SettingSpec] = [
         apply=APPLY_LIVE, default=True,
         help="Read the session files Claude Code, Codex and Antigravity keep on this computer "
              "and show their sessions, tokens, estimated cost and Codex plan quota "
-             "on the Third-Party Harnesses page. Read only; the files never leave this computer.",
+             "on the Third-Party Clients page. Read only; the files never leave this computer.",
         label_zh="读取 Claude Code、Codex 和 Antigravity 的会话",
-        help_zh="读取 Claude Code、Codex 和 Antigravity 在这台电脑上保存的会话文件，在“第三方 Harness”页显示它们的会话、token、估算费用和 Codex 套餐额度。只读；文件不会离开这台电脑。",
+        help_zh="读取 Claude Code、Codex 和 Antigravity 在这台电脑上保存的会话文件，在“第三方客户端”页显示它们的会话、token、估算费用和 Codex 套餐额度。只读；文件不会离开这台电脑。",
     ),
     # The model each harness uses outside a chat (Settings → Third-Party
     # Harnesses → Models; routes/settings/harness_models.py). "" is the

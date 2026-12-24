@@ -277,7 +277,7 @@ def test_a_sidecar_that_never_gets_past_starting_says_it_cannot_reach_tailscale(
     ways.set_anywhere_configured(True)
     manager.start(18100, _auth().allow_origins)
     assert manager.status()["state"] == "starting"
-    monkeypatch.setattr(ways, "_REACH_SECONDS", 0.0)
+    monkeypatch.setattr(ways, "_REACH_SECONDS", -1.0)  # long over, also on a clock that moves in steps
     status = manager.status()
     assert status["state"] == "error" and "reach Tailscale" in status["message"]
     # It keeps trying; a sign-in link that comes late replaces the error.

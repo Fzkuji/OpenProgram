@@ -72,7 +72,7 @@
 <tr><th scope="row">不可用</th><td>说明原因：没有 <code translate="no">origin</code>、HEAD 游离，或在默认分支上</td></tr>
 <tr><th scope="row">无法访问 GitHub</th><td>显示原因；之前读到的结果保留。没有 <code translate="no">gh</code> 或没有登录不会被当作“没有拉取请求”</td></tr>
 <tr><th scope="row"><code translate="no">gh</code> 的登录信息在 macOS 钥匙串里</th><td>“查找此分支的 PR”，并说明原因。菜单打开时不查找：<code translate="no">gh</code> 只在点击这一行时和在窗口中运行</td></tr>
-<tr><th scope="row">有未提交改动</th><td>“提交并让 Agent 开 PR……”把指令放进输入框，不发送</td></tr>
+<tr><th scope="row">有未提交改动</th><td>“提交并让 Agent 开 PR……”把指令加在输入框草稿的下面，不发送</td></tr>
 <tr><th scope="row">有 <code translate="no">origin</code></th><td>“所有 PR……”打开拉取请求窗口</td></tr>
 </tbody>
 </table>
@@ -108,6 +108,7 @@
 <tr><th scope="row">带上改动</th><td>依次 stash（含未跟踪）、切换、pop</td></tr>
 <tr><th scope="row">pop 冲突</th><td>切换保留，改动留在最新 stash，卡片会说明</td></tr>
 <tr><th scope="row">不提供</th><td>强制切换或丢弃</td></tr>
+<tr><th scope="row">仓库属于另一个用户</th><td>Git 拒绝打开它（“dubious ownership”），网络共享上常见。状态带有 <code translate="no">code: dubious_ownership</code>、git 的原话和它给出的命令；标签显示<strong>Git 已拒绝</strong>，菜单只有原因、可复制的命令和<strong>重试</strong>。在 Windows 上文件夹用双引号括起，那里的每种 shell 都能识别。OpenProgram 不写入 <code translate="no">safe.directory</code></td></tr>
 </tbody>
 </table>
 

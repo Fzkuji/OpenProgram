@@ -12,6 +12,7 @@ from types import SimpleNamespace
 
 import pytest
 import yaml
+from tests.support.started_command import python_command
 
 FAKE = Path(__file__).with_name("fake_dsh_acp.py")
 
@@ -80,6 +81,11 @@ def test_the_chats_get_the_persons_own_routes_and_start(wired) -> None:
     assert client.gateway_overlay() is None and client.launch_args() == []
 
 
+def _dump(config: str) -> str:
+    """A dsh that prints ``config`` as the configuration it ships."""
+    return f"import sys\nif sys.argv[3] != '--dump-default-config': sys.exit(2)\nsys.stdout.write({config!r})\n"
+
+
 def test_a_start_not_known_is_dshs_own(tmp_path, monkeypatch) -> None:
     monkeypatch.setenv("OPENPROGRAM_DATA_DIR", str(tmp_path / "state"))
     monkeypatch.setenv("DSH_HOME", str(tmp_path / "dsh"))
@@ -90,14 +96,12 @@ def test_a_start_not_known_is_dshs_own(tmp_path, monkeypatch) -> None:
     (home / "cordis.patch.yml").write_text(
         "- id: agent-default-model # openprogram\n  config:\n    provider: openprogram-responses\n    model: x/y\n")
     # the start is the one the installed dsh ships, as it prints it
-    binary = tmp_path / "dsh-bin"
-    binary.write_text("#!/bin/sh\n[ \"$3\" = --dump-default-config ] || exit 2\n"
-                      "printf -- '- id: agent-default-model\\n  config:\\n    provider: shipped\\n    model: m\\n'\n")
-    binary.chmod(0o755)
+    binary = python_command(tmp_path, "dsh-bin", _dump(
+        "- id: agent-default-model\n  config:\n    provider: shipped\n    model: m\n"))
     monkeypatch.setenv("DSH_BINARY", str(binary))
     assert client.gateway_overlay() == [{"id": "agent-default-model", "config": {"provider": "shipped", "model": "m"}}]
     # one dsh can't say is named by nobody: no start is made up
-    binary.write_text("#!/bin/sh\nexit 1\n")
+    python_command(tmp_path, "dsh-bin", "raise SystemExit(1)\n")
     import os
     os.utime(binary, (1, 1))
     assert client.gateway_overlay() is None and client.own_model() == ""
@@ -113,9 +117,10 @@ def test_a_turn_runs_on_the_overlay_and_never_on_a_gateway_model(wired, tmp_path
 
     argv = tmp_path / "argv.txt"
     log = tmp_path / "dsh.log"
-    binary = tmp_path / "dsh-bin"
-    binary.write_text(f'#!/bin/sh\nprintf "%s\\n" "$@" > "{argv}"\nexec "{sys.executable}" "{FAKE}" "$@"\n')
-    binary.chmod(0o755)
+    binary = python_command(tmp_path, "dsh-bin", (
+        "import pathlib, runpy, sys\n"
+        f"pathlib.Path({str(argv)!r}).write_text('\\n'.join(sys.argv[1:]))\n"
+        f"runpy.run_path({str(FAKE)!r}, run_name='__main__')\n"))
     monkeypatch.setenv("DSH_BINARY", str(binary))
     monkeypatch.setenv("FAKE_DSH_LOG", str(log))
     pool = ProcessPool(starter=client.start_acp_server)
@@ -173,9 +178,7 @@ def _urls(value) -> list:
 
 
 def _shipping(tmp_path, monkeypatch) -> None:
-    binary = tmp_path / "dsh-shipped"
-    binary.write_text("#!/bin/sh\n[ \"$3\" = --dump-default-config ] || exit 2\ncat <<'X'\n" + SHIPPED + "X\n")
-    binary.chmod(0o755)
+    binary = python_command(tmp_path, "dsh-shipped", _dump(SHIPPED))
     monkeypatch.setenv("DSH_BINARY", str(binary))
 
 

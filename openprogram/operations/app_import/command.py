@@ -27,6 +27,11 @@ def counted(items: list[dict[str, Any]]) -> str:
     return ", ".join(f"{kinds[kind]} {words[kinds[kind] != 1]}" for kind, words in _KINDS.items() if kinds[kind])
 
 
+def renames(rows: list[dict[str, Any]], words: str) -> list[str]:
+    """A line for each thing among ``rows`` that has another name here; ``words`` joins the two."""
+    return [f"{name['from']} {words.format(name['to'])}." for row in rows for name in row.get("renamed") or ()]
+
+
 def _listing(items: list[dict[str, Any]]) -> str:
     lines = []
     for app, label in APPS.items():
@@ -35,6 +40,7 @@ def _listing(items: list[dict[str, Any]]) -> str:
             ticked = [i for i in new if i["suggested"]]
             lines.append(f"{label} ({app}): {counted(new)}"
                          + (f"; {len(ticked)} would be imported" if ticked else "; none is imported without being chosen"))
+            lines += [f"  {line}" for line in renames(ticked, "is added as {}: the name is in use")]
     if not lines:
         return "Nothing new to import from the other agents on this computer."
     return "\n".join([*lines, "", "/import all brings over what is new, /import APP that of one app, without secrets. "
@@ -45,6 +51,7 @@ def _outcome(outcome: dict[str, Any]) -> str:
     done = [r for r in outcome["results"] if r["status"] in ("added", "updated")]
     failed = [r for r in outcome["results"] if r["status"] == "failed"]
     lines = [f"Imported {counted(done)}." if done else "Nothing was imported."]
+    lines += renames(done, "is {} here")
     lines += [f"Not imported: {r.get('name') or r['id']}: {r['error']}" for r in failed]
     if outcome["run"]:
         lines.append("/import undo takes it back.")

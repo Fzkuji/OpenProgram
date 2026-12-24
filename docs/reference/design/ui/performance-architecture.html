@@ -165,7 +165,7 @@
 <p>The JSON output separates the first DOM commit showing the latest reply, the full read, overscan mounting, return through an empty conversation, incremental text and unrelated updates. Keep raw samples and compare median and 95th percentile on the same machine. Investigate increases above 10% at the 95th percentile. Browser layout, paint and network latency need separate traces.</p>
 
 <h3 id="budgets">Budgets</h3>
-<p><code translate="no">apps/web/tests/perf/perf-budgets.json</code> holds each count per scenario and scale; its section <code translate="no">work</code> is described <a href="#work">below</a>.</p>
+<p><code translate="no">apps/web/tests/perf/perf-budgets.json</code> holds each count per scenario and scale; its section <code translate="no">work</code> is described <a href="#work">below</a>. <code translate="no">unmeasured</code> names the scenarios whose budget is an estimate; the next run that sets budgets removes them from it.</p>
 <ul>
 <li>A count fails above its budget plus the tolerance for its kind: 10% or 2 for counts, 25% or 12 for forced layouts and style recalculations, 25% or 50 for components rendered, 10% or 1 KB for storage bytes, 1% or 5 for DOM nodes (every element but scripts and links), none for requests leaving the origin.</li>
 <li><code translate="no">flat</code> lists the counts that must not grow from N to 10N; <code translate="no">grows</code> names each exception with its reason; <code translate="no">unsteady</code> names counts that are reported and not held.</li>

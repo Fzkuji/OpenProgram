@@ -4,6 +4,7 @@ Design: docs/reference/design/runtime/security/permission-decision.html
 """
 from __future__ import annotations
 
+from collections.abc import Mapping
 import fnmatch
 from typing import Any
 
@@ -443,8 +444,10 @@ def permission_decision(agent_tool, req, args: dict) -> Decision:
     by_mode = own.layer == "mode"
     if other is None or (own.outcome == "deny" and not by_mode):
         return own
+    # A hook may have rewritten what the call runs; the outer call holds that, and it is what runs.
+    held = args.get(other.held_in)
     what_runs = _decide(
-        other.tool, req, other.arguments,
+        other.tool, req, {**other.arguments, **held} if isinstance(held, Mapping) else other.arguments,
         allowed_by=own.rule if own.outcome == "allow" and not by_mode else None,
     )
     if own.outcome == "ask" and not by_mode and what_runs.outcome != "deny":

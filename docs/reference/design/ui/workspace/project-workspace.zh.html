@@ -48,7 +48,7 @@
 <thead class="sr"><tr><th scope="col">动作</th><th scope="col">请求与应答</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">project_file_tree</code></th><td><code translate="no">project_id</code>, <code translate="no">path</code> （相对路径，<code translate="no">""</code> 为根）。一层目录。</td></tr>
-<tr><th scope="row"><code translate="no">project_file_search</code></th><td>按名字和相对路径搜索，不透明游标在不可变快照上分页；覆盖 <a href="../../../../capabilities/tools.zh.html#files-and-code">agent 的搜索所覆盖的文件</a>，带 <code translate="no">include_ignored</code> 时也包含忽略的文件。</td></tr>
+<tr><th scope="row"><code translate="no">project_file_search</code></th><td>按名字和相对路径搜索，不透明游标在不可变快照上分页；覆盖 <a href="../../../../capabilities/tools.zh.html#files-and-code">agent 的搜索所覆盖的文件</a>，带 <code translate="no">include_ignored</code> 时也包含忽略的文件。<code translate="no">mode: "suffix"</code> 一次查询多个文件名结尾，<code translate="no">sort: "recent"</code> 把最近修改的排在前面。</td></tr>
 <tr><th scope="row"><code translate="no">project_text_search</code></th><td>包含某文本的行：<code translate="no">query</code>、<code translate="no">regex</code>、<code translate="no">match_case</code>、<code translate="no">include_ignored</code>。回复 <code translate="no">files</code> 及其 <code translate="no">lines</code>、<code translate="no">more</code> 和 <code translate="no">incomplete</code>。</td></tr>
 <tr><th scope="row"><code translate="no">project_file_read</code></th><td><code translate="no">{content, size, mtime, truncated}</code>，或 <code translate="no">binary</code> / <code translate="no">too_large</code></td></tr>
 <tr><th scope="row"><code translate="no">project_file_write</code></th><td>UTF-8 文本，上限 5 MB，父目录须存在。<code translate="no">expected_mtime</code> 不符时回 <code translate="no">conflict</code>。</td></tr>

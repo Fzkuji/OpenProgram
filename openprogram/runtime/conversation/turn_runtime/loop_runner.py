@@ -407,11 +407,16 @@ def resolve_agent_runtime(
     if not override and getattr(req, "session_id", None):
         from openprogram.runtime.conversation.session_settings.session_model import (
             ensure_session_chat_model,
+            follows_auto,
             read_session_chat_model,
             override_string,
         )
         if req.profile_snapshot is not None:
             provider, model_id = read_session_chat_model(req.session_id)
+        elif saved_runtime_contract and follows_auto(req.session_id, getattr(req, "agent_id", None)):
+            # The model was chosen when the turn began; the checkpoint names it.
+            from openprogram.models.auto_ref import AUTO_PAIR
+            provider, model_id = AUTO_PAIR
         else:
             provider, model_id = ensure_session_chat_model(
                 req.session_id, getattr(req, "agent_id", None),
@@ -1755,8 +1760,11 @@ def run_loop_blocking(
     # ``turn_over`` is set when the drain's loop is done.
     _turn_over = threading.Event()
 
+    from openprogram.state.store.snapshot.checkpoint.helpers import begin_turn, finish_turn
+
     # Run the async drain in a fresh loop (we're in a thread).
     loop = asyncio.new_event_loop()
+    begin_turn()
     try:
         from openprogram.host._platform.power import prevent_idle_sleep
 
@@ -1770,8 +1778,6 @@ def run_loop_blocking(
     finally:
         _turn_over.set()
         _close_turn_loop(loop)
-        from openprogram.state.store.snapshot.checkpoint.helpers import finish_turn
-
         finish_turn()
 
 

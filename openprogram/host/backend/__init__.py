@@ -24,6 +24,7 @@ know nothing of configured machines.
 from __future__ import annotations
 
 import contextlib
+import os
 import re
 import subprocess
 from dataclasses import dataclass
@@ -90,7 +91,7 @@ def _session_mounts(session_id: str | None) -> tuple[str, ...]:
             paths.extend(runtime_facts.session_additional_working_dirs(session_id))
     out: list[str] = []
     for path in paths:
-        if path and path.startswith("/") and path not in out:
+        if path and (path.startswith("/") or os.path.isabs(path)) and path not in out:
             out.append(path)
     return tuple(out)
 
@@ -117,6 +118,12 @@ SHELLS: dict[str, Shell] = {}
 def shell_for(machine) -> Shell | None:
     """The shell of ``machine``'s connection method, or None when commands cannot run through it."""
     return SHELLS.get(machine.method) if machine is not None and machine.connection is not None else None
+
+
+def keeps_own_files(backend: Backend) -> bool:
+    """Whether the commands of ``backend`` change files on another machine, which no scan here sees."""
+    shell = SHELLS.get(getattr(backend, "backend_id", ""))
+    return shell is not None and shell.remote_files
 
 
 def backend_for(machine, session_id: str | None = None) -> Backend:
@@ -244,6 +251,7 @@ __all__ = [
     "backend_for",
     "container_name",
     "format_mesh_uri",
+    "keeps_own_files",
     "parse_mesh_uri",
     "wait_idle",
 ]

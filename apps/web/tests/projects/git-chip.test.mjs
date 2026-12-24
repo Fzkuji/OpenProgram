@@ -19,14 +19,16 @@ registerHooks({
   load(url, context, next) {
     let source;
     if (url.endsWith('/lib/i18n/index.ts')) source = 'export const useTranslation=()=>({text:(en)=>en});';
-    if (url.endsWith('/components/ui/button.tsx')) source = 'export const buttonVariants=()=>"";';
+    if (url.endsWith('/components/ui/button.tsx')) source = 'import {createElement} from "react";export const buttonVariants=()=>"";export const Button=({variant,size,...props})=>createElement("button",props);';
+    if (url.endsWith('/components/ui/copy-button.tsx')) source = 'import {createElement} from "react";export const CopyButton=({value})=>createElement("button",{"data-copy":value});';
+    if (url.endsWith('/lib/machines/store.ts')) source = 'export const findMachine=(items,id)=>items.find((each)=>each.id===id);export const useMachines=(sel)=>sel({items:[{id:"nas",name:"The NAS"}]});';
     if (url.endsWith('/components/solar-icons/index.ts')) source = 'export const SolarIcon=()=>null;';
     if (url.endsWith('/lib/session-store/session-scope.tsx')) source = 'export const useOptionalScopedSessionId=()=>"s1";';
     if (url.endsWith('/lib/desktop/bridge/bridge-api.ts')) source = 'export const desktopBridge=()=>({openExternal:u=>globalThis.gitOpened.push(u)});';
     if (url.endsWith('/lib/tabs/center-tabs-store.ts')) source = 'export const useCenterTabs=sel=>sel({openReviewTab:(...a)=>globalThis.gitReviews.push(a)});';
     if (url.endsWith('/components/ui/popover.tsx')) source = 'export const Popover=({children})=>children;export const PopoverTrigger=Popover;export const PopoverContent=Popover;';
     if (url.endsWith('/components/ui/tooltip.tsx')) source = 'export const HoverTip=({children})=>children; export const TipBody=()=>null;';
-    if (url.endsWith('/lib/session-store/index.ts')) source = 'export const useSessionStore=sel=>sel(globalThis.gitStore);useSessionStore.getState=()=>globalThis.gitStore;';
+    if (url.endsWith('/lib/session-store/index.ts')) source = 'export const COMPOSER_NEW_KEY="__new__";export const useSessionStore=sel=>sel(globalThis.gitStore);useSessionStore.getState=()=>globalThis.gitStore;';
     if (url.endsWith('/lib/net/ws/ws-request.ts')) source = 'export const wsRequest=(...args)=>globalThis.gitRequest(...args);';
     if (url.endsWith('/pull-requests/pull-requests-dialog.tsx')) source = 'export const PullRequestsDialog=(p)=>{(globalThis.gitPulls??=[]).push(p);return null;};';
     if (source) return { format: 'module', source, shortCircuit: true };
@@ -55,7 +57,7 @@ const STATUS = {
 
 function setup(statusFor) {
   const calls = [];
-  globalThis.gitStore = { runningTasks: {}, conversations: { s1: {} }, currentSessionId: 's1', setComposerInputFor: (k, v) => { globalThis.gitDraft = v; }, focusComposer() {}, activeChatKey: 's1' };
+  globalThis.gitStore = { composerDrafts: {}, runningTasks: {}, conversations: { s1: {} }, currentSessionId: 's1', setComposerInputFor: (k, v) => { globalThis.gitDraft = v; }, focusComposer() {}, activeChatKey: 's1' };
   globalThis.gitReviews = []; globalThis.gitOpened = [];
   globalThis.gitRequest = async (action, payload) => {
     calls.push([action, payload]);
@@ -108,8 +110,9 @@ test('a dirty folder opens branches in a worktree; review and the agent hand-off
   assert.equal(calls.find(([a]) => a === 'git_switch_branch'), undefined);
   await act(async () => row('2 uncommitted files').dispatchEvent(new Event('click', { bubbles: true })));
   assert.deepEqual(globalThis.gitReviews[0], ['s1', undefined, 'unstaged', undefined, undefined]);
+  globalThis.gitStore.composerDrafts.s1 = 'A long message that is not sent.';
   await act(async () => row('Commit & open PR').dispatchEvent(new Event('click', { bubbles: true })));
-  assert.match(globalThis.gitDraft, /pull request/);
+  assert.match(globalThis.gitDraft, /^A long message that is not sent\.\n\nCommit .*pull request/s, 'what is typed there stays');
   await unmount();
 });
 
@@ -419,6 +422,12 @@ test('a folder on another machine is read and changed there: branches, worktrees
     ]);
     assert.deepEqual(calls[0], ['git_folder_status', { ...there, include_branches: false }]);
     assert.match(host.textContent, /pull request/);
+    if (files) {
+      const row = [...host.querySelectorAll('.git-menu button')].find((el) => el.textContent.startsWith('2 uncommitted files'));
+      assert.equal(row.getAttribute('aria-disabled'), null);
+      await act(async () => row.dispatchEvent(new Event('click', { bubbles: true })));
+      assert.deepEqual(globalThis.gitReviews, [['s1', undefined, 'unstaged', undefined, undefined]], 'Review reads the folder there');
+    }
     const main = [...host.querySelectorAll('.git-menu-branches > button')].find((row) => row.textContent === 'main');
     await act(async () => { main.dispatchEvent(new window.Event('click', { bubbles: true })); });
     // Uncommitted changes there stay where they are, as they do here.
@@ -427,4 +436,28 @@ test('a folder on another machine is read and changed there: branches, worktrees
     assert.ok(calls.every(([, payload]) => payload.machine_id === 'ubuntu'));
     await unmount();
   }
+});
+
+test('a repository that git refuses says why and how to allow it', async () => {
+  const refused = {
+    is_repo: true, code: 'dubious_ownership', error: 'Git does not open this repository',
+    detail: "fatal: detected dubious ownership in repository at '//nas/work/app'",
+    command: 'git config --global --add safe.directory "%(prefix)///nas/work/app"',
+  };
+  let allowed = false;
+  const calls = setup(() => (allowed ? { ...STATUS, root: '//nas/work/app' } : refused));
+  const { host, unmount } = await mount([h(GitChip, { path: '/refused', machineId: 'nas', order: 0 })]);
+  const pill = host.querySelector('button.git-seg-blocked');
+  assert.equal(pill.textContent, 'Git blocked');
+  const card = host.querySelector('[role="alert"]');
+  assert.match(card.textContent, /belongs to another user.*does not change Git's settings.*Run this on The NAS.*dubious ownership/s);
+  assert.equal(card.querySelector('[data-copy]').getAttribute('data-copy'), refused.command);
+  assert.equal(host.querySelector('.git-menu-branches'), null, 'nothing that git would refuse is offered');
+  allowed = true;
+  const again = [...card.querySelectorAll('button')].find((button) => button.textContent === 'Try again');
+  await act(async () => again.dispatchEvent(new Event('click', { bubbles: true })));
+  assert.equal(host.querySelector('.git-seg-blocked'), null);
+  assert.equal(host.querySelector('.git-seg-label').textContent, 'feature');
+  assert.ok(calls.every(([action]) => action.startsWith('git_folder_')), 'the pill runs no command that changes git');
+  await unmount();
 });

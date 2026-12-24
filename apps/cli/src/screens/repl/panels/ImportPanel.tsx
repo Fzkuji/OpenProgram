@@ -17,14 +17,17 @@ interface ImportItem {
   folder?: string;
   secrets: string[]; missing: string[]; notes: Array<{ code: string } & Record<string, unknown>>;
   state: string; same_as: string; suggested: boolean;
+  /** What is called differently here: the item itself, or parts of a plugin. */
+  renamed?: Renamed[];
 }
+interface Renamed { from: string; to: string }
 interface ImportScan {
   items: ImportItem[]; unreadable: Array<{ app_label: string; path: string }>;
   /** What is there and has no counterpart here. */
   left_out?: Array<{ app_label: string; count: number; reason: string }>;
 }
 interface ImportOutcome {
-  results: Array<{ id: string; status: string; target?: string; error?: string }>;
+  results: Array<{ id: string; status: string; target?: string; error?: string; renamed?: Renamed[] }>;
   servers: string[];
   /** Names the import, which can be taken back. */
   run?: string | null;
@@ -53,6 +56,8 @@ const LONG_MS = 600_000;
 function noteText(note: ImportItem['notes'][number]): string {
   switch (note.code) {
     case 'renamed': return `added as ${note.name}, the name is taken`;
+    case 'own_name': return `added as ${note.name}, OpenProgram uses the name itself`;
+    case 'same_name': return `added as ${note.name}, another one in this list has the name`;
     case 'edited': return 'the copy here was edited; an update replaces it';
     case 'removed_here': return 'imported before and removed here';
     case 'plugin_taken': return 'another plugin of this name is installed; uninstall it first';
@@ -69,6 +74,8 @@ function noteText(note: ImportItem['notes'][number]): string {
   }
 }
 
+const renamedText = (rows: Renamed[] = []): string[] => rows.map(({ from, to }) => plainText(`${from} is ${to} here`));
+
 const titleOf = (item: ImportItem): string => plainText(
   item.kind === 'setting' ? (SETTINGS[item.detail] ?? '{}').replace('{}', item.name) : item.name, 80);
 
@@ -83,6 +90,8 @@ export function importOptions(items: ImportItem[], picked?: ReadonlySet<string>)
       item.missing.length ? `no value here: ${item.missing.join(', ')}` : '',
       item.same_as ? `the same as in ${item.same_as}` : '',
       ...item.notes.map(noteText),
+      // Its parts have no note each.
+      ...(item.kind === 'plugin' ? renamedText(item.renamed) : []),
       item.kind === 'setting' ? '' : item.detail,
     ].filter(Boolean).join(' · ')),
     value: item,
@@ -97,6 +106,7 @@ export function outcomeText(outcome: ImportOutcome, items: ImportItem[], withSec
   for (const { id, error } of outcome.results.filter((one) => one.status === 'failed')) {
     lines.push(`Not imported: ${id}: ${plainText(error)}`);
   }
+  lines.push(...added.flatMap((one) => renamedText(one.renamed)).map((said) => `${said}.`));
   for (const { id, target } of added) {
     const item = items.find((one) => one.id === id);
     if (item?.kind !== 'mcp') continue;
@@ -127,7 +137,7 @@ export function previewText(item: ImportItem, { parts, more }: Preview): string 
 }
 
 export function ImportPanel({ say, close }: PanelProps) {
-  const { data, error, loading } = useLoaded((signal) => workerJson<ImportScan>('/api/app-import', { signal, timeoutMs: 60_000 }));
+  const { data, error, loading, reload } = useLoaded((signal) => workerJson<ImportScan>('/api/app-import', { signal, timeoutMs: 60_000 }));
   const [chosen, setChosen] = useState<ImportItem[] | null>(null);
   const [picked, setPicked] = useState<ReadonlySet<string>>();
   const [working, setWorking] = useState(false);
@@ -135,7 +145,7 @@ export function ImportPanel({ say, close }: PanelProps) {
 
   if (!data) {
     return error && !loading
-      ? <PanelNote title={title} tone="error" lines={[`Not read: ${error}`]} onClose={close} />
+      ? <PanelNote title={title} tone="error" lines={[`Not read: ${error}`]} onClose={close} onRetry={reload} />
       : <PanelNote title={title} lines={['Looking for Claude Code, Claude Desktop, Codex, Cursor, Antigravity and Hermes…']} onClose={close} />;
   }
   if (working) return <PanelNote title={title} lines={['Importing. It goes on when you close this.']} onClose={close} />;

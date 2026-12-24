@@ -14,7 +14,7 @@
  * - Two callers asking at the same moment share one request.
  * - A read that fails keeps the last answer, is logged, and is tried again
  *   quietly (1 s, 2 s, 4 s … up to 30 s) while a page still shows it.
- *   Nothing is ever put on screen about it.
+ *   A page that has no answer yet can say why (`useSettingsFailure`).
  * - A change (toggle a provider, add a channel, save a key) calls
  *   `invalidate(url)` or `refreshSettings(url)`: the next read goes to the
  *   network, and the page keeps showing the old answer until the new one
@@ -35,8 +35,16 @@ function keyOf(url: string): QueryKey {
   return [SETTINGS_READ, topic, url];
 }
 
-/** How often in a row the read of an address has failed. */
-const failures = new Map<string, number>();
+/** How often in a row the read of an address has failed, and why the last time. */
+const failures = new Map<string, { count: number; reason: string }>();
+const failureListeners = new Set<() => void>();
+
+/** `null` once an answer has arrived. */
+function setFailure(url: string, reason: string | null): void {
+  if (reason === null) failures.delete(url);
+  else failures.set(url, { count: (failures.get(url)?.count ?? 0) + 1, reason });
+  for (const listener of [...failureListeners]) listener();
+}
 
 async function request(url: string): Promise<unknown> {
   const r = await fetch(url);
@@ -59,9 +67,10 @@ function optionsOf<T>(url: string) {
   return {
     queryKey: keyOf(url),
     queryFn: () => request(url).then(
-      (data) => { failures.delete(url); return data as T; },
+      (data) => { setFailure(url, null); return data as T; },
       (error: unknown) => {
-        failures.set(url, (failures.get(url) ?? 0) + 1);
+        // fetch rejects with a TypeError when no answer came at all.
+        setFailure(url, error instanceof TypeError ? "unreachable" : error instanceof Error ? error.message : String(error));
         console.warn(`Settings read ${url} failed; trying again quietly`, error);
         throw error;
       },
@@ -73,7 +82,7 @@ function optionsOf<T>(url: string) {
 /** The pause of a page whose read failed before it asks again. */
 function untilNextTry(url: string, query: Query): number | false {
   if (!query.state.error) return false;
-  return Math.min(RETRY_FIRST_MS * 2 ** Math.max(0, (failures.get(url) ?? 1) - 1), RETRY_MAX_MS);
+  return Math.min(RETRY_FIRST_MS * 2 ** Math.max(0, (failures.get(url)?.count ?? 1) - 1), RETRY_MAX_MS);
 }
 
 /** The last answer for `url`, however old; undefined before the first one. */
@@ -147,5 +156,19 @@ export function useSettingsData<T>(url: string | null): T | undefined {
     }).subscribe(listener);
   }, [url]);
   const snapshot = useCallback(() => (url ? readCachedSettings<T>(url) : undefined), [url]);
+  return useSyncExternalStore(subscribe, snapshot, snapshot);
+}
+
+/** Why `url` could not be read while there is no answer for it: what the
+ *  server said, "unreachable" when none came, "" when nothing failed. Kept
+ *  while the read is repeated, until an answer arrives. */
+export function useSettingsFailure(url: string): string {
+  const subscribe = useCallback((listener: () => void) => {
+    failureListeners.add(listener);
+    return () => { failureListeners.delete(listener); };
+  }, []);
+  const snapshot = useCallback(
+    () => (readCachedSettings(url) === undefined ? failures.get(url)?.reason ?? "" : ""), [url],
+  );
   return useSyncExternalStore(subscribe, snapshot, snapshot);
 }

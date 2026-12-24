@@ -5,6 +5,7 @@
 ## Files in this directory
 
 - **`frontmatter.py`** — Yaml-lite frontmatter of the markdown files the state directory keeps
+- **`git_line_endings.py`** — The user's ``core.autocrlf``, for git commands that read no user or system configuration
 - **`git_long_paths.py`** — Worktrees whose files pass Windows' 260-character path limit
 - **`ignore_files.py`** — The ignore files a directory walk follows, read as ripgrep reads them
 - **`last_good.py`** — The last good generation of a JSON state file

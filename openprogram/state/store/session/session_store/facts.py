@@ -42,7 +42,7 @@ FACTS_FILE = "facts.json"
 #: Raised whenever a function the values are made by answers differently
 #: (``test_conversation_facts.py`` compares their source): files written by the
 #: earlier rule are then worked out again.
-FACTS_VERSION = 3
+FACTS_VERSION = 4
 
 #: The session fields a value depends on. ``merged_heads`` decides which branches there are; ``branch_refs`` and
 #: ``branches`` hold their records, and the selected one runs the session's ``agent_id``. What a rewind withdrew is a

@@ -18,6 +18,7 @@ import pytest
 from openprogram.host._platform.command_shell import host_shell
 from openprogram.host._platform.processes import process_alive
 from tests.component.programs.tools.test_command_sessions import tools  # noqa: F401 - the fixture
+from tests.component.security.test_windows_write_limit import sandboxed  # noqa: F401 - the fixture
 from tests.support.waiting import wait_until
 
 pytestmark = pytest.mark.skipif(os.name != "nt", reason="Windows command sessions")
@@ -346,28 +347,25 @@ def test_powershell_asks_its_questions_in_a_terminal(tools, monkeypatch):  # noq
     assert "hello Ada!" in text
 
 
-@pytest.mark.parametrize("shell", ["the host's", "powershell51"])
-def test_a_command_in_the_job_object_sandbox_has_its_streams_and_what_windows_needs(tmp_path, shell):
+@pytest.mark.parametrize("shell", ["the sandbox's", "powershell51"])
+def test_a_command_in_the_windows_sandbox_has_its_streams_and_what_windows_needs(sandboxed, monkeypatch, tmp_path, shell):  # noqa: F811
+    from openprogram.host import sandbox
+    from openprogram.host._platform import command_shell
     from openprogram.host._platform.process_ownership import ProcessTreeOwner
-    from openprogram.host.sandbox import SandboxPolicy, child_env, policy_to_dict
 
-    policy, forced = SandboxPolicy(), ""
-    command = f"""& '{sys.executable}' -c "import socket, sys; socket.socket(); print(sys.stdin.read().upper()); print('no', file=sys.stderr); sys.exit(5)" """
     if shell == "powershell51":
-        forced = ("from openprogram.host._platform import command_shell as shells; shells.host_shell = lambda *_: "
-                  f"shells.ShellProfile('powershell51', {shutil.which('powershell.exe')!r}, 'test', '5.1'); ")
-    elif not host_shell().is_powershell:
-        command = command.replace("\\", "/").removeprefix("& ")
-    payload = json.dumps({"command": command, "cwd": str(tmp_path), "policy": policy_to_dict(policy)})
+        # The sandbox prefers PowerShell 7 where it is installed.
+        monkeypatch.setattr(command_shell, "_windows_sandbox_shell", lambda host: command_shell.ShellProfile(
+            "powershell51", shutil.which("powershell.exe"), "sandbox", edition="5.1", sandboxed=True, host=host))
+    policy = sandbox.SandboxPolicy()
+    command = f"""& '{sys.executable}' -c "import socket, sys; socket.socket(); print(sys.stdin.read().upper()); print('no', file=sys.stderr); sys.exit(5)" """
+    arguments, variables = sandbox.limit_writes(command, str(tmp_path), policy)
     # Inside a job and with the environment of a sandboxed command, as the command tool starts it.
     tree = ProcessTreeOwner()
-    process = tree.popen(
-        [sys.executable, "-c", f"import sys; {forced}from openprogram.host.sandbox import native_isolation; "
-         "sys.exit(native_isolation.main())", payload],
-        env={**child_env(policy), "PYTHONPATH": os.pathsep.join(sys.path)},
-        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    process = tree.popen(arguments, env={**sandbox.child_env(policy), **variables}, cwd=str(tmp_path),
+                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     try:
         output, errors = process.communicate("given", timeout=60)
     finally:
         tree.terminate()
-    assert (process.returncode, output.strip()) == (5, "GIVEN") and "no" in errors
+    assert (process.returncode, output.strip()) == (5, "GIVEN") and "no" in errors, errors

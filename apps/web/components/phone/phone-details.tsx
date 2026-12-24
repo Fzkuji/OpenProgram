@@ -18,6 +18,7 @@ import { AgentMark } from "@/components/chat/top-bar/chips/model-mark";
 import { shellPart } from "@/components/shell-part";
 import { SolarIcon, type SolarIconName } from "@/components/solar-icons";
 import { displayTitle, type LegacyConv } from "@/components/sidebar/sessions/helpers";
+import { addToDraft } from "@/lib/chat/add-to-draft";
 import { autoRenameSession } from "@/lib/chat/session-auto-rename";
 import { copyConversation } from "@/lib/chat/copy-conversation";
 import { useCurrentProject } from "@/lib/files/files-shared";
@@ -105,7 +106,7 @@ function PullsPage({ path, machineId, git, sessionId }: { path: string; machineI
         root={git.root ?? null}
         branch={git.branch ?? null}
         sessionId={sessionId}
-        onDraft={(prompt) => { useSessionStore.getState().setComposerInputFor(sessionId, prompt); openSessionWhenReady(sessionId); }}
+        onDraft={(prompt) => { addToDraft(sessionId, prompt); openSessionWhenReady(sessionId); }}
         onChanged={() => window.dispatchEvent(new CustomEvent("op:git-changed", { detail: { root: git.root } }))}
         onOpenSession={openSessionWhenReady}
         Title={PullsTitle}

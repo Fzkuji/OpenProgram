@@ -13,18 +13,30 @@ import sys
 import threading
 import urllib.error
 import urllib.request
+from http.client import HTTPException
+from urllib.parse import urlsplit
 
 _output = threading.Lock()
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """A redirect is an error: urllib would send the key on to the address it names."""
+
+    def redirect_request(self, *_args, **_kwargs):
+        return None
+
+
 def _answer(line: bytes) -> bytes:
-    request = urllib.request.Request(os.environ["OPENPROGRAM_TOOLS_URL"], data=line, method="POST", headers={
+    url = os.environ["OPENPROGRAM_TOOLS_URL"]
+    if (urlsplit(url).scheme, urlsplit(url).hostname) != ("http", "127.0.0.1"):
+        raise urllib.error.URLError("its address is not on this computer")
+    request = urllib.request.Request(url, data=line, method="POST", headers={
         "Content-Type": "application/json", "Accept": "application/json", "User-Agent": "openprogram-tools/1",
         "Authorization": f"Bearer {os.environ['OPENPROGRAM_TOOLS_KEY']}",
         "X-OpenProgram-Turn": os.environ["OPENPROGRAM_TOOLS_TURN"],
     })
     # The Worker is on this computer: a proxy set for the agent does not apply.
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect)
     with opener.open(request) as reply:  # noqa: S310 - the Worker's own loopback address
         return reply.read()
 
@@ -36,7 +48,7 @@ def _pass_on(line: bytes) -> None:
         return
     try:
         answer = _answer(line)
-    except (urllib.error.URLError, OSError) as exc:
+    except (OSError, HTTPException) as exc:
         if not isinstance(message, dict) or message.get("id") is None:
             return
         answer = json.dumps({"jsonrpc": "2.0", "id": message["id"], "error": {

@@ -32,6 +32,8 @@ export interface HookEvent {
   tool?: boolean;
   /** Whether an answer is read: a command there can refuse, or tell the agent something. */
   answers?: boolean;
+  /** Whether a refusal has the agent go on. A hook that gave no answer never does that, so `fail_closed` has no effect. */
+  continues?: boolean;
 }
 
 export const HOOK_EVENTS: HookEvent[] = [
@@ -39,7 +41,7 @@ export const HOOK_EVENTS: HookEvent[] = [
   { id: "tool.finished", claude: "PostToolUse", en: "After a tool ran", zh: "工具运行后", tool: true, answers: true },
   { id: "tool.finished_with_error", claude: "PostToolUseFailure", en: "After a tool failed", zh: "工具运行失败后", tool: true, answers: true },
   { id: "turn.before", claude: "UserPromptSubmit", en: "Before a message is answered", zh: "消息得到回答前", answers: true },
-  { id: "turn.stop", claude: "Stop", en: "When a reply ends", zh: "回复结束时", answers: true },
+  { id: "turn.stop", claude: "Stop", en: "When a reply ends", zh: "回复结束时", answers: true, continues: true },
   { id: "turn.failed", claude: "StopFailure", en: "When a reply fails", zh: "回复失败时" },
   { id: "session.context", claude: "SessionStart", en: "When a conversation starts", zh: "对话开始时", answers: true },
   { id: "subagent.start", claude: "SubagentStart", en: "Before a subagent starts", zh: "子智能体启动前", answers: true },

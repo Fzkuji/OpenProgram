@@ -11,7 +11,7 @@
  * new or updated transcript.
  */
 import { jsonFetch } from "@/lib/net/fetch-client";
-import { refreshSettings, revalidateSettings, useSettingsData } from "@/lib/prefs/settings-cache";
+import { refreshSettings, revalidateSettings, useSettingsData, useSettingsFailure } from "@/lib/prefs/settings-cache";
 import { IMPORT_CANDIDATES_URL } from "@/lib/settings/settings-urls";
 import { useQuery } from "@tanstack/react-query";
 import { useCallback, useEffect, useState } from "react";
@@ -23,6 +23,7 @@ import { showToast } from "@/lib/format-utils/toast";
 import { useTranslation } from "@/lib/i18n";
 import { harnessQueryKey, listHarnesses } from "@/lib/models/harness-listing";
 import { countResults, type ImportResult } from "@/lib/settings/session-import";
+import { ReadFailed } from "../read-failed";
 import { SettingsPage, SettingsSection } from "../settings-ui";
 import { ImportAgentSection } from "./import-agent-section";
 import { ImportRow, PREVIEW_ROWS, pending, type Candidate } from "./import-row";
@@ -40,6 +41,7 @@ export function ImportSettings() {
   // Kept across visits: a revisit shows the last scan at once and scans again
   // behind it; a scan that fails keeps the last list and is retried quietly.
   const rows = useSettingsData<{ candidates?: Candidate[] }>(IMPORT_CANDIDATES_URL)?.candidates;
+  const failure = useSettingsFailure(IMPORT_CANDIDATES_URL);
   const [busy, setBusy] = useState<Set<string>>(new Set());
   const [expanded, setExpanded] = useState<Set<Agent>>(new Set());
 
@@ -105,7 +107,13 @@ export function ImportSettings() {
         importConversations={runImport}
         refreshConversations={async () => { await load(); }}
       />
-      {!rows ? <DelayedLoading delayMs={180} rows={4} /> : (
+      {!rows ? (failure ? (
+        <SettingsSection title={text("Conversations", "对话")}>
+          <ReadFailed url={IMPORT_CANDIDATES_URL} reason={failure}>
+            {text("Couldn't look for the conversations of Claude Code and Codex.", "无法查找 Claude Code 和 Codex 的对话。")}
+          </ReadFailed>
+        </SettingsSection>
+      ) : <DelayedLoading delayMs={180} rows={4} />) : (
         AGENTS.map(({ id, label }) => {
           const list = rows.filter((c) => c.agent === id);
           const todo = list.filter(pending).map((c) => c.path);

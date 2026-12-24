@@ -190,6 +190,16 @@ def test_a_call_sent_in_one_piece_is_a_finished_card(acp):
     assert (call["result"], call["is_error"]) == ("a.py", False)
 
 
+def test_what_came_with_the_call_is_its_result_when_no_update_has_one(acp):
+    diff = [{"type": "diff", "path": "a.py", "oldText": "1", "newText": "2"}]
+    acp.script([_call(title="edit", status="in_progress", rawInput={"path": "a.py"}, content=diff), _change(status="completed"),
+                _call("c2", status="in_progress", content=_text("ls")), _change("c2", status="completed"),
+                _call("c3", status="in_progress", rawInput={"command": "ls"}, content=_text("ls")),
+                _change("c3", status="completed", rawOutput="a.py")])
+    (_, _, calls), _, _ = _run(_request())
+    assert [call["result"] for call in calls] == ["Changed a.py", "", "a.py"]
+
+
 def test_an_announced_call_that_never_ran_ends_with_the_turn(acp):
     acp.script([_call(status="pending", rawInput={})])
     (_, _, [call]), _, _ = _run(_request())
@@ -233,6 +243,40 @@ def test_the_agents_request_waits_for_the_person(acp, person, outcome, option):
     assert person.asked[0]["arguments"] == {"command": "ls"}
     assert acp.answers() == [{"outcome": "selected", "optionId": option}]
     assert [e["type"] for e in events] == ["tool_use", "tool_result"]
+
+
+@pytest.mark.parametrize("asked", [{"title": "bash", "kind": "execute", "rawInput": {}}, {"title": "bash"},
+                                   {"title": "Delete the folder", "rawInput": {"description": "clean up"}}])
+def test_a_request_that_leaves_out_the_command_is_judged_by_its_call(acp, person, asked):
+    """An update of a call names only what changed: what the call said before still holds."""
+    from openprogram.runtime.permissions.modes import PermissionRules
+    call = _call(status="in_progress", rawInput={"command": "rm -rf ~/work"})
+    acp.script(*[[call, {"permission": {"toolCall": {"toolCallId": "c1", **asked}, "options": APPROVE}}]] * 2)
+    _run(_request(mode="auto"))
+    assert person.asked[0]["arguments"]["command"] == "rm -rf ~/work" and person.asked[0]["tool"] == "bash"
+    request = _request(mode="auto", msg="m2")
+    request.permission_rules = PermissionRules(deny=["bash(rm:*)"])
+    _run(request)
+    assert acp.answers()[-1]["optionId"] == "no" and len(person.asked) == 1
+
+
+def test_a_command_the_agent_never_names_is_asked_about(acp, person):
+    person.outcome = "deny"
+    ask = {"permission": {"toolCall": {"toolCallId": "c1", "title": "Tidy up", "kind": "execute",
+                                       "content": [{"type": "content", "content": {"type": "text", "text": "old files"}}]},
+                          "options": APPROVE}}
+    acp.script([ask])
+    _run(_request(mode="auto"))
+    assert [row["arguments"] for row in person.asked] == [{"input": "old files"}]
+    assert acp.answers() == [{"outcome": "selected", "optionId": "no"}]
+
+
+def test_a_card_keeps_the_command_its_request_named(acp, person):
+    acp.script([{"permission": {"toolCall": {"toolCallId": "c1", "title": "bash", "kind": "execute",
+                                             "rawInput": {"command": "ls"}}, "options": APPROVE}},
+                _call(status="in_progress", rawInput={}), _change(status="completed", content=_text("a.py"))])
+    (_, _, [call]), _, _ = _run(_request())
+    assert json.loads(call["input"]) == {"command": "ls"}
 
 
 def test_full_access_approves_without_asking(acp, person):
@@ -653,6 +697,40 @@ def test_an_agents_own_conversation_is_imported_and_grows_with_it(acp):
     assert import_agent_sessions("opencode", {})[1]["results"] == []
 
 
+def test_an_agent_that_gives_no_time_is_read_again_when_the_person_asks(acp, monkeypatch, capsys):
+    from openprogram.interfaces.cli.commands.conversations import sessions
+    from openprogram.runtime.harnesses.acp import history
+    monkeypatch.setattr(sessions, "_try_worker_endpoint", lambda: None)
+    acp.script(capabilities=KEEPS, saved=[_saved(OLD_CHAT[:2], None)])
+    assert [row["status"] for row in history.import_sessions("opencode")] == ["empty"]
+    assert history.list_sessions("opencode")[0]["state"] == "unchecked"
+    # It was answered since, and later it went on.
+    acp.script(capabilities=KEEPS, saved=[_saved(OLD_CHAT, None)])
+    [made] = history.import_sessions("opencode")
+    assert made["status"] == "created"
+    [row] = history.list_sessions("opencode")
+    assert (row["state"], row["session_id"]) == ("unchecked", made["session_id"])
+    [same] = history.import_sessions("opencode", ["old-1"])
+    assert (same["status"], same["session_id"]) == ("unchanged", made["session_id"])
+    more = [*OLD_CHAT, _chunk("user_message_chunk", "thanks"), _chunk("agent_message_chunk", "Sure.")]
+    acp.script(capabilities=KEEPS, saved=[_saved(more, None)])
+    sessions._cmd_sessions_import([], "opencode", since_days=1)
+    assert "1 appended" in capsys.readouterr().out
+    [again] = history.import_sessions("opencode")
+    assert (again["status"], again["session_id"]) == ("unchanged", made["session_id"])
+
+
+def test_what_is_known_of_an_agent_is_read_once_for_a_list(acp, monkeypatch):
+    from openprogram.runtime.harnesses.acp import history
+    from openprogram.state.store.session.external_import.followed import Followed
+    asked = []
+    known = Followed.all
+    monkeypatch.setattr(Followed, "all", lambda self, agent: asked.append(agent) or known(self, agent))
+    acp.script(capabilities=KEEPS, saved=[{**_saved(OLD_CHAT), "sessionId": f"old-{n}"} for n in range(5)])
+    assert len(history.list_sessions("opencode")) == 5
+    assert asked == ["opencode"]
+
+
 def test_a_session_that_ran_here_is_not_brought_in_again(acp):
     from openprogram.runtime.harnesses.acp import history
     acp.script([_say("hi")], capabilities=KEEPS)
@@ -662,6 +740,8 @@ def test_a_session_that_ran_here_is_not_brought_in_again(acp):
     [row] = history.list_sessions("opencode")
     assert (row["state"], row["session_id"]) == ("imported", "s1")
     assert history.import_sessions("opencode") == []
+    acp.script(capabilities=KEEPS, saved=[{**_saved(OLD_CHAT, None), "sessionId": thread}])
+    assert history.list_sessions("opencode")[0]["state"] == "imported" and history.import_sessions("opencode") == []
     # A private conversation that ends removes it once, by the engine that made it.
     from openprogram.interfaces.server.server_runtime import private_chats
     assert [row[:2] for row in private_chats.engine_sessions("s1")] == [("opencode-harness", thread)]

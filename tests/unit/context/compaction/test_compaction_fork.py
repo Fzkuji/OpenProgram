@@ -100,6 +100,34 @@ def test_the_fork_keeps_the_thinking_the_cache_was_written_with(monkeypatch, mod
     assert (sent[0].reasoning, sent[0].max_tokens) == (reasoning, output)
 
 
+@pytest.mark.parametrize("api, sent_with, repeated", [
+    ("anthropic-messages", {"web_search": True, "service_tier": "priority", "tool_choice": "none",
+                            "parallel_tool_calls": False},
+     {"web_search": True, "service_tier": "priority", "tool_choice": "none", "parallel_tool_calls": False}),
+    # The speed is no part of what OpenAI caches: the summary does not pay for it.
+    ("openai-responses", {"web_search": True, "service_tier": "priority"}, {"web_search": True, "service_tier": None}),
+    # A forced tool call would leave no room for the summary.
+    ("anthropic-messages", {"tool_choice": "required"}, {"tool_choice": None}),
+    ("anthropic-messages", {}, {"web_search": None, "service_tier": None, "tool_choice": None}),
+])
+def test_the_fork_repeats_the_options_that_are_part_of_the_cached_prefix(monkeypatch, api, sent_with, repeated):
+    from openprogram.models.providers.types import SimpleStreamOptions
+
+    model, sent = MODEL.model_copy(update={"api": api}), []
+
+    async def reply(_model, _context, options):
+        sent.append(options)
+        return AssistantMessage(content=[TextContent(text=sectioned())], api=model.api,
+                                provider=model.provider, model=model.id, timestamp=0)
+
+    install_summary_reply(monkeypatch, reply)
+    fork.remember_request("c", "u1", model, _request(), SimpleStreamOptions(**sent_with))
+    source = fork.fork_source("c", ("u1",), model, prompt=SUMMARY_PROMPT, output_tokens=20_000)
+    asyncio.run(fork.summarize_by_fork(source, model, prompt=SUMMARY_PROMPT, nudge=NUDGE,
+                                       max_tokens=20_000, cancel_event=None))
+    assert {name: getattr(sent[0], name) for name in repeated} == repeated
+
+
 @pytest.mark.parametrize("case", ["other model", "too big", "off the chain"])
 def test_otherwise_the_summary_reads_the_text(case):
     if case == "other model":

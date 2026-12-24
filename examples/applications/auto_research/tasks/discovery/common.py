@@ -94,10 +94,12 @@ def real(path):
 HERE = real(os.getcwd())
 SYSTEM = ("/usr", "/System", "/Library/Frameworks", "/dev", "/proc", "/sys", "/etc", "/private/etc",
           "/private/var/db/timezone", "/opt/homebrew/Cellar", "/opt/homebrew/opt", "/opt/homebrew/lib")
-ROOTS = {real(p) for p in (sys.prefix, sys.base_prefix, sys.exec_prefix, sys.base_exec_prefix)}
-ROOTS |= {real(p) for p in sys.path if p and os.path.isdir(p) and real(p) != HERE}
-ROOTS |= {real(p) for p in SYSTEM if os.path.exists(p)}
-ROOTS = tuple(ROOTS)
+PYTHON = [sys.prefix, sys.base_prefix, sys.exec_prefix, sys.base_exec_prefix]
+PYTHON += [p for p in sys.path if p and os.path.isdir(p) and real(p) != HERE]
+ROOTS = tuple({real(p) for p in PYTHON} | {real(p) for p in SYSTEM if os.path.exists(p)})
+# The same folders as they are named: a file of a library may resolve to a place outside its
+# folder, as in the private AppData that Windows gives a packaged App.
+NAMED = tuple({os.path.normcase(os.path.abspath(p)) for p in PYTHON})
 DENY = ("socket.", "subprocess.", "os.system", "os.exec", "os.spawn", "os.posix_spawn", "os.fork",
         "os.forkpty", "os.kill", "os.startfile", "pty.", "webbrowser.",
         "_winapi.CreateProcess", "_winapi.TerminateProcess",
@@ -113,9 +115,16 @@ WRITES = ("os.remove", "os.rename", "os.rmdir", "os.mkdir", "os.chmod", "os.chow
           "_winapi.CopyFile2", "_winapi.CreateJunction")
 busy = []
 
-def inside(path, roots):
-    p = real(os.path.join(HERE, os.fsdecode(path)))
+def below(p, roots):
     return any(p == r or p.startswith(r.rstrip(os.sep) + os.sep) for r in roots)
+
+def inside(path, roots):
+    return below(real(os.path.join(HERE, os.fsdecode(path))), roots)
+
+def readable(path):
+    named = os.path.normcase(os.path.abspath(os.path.join(HERE, os.fsdecode(path))))
+    # A link in the script's own folder counts by where it leads, never by its name.
+    return inside(path, (HERE,) + ROOTS) or (below(named, NAMED) and not below(named, (HERE,)))
 
 def hook(event, args):
     if busy:
@@ -132,7 +141,7 @@ def hook(event, args):
             mode = args[1] or "r"
             flags = args[2] or 0
             writing = any(c in str(mode) for c in "wax+") or flags & (os.O_WRONLY | os.O_RDWR | os.O_CREAT)
-            if not inside(args[0], (HERE,) if writing else (HERE,) + ROOTS):
+            if not (inside(args[0], (HERE,)) if writing else readable(args[0])):
                 raise PermissionError(f"analysis scripts read only their data files: {os.fsdecode(args[0])}")
         elif event == "_winapi.CreateFile":
             # Thread pools connect their queues through local named pipes.
@@ -144,7 +153,7 @@ def hook(event, args):
                 if isinstance(a, (str, bytes, os.PathLike)) and not inside(a, (HERE,)):
                     raise PermissionError(f"analysis scripts change only their own folder: {event}")
         elif event in ("os.listdir", "os.scandir") and args and isinstance(args[0], (str, bytes, os.PathLike)):
-            if not inside(args[0], (HERE,) + ROOTS):
+            if not readable(args[0]):
                 raise PermissionError(f"analysis scripts list only their own folder: {os.fsdecode(args[0])}")
     finally:
         busy.pop()

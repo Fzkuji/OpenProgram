@@ -29,8 +29,10 @@ function blocked(draft: PullRequestDraft, text: (en: string, zh: string) => stri
   return null;
 }
 
-export function PullRequestForm({ path, draft, reading, onBase, onRetry, onCreate, onOpen, onCommit }: {
+export function PullRequestForm({ path, machineId, draft, reading, onBase, onRetry, onCreate, onOpen, onCommit }: {
   path: string;
+  /** The machine `path` is on; not set for this one. */
+  machineId?: string;
   draft: PullRequestDraft;
   reading: boolean;
   /** Read what the pull request starts with for another base branch. */
@@ -44,7 +46,7 @@ export function PullRequestForm({ path, draft, reading, onBase, onRetry, onCreat
 }) {
   const { text } = useTranslation();
   const id = useId();
-  const key = `${path}\u0000${draft.branch ?? ""}`;
+  const key = `${machineId ? `${machineId}\u0000` : ""}${path}\u0000${draft.branch ?? ""}`;
   const [kept] = useState(() => keptDrafts.get(key));
   const [title, setTitle] = useState(kept?.title ?? draft.title);
   const [body, setBody] = useState(kept?.body ?? draft.body);

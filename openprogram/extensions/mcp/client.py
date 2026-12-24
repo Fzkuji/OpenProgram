@@ -44,18 +44,30 @@ from anyio import ClosedResourceError
 import httpx
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
+from mcp.shared.exceptions import McpError
 from mcp.types import (
     CallToolResult,
     CancelledNotification,
     CancelledNotificationParams,
+    CancelTaskRequest,
+    CancelTaskRequestParams,
+    CancelTaskResult,
     ClientNotification,
+    ClientRequest,
+    GetTaskRequest,
+    GetTaskRequestParams,
+    GetTaskResult,
     InitializeRequest,
     LATEST_PROTOCOL_VERSION,
+    ListTasksRequest,
+    ListTasksResult,
+    PaginatedRequestParams,
     Tool,
 )
 from pydantic import AnyUrl, ValidationError
 
 from openprogram.host._platform.changes import signal
+from openprogram.host.security import safe_http
 
 _log = logging.getLogger(__name__)
 
@@ -67,6 +79,7 @@ except ImportError:  # pragma: no cover - older supported MCP v1
     _modern_streamable_http_client = None
 
 from .apps import CLIENT_SETTINGS, EXTENSION_ID
+from .authorization_servers import authorization_address
 from .config import (
     AUTH_BEARER,
     AUTH_OAUTH,
@@ -150,8 +163,6 @@ class _InvalidAnswer(RuntimeError):
 
 
 def _failure_kind(exc: BaseException) -> str:
-    from mcp.shared.exceptions import McpError
-
     if isinstance(exc, _ConnectionLost):
         return _LOST
     if isinstance(exc, (_InvalidAnswer, ValidationError)):
@@ -751,6 +762,8 @@ class MCPClient:
         The time a user takes to sign in in the browser is not counted; it has
         its own limit.
         """
+        if self._ready.is_set():
+            return
         ready = asyncio.create_task(self._ready.wait())
         stopped = asyncio.create_task(self._shutdown.wait())
         waited_for: Optional[asyncio.Event] = None
@@ -1092,16 +1105,12 @@ class MCPClient:
 
     async def get_task(self, task_id: str) -> Any:
         """Fetch current MCP 2025-11-25 task status (``tasks/get``)."""
-        from mcp.types import ClientRequest, GetTaskRequest, GetTaskRequestParams, GetTaskResult
-
         req = ClientRequest(GetTaskRequest(params=GetTaskRequestParams(taskId=str(task_id))))
         return await self._ask_of_task(task_id, lambda session: session.send_request(req, GetTaskResult))
 
     async def _ask_of_task(self, task_id: str, op_fn: Callable[[ClientSession], Any],
                            limit: float | None = None) -> Any:
         """One request about a task, in the session it is asked in at present."""
-        from mcp.shared.exceptions import McpError
-
         kept = self._task_sessions.get(task_id)
         if kept is None:
             return await self._run_with_reconnect(op_fn, limit=limit)
@@ -1117,8 +1126,6 @@ class MCPClient:
 
     async def list_tasks(self, cursor: Optional[str] = None) -> Any:
         """List MCP 2025-11-25 server tasks visible to this session (``tasks/list``)."""
-        from mcp.types import ClientRequest, ListTasksRequest, ListTasksResult, PaginatedRequestParams
-
         params = PaginatedRequestParams(cursor=cursor) if cursor is not None else None
         req = ClientRequest(ListTasksRequest(params=params))
         return await self._run_with_reconnect(
@@ -1127,8 +1134,6 @@ class MCPClient:
 
     async def cancel_task(self, task_id: str, *, session_id: str | None = None) -> Any:
         """Cancel an active MCP 2025-11-25 task (``tasks/cancel``), created in ``session_id``."""
-        from mcp.types import CancelTaskRequest, CancelTaskRequestParams, CancelTaskResult, ClientRequest
-
         req = ClientRequest(CancelTaskRequest(params=CancelTaskRequestParams(taskId=str(task_id))))
 
         async def cancel() -> Any:
@@ -1157,19 +1162,33 @@ class MCPClient:
         A server without accounts tells its clients apart by their session,
         and a task is known in its own session alone. That session goes on at
         the server when a connection ends, and its id continues it.
+
+        What the block raises leaves as it is. A failure of the connection is
+        :class:`MCPCallUnanswered`: the transport reports it in an exception
+        group, with the server's whole address in the text.
         """
         headers, auth = self._http_request_auth
-        managed = self._managed_http_client_factory()(
+        factory = self._managed_http_client_factory()
+        managed = factory(
             headers={**headers, "Mcp-Session-Id": session_id,
                      "Mcp-Protocol-Version": str(self._protocol_version or LATEST_PROTOCOL_VERSION)},
             auth=auth, timeout=self.config.timeout_seconds)
-        async with managed, _modern_streamable_http_client(self.config.url, http_client=managed) as (read, write, _id):
-            async with ClientSession(read, write) as session:
+        raised: Exception | None = None
+        try:
+            async with (managed, _modern_streamable_http_client(self.config.url, http_client=managed) as (read, write, _id),
+                        ClientSession(read, write) as session):
                 self._task_sessions[task_id] = session
                 try:
                     yield
+                except Exception as exc:
+                    raised = exc
+                    raise
                 finally:
                     del self._task_sessions[task_id]
+        except Exception:  # noqa: BLE001
+            if raised is not None:
+                raise raised from None
+            raise MCPCallUnanswered("the server gave no answer about the task") from None
 
     async def get_task_result(self, task_id: str, *, limit: float | None = None) -> CallToolResult:
         """The tool result of an MCP task (``tasks/result``); the server answers
@@ -1674,6 +1693,13 @@ class MCPClient:
         """The folder a local server starts in; None is this process's own."""
         return self.sandbox_cwd or self.config.cwd or None
 
+    def _log_launch(self, sandbox: str) -> None:
+        """Note a start. The arguments stay out: one can be a key, a token or a
+        password, and no rule tells which."""
+        program, *arguments = self.config.command
+        _log.info("'%s' local launch program=%s arguments=%d env_keys=%s sandbox=%s",
+                  self.config.name, os.path.basename(program), len(arguments), sorted(self.config.env), sandbox)
+
     def _unsandboxed_local_parameters(self, sandbox_mod: Any) -> StdioServerParameters:
         cmd = self.config.command
         self._last_local_used_proxy = False
@@ -1713,10 +1739,7 @@ class MCPClient:
         eff_mode = SANDBOX_REQUIRED if forced else self.config.sandbox
         if eff_mode == SANDBOX_OFF and not self.config.network_domains:
             params = self._unsandboxed_local_parameters(sandbox)
-            _log.info(
-                "'%s' local launch argv=%r env_keys=%s sandbox=off",
-                self.config.name, cmd, sorted(self.config.env),
-            )
+            self._log_launch("off")
             return params
 
         parsed_domains = (
@@ -1805,11 +1828,7 @@ class MCPClient:
                 env=merged_env,
                 cwd=self._folder,
             )
-            _log.info(
-                "'%s' local launch argv=%r env_keys=%s sandbox=%s",
-                self.config.name, cmd, sorted(self.config.env),
-                "forced" if forced else eff_mode,
-            )
+            self._log_launch("forced" if forced else eff_mode)
             return params
         except sandbox.SandboxUnavailable as exc:
             self._last_local_used_proxy = False
@@ -2112,7 +2131,6 @@ class MCPClient:
         if self.config.auth_kind == AUTH_OAUTH:
             from mcp.shared.auth import OAuthClientMetadata
 
-            from .authorization_servers import authorization_address
             from .oauth_flow import LocalhostCallback, _make_redirect_handler, unattended
             from .token_storage import (
                 FileTokenStorage,
@@ -2131,9 +2149,8 @@ class MCPClient:
             requested_port = (oauth_cfg.redirect_port if oauth_cfg
                               else 0)
             scope = oauth_cfg.scope if oauth_cfg else None
-            cimd_url = str(getattr(oauth_cfg, "client_metadata_url", None) or "").strip() if oauth_cfg else ""
-            raw_cid = str(oauth_cfg.client_id or "").strip() if (oauth_cfg and oauth_cfg.client_id) else ""
-            client_id = cimd_url if (cimd_url.startswith("https://") and not raw_cid) else (raw_cid or None)
+            # A client ID can be the https address of a client's metadata document.
+            client_id = (str(oauth_cfg.client_id or "").strip() or None) if oauth_cfg else None
 
             storage = FileTokenStorage(self.config.name)
             if unattended.get():
@@ -2251,7 +2268,6 @@ class MCPClient:
         The transport reaches the MCP server's origin alone. Another host has
         to be a public one with HTTPS: the server names it, not the owner.
         """
-        from openprogram.host.security.safe_http import configured_safe_async_client, safe_async_client
         from openprogram.host.security.url_policy import OwnerURLException, normalize_origin
 
         url, timeout = str(request.url), self.config.timeout_seconds
@@ -2259,9 +2275,9 @@ class MCPClient:
             transport = "sse" if self.config.type == "sse" else "http"
             consumer = f"mcp.configured.{transport}"
             exception = OwnerURLException(consumer=consumer, origin=normalize_origin(url))
-            client = configured_safe_async_client(consumer, url, owner_exception=exception, timeout=timeout)
+            client = safe_http.configured_safe_async_client(consumer, url, owner_exception=exception, timeout=timeout)
         else:
-            client = safe_async_client("mcp.oauth.sign_in", timeout=timeout)
+            client = safe_http.safe_async_client("mcp.oauth.sign_in", timeout=timeout)
         async with client:
             return await client.request(request.method, url, headers=request.headers, content=request.content)
 

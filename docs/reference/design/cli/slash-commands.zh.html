@@ -19,6 +19,7 @@
 <ul>
 <li>项目的命令文件和技能只属于该项目的对话：<code translate="no">/api/commands</code> 接受 <code translate="no">session_id</code> 或 <code translate="no">project_id</code>。Worker 自己所在的文件夹从不读取。</li>
 <li>同名时后面的层胜出。被覆盖的命令仍可用 <code translate="no">/(plugin)name</code>、<code translate="no">/(mcp:linear)name</code>、<code translate="no">/(skill)name</code>、<code translate="no">/(user)name</code>、<code translate="no">/(project)name</code> 调用。</li>
+<li>客户端或 Worker 自己运行的名称列在 <code translate="no">runtime/commands/own_names.py</code>；<code translate="no">test_own_command_names.py</code> 将它与各客户端的列表比较。插件的命令或技能使用其中的名称时为 <code translate="no">/&lt;plugin&gt;:&lt;name&gt;</code>，<a href="../../session-import.zh.html#setup">导入</a>时则选用空闲名称。</li>
 <li>同一来源内，相同 realpath 只加载一次。</li>
 <li>菜单里的冲突：主条目标 <code translate="no">(+2 more)</code>；⇥ 切换来源。</li>
 <li>来源标签始终由 loader 写入；frontmatter 不能自称。</li>

@@ -1548,16 +1548,17 @@ def create_app(*, owner_auth=None, port: int = 18100):
 
     # GET /files/raw — raw project-file bytes (images / downloads) for the
     # files panel. Same _resolve guard as the project_file_* WS actions.
+    from fastapi import Header
     from fastapi.responses import FileResponse, Response as _PlainResponse
 
     @app.get("/files/raw")
-    async def _files_raw(project_id: str = "", path: str = ""):
+    async def _files_raw(project_id: str = "", path: str = "", asked_range: str = Header("", alias="Range")):
         import mimetypes
         from openprogram.host._platform.filesystem import filesystem_path
         from openprogram.interfaces.server.websocket_actions.files import _resolve, remote
         there = await asyncio.to_thread(remote.target, project_id)
         if there is not None:
-            return await asyncio.to_thread(remote.raw_response, there, path)
+            return await asyncio.to_thread(remote.raw_response, there, path, asked_range)
         # In a thread: a project whose folder is gone waits for a search of the disk.
         target, error = await asyncio.to_thread(_resolve, project_id, path)
         if target is None:
@@ -1753,6 +1754,8 @@ def create_app(*, owner_auth=None, port: int = 18100):
     # Settings > Backup, and the diagnostic file of a problem report.
     from openprogram.interfaces.server.routes.settings import backups as _routes_backups
     _routes_backups.register(app)
+    from openprogram.interfaces.server.routes.settings import project_snapshots as _routes_project_snapshots
+    _routes_project_snapshots.register(app)
 
     # Settings > Import: the setup of other agents on this computer.
     from openprogram.interfaces.server.routes.settings import app_import as _routes_app_import

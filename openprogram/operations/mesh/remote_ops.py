@@ -26,7 +26,7 @@ from openprogram.host._platform.ripgrep import ripgrep
 from openprogram.host.sandbox.recoverable_delete import SHIMS_ENV, bind_trash_scope, prepare_child_env
 from openprogram.operations.mesh.coordinator import _MAX_HOPS, MeshCoordinator, MeshCoordinatorError
 from openprogram.state.files.patch_line_endings import with_crlf_of_files
-from openprogram.state.files.search_scope import SearchScope, SearchTimeout
+from openprogram.state.files.search_scope import SearchScope, SearchTimeout, file_type_endings, rg_file_type
 from openprogram.state.files.text_encoding import NOT_UTF_8, UndecodableText, decoded, decoded_or_none, file_text
 from openprogram.state.mesh_state import MeshStateStore
 
@@ -225,6 +225,7 @@ def _atomic_write_text_confined(target: Path, data: bytes) -> None:
 
 
 _SAFE_GREP_FILETYPE_RE = re.compile(r"^[A-Za-z0-9_-]{1,24}$")
+_UNREADABLE = "Some files or folders could not be read on that computer and were not searched."
 
 
 def _grep_with_rg(
@@ -241,8 +242,11 @@ def _grep_with_rg(
     offset: int = 0,
     include_ignored: bool = False,
     without: frozenset[str] = frozenset(),
-) -> list[dict[str, Any]] | None:
-    """The matches as ripgrep finds them, ``None`` where it cannot run; ``without`` are files, from ``target``."""
+) -> tuple[list[dict[str, Any]], str] | None:
+    """The matches as ripgrep finds them and why files were left out, ``None`` where it cannot run.
+
+    ``without`` are files, from ``target``.
+    """
     rg_bin = ripgrep()
     if not rg_bin:
         return None
@@ -261,9 +265,8 @@ def _grep_with_rg(
         cmd.extend(["-C", str(min(10, int(context_lines)))])
     folder = str(target) if target.is_dir() else None
     scope = _search_scope(target, glob_filter, include_ignored) if folder else None
-    clean_ft = str(file_type or "").strip()
-    if clean_ft and _SAFE_GREP_FILETYPE_RE.fullmatch(clean_ft):
-        cmd.extend(["--type", clean_ft])
+    if file_type:
+        cmd.extend(rg_file_type(file_type))
     try:
         with contextlib.nullcontext(["--no-config", "--color=never"]) if scope is None else scope.rg_options() as covering:
             proc = run_with_deadline(
@@ -276,8 +279,11 @@ def _grep_with_rg(
             )
     except (OSError, subprocess.SubprocessError):
         return None
-    if proc.returncode not in (0, 1):
+    # rg also ends with 2 when it searched everything but a file or folder that this account may not open.
+    # Its summary is not written when it refused the pattern or could not start the search.
+    if proc.returncode not in (0, 1) and '"type":"summary"' not in (proc.stdout or ""):
         return None
+    incomplete = "" if proc.returncode in (0, 1) else _UNREADABLE
 
     match_cap = _MAX_GREP_MATCHES if head_limit is None else max(1, min(_MAX_GREP_MATCHES, max(0, int(offset)) + max(1, int(head_limit))))
     collected: list[dict[str, Any]] = []
@@ -324,7 +330,7 @@ def _grep_with_rg(
             "kind": etype,
             "text": _scrub_dlp(line_txt[:240], allow_block=False),
         })
-    return collected
+    return collected, incomplete
 
 
 def _text_of(data: bytes) -> str | None:
@@ -349,7 +355,7 @@ def _slashed(path: str) -> str:
     return path.replace(os.sep, "/").removeprefix("./")
 
 
-def _not_utf_8(target: Path, glob_filter: str, include_ignored: bool) -> list[str]:
+def _not_utf_8(target: Path, glob_filter: str, file_type: str, include_ignored: bool) -> list[str]:
     """The covered files under the folder ``target`` with bytes that are not UTF-8, which ripgrep reads as such."""
     rg_bin = ripgrep()
     if not rg_bin or not target.is_dir():
@@ -358,7 +364,8 @@ def _not_utf_8(target: Path, glob_filter: str, include_ignored: bool) -> list[st
     try:
         with scope.rg_options() as covering:
             listed = run_with_deadline(
-                [rg_bin, "-l", "--null", *covering, "--", NOT_UTF_8, "."],
+                [rg_bin, "-l", "--null", *covering, *(rg_file_type(file_type) if file_type else []),
+                 "--", NOT_UTF_8, "."],
                 encoding="utf-8", errors="replace", text=True, cwd=str(target), env=_scrubbed_exec_env(),
                 timeout=_GREP_SECONDS)
     except (OSError, subprocess.SubprocessError):
@@ -367,13 +374,14 @@ def _not_utf_8(target: Path, glob_filter: str, include_ignored: bool) -> list[st
 
 
 def _grep_with_walk(
-    root: Path, target: Path, rx: re.Pattern[str], *, glob_filter: str, context_lines: int, include_ignored: bool,
-    only: list[str] | None = None,
+    root: Path, target: Path, rx: re.Pattern[str], *, glob_filter: str, file_type: str, context_lines: int,
+    include_ignored: bool, only: list[str] | None = None,
 ) -> tuple[list[dict[str, Any]], str]:
     """The matches where ripgrep cannot run, or in the files ``only``, and why files were left out, if any were."""
     scope = _search_scope(target, glob_filter, include_ignored)
     names = (iter([target]) if not target.is_dir() else
-             (target / name for name in (scope.walk(_GREP_SECONDS) if only is None else only)))
+             (target / name for name in (scope.walk(_GREP_SECONDS) if only is None else only)
+              if not file_type or name.lower().endswith(file_type_endings(file_type))))
     open_flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
     until = time.monotonic() + _GREP_SECONDS
     rows: list[dict[str, Any]] = []
@@ -420,7 +428,7 @@ def _grep_with_walk(
             })
     if too_large:
         return rows, (f"Files over {_MAX_GREP_FILE_BYTES // 1024 ** 2} MB were not searched ({too_large} of them): "
-                      "that computer has no ripgrep.")
+                      "ripgrep could not search on that computer.")
     return rows, ""
 
 
@@ -915,11 +923,14 @@ def execute_local_file_op(
         rx = re.compile(re.escape(pat_raw), re.IGNORECASE if case_insensitive else 0)
 
     glob_filter, include_ignored = str(opts.get("glob_filter") or ""), bool(opts.get("include_ignored"))
+    file_type = str(opts.get("file_type") or "").strip().lstrip(".")
+    if not _SAFE_GREP_FILETYPE_RE.fullmatch(file_type):
+        file_type = ""
     context_lines = min(10, int(opts.get("context_lines") or 0))
     # Text outside ASCII in another encoding is invalid UTF-8 for ripgrep, so those files are searched here.
-    legacy = [] if pat_raw.isascii() else _not_utf_8(target, glob_filter, include_ignored)
+    legacy = [] if pat_raw.isascii() else _not_utf_8(target, glob_filter, file_type, include_ignored)
     in_small_file = target.is_file() and target.stat().st_size <= _MAX_GREP_FILE_BYTES
-    rg_matches = None if in_small_file and not pat_raw.isascii() else _grep_with_rg(
+    searched = None if in_small_file and not pat_raw.isascii() else _grep_with_rg(
         root_real,
         target,
         pat_raw,
@@ -927,25 +938,22 @@ def execute_local_file_op(
         fixed_strings=fixed_strings,
         case_insensitive=case_insensitive,
         glob_filter=glob_filter,
-        file_type=str(opts.get("file_type") or ""),
+        file_type=file_type,
         context_lines=context_lines,
         head_limit=int(opts["max_matches"]) if opts.get("max_matches") is not None else (int(opts["head_limit"]) if opts.get("head_limit") is not None else None),
         offset=int(opts.get("offset") or 0),
         include_ignored=include_ignored,
     )
-    if rg_matches is not None:
-        if legacy:
-            rg_matches = (rg_matches + _grep_with_walk(
-                root_real, target, rx, glob_filter=glob_filter, context_lines=context_lines,
-                include_ignored=include_ignored, only=legacy)[0])
-        _audit_event(action="mesh.file_grep", actor_principal=f"peer/{actor}", resource=f"{proj['mesh_project_id']}:{path}")
-        return {"ok": True, "node_id": ident.node_id, "action": "grep", "engine": "rg", "matches": rg_matches}
-
-    matches, incomplete = _grep_with_walk(
-        root_real, target, rx, glob_filter=glob_filter, context_lines=context_lines, include_ignored=include_ignored)
+    if searched is not None and legacy:
+        searched = (searched[0] + _grep_with_walk(
+            root_real, target, rx, glob_filter=glob_filter, file_type=file_type, context_lines=context_lines,
+            include_ignored=include_ignored, only=legacy)[0], searched[1])
+    matches, incomplete = searched or _grep_with_walk(
+        root_real, target, rx, glob_filter=glob_filter, file_type=file_type, context_lines=context_lines,
+        include_ignored=include_ignored)
     _audit_event(action="mesh.file_grep", actor_principal=f"peer/{actor}", resource=f"{proj['mesh_project_id']}:{path}")
-    return {"ok": True, "node_id": ident.node_id, "action": "grep", "matches": matches,
-            **({"incomplete": incomplete} if incomplete else {})}
+    return {"ok": True, "node_id": ident.node_id, "action": "grep", **({"engine": "rg"} if searched else {}),
+            "matches": matches, **({"incomplete": incomplete} if incomplete else {})}
 
 
 async def _read_stream_capped(stream: asyncio.StreamReader | None, cap: int) -> bytes:

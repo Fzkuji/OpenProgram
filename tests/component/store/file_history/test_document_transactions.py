@@ -94,8 +94,9 @@ def test_publish_document_preserves_existing_target_mode(tmp_path: Path) -> None
         fingerprint="mode-check",
     )
     assert result["status"] == "committed"
-    assert stat.S_IMODE(target.stat().st_mode) == 0o600
-    assert result["after"]["mode"] == "0600"
+    if os.name != "nt":  # Windows has the read-only bit alone
+        assert stat.S_IMODE(target.stat().st_mode) == 0o600
+        assert result["after"]["mode"] == "0600"
 
 
 def test_read_document_operation_rejects_malformed_receipts_and_operation_mismatch(

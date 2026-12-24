@@ -132,14 +132,14 @@ def list_sessions(agent_id: str) -> list[dict[str, Any]]:
 
 
 def import_sessions(agent_id: str, ids: Optional[Iterable[str]] = None) -> list[dict[str, Any]]:
-    """Import the conversations ``ids`` names, else every one that is new or went on; a row for each."""
+    """Import the conversations ``ids`` names, else every one that is new or went on, or may have; a row for each."""
     from openprogram.state.store.session.external_import.service import import_given, with_state
     wanted = None if ids is None else {str(one) for one in ids}
     with _server(agent_id) as server:
         candidates = [c for c in _candidates(agent_id, _listed(server)) if wanted is None or c.source_id in wanted]
         if wanted is None:
             pending = {row["source_id"] for row in with_state(candidates, server.label)
-                       if row["state"] in ("new", "updated")}
+                       if row["state"] in ("new", "updated", "unchecked")}
             candidates = [c for c in candidates if c.source_id in pending]
         return import_given(candidates, lambda candidate: _read(server, candidate))
 

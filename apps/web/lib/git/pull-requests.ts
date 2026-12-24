@@ -23,6 +23,8 @@ export interface PullRequestRow {
   url: string;
   author: string;
   branch: string;
+  /** Its branch is in the repository the folder pushes to, not in another fork. */
+  in_origin?: boolean;
   base: string;
   /** OPEN, CLOSED or MERGED. */
   state?: string;

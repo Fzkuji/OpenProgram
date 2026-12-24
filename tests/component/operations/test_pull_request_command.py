@@ -75,6 +75,13 @@ def test_a_refusal_says_the_next_step(calls, monkeypatch, code, says) -> None:
     assert says in command.run("7", session_id="s1")
 
 
+@pytest.mark.parametrize("args", ["", "7", "7 close", "7 repair on"])
+def test_only_the_owner_uses_the_sign_in_at_github(calls, args) -> None:
+    """An API key needs ``files:write`` for the actions of the window, and only ``chat:write`` to send a command."""
+    said = command.pull_requests_command({"session_id": "s1", "scoped": True}, args)["text"]
+    assert said.startswith("Only the owner") and calls == []
+
+
 def test_a_conversation_without_a_folder_says_so(calls) -> None:
     assert "no project folder" in command.run("", session_id="")
 

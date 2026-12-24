@@ -165,7 +165,7 @@
 <p>JSON 分别记录最新回复首次显示在 DOM 中、完整历史读取、相邻行挂载完成、经空会话回访、文字增量和其他对话更新的耗时。保留原始样本，在同一台机器上比较中位数和第 95 百分位数。第 95 百分位数上升超过 10% 时复核原因。浏览器布局、绘制和实际网络延迟需另行采集。</p>
 
 <h3 id="budgets">预算</h3>
-<p><code translate="no">apps/web/tests/perf/perf-budgets.json</code> 按场景和规模记下每个计数；其中 <code translate="no">work</code> 一节见<a href="#work">下文</a>。</p>
+<p><code translate="no">apps/web/tests/perf/perf-budgets.json</code> 按场景和规模记下每个计数；其中 <code translate="no">work</code> 一节见<a href="#work">下文</a>。<code translate="no">unmeasured</code> 列出预算仍是估计值的场景；下一次写入预算的运行会把它们移除。</p>
 <ul>
 <li>计数超过预算加上它那一类的容差就失败：普通计数 10% 或 2，强制排版和样式重算 25% 或 12，渲染的组件数 25% 或 50，存储字节 10% 或 1 KB，DOM 节点（脚本和 link 除外）1% 或 5，离开本源的请求不留容差。</li>
 <li><code translate="no">flat</code> 列出从 N 到 10N 不许变大的计数；<code translate="no">grows</code> 逐条写明例外和原因；<code translate="no">unsteady</code> 列出只报告、不卡的计数。</li>

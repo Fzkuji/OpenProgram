@@ -448,12 +448,18 @@ def _build_stream_dispatch(
     fn = stream_fn
 
     if fn is None:
+        from openprogram.models.providers.settings.fast import resolve_service_tier
         from openprogram.models.providers.streaming.stream import stream_simple_with_provider
 
         async def snapshot_stream(candidate, candidate_context, candidate_options):
             snapshot = dispatch_snapshots.get(id(candidate))
             if candidate is not config.model:
-                update = {"max_tokens": config.max_tokens}
+                # What the person set, as this model has it: the options were resolved for ``config.model``.
+                update = {
+                    "max_tokens": config.max_tokens,
+                    "reasoning": _reasoning_for(candidate, config.reasoning),
+                    "service_tier": resolve_service_tier(candidate, config.service_tier),
+                }
                 if (
                     getattr(candidate_options, "web_search", None)
                     and not getattr(snapshot, "supports_web_search", False)
@@ -515,6 +521,17 @@ def _build_stream_dispatch(
     return fn, dispatch_models, dispatch_snapshots, provider_supports_idempotency_key
 
 
+def _reasoning_for(model: Any, effort: str | None) -> str | None:
+    """The effort the person set, as ``model`` takes it."""
+    from openprogram.models.providers.settings.thinking_spec import normalize_reasoning_level, off_wire_value
+    if effort not in ("off", "none"):
+        return normalize_reasoning_level(model, effort)
+    if getattr(model, "reasoning", False) and off_wire_value(
+            model.provider, model.id, getattr(model, "api", None)) is not None:
+        return "off"
+    return None
+
+
 async def _build_stream_options(
     config: AgentLoopConfig,
     cancel_event: asyncio.Event | None,
@@ -524,10 +541,6 @@ async def _build_stream_options(
 ):
     """Resolve credentials, structured output schema, reasoning level, and SimpleStreamOptions."""
     from openprogram.models.providers import SimpleStreamOptions
-    from openprogram.models.providers.settings.thinking_spec import (
-        normalize_reasoning_level,
-        off_wire_value,
-    )
 
     resolved_api_key = config.api_key
     if stream_fn is not None and config.get_api_key:
@@ -542,19 +555,8 @@ async def _build_stream_options(
             config.response_format, schema=structured_plan.provider_schema,
         )
 
-    if config.reasoning in ("off", "none"):
-        model = config.model
-        reasoning = (
-            "off"
-            if getattr(model, "reasoning", False)
-            and off_wire_value(model.provider, model.id, getattr(model, "api", None)) is not None
-            else None
-        )
-    else:
-        reasoning = normalize_reasoning_level(config.model, config.reasoning)
-
     return SimpleStreamOptions(
-        reasoning=reasoning,
+        reasoning=_reasoning_for(config.model, config.reasoning),
         thinking_budgets=config.thinking_budgets,
         temperature=config.temperature,
         max_tokens=config.max_tokens,

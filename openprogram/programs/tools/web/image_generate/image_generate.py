@@ -224,6 +224,11 @@ def _read_remote_picture(fs: Any, raw_path: str) -> dict[str, Any]:
     return _picture(raw_path, fs.read_bytes(path), path.rsplit("/", 1)[-1])
 
 
+def _stem() -> str:
+    """The start of the names of one call's images: random, for a name another call in the same second does not take."""
+    return f"{time.strftime('%Y%m%d_%H%M%S')}-{os.urandom(4).hex()}"
+
+
 def _save_there(fs: Any, images: list[GeneratedImage], output_dir: str | None) -> tuple[str, list[str]]:
     """Save the images on the conversation's machine; the folder and the paths there."""
     import tempfile
@@ -232,8 +237,7 @@ def _save_there(fs: Any, images: list[GeneratedImage], output_dir: str | None) -
     folder, error = resolve_remote(output_dir or "generated_images", fs)
     if folder is None:
         raise ValueError((error or "").removeprefix("Error: "))
-    # Random, for a name another call in the same second does not take.
-    stem = f"{time.strftime('%Y%m%d_%H%M%S')}-{os.urandom(2).hex()}"
+    stem = _stem()
     saved = []
     with tempfile.TemporaryDirectory(prefix="openprogram-image-") as passing:
         for i, img in enumerate(images, 1):
@@ -332,12 +336,7 @@ def _execute_result(
         out_dir = _resolve_output_dir(output_dir)
     except PermissionError as e:
         return ToolReturn(text=f"Error: {e}", is_error=True)
-    stem = started = time.strftime("%Y%m%d_%H%M%S")
-    taken = 1
-    while any(out_dir.glob(f"{stem}_*")):
-        # A call in the same second keeps its own files.
-        taken += 1
-        stem = f"{started}-{taken}"
+    stem = _stem()
     saved: list[Path] = []
     for i, img in enumerate(images, 1):
         try:

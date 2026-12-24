@@ -111,6 +111,26 @@ def _scan_and_keep(work):
     return scan
 
 
+def test_many_contents_are_read_at_once_within_the_budget_and_the_time(work):
+    files = {f"{number}.txt": bytes([number]) * 100 for number in range(60)}
+    for name, content in files.items():
+        (work / name).write_bytes(content)
+    space = workspace_scan.workspace(work)
+    late = space.scan()
+    space.keep_contents(late, until=time.monotonic() - 1)
+    assert not any(item.content for item in late.files.values())
+    # What was too late then is read for the next command.
+    scan = _scan_and_keep(work)
+    held = {os.path.basename(path): item.content for path, item in scan.files.items()}
+    assert {name: held[name] for name in files} == files
+    workspace_scan._workspaces.clear()
+    space = workspace_scan.workspace(work)
+    small = space.scan()
+    space.keep_contents(small, 100 * 40)
+    assert sum(len(item.content or b"") for item in small.files.values()) <= 100 * 40
+    assert sum(item.content is not None for item in small.files.values()) >= 39
+
+
 def test_after_a_change_only_the_changed_file_is_read(work, counted):
     _write(work, {f"{number}.py": f"{number}\n" for number in range(50)})
     _scan_and_keep(work)

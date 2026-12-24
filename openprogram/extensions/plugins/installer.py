@@ -268,17 +268,21 @@ def _install_path(abs_path: str) -> dict[str, Any]:
 
 
 def uninstall(name: str) -> dict[str, Any]:
-    """Remove a plugin and, once it is gone, its supply-chain pin.
+    """Remove a plugin and, once it is gone, its supply-chain pin and its trust level.
 
-    A plugin that could not be removed keeps its pin, so enabling what is
-    left of it still checks the files against their install.
+    A plugin that could not be removed keeps both, so enabling what is
+    left of it still checks the files against their install. The level was
+    given to this plugin: another one that takes the name starts without it.
     """
     from openprogram.state.safeguards.extension_supply_chain import get_extension_supply_chain_store
+
+    from . import trust
 
     paths.sanitize_name(name)
     result = _uninstall_files(name)
     if result["success"]:
         get_extension_supply_chain_store().remove_pin("plugin", name)
+        trust.forget(name)
     return result
 
 

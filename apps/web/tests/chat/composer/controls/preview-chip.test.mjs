@@ -14,9 +14,10 @@ installLoader({
       export const followKeptDrafts = () => {};
       export const previewErrorText = (failure) => failure.message;
       export const readWebPreviews = async (_id, find) => ({ previews: api.previews, ...(find ? { found: api.found } : {}) });
-      export const startWebPreview = async (id, name, options) => { api.started.push(name); api.asked = { id, ...options }; api.previews = [api.next]; return { preview: { ...api.next, url: "", status: "starting" } }; };
+      export const startWebPreview = async (id, name, options) => { api.started.push(name); api.asked = { id, ...options }; api.previews = [api.next]; if (api.held) await api.held; return { preview: { ...api.next, url: "", status: "starting" } }; };
       export const openWebPreview = (_id, preview) => api.opened.push(preview.url);
       export const reachesPreviews = () => true;`,
+    "/lib/format-utils/toast.ts": "export const showToast = (words) => { (globalThis.toasts ??= []).push(words); };",
     "/lib/net/execution/process-client.ts": `export const stopProcess = async (id) => { globalThis.previewApi.stopped.push(id); globalThis.previewApi.previews = []; };`,
     "/lib/desktop/bridge/bridge-api.ts": "export const desktopBridge = () => ({});",
     "/components/chat/top-bar/bound-chat.tsx": `export const useBoundChat = () => globalThis.boundChat;`,
@@ -93,4 +94,38 @@ test("a chat that was not sent yet previews the project picked for it", async ()
     assert.deepEqual([api.asked.id, api.asked.projectId], ["local_1", "p1"]);
     assert.equal(api.followed, "local_1", "its server stops when the chat is discarded");
   } finally { await view.unmount(); globalThis.boundChat = { sessionId: "chat", chatKey: "chat" }; }
+});
+
+test("an answer that comes after a switch does not reach the next chat's menu", async () => {
+  Object.assign(api, { found: [dev], previews: [], next: running, started: [], opened: [] });
+  const view = await render(h(PreviewChip));
+  const start = async () => {
+    let answer, refuse;
+    api.held = new Promise((resolve, reject) => { answer = resolve; refuse = reject; });
+    globalThis.boundChat = { sessionId: "chat", chatKey: "chat" };
+    api.previews = [];
+    await view.rerender(h(PreviewChip, { key: "same" }));
+    await view.act(wait);
+    await view.act(async () => { button(view, "npm run dev").click(); await wait(); });
+    globalThis.boundChat = { sessionId: "other", chatKey: "other" };
+    api.previews = [];
+    await view.rerender(h(PreviewChip, { key: "same" }));
+    await view.act(wait);
+    return { answer, refuse };
+  };
+  try {
+    const first = await start();
+    await view.act(async () => { first.answer(); await wait(); });
+    assert.equal(view.container.querySelector("[data-preview-chip]").dataset.previewChip, "idle");
+    assert.equal(button(view, "Stop the server"), undefined);
+    assert.ok(!button(view, "npm run dev").className.includes("pointer-events-none"), "the other chat can start its own");
+    const second = await start();
+    await view.act(async () => { second.refuse(new Error("the port is taken")); await wait(); });
+    assert.doesNotMatch(view.container.textContent, /the port is taken/);
+    assert.deepEqual(globalThis.toasts, ["the port is taken"]);
+  } finally {
+    api.held = null;
+    globalThis.boundChat = { sessionId: "chat", chatKey: "chat" };
+    await view.unmount();
+  }
 });

@@ -55,6 +55,9 @@ class Found:
     state: str = NEW
     #: The name it gets here.
     target: str = ""
+    #: What is called differently here, as ``{"from": …, "to": …}``: the copy
+    #: itself, or for a plugin the commands, skills and Agents in it.
+    renamed: list[dict[str, str]] = field(default_factory=list)
     #: The app whose copy of the same thing is listed before this one.
     same_as: str = ""
     #: The folder of the project it is for; "" for every project.
@@ -69,7 +72,7 @@ class Found:
             "id": self.id, "app": self.app, "app_label": APPS[self.app], "kind": self.kind,
             "name": self.name, "source": self.source, "detail": self.detail,
             "secrets": self.secrets, "missing": self.missing, "notes": self.notes,
-            "state": self.state, "target": self.target, "same_as": self.same_as, "folder": self.folder,
+            "state": self.state, "target": self.target, "renamed": self.renamed, "same_as": self.same_as, "folder": self.folder,
             "suggested": self.suggested and self.state in (NEW, UPDATE) and not self.same_as,
         }
 
@@ -81,6 +84,14 @@ class NotImported(ValueError):
         super().__init__(text)
         self.code = code
         self.values = values
+
+
+class PartlyImported(NotImported):
+    """Something of the item was copied before the rest failed; ``undo`` takes that back."""
+
+    def __init__(self, undo: dict[str, Any], code: str, text: str, **values: str) -> None:
+        super().__init__(code, text, **values)
+        self.undo = undo
 
 
 def without_secrets(text: str) -> tuple[str, list[str]]:

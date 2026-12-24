@@ -50,6 +50,29 @@ describe('a reply ended by a usage limit', () => {
     } finally { terminal.unmount(); }
   });
 
+  it('stays with its conversation when the answer comes after another was opened', async () => {
+    let answer!: () => void;
+    const late = new Promise<void>((resolve) => { answer = resolve; });
+    workerRoutes({ [`GET ${PATH}`]: { continuation: view({ state: 'cancelled' }) } });
+    const quick = fetch;
+    vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+      if (init?.method !== 'POST') return quick(url, init);
+      await late;
+      return new Response(JSON.stringify({ continuation: view() }));
+    });
+    const { view: terminal, sendText, emit } = interactive('selected', { loaded: false });
+    try {
+      emit(loaded({ status: 'error', errorReason: 'rate_limit' }));
+      await vi.waitFor(() => expect(screen(terminal)).toContain('automatic continuation cancelled'));
+      await sendText('/continue');
+      await sendText('/new');
+      expect(screen(terminal)).not.toContain('Usage limit');
+      answer();
+      await terminal.settle();
+      expect(screen(terminal)).not.toContain('Usage limit');
+    } finally { terminal.unmount(); }
+  });
+
   it('is not asked about for another end, and /continue says so', async () => {
     const worker = workerRoutes({});
     const { view: terminal, sendText, emit } = interactive('selected', { loaded: false });

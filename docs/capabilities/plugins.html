@@ -14,7 +14,7 @@
 <tr><th scope="row"><code translate="no">openprogram plugins update --all</code></th><td>Reinstall npm plugins, or pass one name</td></tr>
 <tr><th scope="row"><code translate="no">openprogram plugins enable &lt;name&gt;</code>, <code translate="no">disable &lt;name&gt;</code></th><td>Toggle</td></tr>
 <tr><th scope="row"><code translate="no">openprogram plugins reload &lt;name&gt;</code></th><td>Re-read its manifest and files</td></tr>
-<tr><th scope="row"><code translate="no">openprogram plugins uninstall &lt;name&gt;</code></th><td>For a linked plugin, removes only the link</td></tr>
+<tr><th scope="row"><code translate="no">openprogram plugins uninstall &lt;name&gt;</code></th><td>Also ends its trust level. For a linked plugin, removes only the link</td></tr>
 <tr><th scope="row"><code translate="no">openprogram plugins inspect</code></th><td>What a plugin may contain, every hook event, what is refused, each entry's exposure tier; <code translate="no">--json</code></td></tr>
 </tbody></table>
 <table class="stack fixed">
@@ -38,8 +38,8 @@
 <thead><tr><th scope="col">Key</th><th scope="col">Contents</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">skills</code></th><td>A directory of <code translate="no">SKILL.md</code> skills</td></tr>
-<tr><th scope="row"><code translate="no">commands</code></th><td><code translate="no">{name: {description, prompt}}</code>, or a directory of <code translate="no">.md</code> files with front matter</td></tr>
-<tr><th scope="row"><code translate="no">agents</code></th><td><code translate="no">{name, description, prompt, tools}</code> list, or a directory of <code translate="no">.md</code> agents. Created as <code translate="no">&lt;plugin&gt;-&lt;name&gt;</code>; kept on disable, because deleting an agent would delete its sessions.</td></tr>
+<tr><th scope="row"><code translate="no">commands</code></th><td><code translate="no">{name: {description, prompt}}</code>, or a directory of <code translate="no">.md</code> files with front matter. A command or skill under a name OpenProgram uses itself is typed <code translate="no">/&lt;plugin&gt;:&lt;name&gt;</code></td></tr>
+<tr><th scope="row"><code translate="no">agents</code></th><td><code translate="no">{name, description, prompt, tools}</code> list, or a directory of <code translate="no">.md</code> agents. Created with the id <code translate="no">&lt;plugin&gt;-&lt;name&gt;</code>, which is also its name when another Agent has the name; kept on disable, because deleting an agent would delete its sessions.</td></tr>
 <tr><th scope="row"><code translate="no">hooks</code></th><td>Shell commands on events, inline or a <code translate="no">.json</code> path</td></tr>
 <tr><th scope="row"><code translate="no">mcpServers</code></th><td><code translate="no">{name: {command, args, env} | {url}}</code> inline, or a <code translate="no">.mcp.json</code> path. Running while enabled.</td></tr>
 <tr><th scope="row"><code translate="no">providers</code></th><td>A directory whose children each hold a <code translate="no">provider.json</code></td></tr>

@@ -11,6 +11,7 @@ Wire format::
 
     in:  {"action": "project_file_search", "project_id": "...", "path": "",
           "query": "needle", "mode"?: "contains", "type"?: "all",
+          "sort"?: "rank_path"|"recent",
           "include_ignored"?: false, "page_size"?: 100, "cursor"?: "opaque"}
     out: {"type": "project_file_search_result",
           "data": {"project_id", "path", "results": [{"name", "path",
@@ -60,6 +61,8 @@ are paginated at 100 entries. Directory and recursive project search pages
 use immutable snapshots and opaque cursors; changing the candidate basis or
 any cursor-bound query property returns ``STALE_SNAPSHOT``. Search matches
 names and project-relative paths without requiring the tree to be expanded.
+With ``mode`` "suffix" the query is the endings looked for, with spaces
+between them; ``sort`` "recent" puts the last changed first.
 It skips ignored build directories and never follows symlinks. Dotfiles are
 included. Reads are capped at 1 MB (beyond → no content,
 ``too_large``) and binary files (NUL byte in the first 8 KiB) return

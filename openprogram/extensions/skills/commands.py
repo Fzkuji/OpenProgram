@@ -9,18 +9,25 @@ before sending, same as user-authored commands.
 
 Hierarchical skill names (``research/literature/survey``) are kept
 verbatim; a user types ``/research/literature/survey``. Leaf-only
-aliases would collide too easily across categories.
+aliases would collide too easily across categories. A plugin's skill whose
+name OpenProgram uses itself is ``<plugin>:<name>`` as a command
+(``runtime.commands.own_names``); the skill keeps its name.
 """
 from __future__ import annotations
 
 from openprogram.runtime.commands import registry as _reg
 from openprogram.runtime.commands.frontmatter import ParsedCommand
+from openprogram.runtime.commands.own_names import plugin_command
 
 
 def _spec(sk) -> _reg.CommandSpec | None:
     name = (sk.name or "").strip()
     if not name:
         return None
+    owner, _, plugin = (sk.source or "").partition(":")
+    if owner == "plugin":
+        # A plugin with several skill folders numbers their sources: ``plugin:name/2``.
+        name = plugin_command(plugin.partition("/")[0], name)
     raw = ParsedCommand(
         name=name,
         description=sk.description or "",

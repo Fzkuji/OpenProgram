@@ -414,7 +414,7 @@ function recordThemeEvent(userDataPath, payload = {}) {
 }
 
 /** The reasons the App shows its waiting page instead of the UI. */
-const WAIT_PHASES = ["waiting", "updating", "port", "silent"];
+const WAIT_PHASES = ["waiting", "updating", "port", "silent", "restoring"];
 
 function escapeHtml(text) {
   return String(text).replace(/[&<>"']/g, (char) => (
@@ -488,6 +488,27 @@ function silentPageBody(c, detail = {}) {
         <button type="button" onclick="this.disabled=true;window.openprogramDesktop.restartWorker().then((done)=>{this.disabled=done})" style="font:inherit;color:inherit;background:${c.surface};border:1px solid ${c.border};border-radius:8px;height:30px;padding:0 10px;font-size:14px;font-weight:500">${text.restart}</button>`;
 }
 
+// The `restoring` page in English and Chinese.
+const RESTORING_TEXT = {
+  en: {
+    title: "Restoring the backup",
+    state: "The present state is saved first, then the backup takes its place. A large profile takes minutes.",
+    wait: "OpenProgram opens by itself when it is done. Leave the computer on until then.",
+  },
+  zh: {
+    title: "正在恢复备份",
+    state: "先保存当前状态，再用备份替换它。数据较多时需要几分钟。",
+    wait: "完成后 OpenProgram 会自动打开，在此之前请不要关闭电脑。",
+  },
+};
+
+function restoringPageBody(detail = {}) {
+  const text = RESTORING_TEXT[detail.chinese ? "zh" : "en"];
+  return `<h2>${text.title}</h2>
+        <p>${text.state}</p>
+        <p>${text.wait}</p>`;
+}
+
 /**
  * The page shown while the backend is unreachable. `waiting` is the plain
  * case (the worker is starting), an empty page in the App's background; `updating`
@@ -495,7 +516,8 @@ function silentPageBody(c, detail = {}) {
  * the App and its runtime, which the App must sit out; `port` says that a
  * port the user set is held by another program or account (`detail` names
  * the port, the holder and where the port was set); `silent` says that the
- * worker's process is alive but has not answered, and offers a restart.
+ * worker's process is alive but has not answered, and offers a restart;
+ * `restoring` says that the worker restores a backup before it answers.
  */
 function buildErrorPageHtml(chrome, workerCommand, phase = "waiting", detail = {}) {
   const c = chrome || chromeForTheme("beige-dark");
@@ -512,7 +534,9 @@ function buildErrorPageHtml(chrome, workerCommand, phase = "waiting", detail = {
       // `silent` page, and an App on the managed shell offers its recovery page.
       : shown === "silent"
         ? silentPageBody(c, detail)
-        : "";
+        : shown === "restoring"
+          ? restoringPageBody(detail)
+          : "";
   // Restarting to update, the window shows the picture of the UI it had
   // (`detail.snapshot`, a data URL) until the new UI replaces it, fading out
   // after a few seconds if startup takes longer so it never looks like stuck UI.

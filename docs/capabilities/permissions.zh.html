@@ -101,7 +101,7 @@
 <tr><th scope="row">绑定的聊天联系人、群里有完全访问的人</th><td>聊天会话自己的模式和规则；审批发到聊天里，用 <code translate="no">/answer</code> 回答。<a href="../integrations/channels.zh.html">聊天渠道</a></td></tr>
 </tbody></table>
 <h2 id="manage-project-rules-in-history">全局与项目规则</h2>
-<p><strong>设置 → 通用 → 全局安全策略与权限规则</strong> 以及 <strong>History → Projects →</strong> 项目 <strong>→ Settings → Permission Rules</strong> 提供拒绝、询问、允许列表、内置安全预设与规则沙盘测试。支持 <code translate="no">ToolName</code>、<code translate="no">mcp__server__*</code>、<code translate="no">ToolName(pattern)</code> 与 <code translate="no">web_fetch(domain:host)</code>。</p>
+<p><strong>设置 → 权限 → 全局安全策略与权限规则</strong> 以及 <strong>History → Projects →</strong> 项目 <strong>→ Settings → Permission Rules</strong> 提供拒绝、询问、允许列表、内置安全预设与规则沙盘测试。支持 <code translate="no">ToolName</code>、<code translate="no">mcp__server__*</code>、<code translate="no">ToolName(pattern)</code> 与 <code translate="no">web_fetch(domain:host)</code>。</p>
 <details>
 <summary>保存与生效时机</summary>
 <ul>
@@ -132,6 +132,7 @@
 <ul>
 <li>一个网站包括它的子域名：<code translate="no">example.com</code> 也适用于 <code translate="no">www.example.com</code>。阻止优先于询问，询问优先于允许。</li>
 <li>规则适用于内置浏览器、通过 <code translate="no">computer_use</code> 使用的你自己的浏览器，以及 <code translate="no">web_fetch</code> 读成文字的网页。不限制你自己打开网页。</li>
+<li>规则也适用于 <code translate="no">project_preview</code>。预览的项目把访问者转到设为“询问”或“阻止”的网站（例如登录网站）时，智能体得不到该页面的任何内容。</li>
 <li><strong>登录页和付款页先询问</strong>适用于所有没有设为“允许”的网站。按地址判断（<code translate="no">/login</code>、<code translate="no">/checkout</code>、<code translate="no">accounts.google.com</code>），内置浏览器里还看页面上可见的密码框或银行卡输入框。默认关闭。</li>
 <li>在设为“允许”的网站上，上传文件和运行代码仍按各自的规则询问。</li>
 <li>通过网关使用 OpenProgram 浏览器的其他智能体遵守同样的规则。它们无法向你提问，所以设为“询问”的网站会拒绝它们，直到你改为允许。</li>
@@ -161,6 +162,7 @@ web_fetch(domain:example.com)      pages read as text</code></pre>
 <tr><th scope="row"><code translate="no">sandbox.mode</code></th><td><code translate="no">off</code>（默认）：只在打开了 Sandbox 的对话中使用。<code translate="no">auto</code>：后端可用的地方都打开。<code translate="no">workspace-write</code>：强制使用。</td></tr>
 <tr><th scope="row">本机无法运行沙箱</th><td>由 <code translate="no">sandbox.unavailable_policy</code> 决定：<code translate="no">refuse</code>（默认）让命令失败并说明原因；<code translate="no">warn</code> 不用沙箱运行，并在结果里说明。</td></tr>
 <tr><th scope="row">没有 WSL2 的 Windows</th><td>沙箱只限制写入，见<a href="#windows-write-limit">下文</a>。<code translate="no">auto</code> 不会启用它；Sandbox 开关和 <code translate="no">workspace-write</code> 会启用。</td></tr>
+<tr><th scope="row">Claude Code、Codex 或其他外部 Agent 里的对话</th><td>这些 Agent 用自己的沙箱，Sandbox 打开时拒绝运行。此时输入框会显示 Sandbox 开关，可以在那里关闭</td></tr>
 <tr><th scope="row">网络</th><td><code translate="no">sandbox.network</code> 打开才有</td></tr>
 <tr><th scope="row">写入</th><td>只能写工作区；没有项目文件夹时工作区是 home 目录</td></tr>
 <tr><th scope="row">始终只读</th><td>shell 启动文件、<code translate="no">.git/hooks</code>、<code translate="no">.git/config</code>、编辑器任务目录、OpenProgram 状态目录；所以 <code translate="no">~/.zshrc</code>、<code translate="no">~/.ssh</code> 和登录项碰不到，Windows 上还有启动文件夹和 PowerShell 的配置文件目录</td></tr>
@@ -181,7 +183,8 @@ web_fetch(domain:example.com)      pages read as text</code></pre>
 <tr><th scope="row">没有项目文件夹</th><td>用户主文件夹保持只读，只有临时文件夹可写。整个驱动器、系统文件夹和网络共享也一样。</td></tr>
 <tr><th scope="row">Shell</th><td>PowerShell。沙箱外有 Git Bash 运行时，Git Bash 及其工具无法在沙箱里启动，所以用 shell 脚本写的 git hook 会失败。</td></tr>
 <tr><th scope="row">无法启动</th><td>例如在 FAT 或 exFAT 驱动器上，或文件夹属于另一个账户：命令不会运行，结果说明原因。</td></tr>
-<tr><th scope="row">你的文件</th><td>会得到临时的完整性标签，在最后一条命令之后 5 秒到 10 分钟内、OpenProgram 结束时，或崩溃后下次启动时移除。访问权限保持不变。大项目里的第一条命令要等标签设好：10,000 个文件约 2 秒。标签移除之前，在项目里新构建的程序由你启动时受同样的限制。</td></tr>
+<tr><th scope="row">你的文件</th><td>会得到临时的完整性标签，在项目中最后一个沙箱程序结束之后 5 秒到 10 分钟内、OpenProgram 结束时，或崩溃后下次启动时移除。访问权限保持不变。大项目里的第一条命令要等标签设好：10,000 个文件约 2 秒。</td></tr>
+<tr><th scope="row">你构建的程序</th><td>标签移除之前，在项目里新构建的程序由你启动时受同样的限制。后台命令运行期间标签一直保留，语言服务器则保留到最后一次使用后 15 分钟。</td></tr>
 </tbody></table>
 </details>
 <details>
@@ -258,7 +261,7 @@ Restored 3f2a… to /work/app/build</code></pre>
 <thead class="sr"><tr><th scope="col">操作</th><th scope="col">效果</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">GET /api/system/access</code></th><td>只做不弹窗的检查</td></tr>
-<tr><th scope="row"><strong>设置 → 设备 → 这台电脑</strong></th><td>列出可以打开的权限，每行显示已打开或<strong>打开</strong>；需要本机用户点击。屏幕录制和辅助功能会打开对应的系统设置页，并贴一个小窗口，把 OpenProgram 拖进列表即可；开关打开后小窗口自动关闭。</td></tr>
+<tr><th scope="row"><strong>设置 → 权限 → 这台电脑</strong></th><td>列出可以打开的权限，每行显示已打开或<strong>打开</strong>；需要本机用户点击。屏幕录制和辅助功能会打开对应的系统设置页，并贴一个小窗口，把 OpenProgram 拖进列表即可；开关打开后小窗口自动关闭。</td></tr>
 <tr><th scope="row">绝不弹窗</th><td>重连、轮询、历史回放、模型输出、启动检查、普通重试</td></tr>
 <tr><th scope="row">缺少权限</th><td>只暂停声明它的操作；浏览器、其他机器、无桌面和普通聊天不受影响</td></tr>
 </tbody></table>

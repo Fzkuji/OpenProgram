@@ -72,9 +72,11 @@ import time
 from typing import Any, Optional
 from urllib.parse import quote, urlparse
 
+from openprogram.models.auth.held_accounts import holder
 from openprogram.models.listing.model_kinds import _names_video, _outputs, films_id, kind_of, serves_of
 
 from .conversion import REF_PREFIX, GatewayError
+from .masking import masked_json, restored_json
 from .native import client_options
 
 #: The kinds of model ``/v1/models`` lists (magpie ``listKind``).
@@ -475,10 +477,6 @@ async def _send(method: str, url: str, *, headers: dict[str, str], json_body: An
     its JSON body or form fields go out as placeholders (``masking.py``)."""
     import httpx
 
-    from openprogram.models.auth.held_accounts import holder
-    from openprogram.models.providers.request_hygiene.raw_requests import restored_json
-
-    from .masking import masked_json
     vault = None
     if json_body is not None:
         json_body, vault = await masked_json(json_body, holder())

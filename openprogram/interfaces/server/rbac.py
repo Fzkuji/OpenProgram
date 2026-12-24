@@ -1048,6 +1048,110 @@ _WS_UNSCOPED_TENANT_MUTATIONS = frozenset({
 })
 
 
+#: Actions that name a folder by ``path`` (and ``machine_id``) instead of its project. Git and the owner's
+#: GitHub sign-in work in that folder.
+_WS_FOLDER_ACTIONS = frozenset({
+    "git_create_pr",
+    "git_create_worktree",
+    "git_folder_pull_request",
+    "git_folder_status",
+    "git_pull_request",
+    "git_pull_request_changes",
+    "git_pull_request_comment",
+    "git_pull_request_edit",
+    "git_pull_request_merge",
+    "git_pull_request_prepare",
+    "git_pull_request_ready",
+    "git_pull_request_repair",
+    "git_pull_request_review",
+    "git_pull_request_state",
+    "git_pull_request_thread",
+    "git_pull_request_update",
+    "git_pull_requests",
+    "git_switch_branch",
+})
+
+
+def _authorize_workspace(authority: Any, required_scope: str, workspace_id: str) -> str | None:
+    """Why a scoped actor may not act in *workspace_id*: ``cross-tenant`` or ``cross-org``; None when it may."""
+    if not authority_has_scope(authority, required_scope, workspace_id=workspace_id):
+        return "cross-tenant"
+    ctx = extract_tenant_context(authority)
+    org_id = (ctx["org_id"] or "").strip()
+    if org_id and not (ctx["workspace_id"] or "").strip():
+        from openprogram.state.org_hierarchy import workspace_belongs_to_org
+
+        if not _has_org_hierarchy_store() or not workspace_belongs_to_org(workspace_id, org_id):
+            return "cross-org"
+    return None
+
+
+def _authorize_folder(
+    authority: Any,
+    required_scope: str,
+    path: Any,
+    machine_id: Any,
+    *,
+    bound_session: str | None = None,
+) -> tuple[bool, str | None]:
+    """Verify a scoped actor may act in the folder *path* of *machine_id* (this computer when empty).
+
+    The folder has to be in a project the actor may see, or in the worktree of
+    a conversation it may see. The home folder is the project of the
+    conversations without one; the folders below it are not part of that.
+    """
+    refused = False, "forbidden: folder outside the caller's projects"
+    if not isinstance(path, str) or not path.strip():
+        return refused
+    from pathlib import PurePosixPath
+
+    from openprogram.host.machines import get_machine
+    from openprogram.state.store.project.project_store import folder_is_here, list_projects, project_for_session
+    from openprogram.state.worktree.manager import get_manager
+
+    named = str(machine_id or "").strip()
+    machine = get_machine(named) if named and named != "local" else None
+    here = not named or named == "local" or (machine is not None and not machine.remote_files)
+
+    def place(value: str) -> Path | PurePosixPath | None:
+        """The folder with its links followed. On another machine nothing follows them, so a ``..`` is refused."""
+        if here:
+            found = Path(value).expanduser()
+            return found.resolve() if found.is_absolute() else None
+        found = PurePosixPath(value)
+        return found if found.is_absolute() and ".." not in found.parts else None
+
+    folder = place(path)
+    if folder is None:
+        return refused
+    if here:
+        for worktree in get_manager().list_worktrees():
+            root = place(worktree.worktree_path)
+            if root is not None and folder.is_relative_to(root):
+                return authorize_session_tenant(authority, worktree.parent_session or "", required_scope,
+                                                bound_session=bound_session, require_session_id=True)
+    holding = []
+    for project in list_projects():
+        if not project.path or (not folder_is_here(project) if here else project.machine_id != named):
+            continue
+        root = place(project.path)
+        if root is not None and (folder == root if project.is_default else folder.is_relative_to(root)):
+            holding.append((len(root.parts), project))
+    if not holding:
+        return refused
+    project = max(holding, key=lambda item: item[0])[1]
+    sessions = {bound_session} if bound_session else authority.get("session_ids")
+    if isinstance(sessions, (list, tuple, set, frozenset)):
+        # One who may see some conversations only acts in their projects.
+        owners = [project_for_session(sid) for sid in sessions if isinstance(sid, str)]
+        if not any(owner is not None and owner.id == project.id for owner in owners):
+            return refused
+    elif not any(authority.get(key) for key in ("workspace_id", "org_id", "workspace_ids")):
+        return False, "forbidden: unscoped tenant actor"
+    workspace = "default" if project.is_default else resolve_project_workspace_id(project.id)
+    return (True, None) if _authorize_workspace(authority, required_scope, workspace) is None else refused
+
+
 def authorize_session_tenant(
     authority: Any,
     session_id: str,
@@ -1192,34 +1296,30 @@ def authorize_ws_action(
         raw_bound = state.get("session_id") if isinstance(state, dict) else None
         bound_session = raw_bound if isinstance(raw_bound, str) and raw_bound else None
 
-        raw_actor_org = authority.get("org_id")
-        actor_org = raw_actor_org.strip() if isinstance(raw_actor_org, str) and raw_actor_org.strip() else None
-        raw_actor_ws = authority.get("workspace_id")
-        actor_ws = raw_actor_ws.strip() if isinstance(raw_actor_ws, str) and raw_actor_ws.strip() else None
-
+        tenant_req = req if req != "*" else "chat:read"
         target_ws = cmd.get("workspace_id")
         has_ws = isinstance(target_ws, str) and bool(target_ws.strip())
         if has_ws:
-            t_ws = target_ws.strip()
-            if not authority_has_scope(authority, req if req != "*" else "chat:read", workspace_id=t_ws):
-                return False, "forbidden: cross-tenant workspace"
-            if actor_org is not None and actor_ws is None:
-                from openprogram.state.org_hierarchy import workspace_belongs_to_org
-
-                if not _has_org_hierarchy_store() or not workspace_belongs_to_org(t_ws, actor_org):
-                    return False, "forbidden: cross-org workspace"
+            refused = _authorize_workspace(authority, tenant_req, target_ws.strip())
+            if refused:
+                return False, f"forbidden: {refused} workspace"
 
         target_pid = cmd.get("project_id")
         has_pid = isinstance(target_pid, str) and bool(target_pid.strip())
         if has_pid:
-            eff_ws = resolve_project_workspace_id(target_pid.strip())
-            if not authority_has_scope(authority, req if req != "*" else "chat:read", workspace_id=eff_ws):
-                return False, "forbidden: cross-tenant project"
-            if actor_org is not None and actor_ws is None:
-                from openprogram.state.org_hierarchy import workspace_belongs_to_org
+            refused = _authorize_workspace(authority, tenant_req, resolve_project_workspace_id(target_pid.strip()))
+            if refused:
+                return False, f"forbidden: {refused} project"
 
-                if not _has_org_hierarchy_store() or not workspace_belongs_to_org(eff_ws, actor_org):
-                    return False, "forbidden: cross-org project"
+        if act in _WS_FOLDER_ACTIONS:
+            try:
+                ok_folder, err_folder = _authorize_folder(
+                    authority, tenant_req, cmd.get("path"), cmd.get("machine_id"), bound_session=bound_session)
+            except Exception:
+                _log.warning("the project of a folder was not found for %s", act, exc_info=True)
+                return False, "forbidden: folder tenant unresolved"
+            if not ok_folder:
+                return False, err_folder
 
         target_sids = named_session_ids(cmd)
 
@@ -1244,7 +1344,7 @@ def authorize_ws_action(
             ok_sess, err_sess = authorize_session_tenant(
                 authority,
                 sid,
-                req if req != "*" else "chat:read",
+                tenant_req,
                 bound_session=bound_session,
             )
             if not ok_sess:

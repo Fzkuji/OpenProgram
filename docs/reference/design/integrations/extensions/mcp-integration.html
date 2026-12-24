@@ -77,7 +77,7 @@
 <p>An address can hold a credential too, so a status shows addresses without what can be one (<code translate="no">disclosure.shown_address</code>):</p>
 <ul>
 <li>The user part, query values, the fragment and key-like path segments are <code translate="no">***</code>.</li>
-<li>This holds for <code translate="no">url</code>, for the catalog a server came from, and for addresses in the arguments of <code translate="no">command</code>. Other arguments are shown as they are: a credential belongs in <code translate="no">env</code>.</li>
+<li>This holds for <code translate="no">url</code>, for the catalog a server came from, and for addresses in the arguments of <code translate="no">command</code>. Other arguments are shown, never logged: a credential belongs in <code translate="no">env</code>.</li>
 <li>Sent back as shown it is the stored address; a changed address must be whole.</li>
 <li><code translate="no">POST /api/mcp/test</code> with <code translate="no">"stored": name</code> tests an edit with the credentials the server keeps.</li>
 </ul>
@@ -130,6 +130,7 @@
 <tr><th scope="row">A server started by a package runner</th><td>In the sandbox the home directory is read-only, so <code translate="no">npx</code>, <code translate="no">uvx</code> and the like get a download cache of their own under <code translate="no">mcp/cache/</code> in the state directory, which they may write.</td></tr>
 <tr><th scope="row">Shutdown during startup</th><td>Startup cancelled and drained; clients, supervisors, callback resources and registrations released; no late registration</td></tr>
 <tr><th scope="row">Owner deletes or disables a queued server</th><td>Stays absent or disabled; no new process or tools; a management replacement wins over the startup snapshot</td></tr>
+<tr><th scope="row">Requests for one server at the same time</th><td>The last one counts. It takes the name and its tools at once and starts its server when every former one of the name has stopped (<code translate="no">registry._replace</code>), so no process is left over</td></tr>
 <tr><th scope="row">Owned OAuth callback cancelled</th><td>Socket, thread and waiter released, no false code; normal code and state validation intact</td></tr>
 </tbody>
 </table>
@@ -272,7 +273,7 @@
 <li>A background call is a record in the managed process store with <code translate="no">kind: "mcp"</code> and the worker as its supervisor. The Running panel, <code translate="no">write_stdin</code>, Stop and the notice turn at its end therefore work as for a background command.</li>
 <li>Stop cancels the request (<code translate="no">notifications/cancelled</code>) or the task (<code translate="no">tasks/cancel</code>).</li>
 <li>A remote server's task is followed through whichever connection the server has: <code translate="no">registry</code> tells <code translate="no">background.server_connected</code> of each one. Without a connection the record says what it waits for. When the worker ends, the record keeps the task's id, its session and a digest of the address; <code translate="no">resume</code> follows it at the next start.</li>
-<li>A server without accounts knows a task only in the session that created it. If the new session does not know the task, it is asked for with the former <code translate="no">Mcp-Session-Id</code>.</li>
+<li>A server without accounts knows a task only in the session that created it. If the new session does not know the task, it is asked for with the former <code translate="no">Mcp-Session-Id</code>. A failure of that connection counts as no answer: the task is asked for again, and the error does not quote the server's address.</li>
 <li>Other calls end with the connection, and their notice says that the outcome is unknown. A server that is removed, switched off or given another address ends its calls at once (<code translate="no">background.end_calls</code>).</li>
 <li>Images of a result are kept among the conversation's files. The record lists them, the notice attaches them for a model that takes images, and the reply shows them.</li>
 <li>Only the turn of a conversation hands calls over. A sub-agent's run ends with its turn, so it waits; so does a script outside the worker.</li>

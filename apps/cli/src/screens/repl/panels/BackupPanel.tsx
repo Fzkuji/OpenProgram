@@ -1,10 +1,12 @@
 /**
  * /backup: the archives of this profile, a new one, and the restore of one
- * (openprogram/interfaces/server/routes/settings/backups.py). The Worker
+ * (openprogram/interfaces/server/routes/settings/backups.py). While one is
+ * made, also by the schedule, the panel shows how far it is and can cancel it;
+ * otherwise it says why the last one failed. The Worker
  * restarts for a restore and carries it out before it opens anything; this
  * terminal connects again and says how it ended.
  */
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Picker, type PickerItem } from '../../../components/Picker.js';
 import { Confirm } from '../../../ui/Confirm.js';
 import { errorText, plainText, useLoaded, workerJson } from '../../../utils/workerApi.js';
@@ -12,14 +14,20 @@ import { PanelNote, type PanelProps } from './panel.js';
 
 interface Backup { name: string; size: number; created_at: number; kind: string }
 interface RestoreResult { id: string; ok: boolean; error?: string; safety?: string; previous_state?: boolean }
-interface Backups { backups: Backup[]; directory: string; automatic: string; last_restore: RestoreResult | null }
-type Choice = 'create' | 'create-with-keys' | Backup;
+interface Running { kind: string; phase?: 'writing' | 'checking'; done?: number; total?: number }
+interface LastBackup { kind: string; started_at: number; finished_at: number | null; ok: boolean; code?: string; error?: string }
+interface Backups {
+  backups: Backup[]; directory: string; automatic: string; last_restore: RestoreResult | null;
+  running?: Running | null; last_backup?: LastBackup | null; folder_error?: string | null;
+}
+type Choice = 'create' | 'create-with-keys' | 'why' | Backup;
 
 const KINDS: Record<string, string> = {
   auto: 'automatic', 'with-keys': 'with keys and sign-ins', 'pre-restore': 'before a restore', uploaded: 'uploaded', manual: '',
 };
 /** Writing or unpacking a large archive takes minutes. */
 const LONG_MS = 20 * 60_000;
+const FOLLOW_MS = 1000;
 
 export function sizeText(bytes: number): string {
   const units = ['B', 'KB', 'MB', 'GB'];
@@ -34,6 +42,18 @@ const whenText = (seconds: number): string => {
   const at = new Date(seconds * 1000);
   return `${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())} ${pad(at.getHours())}:${pad(at.getMinutes())}`;
 };
+
+export function runningText({ kind, phase, done = 0, total = 0 }: Running): string {
+  const whose = kind === 'auto' ? 'The automatic backup is being made' : 'A backup is being made';
+  if (!phase || !total) return `${whose}.`;
+  return `${whose}: ${phase === 'checking' ? 'checking the file' : 'writing'}, ${Math.min(100, Math.floor(100 * done / total))}%.`;
+}
+
+/** Why the last backup was not made; nothing after one that was, or that somebody cancelled. */
+export function failedText(last: LastBackup | null | undefined): string {
+  if (!last || last.ok || last.code === 'cancelled') return '';
+  return `${whenText(last.finished_at ?? last.started_at)}${last.kind === 'auto' ? ', automatic' : ''}: ${plainText(last.error)}`;
+}
 
 export function restoreText(result: RestoreResult | null, name: string): string {
   if (!result) return 'The restore gave no result in time. Restart OpenProgram and look at /backup again.';
@@ -60,13 +80,44 @@ export function BackupPanel({ say, close }: PanelProps) {
   const [chosen, setChosen] = useState<Backup | null>(null);
   const [asking, setAsking] = useState<'restore' | 'delete' | null>(null);
   const [working, setWorking] = useState('');
+  const [why, setWhy] = useState(false);
+  const running = data?.running ?? null;
+  const following = running !== null || working !== '';
+  useEffect(() => {
+    // After each answer: a new read ends the one before it.
+    if (!following || loading) return undefined;
+    const timer = setTimeout(reload, FOLLOW_MS);
+    return () => clearTimeout(timer);
+  }, [following, loading, reload]);
 
+  if (running) {
+    return (
+      <Picker
+        key="running"
+        title={runningText(running)}
+        items={[
+          { label: 'Close', description: 'it goes on', value: 'close' as const },
+          { label: 'Cancel the backup', value: 'cancel' as const },
+        ]}
+        onSelect={({ value }) => {
+          if (value === 'close') { close(); return; }
+          workerJson('/api/backups/cancel', { method: 'POST' })
+            .catch((failure) => say(`The backup was not cancelled: ${errorText(failure)}`)).finally(reload);
+        }}
+        onCancel={close}
+      />
+    );
+  }
   if (working) return <PanelNote title="Backup" lines={[working]} onClose={close} />;
   if (!data) {
     return error && !loading
       ? <PanelNote title="Backup" tone="error" lines={[`Not read: ${error}`]} onClose={close} />
       : <PanelNote title="Backup" lines={['Loading…']} onClose={close} />;
   }
+
+  if (data.folder_error) return <PanelNote title="Backup" tone="error" lines={[plainText(data.folder_error)]} onClose={close} onRetry={reload} />;
+  const failed = failedText(data.last_backup);
+  if (why) return <PanelNote title="The last backup was not made" tone="error" lines={[failed]} onClose={() => setWhy(false)} />;
 
   const create = (withKeys: boolean) => {
     setWorking('Making the backup. It goes on when you close this.');
@@ -126,6 +177,7 @@ export function BackupPanel({ say, close }: PanelProps) {
   const items: PickerItem<Choice>[] = [
     { label: 'Make a backup now', description: 'without keys and sign-ins', value: 'create' },
     { label: 'Make a backup with keys and sign-ins', description: 'for moving to another computer; they are in plain text', value: 'create-with-keys' },
+    ...(failed ? [{ label: 'The last backup was not made', description: failed, value: 'why' as const }] : []),
     ...data.backups.map((one) => ({
       label: `${whenText(one.created_at)}  ${sizeText(one.size)}`,
       description: [KINDS[one.kind] ?? one.kind, one.name].filter(Boolean).join(' · '),
@@ -138,7 +190,11 @@ export function BackupPanel({ say, close }: PanelProps) {
       title={`Backup · automatic: ${plainText(data.automatic) || 'off'}`}
       items={items}
       labelShare={0.45}
-      onSelect={({ value }) => { if (typeof value === 'string') create(value === 'create-with-keys'); else setChosen(value); }}
+      onSelect={({ value }) => {
+        if (value === 'why') setWhy(true);
+        else if (typeof value === 'string') create(value === 'create-with-keys');
+        else setChosen(value);
+      }}
       onCancel={close}
     />
   );

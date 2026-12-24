@@ -324,7 +324,7 @@ class Mask:
         if not isinstance(frame, dict) or audio_frame(str(frame.get("type"))):
             return data
         if self._vault is None:
-            self._vault = redaction.new_vault()
+            self._vault = redaction.new_vault(agent=self._harness)
             self._events = raw_requests.Events(self._vault)
         known = len(self._vault.values())
         redaction.collect_secrets(frame, self._vault, "request")

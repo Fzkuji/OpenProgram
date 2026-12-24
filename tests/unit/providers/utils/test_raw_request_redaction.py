@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from openprogram.models.gateway import masking
 from openprogram.models.providers.request_hygiene import raw_requests, redaction
 from openprogram.models.providers.request_hygiene.redaction import NOTE, Vault, fitted
 from openprogram.state.secrets import hidden
@@ -142,7 +143,7 @@ def test_an_answer_without_a_placeholder_is_passed_on_byte_for_byte(vault) -> No
 ])
 def test_a_masked_turn_tells_the_model_how_to_use_placeholders(path, body, told) -> None:
     before = json.dumps(body)
-    sent, vault = raw_requests.hide(body, note=raw_requests.protocol_of(path))
+    sent, vault = raw_requests.hide(body, note=masking.protocol_of(path))
     assert KEY not in json.dumps(sent) and vault and told(sent) == NOTE
     assert json.dumps(body) == before, "the agent's own request is not changed"
 

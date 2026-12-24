@@ -2,10 +2,11 @@
 from __future__ import annotations
 
 import os
+import stat
 import time
 from pathlib import Path
 
-from openprogram.host._platform.filesystem import filesystem_path
+from openprogram.host._platform.filesystem import filesystem_path, is_link_metadata
 
 from .paths import is_elsewhere, one_row_per_file, path_key
 from .prompt_checkpoints import PromptCheckpoints, writers_after
@@ -16,7 +17,7 @@ STATS_MAX_BYTES = 1024 * 1024
 #: Contents of snapshots a plan reads to count lines.
 STATS_MAX_TOTAL = 16 * STATS_MAX_BYTES
 # Facts a target carries for planning; a restore does not act on them.
-_PLANNING_KEYS = {"captured_sequence", "changed_since_edit", "root"}
+_PLANNING_KEYS = {"captured_sequence", "changed_since_edit", "permissions", "root"}
 
 
 def written_by_another_session(path: str, session: str, origin: dict, since: int) -> bool:
@@ -122,6 +123,26 @@ def _line_counts(current: dict, target: dict, path: str, contents: dict[str, byt
     return additions, deletions
 
 
+def _in_the_way(path: str) -> dict | None:
+    """What has the place of the file at ``path`` or of one of its folders: ``{"blocker", "blocker_kind"}``.
+
+    A restore does not follow a link, and it removes nothing that it has no
+    record of, so only the user can move that away.
+    """
+    target = Path(path)
+    for place in (*reversed(target.parents), target):
+        try:
+            info = os.lstat(filesystem_path(place))
+        except OSError:
+            return None
+        folder = stat.S_ISDIR(info.st_mode)
+        if is_link_metadata(info):
+            return {"blocker": str(place), "blocker_kind": "link"}
+        if folder == (place == target):
+            return {"blocker": str(place), "blocker_kind": "folder" if folder else "file"}
+    return None
+
+
 def build_restore_plan(
     journal,
     targets: dict[str, dict],
@@ -134,9 +155,11 @@ def build_restore_plan(
     """Return ``(actions, rows)``.
 
     Rows name what a rewind does to each file: ``restore``, ``delete`` or
-    ``skip`` with a reason. A target's ``captured_sequence`` says when it was
+    ``skip`` with a reason; for ``in_the_way`` also ``blocker``, the path of a
+    link, file or folder that has the place, and ``blocker_kind``. A target's ``captured_sequence`` says when it was
     read, so writes by other sessions after that point are left alone; its
-    ``changed_since_edit`` flag marks a file that no longer matches the journal;
+    ``changed_since_edit`` flag marks a file that no longer matches the journal,
+    ``permissions`` one whose permission bits the turns changed;
     ``root`` is the folder below which folders that are gone are made again.
     Actions are the transaction's input, one for every
     non-skipped row. With ``capture_current`` the present content is saved so
@@ -152,9 +175,10 @@ def build_restore_plan(
     paths_turns = turn_ids_by_path or {}
 
     def skip(path: str, reason: str) -> None:
+        blocker = _in_the_way(path) if reason == "unsafe_path" and not is_elsewhere(path) else None
         rows.append({
-            "path": path, "action": "skip", "reason": reason,
-            "additions": 0, "deletions": 0, "turn_ids": paths_turns.get(path, []),
+            "path": path, "action": "skip", "reason": "in_the_way" if blocker else reason,
+            "additions": 0, "deletions": 0, "turn_ids": paths_turns.get(path, []), **(blocker or {}),
         })
 
     for path in sorted(targets):
@@ -172,7 +196,8 @@ def build_restore_plan(
         if kind not in {"regular", "absent", "mesh_file", "mesh_absent"}:
             skip(path, "unsafe_path")
             continue
-        if journal._state_matches(current, target):
+        if journal._state_matches(current, target) and not (
+                target.get("permissions") and current.get("mode") != target.get("mode")):
             continue
         if written_by_another_session(path, session, origin, int(target.get("captured_sequence") or 0)):
             skip(path, "other_session")

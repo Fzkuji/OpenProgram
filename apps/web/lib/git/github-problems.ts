@@ -8,6 +8,8 @@ export interface Refusal {
   error: string;
   code?: string;
   detail?: string;
+  /** What allows it, where git itself names the command. */
+  command?: string;
   /** The name of the other machine whose program refused, where the command belongs. */
   machine?: string;
 }
@@ -112,6 +114,12 @@ function known(code: string, text: Text): Omit<GitHubProblem, "said"> | null {
         title: text("Git did not answer in time", "Git 没有及时响应"),
         hint: text("The computer may be busy, or the one that has the folder out of reach. Try again.", "电脑可能正忙，或无法连接到文件夹所在的机器。请重试。"),
       };
+    case "dubious_ownership":
+      return {
+        title: text("Git does not open this repository: it belongs to another user", "Git 拒绝打开此仓库：它属于另一个用户"),
+        hint: text("This is usual for a folder on a network share. If you trust it, allow it once with the command below. OpenProgram does not change Git's settings.",
+          "网络共享上的文件夹常有这种情况。如果你信任它，请用下面的命令允许一次。OpenProgram 不会更改 Git 的设置。"),
+      };
     case "folder_missing":
       return { title: text("The folder does not exist any more", "此文件夹已不存在") };
     case "not_a_repository":
@@ -144,5 +152,5 @@ function known(code: string, text: Text): Omit<GitHubProblem, "said"> | null {
 /** The state to show for a refusal. */
 export function describeProblem(refusal: Refusal, text: Text): GitHubProblem {
   const problem = refusal.code ? known(refusal.code, text) : null;
-  return problem ? { ...problem, said: refusal.detail || refusal.error } : { title: refusal.error, said: refusal.detail };
+  return problem ? { ...problem, ...(refusal.command ? { command: refusal.command } : {}), said: refusal.detail || refusal.error } : { title: refusal.error, said: refusal.detail };
 }

@@ -176,6 +176,12 @@ function registerTerminalResourceIpc({ ipcMain, app, contextForSender, origin, g
       if (sender.isDestroyed()) return;
       sender.send(kind === "data" ? "terminal:data" : "terminal:resource", value);
     },
+    // Whatever ended it, the text is complete now: the next shell with this id adds a run of its own.
+    onEnded(id, text) {
+      if (id.startsWith("terminal-resource:")) return;
+      if (text) history.save(text);
+      history.settle(id);
+    },
   });
   /** The folder a terminal was in before, on this computer and still there; else null. */
   function existingFolder(place) {
@@ -190,7 +196,7 @@ function registerTerminalResourceIpc({ ipcMain, app, contextForSender, origin, g
     if (!registered.has(event.sender)) {
       registered.add(event.sender);
       event.sender.once("destroyed", () => {
-        keepTexts(event.sender); manager.releaseHost(event.sender); history.settle(`terminal:${ctx.id}:`);
+        keepTexts(event.sender); manager.releaseHost(event.sender);
       });
     }
     return ctx;
@@ -249,7 +255,10 @@ function registerTerminalResourceIpc({ ipcMain, app, contextForSender, origin, g
   });
   ipcMain.handle("terminal:history", (event, id) => {
     const ctx = owner(event);
-    return ctx && ownTerminal(ctx, id) ? { ok: true, platform, runs: history.read(id) } : { ok: false, runs: [] };
+    if (!ctx || !ownTerminal(ctx, id)) return { ok: false, runs: [] };
+    const answer = () => ({ ok: true, platform, runs: history.read(id) });
+    // The shell of the closed window or of the last start may still write its last lines.
+    return manager.whenEnded(id)?.then(answer) ?? answer();
   });
   ipcMain.handle("terminal:shells", async (event) =>
     owner(event) ? { ok: true, ...await shells.list() } : { ok: false, shells: [], default_shell: null, claude_shell: null });
@@ -260,7 +269,10 @@ function registerTerminalResourceIpc({ ipcMain, app, contextForSender, origin, g
   // Asked without a value it answers the state.
   ipcMain.handle("terminal:keep-text", (event, keep) => {
     if (!owner(event)) return { ok: false, keep: false };
+    const before = history.keeping();
     const ok = typeof keep !== "boolean" || history.setKeeping(keep);
+    // What was written before the switch, or while it was off, is not kept later.
+    if (history.keeping() !== before) manager.skipTexts();
     return { ok, keep: history.keeping() };
   });
   ipcMain.handle("terminal:set-default-shell", (event, id) => {

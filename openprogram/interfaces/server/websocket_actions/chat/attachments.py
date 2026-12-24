@@ -259,7 +259,9 @@ def files_of_this_computer(session_id: str, text: str) -> str:
 
     The desktop App and the terminal attach a file by its place on this
     computer. The tools of a conversation on an SSH host look on that host, and
-    find what the conversation keeps (``files._remote.kept_here``). A WSL
+    find what the conversation keeps (``files._remote.kept_here``). A folder, and
+    a file above ``MAX_ATTACH_BYTES``, stays at its place, where those tools read
+    it: the conversation notes the place (``attachments.ATTACHED_HERE``). A WSL
     distribution reaches this computer's files itself.
     """
     import os
@@ -268,7 +270,7 @@ def files_of_this_computer(session_id: str, text: str) -> str:
     from openprogram.host._platform.filesystem import filesystem_path
     from openprogram.host.machines import MachineError, resolve_for_session
     from openprogram.runtime.conversation.session_settings.workdir import remote_project_folder
-    from openprogram.state.attachments import kept_file
+    from openprogram.state.attachments import ATTACHED_HERE, kept_file
     from openprogram.state.messages import attachment_markers
 
     markers = attachment_markers.find_markers(text) if "@json" in text else []
@@ -281,18 +283,27 @@ def files_of_this_computer(session_id: str, text: str) -> str:
     if not machine.remote_files or machine.method == "wsl":
         return text
     project = remote_project_folder(session_id)
+    at_their_place: dict[str, bool] = {}
     for marker, name, path in markers:
         if project and path.startswith(project.rstrip("/") + "/") or kept_file(path, session_id):
             continue
         try:
             native = filesystem_path(path)
-            if not os.path.isabs(path) or not os.path.isfile(native) or os.path.getsize(native) > MAX_ATTACH_BYTES:
+            if not os.path.isabs(path):
+                continue
+            if os.path.isdir(native) or os.path.isfile(native) and os.path.getsize(native) > MAX_ATTACH_BYTES:
+                at_their_place[path] = True
+                continue
+            if not os.path.isfile(native):
                 continue
             raw = Path(native).read_bytes()
         except OSError:
             continue
         kept = _keep(session_id, raw, name)
         text = text.replace(marker, attachment_markers.format_marker(name, kept, len(raw)), 1)
+    if at_their_place:
+        from openprogram.runtime.context.session_database import default_db
+        default_db().update_session_dict(session_id, ATTACHED_HERE, lambda known: {**known, **at_their_place})
     return text
 
 

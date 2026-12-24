@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import threading
 import time
@@ -46,6 +47,15 @@ class GitFailed(RuntimeError):
     """Git ended with an error, ran out of time or is not installed."""
 
 
+class GitMissing(GitFailed):
+    """There is no Git on this computer."""
+
+
+def _not_started(said: str, error: Exception) -> GitFailed:
+    missing = isinstance(error, FileNotFoundError) and shutil.which("git") is None
+    return (GitMissing if missing else GitFailed)(f"{said}: {error}")
+
+
 def _environment() -> dict[str, str]:
     return {name: value for name, value in os.environ.items() if not name.upper().startswith("GIT_")} | _ENVIRONMENT
 
@@ -66,9 +76,12 @@ class Repository:
     def create(self) -> None:
         self.folder.mkdir(parents=True, exist_ok=True)
         restrict_directory_to_user(self.folder)
-        done = run_with_deadline(
-            ["git", "init", "--quiet", "--bare", "--template=", "--object-format=sha1", plain_path(self.folder)],
-            timeout=COMMAND_SECONDS, env=_environment(), stdin=subprocess.DEVNULL)
+        try:
+            done = run_with_deadline(
+                ["git", "init", "--quiet", "--bare", "--template=", "--object-format=sha1", plain_path(self.folder)],
+                timeout=COMMAND_SECONDS, env=_environment(), stdin=subprocess.DEVNULL)
+        except (OSError, subprocess.SubprocessError) as error:
+            raise _not_started("git init", error) from error
         if done.returncode:
             raise GitFailed(done.stderr.decode("utf-8", "replace").strip()[:500])
         (self.folder / "info").mkdir(exist_ok=True)
@@ -93,7 +106,7 @@ class Repository:
             done = run_with_deadline(self._command(args), input=input, timeout=seconds, env=_environment(),
                                      cwd=Path(self.root).anchor if self.root is not None else plain_path(self.folder), **options)
         except (OSError, subprocess.SubprocessError) as error:
-            raise GitFailed(f"git {' '.join(args)[:80]}: {error}") from error
+            raise _not_started(f"git {' '.join(args)[:80]}", error) from error
         if done.returncode not in ok:
             text = done.stderr.decode("utf-8", "replace").strip()
             raise GitFailed(f"git {' '.join(args)[:80]} ended with {done.returncode}: {text[:500]}")
@@ -173,7 +186,7 @@ class Repository:
             process = tree.popen(self._command(args), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                  stderr=subprocess.DEVNULL, env=_environment(), cwd=plain_path(self.folder))
         except OSError as error:
-            raise GitFailed(f"git {args[0]}: {error}") from error
+            raise _not_started(f"git {args[0]}", error) from error
 
         def feed() -> None:
             try:
@@ -224,4 +237,4 @@ def _pieces(stream, left: int) -> Iterator[bytes]:
         yield piece
 
 
-__all__ = ["GitFailed", "Repository"]
+__all__ = ["GitFailed", "GitMissing", "Repository"]

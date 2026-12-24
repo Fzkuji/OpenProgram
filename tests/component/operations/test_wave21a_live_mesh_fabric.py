@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import asyncio
+import os
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -44,6 +46,10 @@ from openprogram.operations.mesh.workspace_sync import (
 from openprogram.state.audit_chain import reset_audit_chain_store
 from openprogram.state.safeguards.dlp import DLPPolicy, get_dlp_engine, reset_dlp_engine
 from openprogram.state.mesh_state import MeshStateStore, reset_mesh_state_store
+
+#: Gives back what it is told; ``cat`` where there is one.
+_CAT = ["/bin/cat"] if os.name != "nt" else [
+    sys.executable, "-u", "-c", "import sys\nfor line in sys.stdin: print(line, end='')"]
 
 
 def _auth_state(port: int = 18100) -> OwnerAuthState:
@@ -190,7 +196,7 @@ def test_wave21a_multiplayer_streaming_pty_dlp_and_rbac(tmp_path: Path):
             resp = tc.post(
                 f"/api/mesh/nodes/{local_nid}/pty",
                 headers={"Authorization": f"Bearer {auth.token}"},
-                json={"project_id": "proj-pty", "command": ["/bin/cat"], "cols": 100, "rows": 30},
+                json={"project_id": "proj-pty", "command": _CAT, "cols": 100, "rows": 30},
             )
             assert resp.status_code == 201
             pty_id = resp.json()["pty"]["pty_id"]

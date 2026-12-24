@@ -18,12 +18,13 @@ import { MotionDrawer } from "@/components/ui/disclosure-motion";
 import { showToast } from "@/lib/format-utils/toast";
 import { useTranslation } from "@/lib/i18n";
 import { jsonFetch } from "@/lib/net/fetch-client";
-import { refreshSettings, revalidateSettings, useSettingsData } from "@/lib/prefs/settings-cache";
+import { refreshSettings, revalidateSettings, useSettingsData, useSettingsFailure } from "@/lib/prefs/settings-cache";
 import {
-  byApp, IMPORT_KINDS, isChosen, offersSecrets, type ImportGroup, type ImportOutcome, type ImportScan,
+  byApp, IMPORT_KINDS, isChosen, offersSecrets, unrecordedConversations, type ImportGroup, type ImportOutcome, type ImportScan,
 } from "@/lib/settings/app-import";
 import { APP_IMPORT_HISTORY_URL, APP_IMPORT_URL, SETTINGS_URL } from "@/lib/settings/settings-urls";
 import { cn } from "@/lib/utils";
+import { ReadFailed } from "../read-failed";
 import { SettingsSection } from "../settings-ui";
 import { ImportHistory, ImportReport, useImportUndo } from "./import-history";
 import { ItemRow } from "./import-item-row";
@@ -49,12 +50,15 @@ export function ImportSetupSection({
 }) {
   const { text } = useTranslation();
   const scan = useSettingsData<ImportScan>(APP_IMPORT_URL);
+  const failure = useSettingsFailure(APP_IMPORT_URL);
   const [picks, setPicks] = useState<Record<string, boolean>>({});
   const [secrets, setSecrets] = useState<Record<string, boolean>>({});
   const [chats, setChats] = useState<Record<string, boolean>>({});
   const [failed, setFailed] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
   const [outcome, setOutcome] = useState<{ answer: ImportOutcome; conversations: number } | null>(null);
+  /** Brought before, but in no import yet (`unrecordedConversations`). */
+  const [unrecorded, setUnrecorded] = useState(unrecordedConversations.read);
   const { undo, undoing } = useImportUndo(refreshConversations);
 
   // The other apps change their files on their own: look again on every visit.
@@ -63,7 +67,11 @@ export function ImportSetupSection({
   if (!scan) {
     return (
       <SettingsSection title={text("Setup of other apps", "其他应用的配置")}>
-        <DelayedLoading delayMs={180} rows={3} />
+        {failure ? (
+          <ReadFailed url={APP_IMPORT_URL} reason={failure}>
+            {text("Couldn't look for the setup of other apps.", "无法查找其他应用的配置。")}
+          </ReadFailed>
+        ) : <DelayedLoading delayMs={180} rows={3} />}
       </SettingsSection>
     );
   }
@@ -77,21 +85,31 @@ export function ImportSetupSection({
   const chatPaths = chosenChats.flatMap(({ paths }) => paths);
   const count = chosen.length + chosenChats.length;
 
-  async function bringOver() {
+  /** Imports what is ticked, or only lists the conversations that are in no import yet. */
+  async function bringOver(ticked = true) {
+    const items = ticked ? chosen : [];
     setBusy(true);
     setFailed({});
+    const remember = (ids: string[]) => {
+      unrecordedConversations.keep(ids);
+      setUnrecorded(ids);
+    };
+    let sessions = unrecorded;
     try {
       // First: they register the projects whose memories follow.
-      const sessions = chatPaths.length ? await importConversations(chatPaths) : [];
-      if (chosen.length || sessions.length) {
+      if (ticked && chatPaths.length) sessions = [...new Set([...sessions, ...await importConversations(chatPaths)])];
+      // Until the answer says that the import lists them.
+      if (sessions.length) remember(sessions);
+      if (items.length || sessions.length) {
         const answer = await jsonFetch<ImportOutcome>(APP_IMPORT_URL, {
           method: "POST",
           body: JSON.stringify({
-            items: chosen.map((item) => item.id),
-            with_secrets: chosen.filter((item) => offersSecrets(item) && secrets[item.id]).map((item) => item.id),
+            items: items.map((item) => item.id),
+            with_secrets: items.filter((item) => offersSecrets(item) && secrets[item.id]).map((item) => item.id),
             conversations: sessions,
           }),
         });
+        remember([]);
         const { results } = answer;
         setOutcome({ answer, conversations: sessions.length });
         const added = results.filter((r) => r.status === "added" || r.status === "updated").length;
@@ -101,11 +119,15 @@ export function ImportSetupSection({
           ? text(`Imported ${added}. ${errors.length} failed.`, `已导入 ${added} 项，${errors.length} 项失败。`)
           : text(`Imported ${added}`, `已导入 ${added} 项`), errors.length ? { tone: "warn" } : {});
       }
-      setChats({});
-      setPicks({});
-      setSecrets({});
+      if (ticked) {
+        setChats({});
+        setPicks({});
+        setSecrets({});
+      }
     } catch {
-      showToast(text("Couldn't import. Try again.", "导入失败，请重试。"), { tone: "error" });
+      showToast(sessions.length && items.length
+        ? text("The conversations were imported, the rest was not. Try again.", "对话已导入，其余内容未导入，请重试。")
+        : text("Couldn't import. Try again.", "导入失败，请重试。"), { tone: "error" });
     } finally {
       await Promise.all([APP_IMPORT_URL, APP_IMPORT_HISTORY_URL, SETTINGS_URL].map(refreshSettings));
       setBusy(false);
@@ -127,6 +149,17 @@ export function ImportSetupSection({
         </Button>
       ) : null}
     >
+      {unrecorded.length && !busy ? (
+        <div role="alert" className="flex flex-wrap items-center justify-between gap-3 py-3">
+          <span className="min-w-0 flex-1 text-fs-base text-destructive">
+            {text(
+              `${unrecorded.length} imported ${unrecorded.length === 1 ? "conversation is" : "conversations are"} not in the list of imports yet, because OpenProgram did not answer. Until then this import cannot be undone.`,
+              `OpenProgram 没有响应，已导入的 ${unrecorded.length} 个对话还没有写入导入记录。写入之前无法撤销这次导入。`,
+            )}
+          </span>
+          <Button variant="elevated" onClick={() => void bringOver(false)}>{text("Add to the list", "写入导入记录")}</Button>
+        </div>
+      ) : null}
       {groups.map((group) => {
         const pending = conversations.find(({ app }) => app === group.key)?.paths ?? [];
         return (

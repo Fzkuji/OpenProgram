@@ -300,6 +300,26 @@ def test_one_missed_by_more_than_a_day_waits_for_the_person(world):
     assert world.admitted == [] and limits.view(SID, reply)["state"] == "expired"
 
 
+@pytest.mark.parametrize("end", ["expired", "off", "failed", "went_on"])
+def test_the_chat_channel_hears_that_the_continuation_it_was_told_of_does_not_come(world, monkeypatch, end):
+    said = []
+    monkeypatch.setattr(limits, "_tell_channel", lambda sid, shown: said.append((sid, shown["state"])))
+    reply = _limit(world)
+    due = limits.view(SID, reply)["continues_at"] + 1
+    if end == "failed":
+        monkeypatch.setattr(limits, "START_ATTEMPTS", 1)
+        monkeypatch.setattr(limits, "_start_turn", lambda *_: (_ for _ in ()).throw(RuntimeError("no")))
+    elif end == "off":
+        monkeypatch.setattr(limits, "enabled", lambda: False)
+    else:
+        due += limits.MAX_OVERDUE_SECONDS
+        if end == "went_on":
+            world.store.add("later", "u9", "u1_reply", world.db)
+    limits.sweep(due)
+    limits.sweep(due + 60)
+    assert said == ([] if end == "went_on" else [(SID, end)])
+
+
 def test_a_start_that_keeps_failing_is_given_up(world, monkeypatch):
     reply = _limit(world)
     monkeypatch.setattr(limits, "_start_turn", lambda *_: (_ for _ in ()).throw(RuntimeError("no")))

@@ -7,6 +7,7 @@ OpenProgram has no word for, has no counterpart.
 """
 from __future__ import annotations
 
+import glob
 import os
 import re
 from pathlib import Path
@@ -24,6 +25,11 @@ _RULE = re.compile(r"([A-Za-z_]+)(?:\((.*)\))?", re.DOTALL)
 _WILD = re.compile(r"[*?\[{]")
 
 
+def _folder(path: Path) -> str:
+    """A folder as the beginning of a pattern: a ``[`` in its name begins no character class."""
+    return glob.escape(path.as_posix())
+
+
 def _paths(pattern: str, settings_folder: Path, *, allow: bool, folder: Path | None = None) -> list[str]:
     """Claude Code's file pattern as patterns of whole paths, none when it cannot be said here.
 
@@ -36,9 +42,9 @@ def _paths(pattern: str, settings_folder: Path, *, allow: bool, folder: Path | N
         drive = re.fullmatch(r"//([A-Za-z])(/.*)?", pattern) if os.name == "nt" else None
         whole = f"{drive[1].upper()}:{drive[2] or '/'}" if drive else pattern[1:]
     elif pattern.startswith("~/"):
-        whole = Path.home().as_posix() + pattern[1:]
+        whole = _folder(Path.home()) + pattern[1:]
     elif pattern.startswith("/"):
-        whole = settings_folder.as_posix() + pattern
+        whole = _folder(settings_folder) + pattern
     else:
         name = pattern.removeprefix("./").removeprefix("**/")
         if allow or not name:
@@ -48,7 +54,7 @@ def _paths(pattern: str, settings_folder: Path, *, allow: bool, folder: Path | N
         elif folder is None:
             return []
         else:
-            whole = f"{folder.as_posix()}/{pattern.removeprefix('./')}"
+            whole = f"{_folder(folder)}/{pattern.removeprefix('./')}"
     whole = whole.rstrip("/")
     if allow:
         # ``*`` passes over a "/" here: only a whole folder, or one file, is allowed by the same words.
@@ -88,7 +94,8 @@ def claude_rule(rule: Any, behavior: str = "deny", settings_folder: Path | None 
 def fits(condition: str, tool: str, arguments: Any, folder: str = "") -> bool | None:
     """Whether a call is one the rule ``condition`` names; ``None`` for a rule that cannot be said here.
 
-    A command fits when any of the commands in it does.
+    A command fits when any of the commands in it does. A PowerShell command that
+    cannot be read but may be the one the rule names fits too.
     """
     from openprogram.runtime.permissions.modes import PermissionRules
     from openprogram.runtime.permissions.policy import match_rule
@@ -96,7 +103,8 @@ def fits(condition: str, tool: str, arguments: Any, folder: str = "") -> bool | 
     rules = claude_rule(condition, folder=Path(folder) if folder else None)
     if not rules:
         return None
-    return match_rule(PermissionRules(deny=rules), tool, arguments if isinstance(arguments, dict) else {})[0] == "deny"
+    # "ask" is the answer for the command that cannot be read.
+    return match_rule(PermissionRules(deny=rules), tool, arguments if isinstance(arguments, dict) else {})[0] is not None
 
 
 __all__ = ["claude_rule", "fits"]

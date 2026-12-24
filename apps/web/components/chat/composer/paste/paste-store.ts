@@ -34,7 +34,7 @@ export interface PastedEntry {
   content: string;
   /** Pre-computed line count for the placeholder display. */
   numLines: number;
-  /** Never written to storage: it was pasted into a private chat. */
+  /** Never written to storage: the draft that holds it is of a private chat. */
   memoryOnly?: boolean;
 }
 
@@ -119,6 +119,16 @@ class PasteStore {
       this.persist();
       this.notify();
     }
+  }
+
+  /** Keep these pastes out of storage, or store them again: their chat was
+   *  made private, or is private no longer. */
+  keepInMemory(ids: Set<number>, on: boolean): void {
+    for (const id of ids) {
+      const entry = this.get(id);
+      if (entry) this.map.set(id, { ...entry, memoryOnly: on });
+    }
+    if (ids.size) this.persist();
   }
 
   get(id: number): PastedEntry | undefined {

@@ -133,8 +133,7 @@ async def _render_mcp_prompt(info: dict[str, Any]) -> str:
     if not server or not prompt:
         return ""
 
-    from openprogram.extensions.mcp.client import available
-    from openprogram.extensions.mcp.registry import get_client
+    from openprogram.extensions.mcp.registry import available, get_client
     from openprogram.runtime.commands.template import parse_args
 
     client = get_client(server)

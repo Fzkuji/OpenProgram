@@ -193,6 +193,24 @@ def _thinking_to_repeat(source: ForkSource, model: Any) -> dict[str, Any]:
     return {"reasoning": reasoning}
 
 
+def _options_to_repeat(source: ForkSource, model: Any) -> dict[str, Any]:
+    """The other options that are part of the cached prefix: a request without
+    them is another prefix to the provider. The provider's own web search is a
+    tool of the request; the tool choice and the speed belong to what Claude
+    caches. A forced tool call is left out, since the summary is text."""
+    sent, repeated = source.sent, {}
+    if sent is None:
+        return repeated
+    if sent.web_search:
+        repeated["web_search"] = True
+    if model.api == "anthropic-messages":
+        repeated["service_tier"] = sent.service_tier
+        repeated["parallel_tool_calls"] = sent.parallel_tool_calls
+        if sent.tool_choice in ("auto", "none"):
+            repeated["tool_choice"] = sent.tool_choice
+    return repeated
+
+
 def last_request(session_id: str, anchor_id: str) -> Optional[ForkSource]:
     """The remembered request of the turn ``anchor_id``, while its branch has
     sent none since: None once a later turn has, or it was dropped."""
@@ -284,7 +302,7 @@ async def summarize_by_fork(source: ForkSource, model: Any, *, prompt: str, nudg
             max_tokens=output,
             signal=cancel_event,
             session_id=source.session_id,
-            **{**opts_extra, **thinking},
+            **{**opts_extra, **thinking, **_options_to_repeat(source, model)},
         )
         with usage_scope(call_kind="summarize"):
             response = await summary_reply(model, context, options)

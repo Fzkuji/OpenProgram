@@ -95,8 +95,6 @@ def _presentation(deck) -> dict:
 
 def extract_office_preview(target: Path | str | bytes, name: str = "") -> dict:
     """The content of a file: ``target`` is its path, or its bytes with the file's ``name``."""
-    import zlib
-
     from openprogram.host._platform.filesystem import filesystem_path
     from openprogram.programs.tools.files import _office
 
@@ -119,6 +117,6 @@ def extract_office_preview(target: Path | str | bytes, name: str = "") -> dict:
             return _presentation(reader) if hasattr(reader, "count") else _workbook(reader)
     except _office.Unreadable as exc:
         raise OfficeFallbackError(str(exc), 413 if exc.code == "too_large" else 422, exc.code) from exc
-    except (OSError, RuntimeError, SyntaxError, ValueError, EOFError, IndexError, zlib.error) as exc:
+    except (SyntaxError, *_office.DAMAGED) as exc:
         # SyntaxError is what the XML parser's own error is.
         raise OfficeFallbackError(str(exc) or type(exc).__name__) from exc

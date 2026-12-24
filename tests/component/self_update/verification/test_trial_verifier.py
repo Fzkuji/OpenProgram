@@ -21,6 +21,7 @@ from openprogram.operations.self_update.types import (
 )
 from openprogram.operations.self_update.verification import native_checks, system_probe, ui_checks, verification_channel
 from tests.support.sealed_versions import BASE
+from openprogram.host._platform import runtime_layout
 
 CANDIDATE = "2" * 40
 
@@ -132,10 +133,10 @@ def test_the_live_worker_admits_the_trial_verifier(store, monkeypatch):
 
 def test_a_sealed_version_gives_the_same_identity_receipt(tmp_path):
     version = tmp_path / "v1"
-    python = version / "venv" / "bin" / "python"
+    python = runtime_layout.venv_python(version / "venv")
     python.parent.mkdir(parents=True)
     python.write_text("python")
-    package = version / "venv" / "lib" / "python3.12" / "site-packages" / "openprogram"
+    package = runtime_layout.site_packages(version, BASE) / "openprogram"
     package.mkdir(parents=True)
     (package / "__main__.py").write_text("main")
     (version / "version.json").write_text(json.dumps({"commit": CANDIDATE, "base": BASE}))

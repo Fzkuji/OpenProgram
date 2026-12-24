@@ -21,6 +21,7 @@ from openprogram.runtime.execution.speculative_agent_executor import (
 from openprogram.runtime.execution.speculative_search import SpeculativeSearchOrchestrator
 from openprogram.runtime.execution.trajectory import redact_secrets
 from openprogram.runtime.verification.gates import verify_repo_for_pr
+from openprogram.state.files.git_line_endings import line_ending_options
 from openprogram.state.files.git_long_paths import LONG_PATH_OPTIONS
 from openprogram.state.files.patch_line_endings import with_crlf_of_files
 
@@ -316,21 +317,6 @@ class DefaultForgeRepairRunner:
         self._git_author_email = str(git_author_email or "forge@openprogram.local").strip()
 
     @staticmethod
-    def _line_ending_options(repo_dir: Path) -> list[str]:
-        """The user's ``core.autocrlf`` as options, on Windows.
-
-        The other commands ignore the user's and the system's configuration,
-        where Git for Windows sets it. Without it git would commit the CRLF
-        lines it wrote into the checkout itself.
-        """
-        if os.name != "nt":
-            return []
-        found = run_with_deadline(["git", "config", "--get", "core.autocrlf"], cwd=str(repo_dir),
-                                  text=True, encoding="utf-8", errors="replace", timeout=30.0)
-        value = found.stdout.strip().lower()
-        return ["-c", f"core.autocrlf={value}"] if value in ("true", "false", "input") else []
-
-    @staticmethod
     def _git(repo_dir: Path, *args: str, input_text: str | None = None) -> subprocess.CompletedProcess[str]:
         env = {
             "PATH": os.environ.get("PATH", "/usr/bin:/bin:/usr/local/bin"),
@@ -357,7 +343,7 @@ class DefaultForgeRepairRunner:
                 "protocol.allow=never",
                 "-c",
                 "protocol.https.allow=always",
-                *DefaultForgeRepairRunner._line_ending_options(repo_dir),
+                *line_ending_options(repo_dir),
                 *args,
             ],
             cwd=str(repo_dir),

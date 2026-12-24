@@ -3,7 +3,7 @@ import { Box, Text, useDeclaredCursor, useInput } from '../../runtime/index';
 import { PromptInputHelpMenu } from './PromptInputHelpMenu.js';
 import { FileMenu } from './FileMenu.js';
 import { allSlashCommands, SlashCommand } from '../../commands/registry.js';
-import { conversationFiles, fileCompletions, findAtToken, FileMatch, FoundFiles, mentionText } from '../../utils/fileCompletions.js';
+import { conversationFiles, fileCompletions, findAtToken, mentionText, type FileMatch, type FoundFiles } from '../../utils/fileCompletions.js';
 import { usePanelWidth } from '../../utils/useTerminalWidth.js';
 import { useColors } from '../../theme/ThemeProvider.js';
 import type { ColorTheme } from '../../theme/themes.js';
@@ -361,27 +361,27 @@ export const PromptInput: React.FC<PromptInputProps> = ({
   // the file completion menu and drive it with ↑↓/tab/enter.
   const atToken = useMemo(() => findAtToken(value, cursor), [value, cursor]);
   const partial = atToken?.partial;
-  const ownFiles = useMemo<FileMatch[]>(() => {
-    if (partial === undefined || conversationId) return [];
-    try {
-      return fileCompletions(partial);
-    } catch {
-      return [];
-    }
-  }, [partial, conversationId]);
-  const [answered, setAnswered] = useState<FoundFiles & { partial: string } | null>(null);
+  const [answered, setAnswered] = useState<FoundFiles & { partial: string; of?: string } | null>(null);
   useEffect(() => {
-    if (partial === undefined || !conversationId) return;
+    if (partial === undefined) return;
     const asked = new AbortController();
     const timer = setTimeout(() => {
-      void conversationFiles(partial, conversationId, asked.signal).then((found) => {
-        if (!asked.signal.aborted) setAnswered({ partial, ...found });
+      // Before the first message: the folder the terminal is in.
+      const found = conversationId ? conversationFiles(partial, conversationId, asked.signal) : fileCompletions(partial);
+      void found.then((files) => {
+        if (!asked.signal.aborted) setAnswered({ partial, of: conversationId, ...files });
       });
     }, 60);
     return () => { clearTimeout(timer); asked.abort(); };
   }, [partial, conversationId]);
-  const searchingFiles = partial !== undefined && !!conversationId && answered?.partial !== partial;
-  const fileMatches = conversationId ? (partial === undefined ? [] : answered?.matches ?? []) : ownFiles;
+  const held = answered?.of === conversationId ? answered : null;
+  const searchingFiles = partial !== undefined && held?.partial !== partial;
+  // Until the answer comes, those of the letters before that still match.
+  const fileMatches = useMemo<FileMatch[]>(() => {
+    if (partial === undefined || !held) return [];
+    const typed = partial.replace(/\\/g, '/').toLowerCase();
+    return held.partial === partial ? held.matches : held.matches.filter(({ path }) => path.toLowerCase().includes(typed));
+  }, [partial, held]);
   const [fileIndex, setFileIndex] = useState(0);
   useEffect(() => {
     if (fileIndex >= fileMatches.length) setFileIndex(0);
@@ -462,6 +462,26 @@ export const PromptInput: React.FC<PromptInputProps> = ({
     else onSubmit(text, placed);
   };
 
+  const insertMatch = (pick: FileMatch) => {
+    if (!atToken) return;
+    const currentValue = valueRef.current;
+    const before = currentValue.slice(0, atToken.start);
+    const insertText = mentionText(pick);
+    replaceInput(before + insertText + currentValue.slice(inputCursorRef.current), before.length + insertText.length);
+  };
+
+  // Enter or Tab came before the files were listed: carried out when they are.
+  const [keyWaits, setKeyWaits] = useState<{ text: string; cursor: number; sends: boolean } | null>(null);
+  useEffect(() => {
+    if (!keyWaits || searchingFiles) return;
+    setKeyWaits(null);
+    if (!atToken || valueRef.current !== keyWaits.text || inputCursorRef.current !== keyWaits.cursor) return;
+    const pick = fileMatches[fileIndex] ?? fileMatches[0];
+    if (pick) insertMatch(pick);
+    // Without a full list nothing is sent by itself: the menu says why.
+    else if (keyWaits.sends && !held?.problem) submitText(keyWaits.text);
+  }, [keyWaits, searchingFiles]); // eslint-disable-line react-hooks/exhaustive-deps
+
   const insertAtCursor = (text: string) => {
     const currentValue = valueRef.current;
     const currentCursor = inputCursorRef.current;
@@ -540,6 +560,11 @@ export const PromptInput: React.FC<PromptInputProps> = ({
   useInput((input, key, event) => {
     const currentValue = valueRef.current;
     const currentCursor = inputCursorRef.current;
+
+    if (keyWaits) {
+      setKeyWaits(null);
+      if (key.escape) return;
+    }
 
     // A queued row is selected: its own keys, and esc goes back.
     if (queueIndex !== null) {
@@ -642,6 +667,13 @@ export const PromptInput: React.FC<PromptInputProps> = ({
       return;
     }
 
+    // The files are still searched: Enter and Tab wait for them, the second time not.
+    const submits = keys.matches('input.submit', input, key);
+    if (atToken && searchingFiles && !keyWaits && (submits || (key.tab && !key.shift))) {
+      setKeyWaits({ text: currentValue, cursor: currentCursor, sends: submits });
+      return;
+    }
+
     // File-completion navigation: when an @partial is at the cursor and
     // we have matches, ↑↓/tab/enter drive the file menu.
     if (inFileMode && atToken) {
@@ -654,13 +686,7 @@ export const PromptInput: React.FC<PromptInputProps> = ({
         return;
       }
       if ((key.tab && !key.shift) || key.return) {
-        if (searchingFiles) return; // The list still answers the letters before the last one.
-        const pick = fileMatches[fileIndex]!;
-        const before = currentValue.slice(0, atToken.start);
-        const after = currentValue.slice(currentCursor);
-        const insertText = mentionText(pick);
-        const next = before + insertText + after;
-        replaceInput(next, before.length + insertText.length);
+        insertMatch(fileMatches[fileIndex] ?? fileMatches[0]!);
         return;
       }
       if (key.escape) {
@@ -707,7 +733,7 @@ export const PromptInput: React.FC<PromptInputProps> = ({
       replaceInput(next, currentCursor + 1);
       return;
     }
-    if (keys.matches('input.submit', input, key)) {
+    if (submits) {
       submitText(currentValue);
       return;
     }
@@ -840,9 +866,9 @@ export const PromptInput: React.FC<PromptInputProps> = ({
 
   return (
     <Box flexDirection="column" width={width} flexShrink={0}>
-      {inFileMode || partial ? (
-        <FileMenu items={fileMatches} selectedIndex={fileIndex} searching={searchingFiles}
-          problem={conversationId && !searchingFiles ? answered?.problem : undefined} />
+      {inFileMode || partial || keyWaits ? (
+        <FileMenu items={fileMatches} selectedIndex={fileIndex} searching={searchingFiles} waiting={!!keyWaits}
+          problem={searchingFiles ? undefined : held?.problem} />
       ) : inSlashMode ? (
         <PromptInputHelpMenu items={matches} selectedIndex={menuIndex} />
       ) : null}

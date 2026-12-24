@@ -139,6 +139,29 @@ def test_the_same_thing_in_two_apps_is_suggested_once(home):
     assert not items["antigravity/instructions/GEMINI.md"]["suggested"]
 
 
+def test_two_servers_of_one_command_are_two_when_they_are_set_differently(home, state):
+    pg = lambda name: {"command": "uvx", "args": ["postgres-mcp"], "env": {"DATABASE_URI": f"postgres://{name}/x"}}  # noqa: E731
+    _write(home / ".claude.json", json.dumps({"mcpServers": {"pg-prod": pg("prod"), "pg-dev": pg("dev")}}))
+    _write(home / ".cursor" / "mcp.json", json.dumps({"mcpServers": {"pg-dev": pg("other"), "pg": pg("prod")}}))
+    items = _items()
+    said = {ident: (item["suggested"], item["same_as"]) for ident, item in items.items()}
+    assert said == {
+        "claude-code/mcp/pg-prod": (True, ""), "claude-code/mcp/pg-dev": (True, ""),
+        "cursor/mcp/pg-dev": (False, "Claude Code"), "cursor/mcp/pg": (False, "Claude Code")}
+
+
+def test_a_rule_deleted_there_is_an_update(home, state):
+    source = _write(home / ".codex" / "AGENTS.md", "Use tabs.\n\nNever use npm.\n")
+    ident = "codex/instructions/AGENTS.md"
+    app_import.bring([ident])
+    source.write_text("Use tabs.\n", encoding="utf-8")
+    assert _items()[ident]["state"] == "update"
+    assert _statuses(app_import.bring([ident])) == {ident: "updated"}
+    text = (state / "AGENTS.md").read_text(encoding="utf-8")
+    assert "Use tabs." in text and "npm" not in text
+    assert _items()[ident]["state"] == "present"
+
+
 def test_a_file_that_cannot_be_read_is_named_and_the_rest_is_listed(home):
     broken = _write(home / ".cursor" / "mcp.json", '{"mcpServers": ')
     _write(home / ".hermes" / "config.yaml", "mcp_servers:\n  fs:\n    command: uvx\n    enabled: false\n")
@@ -188,3 +211,22 @@ def test_records_join_the_memory_and_a_second_import_follows_the_first(home, sta
     from openprogram.state.memory import store
     text = (store.ensure() / "topics" / "facts.md").read_text(encoding="utf-8")
     assert text.count("Work: See a and b.") == 1 and "Style: Short names." in text
+
+
+def test_an_undone_import_leaves_the_memory_as_it_was(home, state):
+    """Each record goes by the id it was given: a long one too, and never one the person had."""
+    from openprogram.models.gateway.mcp import memory
+    from openprogram.state.memory import store
+    memory.save(memory.Caller(), {"text": "Prefers tabs in Go and spaces in Python", "scope": "global"})
+    facts = store.ensure() / "topics" / "facts.md"
+    before = memory.search(memory.Caller(), {})
+    _write(home / ".codex" / "memories" / "MEMORY.md", f"Prefers tabs\n\n# Long\n\n{'a detail of the build, ' * 30}end\n")
+    ident = "codex/memory/memories"
+    assert _statuses(app_import.bring([ident])) == {ident: "added"}
+    text = facts.read_text(encoding="utf-8")
+    assert text.count("Prefers tabs") == 2 and "Long: a detail" in text
+    outcome = app_import.undo()
+    assert [row["status"] for row in outcome["results"]] == ["undone"]
+    assert memory.search(memory.Caller(), {}) == before
+    text = facts.read_text(encoding="utf-8")
+    assert "Prefers tabs in Go and spaces in Python" in text and text.count("Prefers tabs") == 1 and "Long:" not in text

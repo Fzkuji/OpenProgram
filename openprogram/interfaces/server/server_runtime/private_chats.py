@@ -7,7 +7,7 @@ conversation needs:
 
 * what lies outside the conversation's own folder and names it goes too: the
   records of its commands, its resources, a continuation that waits for a usage
-  limit, the sessions the outside agents kept for its turns, where they can be removed;
+  limit, the snapshots of the project around its commands, the sessions the outside agents kept for its turns, where they can be removed;
 * a conversation started from it by an agent (``private_of``) ends with it;
 * each window says which private chats it has open (:func:`set_open`), so closing one
   window's tab leaves a chat that another window shows;
@@ -147,14 +147,16 @@ def started_from(session_id: str) -> list[str]:
 def forget_traces(session_id: str, sessions: list[EngineSession]) -> None:
     """Remove what names the deleted conversation outside its own folder. Blocks; run it off the event loop."""
     from openprogram.runtime.conversation import limit_continuation
+    from openprogram.state.store.snapshot import project_snapshots
 
-    for forget in (_forget_commands, _forget_resources, limit_continuation.forget):
+    if sessions:
+        remove_engine_sessions(sessions)    # on a thread of its own
+    # The snapshots come last: the commands have ended by then, and it can take a minute.
+    for forget in (_forget_commands, _forget_resources, limit_continuation.forget, project_snapshots.forget):
         try:
             forget(session_id)
         except Exception:  # noqa: BLE001 - the others are still removed
             _log.warning("%s left something of a private conversation", forget.__name__, exc_info=True)
-    if sessions:
-        remove_engine_sessions(sessions)
 
 
 def _forget_commands(session_id: str) -> None:
@@ -273,6 +275,7 @@ def _remove_session(agent: str, source_id: str, cwd: str = "", machine: str = ""
             return False
         # The index of sessions keeps the first message; the counted tokens stay.
         with usage_store().connection() as conn:
+            conn.execute("PRAGMA secure_delete=ON")  # the bytes too, not only the row
             with conn:
                 conn.execute("DELETE FROM sessions WHERE agent = ? AND id = ?", (harness, source_id))
         return True

@@ -239,7 +239,7 @@ computer_use(device="lab", type="screen", action="click", args={"x": 640, "y": 4
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">部分</th><th scope="col">规则</th></tr></thead>
 <tbody>
-<tr><th scope="row">在另一台电脑上</th><td>打开<strong>设置 → 设备 → 这台电脑 → 允许已配对设备操作这台电脑</strong>。默认关闭；关闭时每次调用都会失败，并说明去哪里打开。</td></tr>
+<tr><th scope="row">在另一台电脑上</th><td>打开<strong>设置 → 权限 → 允许配对的设备操作这台电脑</strong>。默认关闭；关闭时每次调用都会失败，并说明去哪里打开。</td></tr>
 <tr><th scope="row">它的规则生效</th><td>整屏除非在那边打开否则关闭，用它的系统权限，它自己的操控电脑规则也生效：拒绝或询问的规则都会拒绝这次调用，因为那边没人被问。</td></tr>
 <tr><th scope="row">在这里</th><td>每个应用、整屏或浏览器问你一次，键里带电脑名：<code translate="no">studio window safari</code>、<code translate="no">studio screen</code>、<code translate="no">studio browser chrome</code>。</td></tr>
 <tr><th scope="row">失败时</th><td>离线：立刻回答，什么都不发。在那边被吊销：重新配对。那边的 OpenProgram 较旧：去更新。</td></tr>
@@ -287,7 +287,7 @@ computer_use(lab:*)       everything on device lab</code></pre>
 </details>
 <p>被打断的步骤不会阻塞下一步。模型被告知结果未知，查看屏幕后继续；该步骤留在 Activity 里。</p>
 <h2 id="system-access">系统权限</h2>
-<p>设置 → 设备 → 这台电脑显示执行电脑上的实时桌面访问；<code translate="no">openprogram doctor</code>、TUI <code translate="no">/doctor</code> 和 <code translate="no">GET /api/system/access</code> 是相同检查。查看不会请求权限。缺少访问不影响普通聊天和升级。</p>
+<p>“设置 → 权限”显示执行电脑上的实时桌面访问；<code translate="no">openprogram doctor</code>、TUI <code translate="no">/doctor</code> 和 <code translate="no">GET /api/system/access</code> 是相同检查。查看不会请求权限。缺少访问不影响普通聊天和升级。</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">平台</th><th scope="col">规则</th></tr></thead>
 <tbody>

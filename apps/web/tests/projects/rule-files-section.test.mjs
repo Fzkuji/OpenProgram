@@ -46,3 +46,32 @@ test("a project without such files shows nothing", async () => {
   assert.equal(view.container.textContent, "");
   await view.unmount();
 });
+
+test("a slow answer for the project shown before does not become this one's list", async () => {
+  const answers = {};
+  globalThis.fetch = (url) => new Promise((resolve) => { answers[String(url)] = (files) => resolve(reply(files)); });
+  const view = await render(h(RuleFilesSection, { projectId: "slow" }));
+  await view.rerender(h(RuleFilesSection, { projectId: "quick" }));
+  await view.act(async () => { answers["/api/projects/quick/rule-files"]([file("CLAUDE.md")]); await settle(); });
+  await view.act(async () => { answers["/api/projects/slow/rule-files"]([file("AGENTS.md", { used: true })]); await settle(); });
+  assert.match(view.container.textContent, /CLAUDE\.md/);
+  assert.doesNotMatch(view.container.textContent, /AGENTS\.md/);
+  await view.unmount();
+});
+
+test("a read sent before a switch was used does not put it back", async () => {
+  let read;
+  let first = true;
+  globalThis.fetch = async (_url, init) => {
+    if (init?.method === "POST") return reply([file("CLAUDE.md", { used: true })]);
+    if (first) { first = false; return reply([file("CLAUDE.md")]); }
+    return new Promise((resolve) => { read = () => resolve(reply([file("CLAUDE.md")])); });
+  };
+  const view = await render(h(RuleFilesSection, { projectId: "p" }));
+  await view.act(settle);
+  await view.act(() => { window.dispatchEvent(new Event("focus")); });
+  await view.act(async () => { view.container.querySelector('[role="switch"]').click(); await settle(); });
+  await view.act(async () => { read(); await settle(); });
+  assert.equal(view.container.querySelector('[role="switch"]').getAttribute("aria-checked"), "true");
+  await view.unmount();
+});

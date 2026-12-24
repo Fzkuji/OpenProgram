@@ -9,13 +9,15 @@ export interface FileMenuProps {
   selectedIndex: number;
   /** The answer to what is typed is not here yet. */
   searching?: boolean;
+  /** Enter or Tab was pressed and waits for that answer. */
+  waiting?: boolean;
   /** Why the files are not all of them, or why there are none. */
   problem?: string;
 }
 
 const MAX_VISIBLE = 8;
 
-export const FileMenu: React.FC<FileMenuProps> = ({ items, selectedIndex, searching = false, problem }) => {
+export const FileMenu: React.FC<FileMenuProps> = ({ items, selectedIndex, searching = false, waiting = false, problem }) => {
   const colors = useColors();
   const width = usePanelWidth();
   const innerW = Math.max(16, width - 4);
@@ -29,7 +31,7 @@ export const FileMenu: React.FC<FileMenuProps> = ({ items, selectedIndex, search
         paddingX={1}
         width={width}
       >
-        <Text color={colors.muted}>({searching ? 'searching…' : problem ?? 'no matching files'})</Text>
+        <Text color={colors.muted}>({searching ? `searching…${waiting ? ' · enter again sends the message as it is' : ''}` : problem ?? 'no matching files'})</Text>
       </Box>
     );
   }
@@ -82,6 +84,7 @@ export const FileMenu: React.FC<FileMenuProps> = ({ items, selectedIndex, search
       {items.length > MAX_VISIBLE ? (
         <Text color={colors.muted} wrap="truncate-end">{footer}</Text>
       ) : null}
+      {searching && waiting ? <Text color={colors.muted} wrap="truncate-end">(searching… · enter again inserts the marked one)</Text> : null}
       {problem ? <Text color={colors.muted} wrap="truncate-end">({problem})</Text> : null}
     </Box>
   );

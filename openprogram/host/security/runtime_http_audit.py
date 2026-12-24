@@ -335,6 +335,13 @@ BOUNDARY_MANIFEST = (
         call_counts=(("urllib.request.urlopen", 1),),
     ),
     BoundaryExclusion(
+        path="runtime/harnesses/tools_relay.py",
+        boundary_owner="owner-control-plane",
+        reason="this Worker's own loopback address, which it gives the agent whose tool calls the process passes on; it takes no other address, uses no proxy and follows no redirect",
+        kinds=frozenset({"urllib.request.build_opener"}),
+        call_counts=(("urllib.request.build_opener", 1),),
+    ),
+    BoundaryExclusion(
         path="models/gateway/agents/local_api.py",
         boundary_owner="owner-control-plane",
         reason="a Unix socket to a local app's own API (Shelley, Avibe) on this computer, to put the gateway into its settings",
@@ -1229,7 +1236,7 @@ class _HTTPVisitor(ast.NodeVisitor):
         ):
             return "provider.anthropic.sdk"
         if self.path == "extensions/mcp/client.py" and name == "self._managed_http_client_factory":
-            if "_run_http" in self.scope:
+            if "_run_http" in self.scope or "_in_former_session" in self.scope:
                 return "mcp.configured.http"
             if "_run_sse" in self.scope:
                 return "mcp.configured.sse"

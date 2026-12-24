@@ -182,6 +182,11 @@ class ProcessStore:
             os.chmod(self.path, 0o600)
         _SCHEMA_READY[str(self.path)] = (made.st_ino, made.st_dev)
 
+    def _overwrite_deleted(self, db) -> None:
+        """A removed record leaves neither its row nor its bytes: it holds a command and its output."""
+        if self._rel is None:
+            db.execute("PRAGMA secure_delete=ON")
+
     def _begin_immediate(self, db) -> None:
         if self._rel is None:
             db.execute("BEGIN IMMEDIATE")
@@ -591,6 +596,7 @@ class ProcessStore:
         ended_expr = self._json_num("ended_at")
         lost_expr = self._json_num("lost_at")
         with self.connect() as db:
+            self._overwrite_deleted(db)
             self._begin_immediate(db)
             ids = [row[0] for row in db.execute(
                 f"SELECT id FROM processes WHERE"
@@ -605,6 +611,7 @@ class ProcessStore:
 
     def remove(self, process_id):
         with self.connect() as db:
+            self._overwrite_deleted(db)
             self._begin_immediate(db)
             row = db.execute("SELECT record FROM processes WHERE id=?", (process_id,)).fetchone()
             if row and json.loads(row[0])["status"] in ACTIVE:

@@ -93,7 +93,7 @@ export interface KeptDraft {
   draft: boolean;
 }
 
-/** The unsent form of a new pull request, by folder and branch. */
+/** The unsent form of a new pull request, by machine, folder and branch. */
 export const keptDrafts = {
   get: (key: string) => read<KeptDraft>(`new:${key}`),
   set: (key: string, draft: KeptDraft) => keep(`new:${key}`, draft),

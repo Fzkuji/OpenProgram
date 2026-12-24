@@ -39,6 +39,7 @@
 <tr><th scope="row">HTTP</th><td><code translate="no">GET /api/harnesses/{id}/sessions</code>, <code translate="no">POST /api/harnesses/{id}/sessions/import</code>, for the owner</td></tr>
 <tr><th scope="row">An agent that does not offer it</th><td>It has to support <code translate="no">session/list</code> and <code translate="no">session/load</code> of the Agent Client Protocol. One that does not says so when you look</td></tr>
 <tr><th scope="row">Times</th><td>The protocol gives no time for a message, so all messages show when the conversation was last active</td></tr>
+<tr><th scope="row">An agent that gives no time</th><td>Whether a conversation went on is known only after reading it. It is listed as <code translate="no">unchecked</code>; <strong>Update</strong>, or the same import in the terminal, reads it again and adds what is new</td></tr>
 <tr><th scope="row">Started from OpenProgram</th><td>A session that ran in a conversation here is listed as imported</td></tr>
 </tbody>
 </table>
@@ -102,6 +103,8 @@
 <tr><th scope="row">A key or token</th><td>It is named, never shown, and copied only where you tick it (<code translate="no">--with-secrets</code>). Without it a server is added switched off and a text says <code translate="no">[secret removed]</code>. Memories never take a secret along</td></tr>
 <tr><th scope="row">A variable with no value here</th><td>Named; the server is added switched off. So is a value Claude Desktop keeps encrypted for an extension</td></tr>
 <tr><th scope="row">The name is taken by something else</th><td>Yours stays; the copy is added as <code translate="no">name-claude-code</code></td></tr>
+<tr><th scope="row">OpenProgram uses the name itself, or another listed item has it</th><td>A command or skill called <code translate="no">/review</code> in Codex is added as <code translate="no">/review-codex</code>, since <code translate="no">/review</code> runs OpenProgram's own. In a plugin the command or skill becomes <code translate="no">/plugin:review</code>, and an Agent named like one here is called <code translate="no">plugin-name</code>. The list shows the new name before the import; the report and <strong>Imports</strong> show it after</td></tr>
+<tr><th scope="row">The other apps cannot be looked through</th><td>The page and <code translate="no">/import</code> in the terminal say why and offer <strong>Try again</strong></td></tr>
 <tr><th scope="row">Imported before</th><td>Shown as already here, also when you edited the copy. New memories are offered alone</td></tr>
 <tr><th scope="row">Changed in the other app since</th><td>Offered as <strong>Update</strong> of the same copy: skills, commands, output styles, plugins, hooks, servers and instructions. A server keeps the values, the sign-in and the on/off state you set here. A copy you edited is not ticked</td></tr>
 <tr><th scope="row">Removed here, or its import undone</th><td>Offered again, not ticked</td></tr>
@@ -111,7 +114,7 @@
 </tbody>
 </table>
 <p class="note">Counted and not listed: hooks for an event OpenProgram does not have, such as Claude Code's <code translate="no">SessionEnd</code> or Cursor's events about typing suggestions, and those of type <code translate="no">agent</code> or <code translate="no">mcp_tool</code>; permission rules that would allow more here than there.</p>
-<p class="note">Not read: keyboard shortcuts, whose actions differ; hooks in a project's <code translate="no">.claude/settings.json</code>, which would run for whoever opens the repository; memories an app keeps in its cloud. A project's <code translate="no">AGENTS.md</code> or <code translate="no">CLAUDE.md</code> and sub-agents in <code translate="no">.claude/agents</code> are read where they are.</p>
+<p class="note">Not read: keyboard shortcuts, whose actions differ; hooks in a project's <code translate="no">.claude/settings.json</code>, which would run for whoever opens the repository; memories an app keeps in its cloud. A project's <code translate="no">AGENTS.md</code> or <code translate="no">CLAUDE.md</code> and sub-agents in <code translate="no">.claude/agents</code> are read where they are; one named like a built-in Agent is called by its id, such as <code translate="no">md:explorer</code>.</p>
 
 <h2>Conversations in other apps</h2>
 <p>Conversations in the Codex app and the Codex CLI, the Claude app's Code tab, DeepSeek Harness, Antigravity (the app and <code translate="no">agy</code>), Cursor (the editor's agent chats and <code translate="no">cursor-agent</code>) and Hermes Agent need no import.</p>

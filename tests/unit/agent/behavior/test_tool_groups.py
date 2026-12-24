@@ -264,6 +264,53 @@ def test_a_stop_while_a_group_runs_keeps_the_result_of_the_call_that_had_ended()
     assert recorded == [("c0", "completed", True)]
 
 
+@pytest.mark.parametrize("waits_for", ["hook", "verifier"])
+@pytest.mark.parametrize("calls", [1, 2])
+def test_a_stop_while_a_result_is_looked_at_keeps_it(monkeypatch, waits_for, calls):
+    from openprogram.runtime import verification
+
+    entered, recorded, events = asyncio.Event(), [], _Events()
+
+    async def forever(*_args, **_options):
+        entered.set()
+        await asyncio.Event().wait()
+
+    async def safe_point(kind, payload):
+        if kind == "tool.after":
+            recorded.append((payload["tool_call_id"], payload["outcome"], payload["defer_stop"]))
+        return False
+
+    async def execute(call_id, _args, _cancel, _update):
+        return AgentToolResult(content=[TextContent(text=f"done {call_id}")])
+
+    name = "web_fetch" if waits_for == "hook" else "edit"
+    if waits_for == "hook":
+        dispose = get_event_bus().subscribe_gate("tool.finished", forever)
+    else:
+        monkeypatch.setattr(verification, "run_post_edit_verifiers", forever)
+
+    async def run():
+        task = asyncio.create_task(_dispatch_tool_calls(
+            [_tool(name, execute)], _message(*[(name, {"x": i}) for i in range(calls)]), None, events,
+            safe_point_hook=safe_point))
+        await asyncio.wait_for(entered.wait(), 10)
+        for _ in range(20):  # a verifier starts beside the call; the call's record then waits for it
+            await asyncio.sleep(0)
+        task.cancel("stop")
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(asyncio.shield(task), 5)
+
+    try:
+        asyncio.run(run())
+    finally:
+        if waits_for == "hook":
+            dispose()
+    first = events.of("tool_execution_end")[0]
+    assert (first.tool_call_id, first.outcome, first.result.content[0].text) == ("c0", "completed", "done c0")
+    assert events.of("message_end")[0].message.tool_call_id == "c0"
+    assert recorded[0] == ("c0", "completed", True)
+
+
 def test_a_record_that_hangs_or_fails_does_not_hold_up_the_stop(monkeypatch):
     async def hangs(kind, _payload):
         if kind == "tool.after":

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -14,8 +15,16 @@ from openprogram.runtime.harnesses.codex import rate_limits as rl
 ONE, TWO = os.path.abspath("/h/one"), os.path.abspath("/h/two")
 
 
+class _Now:
+    """A thread that has run when it is started."""
+
+    def __init__(self, target, args=(), **_named):
+        self.start = lambda: target(*args)
+
+
 @pytest.fixture(autouse=True)
 def fresh(tmp_path, monkeypatch):
+    monkeypatch.setattr(rl, "threading", SimpleNamespace(Thread=_Now))
     monkeypatch.setattr(oa, "_store", Store(tmp_path / "state" / "harnesses.db"))
     rl._last.clear()
     yield
@@ -100,6 +109,26 @@ def test_another_limit_family_is_left_out():
 def test_other_messages_pass_through_untouched():
     assert rl.listener(ONE)({"method": "turn/completed", "params": {}}) is False
     assert _quota() == []
+
+
+def test_a_started_process_is_asked_once_and_then_followed():
+    server = _Server({"rateLimits": _SNAPSHOT})
+    listeners = []
+    server.listen = listeners.append
+    rl.watch(server)
+    assert [method for method, _params, _timeout in server.calls] == ["account/rateLimits/read"]
+    listeners[0](_update(primary={"usedPercent": 100, "windowDurationMins": 300, "resetsAt": 4070908800}))
+    assert [w["used_percent"] for w in _quota()[0]["windows"]] == [100.0, 40.5]
+    spent = rl.spent_plan(server)
+    assert (spent["limit"], spent["resets_at"]) == ("5h", 4070908800)
+
+
+def test_another_machines_limits_are_known_there_and_not_stored_here():
+    server = _Server({"rateLimits": {**_SNAPSHOT, "primary": {**_SNAPSHOT["primary"], "usedPercent": 100}}})
+    server.program = SimpleNamespace(backend=SimpleNamespace(machine_id="box"))
+    rl.read(server)
+    assert _quota() == []
+    assert rl.spent_plan(server)["limit"] == "5h" and rl.spent_plan(_Server())["limit"] is None
 
 
 def test_the_newer_of_a_rollout_file_and_the_app_server_stays():

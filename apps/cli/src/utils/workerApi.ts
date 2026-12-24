@@ -10,7 +10,7 @@ export const plainText = (value: unknown, limit = MAX_REASON): string =>
   typeof value === 'string' ? value.replace(/[\p{Cc}\u202a-\u202e\u2066-\u2069]+/gu, ' ').trim().slice(0, limit) : '';
 
 export class WorkerRequestError extends Error {
-  constructor(message: string, readonly status: number, readonly code: string) { super(message); }
+  constructor(message: string, readonly status: number, readonly code: string, readonly body: Record<string, unknown> = {}) { super(message); }
 }
 
 function reasonOf(status: number, body: unknown): WorkerRequestError {
@@ -18,7 +18,7 @@ function reasonOf(status: number, body: unknown): WorkerRequestError {
   const detail = fields.detail && typeof fields.detail === 'object' ? fields.detail as Record<string, unknown> : {};
   const code = plainText(fields.code) || plainText(detail.code);
   const said = plainText(fields.error) || plainText(fields.detail) || plainText(detail.message) || code;
-  return new WorkerRequestError(said || `HTTP ${status}`, status, code || plainText(fields.error));
+  return new WorkerRequestError(said || `HTTP ${status}`, status, code || plainText(fields.error), fields);
 }
 
 /** The answer of one request. Throws `WorkerRequestError` when the Worker refuses it. */

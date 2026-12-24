@@ -61,10 +61,10 @@ async def handle_check_harness(ws, cmd: dict):
 
 async def handle_update_harness(ws, cmd: dict):
     """Update a harness (Codex) on the conversation's machine with its own installer."""
-    from openprogram.runtime.harnesses.machine import MachineAgentError
-    from openprogram.runtime.harnesses.models import update_harness
-
     def update() -> dict:
+        from openprogram.runtime.harnesses.machine import MachineAgentError
+        from openprogram.runtime.harnesses.models import update_harness
+
         try:
             machine = _machine(cmd)
         except MachineAgentError as exc:

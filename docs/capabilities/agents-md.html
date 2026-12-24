@@ -32,7 +32,8 @@
 <tr><th scope="row">Windsurf, Gemini CLI</th><td><code translate="no">.windsurf/rules/**/*.md</code>, <code translate="no">.windsurfrules</code>, <code translate="no">GEMINI.md</code></td></tr>
 </tbody>
 </table>
-<p>The front matter decides when a rule reaches the model: always; with <code translate="no">paths</code>, <code translate="no">globs</code> or <code translate="no">applyTo</code>, when a tool first opens such a file; a Cursor rule with only a <code translate="no">description</code> is named in the prompt, and the Agent reads it when it fits the task. Rules share the 32 KB above and come after the project's <code translate="no">AGENTS.md</code>.</p>
+<p>The front matter decides when a rule reaches the model: always; with <code translate="no">paths</code>, <code translate="no">globs</code> or <code translate="no">applyTo</code>, when a tool first opens such a file; a Cursor, Copilot or Windsurf rule its own app does not always apply (only a <code translate="no">description</code>, or <code translate="no">trigger: manual</code>) is named in the prompt, and the Agent reads it when it fits the task or you name it.</p>
+<p>Rules share the 32 KB above and come after the project's <code translate="no">AGENTS.md</code>.</p>
 <h2>See which files apply</h2>
 <p><strong>Agents → Advanced → AGENTS.md</strong> lists the working directory, the global path (even before it exists) and every project file the next turn reads. <strong>Copy path</strong> to open one in your editor.</p>
 <details>

@@ -83,6 +83,10 @@ def _pick(model: str | None, *, edits: bool, provider: str | None) -> str:
             return named or model
     if not rows:
         what = "edits images" if edits else "makes images"
+        others = models(edits=edits) if provider else []
+        if others:
+            raise LookupError(f"no connected provider is named {provider!r} and has a model that {what}; there are: "
+                              + ", ".join(row["id"] for row in others[:8]))
         raise LookupError(f"no connected provider has a model that {what}. Add an API key of one that does "
                           "(OpenAI, Gemini, OpenRouter, xAI) in Settings > Model Services")
     if model:

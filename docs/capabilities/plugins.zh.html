@@ -14,7 +14,7 @@
 <tr><th scope="row"><code translate="no">openprogram plugins update --all</code></th><td>重装 npm 插件，或指定一个名字</td></tr>
 <tr><th scope="row"><code translate="no">openprogram plugins enable &lt;name&gt;</code>、<code translate="no">disable &lt;name&gt;</code></th><td>开关</td></tr>
 <tr><th scope="row"><code translate="no">openprogram plugins reload &lt;name&gt;</code></th><td>重读清单和文件</td></tr>
-<tr><th scope="row"><code translate="no">openprogram plugins uninstall &lt;name&gt;</code></th><td>链接的插件只删链接</td></tr>
+<tr><th scope="row"><code translate="no">openprogram plugins uninstall &lt;name&gt;</code></th><td>同时删除它的信任等级。链接的插件只删链接</td></tr>
 <tr><th scope="row"><code translate="no">openprogram plugins inspect</code></th><td>插件可包含什么、所有 hook 事件、什么被拒绝、每项的暴露级别；<code translate="no">--json</code></td></tr>
 </tbody></table>
 <table class="stack fixed">
@@ -38,8 +38,8 @@
 <thead><tr><th scope="col">键</th><th scope="col">内容</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">skills</code></th><td><code translate="no">SKILL.md</code> 技能目录</td></tr>
-<tr><th scope="row"><code translate="no">commands</code></th><td><code translate="no">{name: {description, prompt}}</code>，或带 front matter 的 <code translate="no">.md</code> 文件目录</td></tr>
-<tr><th scope="row"><code translate="no">agents</code></th><td><code translate="no">{name, description, prompt, tools}</code> 列表，或 <code translate="no">.md</code> Agent 目录。创建为 <code translate="no">&lt;plugin&gt;-&lt;name&gt;</code>；禁用时保留，因为删除 Agent 会删除它的会话。</td></tr>
+<tr><th scope="row"><code translate="no">commands</code></th><td><code translate="no">{name: {description, prompt}}</code>，或带 front matter 的 <code translate="no">.md</code> 文件目录。名称与 OpenProgram 自己使用的相同时，命令或技能以 <code translate="no">/&lt;plugin&gt;:&lt;name&gt;</code> 输入</td></tr>
+<tr><th scope="row"><code translate="no">agents</code></th><td><code translate="no">{name, description, prompt, tools}</code> 列表，或 <code translate="no">.md</code> Agent 目录。创建时 id 为 <code translate="no">&lt;plugin&gt;-&lt;name&gt;</code>，名称已被另一个 Agent 使用时也以它为名称；禁用时保留，因为删除 Agent 会删除它的会话。</td></tr>
 <tr><th scope="row"><code translate="no">hooks</code></th><td>事件触发的 shell 命令，内联或 <code translate="no">.json</code> 路径</td></tr>
 <tr><th scope="row"><code translate="no">mcpServers</code></th><td>内联 <code translate="no">{name: {command, args, env} | {url}}</code>，或 <code translate="no">.mcp.json</code> 路径。启用期间运行。</td></tr>
 <tr><th scope="row"><code translate="no">providers</code></th><td>子目录各含一个 <code translate="no">provider.json</code> 的目录</td></tr>

@@ -67,6 +67,7 @@ import { PanelHost, type OpenPanel } from './repl/panels/index.js';
 import { namedModel, readModels } from './repl/panels/ModelPanel.js';
 import { useRunningCount } from './repl/panels/RunningPanel.js';
 import { useLimitContinuation } from './repl/useLimitContinuation.js';
+import { useSystemAccessWaits } from './repl/useSystemAccessWaits.js';
 import { useModelChoice } from './repl/useModelChoice.js';
 import { PRIVATE_ELSEWHERE, PRIVATE_LEFT_OVER, PRIVATE_STARTED, usePrivateChat } from './repl/usePrivateChat.js';
 import { useSideQuestions } from './repl/useSideQuestions.js';
@@ -238,6 +239,7 @@ export const REPL: React.FC<REPLProps> = ({
     pushSystem(row.error ? `Side question: ${row.error}` : 'The side question is answered. /btw shows it.');
   });
   const limit = useLimitContinuation(client, conversationId, limitedReply);
+  const accessWait = useSystemAccessWaits(client, conversationId);
   const modelChoice = useModelChoice(client, conversationId);
   const runningCount = useRunningCount(client, conversationId, !!activity);
   const queuedRef = useRef(queued);
@@ -966,7 +968,8 @@ export const REPL: React.FC<REPLProps> = ({
     setRecordingAction,
   });
 
-  const closePanel = () => setPanel(null);
+  // A panel that ends late, after an import, leaves the one opened since alone.
+  const closePanel = () => setPanel(open => (open === panel ? null : open));
   const panelNode = panel?.kind === 'side_question' ? (
     <SideQuestionPanel
       asked={sideQuestions.of(conversationId)}
@@ -980,7 +983,15 @@ export const REPL: React.FC<REPLProps> = ({
       onClose={closePanel}
     />
   ) : panel ? (
-    <PanelHost panel={panel} client={client} sessionId={conversationId} say={pushSystem} close={closePanel} write={setPromptDraft} />
+    <PanelHost
+      panel={panel} client={client} sessionId={conversationId} say={pushSystem} close={closePanel} write={setPromptDraft}
+      reload={() => {
+        // An answer can come after another conversation was opened.
+        if (selectedId.current !== conversationId) return;
+        transcript.leave();
+        reads.reload();
+      }}
+    />
   ) : null;
 
   return (
@@ -1021,6 +1032,7 @@ export const REPL: React.FC<REPLProps> = ({
       <ToastHost />
       <GoalStatus client={client} sessionId={conversationId} />
       {limit.line ? <StatusLine text={limit.line} /> : null}
+      {accessWait ? <StatusLine text={accessWait} /> : null}
       {pickerNode ?? panelNode ?? (
         <PromptInput
           key={queue.selected}

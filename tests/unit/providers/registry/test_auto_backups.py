@@ -11,6 +11,7 @@ from openprogram.models.auto_ref import AUTO_REF
 from openprogram.models.listing import auto_model
 from openprogram.models.providers.catalog.api_registry import ApiProviderSnapshot
 from openprogram.models.providers.failures.errors import LLMError
+from openprogram.models.providers.streaming.routing import AdaptiveModelRouter
 from openprogram.models.providers.streams.stream_retry import ProviderStreamError
 from openprogram.models.providers.structured_output import StructuredOutputCapabilities
 from openprogram.models.providers.types import AssistantMessage, EventDone, EventStart, TextContent
@@ -58,12 +59,123 @@ def test_a_choice_says_why(enabled, left_out):  # noqa: F811
     assert auto_model.choice_for("hello", record=False).why == "only"
 
 
-def test_the_last_model_is_kept_while_its_cache_is_warm(enabled, left_out):  # noqa: F811
-    first = auto_model.choice_for("Rename this function", session_id="s")
-    again = auto_model.choice_for("Rename that function too", session_id="s")
-    assert first.why != "kept"
-    if again.model is first.model:
-        assert again.why == "kept"
+def _said(prompt, *, branch="main", context=0, monkeypatch=None):
+    """Settle the model of a message on Auto, as a turn does."""
+    monkeypatch.setattr(session_model, "_last_prompt_tokens", lambda *_: context)
+    req = SimpleNamespace(session_id="s", branch_id=branch, user_text=prompt, attachments=None, model_override=AUTO_REF)
+    session_model.settle_auto_model(req, AUTO_REF)
+    return req
+
+
+def _ended(req, status="completed", switch=None):
+    """The turn's end as ``finalize_turn`` tells Auto of it."""
+    from openprogram.runtime.conversation.turn_runtime.finalize import _tell_auto
+    req.model_switch = switch
+    _tell_auto(req, status)
+
+
+def test_a_long_conversation_stays_on_a_stronger_model_that_has_it_cached(enabled, left_out, monkeypatch):  # noqa: F811
+    assert _said(HARD, monkeypatch=monkeypatch).model_override == "other/other-opus"
+    # The balanced model has done well: its score for an easy message is far above the strong one's.
+    arm = enabled.store.get_or_init_arm("default", "auto:acme/acme-one", model="acme/acme-one", tier="balanced", dim=8)
+    for _ in range(200):
+        enabled.store.update_arm_posterior("default", arm.arm_id, model=arm.model, tier=arm.tier,
+                                           features=[0.0] * arm.dim, reward=1.0, success=True)
+    follow_up = _said("yes, do it", context=150_000, monkeypatch=monkeypatch)
+    assert follow_up.model_override == "other/other-opus" and follow_up.auto_choice["why"] == "kept"
+    # With nothing worth keeping in the cache, the message alone decides.
+    assert _said("yes, do it", monkeypatch=monkeypatch).model_override == "acme/acme-one"
+
+
+def test_a_conversation_does_not_move_between_two_models_of_a_class(enabled, left_out, monkeypatch):  # noqa: F811
+    twin = MID.model_copy(update={"id": "acme-two"})
+    enabled.models = [MID, twin]
+    first = _said("Rename this function", monkeypatch=monkeypatch).model_override
+    other = next(m for m in enabled.models if f"{m.provider}/{m.id}" != first)
+    # The other one has done better since.
+    for _ in range(20):
+        arm = next(a for a in enabled.store.list_arms("default") if a.model == first)
+        enabled.store.update_arm_posterior("default", arm.arm_id, model=arm.model, tier=arm.tier,
+                                           features=[0.0] * arm.dim, reward=0.0, success=False)
+    assert auto_model.choose("Rename that function too", record=False) is other
+    assert _said("Rename that function too", monkeypatch=monkeypatch).model_override == first
+
+
+def test_a_hard_message_leaves_the_weaker_model(enabled, left_out, monkeypatch):  # noqa: F811
+    assert _said("Rename this function", monkeypatch=monkeypatch).model_override != "other/other-opus"
+    assert _said(HARD, context=50_000, monkeypatch=monkeypatch).model_override == "other/other-opus"
+
+
+@pytest.mark.parametrize("status, kept", [("completed", True), ("cancelled", True), ("error", False)])
+def test_the_cache_is_warm_from_the_end_of_the_turn(enabled, left_out, monkeypatch, status, kept):  # noqa: F811
+    from openprogram.models.providers.streaming.routing import get_adaptive_model_router
+    now = [1000.0]
+    router = get_adaptive_model_router()
+    router._clock = lambda: now[0]
+    req = _said(HARD, monkeypatch=monkeypatch)
+    now[0] += 360  # the turn ran tools for six minutes
+    _ended(req, status)
+    now[0] += 10
+    assert (auto_model._last_model("s", "main") == "other/other-opus") is kept
+    now[0] += 300
+    assert auto_model._last_model("s", "main") is None
+
+
+def test_a_refreshed_cache_keeps_the_model(enabled, left_out, monkeypatch):  # noqa: F811
+    from openprogram.models.providers.streaming.routing import get_adaptive_model_router
+    now = [1000.0]
+    get_adaptive_model_router()._clock = lambda: now[0]
+    _said(HARD, monkeypatch=monkeypatch)
+    now[0] += 270
+    auto_model.cache_read("s", "main", BIG)
+    auto_model.cache_read("s", "main", MID)  # not the conversation's model: nothing changes
+    now[0] += 200
+    assert auto_model._last_model("s", "main") == "other/other-opus"
+    now[0] += 200
+    auto_model.cache_read("s", "main", BIG)
+    assert auto_model._last_model("s", "main") is None
+
+
+def test_two_branches_answer_for_their_own_model(enabled, left_out, monkeypatch):  # noqa: F811
+    told = []
+    from openprogram.models.providers.streaming import bandit_router
+    router = bandit_router.get_bandit_model_router()
+    monkeypatch.setattr(router, "record_outcome", lambda decision, **outcome: told.append(
+        (decision.selected_arm.model, outcome["quality_score"])))
+    main = _said("Rename this function", monkeypatch=monkeypatch)
+    side = _said(HARD, branch="side", monkeypatch=monkeypatch)
+    assert main.model_override != side.model_override
+    _ended(main, "error")
+    _ended(side)
+    assert told == [(main.model_override, 0.1), (side.model_override, 0.9)]
+    assert auto_model._last_model("s", "main") == main.model_override
+    assert auto_model._last_model("s", "side") == side.model_override
+    # A new branch reads the cache of the conversation it leaves.
+    assert auto_model._last_model("s", "new") == side.model_override
+
+
+def test_a_model_at_its_limit_is_not_chosen_again(enabled, left_out, monkeypatch):  # noqa: F811
+    from openprogram.models.providers.streaming import bandit_router
+    limits = AdaptiveModelRouter()
+    monkeypatch.setattr(bandit_router, "get_adaptive_model_router", lambda: limits)
+    limits.record_rate_limit(BIG.provider, BIG.id, 60)  # as ``failover`` records it
+    assert auto_model.choose(HARD, record=False) is not BIG
+
+
+@pytest.mark.parametrize("backup, tier, effort", [
+    ({"fast": False, "thinking_levels": []}, None, None),
+    ({"fast": True, "thinking_levels": ["low", "high"]}, "priority", "high"),
+])
+def test_a_backup_is_asked_with_its_own_speed_and_effort(monkeypatch, backup, tier, effort):
+    monkeypatch.setattr("openprogram.models.providers.settings.fast.fast_capability", lambda _provider, _id, *, model: {
+        "status": "supported" if model.fast else "unsupported", "source": "test"})
+    chosen = MID.model_copy(update={"fast": True, "thinking_levels": []})
+    other = BIG.model_copy(update=backup)
+    sent = []
+    _turn(monkeypatch, {MID.id: ProviderStreamError("overloaded", http_status=529, retryable=True)},
+          model=chosen, backups=(other,), sent=sent, service_tier="priority", reasoning="medium")
+    assert [(model, options.service_tier, options.reasoning) for model, options in sent] == [
+        (MID.id, "priority", None), (BIG.id, tier, effort)]
 
 
 def test_another_provider_comes_first_among_the_backups(enabled, left_out):  # noqa: F811
@@ -73,7 +185,7 @@ def test_another_provider_comes_first_among_the_backups(enabled, left_out):  # n
     assert len(backups) == auto_model.MAX_BACKUPS and backups[-1] is MINI
 
 
-def _turn(monkeypatch, answers, *, model=MID, backups=(BIG, MINI), rounds=1, breaker=None):
+def _turn(monkeypatch, answers, *, model=MID, backups=(BIG, MINI), rounds=1, breaker=None, sent=None, **options):
     """Stream ``rounds`` responses of one turn on Auto; ``answers`` maps a model id to its failure."""
     loop = importlib.import_module("openprogram.runtime.agent.loop")
     stream = importlib.import_module("openprogram.models.providers.streaming.stream")
@@ -85,10 +197,14 @@ def _turn(monkeypatch, answers, *, model=MID, backups=(BIG, MINI), rounds=1, bre
     shared = breaker or circuit_breaker.ProviderCircuitBreaker()
     monkeypatch.setattr(failover, "get_circuit_breaker", lambda: shared)
     monkeypatch.setattr(failover, "_record_switch", lambda *_: None)
+    health = AdaptiveModelRouter()
+    monkeypatch.setattr(failover, "get_adaptive_model_router", lambda: health)
     asked = []
 
-    async def answer(_provider, candidate, _context, _options, get_api_key=None):
+    async def answer(_provider, candidate, _context, candidate_options, get_api_key=None):
         asked.append(candidate.id)
+        if sent is not None:
+            sent.append((candidate.id, candidate_options))
         failure = answers.get(candidate.id)
         if failure is not None:
             raise failure
@@ -98,7 +214,8 @@ def _turn(monkeypatch, answers, *, model=MID, backups=(BIG, MINI), rounds=1, bre
         yield EventDone(reason="stop", message=message)
 
     monkeypatch.setattr(stream, "stream_simple_with_provider", answer)
-    config = AgentLoopConfig(model=model, backup_models=list(backups), convert_to_llm=lambda messages: messages)
+    config = AgentLoopConfig(model=model, backup_models=list(backups), convert_to_llm=lambda messages: messages,
+                             **options)
 
     async def run():
         replies = []
@@ -210,6 +327,38 @@ def test_the_turn_carries_the_choice_to_its_loop_and_its_reply(enabled, left_out
                             "model_switch": req.model_switch["tried"]}, "r", 1.0, False)
     assert drawn["autoChoice"] == {"tier": "frontier", "why": "hard"}
     assert drawn["modelSwitch"] == [{"model": "other/other-opus", "reason": "overloaded"}]
+
+
+def test_the_context_in_use_is_that_of_the_model_that_answered(monkeypatch):
+    from openprogram.models.providers.catalog import models as catalog
+    from openprogram.models.providers.types import Usage
+    from openprogram.runtime.conversation import turn_runtime
+    from openprogram.runtime.conversation.turn_runtime.turn_tally import _record_turn_end, _TurnTally
+    monkeypatch.setattr(catalog, "get_model", lambda provider, model_id: next(
+        (m for m in (MINI, MID, BIG) if (m.provider, m.id) == (provider, model_id)), None))
+    monkeypatch.setattr("openprogram.runtime.context.token_accounting.tokens.known_context_window",
+                        lambda model: model.context_window)
+    sent = []
+    req = SimpleNamespace(session_id="s", user_msg_id="u", model_override="other/other-opus", model_switch=None,
+                          profile_snapshot={}, agent_id="main")
+
+    def answered(model, failover):
+        message = AssistantMessage(content=[TextContent(text="ok")], api="x", provider=model.provider, model=model.id,
+                                   timestamp=1, usage=Usage(input=150_000, output=5), failover=failover)
+        _record_turn_end(SimpleNamespace(message=message), _TurnTally(), req=req, on_event=sent.append,
+                         ordered_blocks_out=None, model=BIG)
+        return sent[-1]["data"]["model"], sent[-1]["data"]["context_window"]
+
+    assert answered(BIG, []) == ("other/other-opus", 1_000_000)
+    assert answered(MID, [{"provider": "other", "model": "other-opus", "reason": "overloaded"}]) == (
+        "acme/acme-one", 200_000)
+    # The turn's later responses name no failure: they started with the model that answered.
+    assert answered(MID, []) == ("acme/acme-one", 200_000)
+    # What the turn leaves behind: the conversation's model, and the window its next request is measured by.
+    from openprogram.runtime.conversation.turn_runtime.finalize import model_that_answered
+    assert model_that_answered(req) == "acme/acme-one"
+    monkeypatch.setattr(turn_runtime, "_resolve_model", lambda _profile, ref: MID if ref == "acme/acme-one" else BIG)
+    assert turn_runtime._resolve_finalize_context(req)[1] < 200_001
 
 
 def test_the_command_lists_and_changes_them(enabled, left_out, capsys):  # noqa: F811

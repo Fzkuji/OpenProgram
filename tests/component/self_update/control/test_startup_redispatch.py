@@ -10,12 +10,14 @@ from openprogram.operations.self_update.control.recovery import recover_pending_
 from tests.component.self_update.control.test_launcher import _request, _trusted_installer, _ready
 from tests.component.self_update.recovery import test_recovery as _test_recovery
 from tests.component.agent import async_job_support as _async_job_support
+from tests.support.needs import macos_source_update
 
 # Shared pytest fixtures, bound at module level so pytest collects them here.
 environment = _test_recovery.environment
 store_fixture = _async_job_support.store_fixture
 
 
+@macos_source_update
 @pytest.mark.parametrize("phase", [UpdatePhase.PREPARING, UpdatePhase.BUILDING, UpdatePhase.READY])
 def test_startup_redispatches_original_controller_after_installed_app_changes(tmp_path, monkeypatch, phase):
     from openprogram.state import paths
@@ -48,6 +50,7 @@ def test_startup_redispatches_original_controller_after_installed_app_changes(tm
     assert store.load("su_launch").state.phase is phase  # Never invent turn release.
 
 
+@macos_source_update
 @pytest.mark.parametrize("damage", ["missing_bundle", "changed_runtime", "missing_script", "script_symlink"])
 def test_startup_never_snapshots_replacement_app_or_dispatches_on_damage(tmp_path, monkeypatch, damage):
     from openprogram.state import paths
@@ -83,6 +86,7 @@ def test_startup_never_snapshots_replacement_app_or_dispatches_on_damage(tmp_pat
         assert not (update / "controller").exists()
 
 
+@macos_source_update
 def test_concurrent_startup_reuses_controller_and_creates_one_real_job(environment, tmp_path, monkeypatch):
     from openprogram.operations.self_update.delivery import launcher
     store, runner, calls, request, release = environment
@@ -125,6 +129,7 @@ def test_terminal_update_is_not_relaunched(tmp_path, monkeypatch):
     assert not result.submitted and not result.already_running
 
 
+@macos_source_update
 @pytest.mark.parametrize("phase", [UpdatePhase.PREPARING, UpdatePhase.BUILDING, UpdatePhase.READY])
 def test_successful_redispatch_cannot_clear_durable_startup_failure(tmp_path, monkeypatch, phase):
     from openprogram.state import paths

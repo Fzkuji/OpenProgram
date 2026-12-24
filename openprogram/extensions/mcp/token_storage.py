@@ -105,9 +105,7 @@ def sign_in_identity(config: MCPServerConfig) -> tuple[str, str]:
     settings = config.oauth
     client = pinned = ""
     if settings is not None:
-        named = str(settings.client_id or "").strip()
-        published = str(getattr(settings, "client_metadata_url", None) or "").strip()
-        client = named or (published if published.startswith("https://") else "")
+        client = str(settings.client_id or "").strip()
         pinned = f"{settings.redirect_host}:{settings.redirect_port}" if settings.redirect_port else ""
     return config.url.partition("#")[0].rstrip("/"), client or f"registered {pinned}".strip()
 
@@ -243,16 +241,17 @@ class FileTokenStorage(TokenStorage):
 
     def set_aside(self, address: str, client: str) -> None:
         """Begin a new sign-in and keep the present one, made for ``address`` and
-        ``client``, until the new one is finished (:meth:`put_back`)."""
+        ``client``, until the new one is finished (:meth:`put_back`). While a new
+        one is under way already, the one kept for it stays kept."""
         def update(data: dict) -> None:
-            if "tokens" not in data:
-                return
-            former = {**data, "made_for": data.get("made_for") or {"address": address, "client": client}}
+            former = data.get("former")
+            if "tokens" in data:
+                former = {**data, "made_for": data.get("made_for") or {"address": address, "client": client}}
             data.clear()
             data["former"] = former
 
         with _server_refresh_lock(self._path.stem):
-            if self.has_tokens():
+            if self.has_tokens() or self.has_former():
                 self._update(update)
 
     def put_back(self) -> None:
@@ -266,6 +265,10 @@ class FileTokenStorage(TokenStorage):
         with _server_refresh_lock(self._path.stem):
             if "former" in (self._read() or {}):
                 self._update(update)
+
+    def has_former(self) -> bool:
+        """Whether :meth:`set_aside` keeps a sign-in for one that is under way."""
+        return isinstance((self._read() or {}).get("former"), dict)
 
     def forget_former(self) -> None:
         with _server_refresh_lock(self._path.stem):

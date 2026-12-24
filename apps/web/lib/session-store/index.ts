@@ -541,7 +541,8 @@ function persistLlmContentOpen(state: Record<string, boolean>) {
 // session switch. Keyed by sessionId; the "new" pseudo-key holds the draft
 // for the not-yet-created next session (before the user has any chats).
 // The keyed maps share one per-window JSON value with pending project/channel.
-const COMPOSER_NEW_KEY = "__new__";
+/** The key of a new conversation's draft in `composerDrafts`. */
+export const COMPOSER_NEW_KEY = "__new__";
 
 function persistComposerDrafts(drafts: Record<string, string>) {
   updateSessionDraftState((state) => ({ ...state, composerDrafts: drafts }));

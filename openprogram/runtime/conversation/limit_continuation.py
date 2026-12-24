@@ -29,6 +29,7 @@ continued (:data:`NOT_CONTINUED`): the reply says who goes on instead.
 from __future__ import annotations
 
 import asyncio
+import importlib
 import json
 import logging
 import threading
@@ -230,7 +231,7 @@ def _record_failure(store: Any, execution: Any) -> None:
 
 
 def _tell_channel(session_id: str, shown: dict) -> None:
-    """A continued turn failed: the chat channel the conversation is bound to was told that it would go on."""
+    """Tell the chat channel the conversation is bound to that it does not go on as it was told."""
     try:
         from openprogram.runtime import channel_link
         from openprogram.runtime.conversation import bound_reply
@@ -465,15 +466,15 @@ def _continue(record: dict, reply_id: str, now: float) -> dict | None:
     from openprogram.runtime.conversation.run_control import is_turn_running, is_worker_stopping
     from openprogram.runtime.execution import default_store
 
+    store = default_store()
+    session_id = record["session_id"]
+    if superseded(store, record, reply_id):
+        return None
     if not record.get("asked"):
         if not enabled():
             return {**record, "state": OFF}
         if now - float(record["continues_at"]) > MAX_OVERDUE_SECONDS:
             return {**record, "state": EXPIRED}
-    store = default_store()
-    session_id = record["session_id"]
-    if superseded(store, record, reply_id):
-        return None
     if is_worker_stopping():
         return record
     later = {**record, "continues_at": now + BUSY_RETRY_SECONDS}
@@ -507,7 +508,10 @@ def sweep(now: float | None = None) -> float | None:
             after = {**record, "start_attempts": attempts, "continues_at": now + BUSY_RETRY_SECONDS * attempts,
                      "state": FAILED if attempts >= START_ATTEMPTS else WAITING}
         # A cancel that came while this one was looked at stays.
-        _change(reply_id, lambda current, seen=record, then=after: then if current == seen else current)
+        kept = _change(reply_id, lambda current, seen=record, then=after: then if current == seen else current)
+        if after is not None and after["state"] != WAITING and kept is after:
+            # The chat was told when it would go on; now it does not.
+            _tell_channel(record["session_id"], _shown(reply_id, after))
         if after is not None and after["state"] == WAITING:
             upcoming.append(max(float(after["continues_at"]), now + 1.0))
     return min(upcoming) if upcoming else None
@@ -515,8 +519,7 @@ def sweep(now: float | None = None) -> float | None:
 
 async def run_limit_continuations(stop: asyncio.Event) -> None:
     """Worker loop: start each continuation when its limit has reset, until ``stop`` is set."""
-    from openprogram.runtime.conversation.process_notices import _first
-
+    notices = await asyncio.to_thread(importlib.import_module, "openprogram.runtime.conversation.process_notices")
     loop = asyncio.get_running_loop()
     changed = asyncio.Event()
 
@@ -536,7 +539,7 @@ async def run_limit_continuations(stop: asyncio.Event) -> None:
                 _log.warning("limit continuations not read", exc_info=True)
                 upcoming = None
             wait = RESYNC_SECONDS if upcoming is None else min(RESYNC_SECONDS, max(0.0, upcoming - time.time()))
-            await _first(stop, (changed,), wait)
+            await notices._first(stop, (changed,), wait)
             background_passes.because("signal" if changed.is_set() else "interval")
     finally:
         unsubscribe()

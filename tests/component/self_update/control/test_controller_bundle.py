@@ -10,6 +10,7 @@ import tempfile
 import pytest
 
 from tests.support.waiting import wait_until
+from tests.support.needs import macos_source_update
 
 
 def _is_under(path: Path | str | None, root: Path) -> bool:
@@ -106,6 +107,7 @@ def fake_resources(tmp_path, monkeypatch):
     return resources, update
 
 
+@macos_source_update
 def test_controller_bundle_preserves_original_installer_and_runtime(fake_resources):
     from openprogram.operations.self_update.delivery import controller_bundle as bundle
     resources, update = fake_resources
@@ -123,6 +125,7 @@ def test_controller_bundle_preserves_original_installer_and_runtime(fake_resourc
         bundle.prepare_controller(update)
 
 
+@macos_source_update
 @pytest.mark.parametrize("failure", ["external_symlink", "manifest_escape", "probe", "source_drift"])
 def test_snapshot_failure_does_not_publish_or_leave_partial_copy(fake_resources, monkeypatch, failure):
     from openprogram.operations.self_update.delivery import controller_bundle as bundle
@@ -164,6 +167,7 @@ def native_workspace(tmp_path):
     yield from _native_workspace_dir(tmp_path)
 
 
+@macos_source_update
 def test_native_workspace_stops_redirected_state_writers_before_cleanup(tmp_path, monkeypatch):
     from openprogram.runtime.jobs import runner as runner_mod
 

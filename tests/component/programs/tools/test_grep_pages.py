@@ -143,6 +143,22 @@ def test_a_failed_search_is_reported_and_a_slow_one_ends(tmp_path, monkeypatch):
     assert found[0].endswith("a") and found[1].startswith("[The search stopped after 3 seconds; ")
 
 
+@needs_rg
+def test_a_search_that_ran_out_of_time_is_not_followed_by_another(tmp_path, monkeypatch):
+    """A pattern that may match letters outside ASCII is looked for in files of other encodings too, in the same time."""
+    (tmp_path / "a").write_text("hit\n")
+    popen, started = subprocess.Popen, []
+
+    def slow(command, **options):
+        started.append(command)
+        return popen([sys.executable, "-c", "import time; time.sleep(30)"], **options)
+
+    monkeypatch.setattr(grep, "_SEARCH_SECONDS", 0.5)
+    monkeypatch.setattr(grep.subprocess, "Popen", slow)
+    assert _search(grep._run_rg, tmp_path, pattern="h.t")[0].startswith("Error: The search stopped after 0.5 seconds")
+    assert len(started) == 1
+
+
 @pytest.mark.parametrize("program", [pytest.param("rg", marks=needs_rg), "walk"])
 def test_the_stop_button_ends_a_search(tmp_path, monkeypatch, program):
     (tmp_path / "a").write_text("hit\n")

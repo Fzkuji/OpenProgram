@@ -55,6 +55,7 @@ from openprogram.state.memory.knowledge_graph import (
 )
 from openprogram.state.mesh_state import MeshStateStore, reset_mesh_state_store
 from openprogram.state.safeguards.taint_ledger import TaintSinkPolicy, get_taint_ledger, reset_taint_ledger
+from tests.support.links import can_link_files, folder_link
 
 
 def _auth_state() -> OwnerAuthState:
@@ -146,15 +147,18 @@ def test_wave19d_mesh_fs_env_rbac_relay_handoff_and_exec_hardening(
     (proj / ".git" / "config").write_text("[core]\n", encoding="utf-8")
     outside = tmp_path / "outside_secret"
     outside.write_text("top-secret", encoding="utf-8")
-    os.symlink(str(outside), str(proj / "escape_link"))
-    os.symlink(str(tmp_path / "missing_outside"), str(proj / "dangling_link"))
+    links = can_link_files(tmp_path)
+    if links:
+        os.symlink(str(outside), str(proj / "escape_link"))
+        os.symlink(str(tmp_path / "missing_outside"), str(proj / "dangling_link"))
+    (tmp_path / "elsewhere").mkdir()
+    folder_link(tmp_path / "elsewhere", proj / "folder_link")
 
     with pytest.raises(PermissionError):
         _resolve_confined_path(proj, ".git/config")
-    with pytest.raises(PermissionError):
-        _resolve_confined_path(proj, "escape_link")
-    with pytest.raises(PermissionError):
-        _resolve_confined_path(proj, "dangling_link")
+    for name in (*(("escape_link", "dangling_link") if links else ()), "folder_link/x"):
+        with pytest.raises(PermissionError):
+            _resolve_confined_path(proj, name)
 
     monkeypatch.setenv("OPENAI_API_KEY", "sk-leak-123")
     monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "aws-secret-456")

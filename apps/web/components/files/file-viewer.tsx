@@ -84,6 +84,7 @@ export function FileViewer({
   onLoaded,
   snapshot,
   sourceBlob,
+  savedPath,
   svgSource,
   inArchive = false,
   inDocumentWindow = false,
@@ -113,6 +114,9 @@ export function FileViewer({
   onLoaded?: (data: FileReadResult | null) => void;
   snapshot?: FileReadResult | null;
   sourceBlob?: Blob | null;
+  /** With ``sourceBlob`` when that is what the file holds now, not an earlier
+   *  version: saves the edits and answers the absolute path. */
+  savedPath?: () => Promise<string | null>;
   /** Decoded XML text for `.svg` files when interactive sandbox preview is offered. */
   svgSource?: string;
   /** A member previewed from inside an archive: its bytes come in
@@ -155,7 +159,7 @@ export function FileViewer({
       );
     }
     return <div className={previewStyles.preview}><ImagePreview key={sourceUrl} sourceUrl={sourceUrl} path={path} hideDownload={inDocumentWindow}
-      editInChat={!sourceBlob && !inArchive && EDITABLE_IMAGES.has(format.ext)} /></div>;
+      editInChat={(!sourceBlob || !!savedPath) && !inArchive && EDITABLE_IMAGES.has(format.ext)} projectId={abs ? null : projectId} savedPath={savedPath} /></div>;
   }
   if (format.preview === "pdf" || format.preview === "layered-image") {
     return (

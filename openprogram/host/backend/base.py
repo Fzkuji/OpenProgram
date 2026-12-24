@@ -80,6 +80,19 @@ def write_script(proc: subprocess.Popen, script: str | None) -> subprocess.Popen
     return proc
 
 
+def start_feed(machine_id: str, argv: list[str], script: bytes | None, **options) -> subprocess.Popen:
+    """The client of :meth:`Backend.feed`, counted on its machine, after ``script`` (:func:`long_command`)."""
+    proc = spawned_on(machine_id, subprocess.Popen(
+        argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **options))
+    if script is not None:
+        try:
+            proc.stdin.write(script)
+            proc.stdin.flush()
+        except OSError:
+            pass  # the client ended first; its exit says why
+    return proc
+
+
 # Commands running now, per machine id, so a machine switched off or removed lets them finish before its
 # instances go. Spawned processes count while they live.
 _running: dict[str, int] = {}
@@ -150,6 +163,13 @@ class Backend(abc.ABC):
         """Whether a command can outlive the call that started it; without that only ``run`` works."""
         return type(self).spawn_spec is not Backend.spawn_spec
 
+    def host_folder(self, folder: str | None) -> str | None:
+        """The folder of this computer that a command started in ``folder`` works in.
+
+        ``None`` for a machine that keeps its own files: nothing a command does there changes files here.
+        """
+        return None
+
     @abc.abstractmethod
     def run(self, command: str, timeout: float,
             cwd: str | None = None) -> RunResult:
@@ -193,6 +213,11 @@ class Backend(abc.ABC):
         raise NotImplementedError(
             f"backend {self.backend_id!r} doesn't support spawn() yet"
         )
+
+    def feed(self, command: str) -> subprocess.Popen:
+        """Start ``command`` as ``run_bytes`` runs one, in a POSIX ``sh`` there, with its standard input open: the caller writes
+        raw bytes to it as they arrive. ``RuntimeError`` when the machine cannot be used now."""
+        raise NotImplementedError(f"backend {self.backend_id!r} takes no stream of bytes")
 
     def program_client(self, command: str) -> tuple[list[str], dict[str, str] | None]:
         """``(argv, environment)`` of the client that runs ``command`` in a POSIX ``sh`` on the

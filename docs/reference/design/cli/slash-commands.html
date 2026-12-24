@@ -19,6 +19,7 @@
 <ul>
 <li>Project files and project skills belong to the conversations of that project: <code translate="no">/api/commands</code> takes <code translate="no">session_id</code> or <code translate="no">project_id</code>. The Worker's own folder is never read.</li>
 <li>Same name: the later layer wins. The overridden command stays reachable as <code translate="no">/(plugin)name</code>, <code translate="no">/(mcp:linear)name</code>, <code translate="no">/(skill)name</code>, <code translate="no">/(user)name</code>, <code translate="no">/(project)name</code>.</li>
+<li>Names a client or the worker runs itself are in <code translate="no">runtime/commands/own_names.py</code>; <code translate="no">test_own_command_names.py</code> compares it with the clients' lists. A plugin's command or skill under one of them is <code translate="no">/&lt;plugin&gt;:&lt;name&gt;</code>, and an <a href="../../session-import.html#setup">import</a> picks a free name.</li>
 <li>Within one source, the same realpath loads once.</li>
 <li>Conflict in the menu: primary entry tagged <code translate="no">(+2 more)</code>; ⇥ switches source.</li>
 <li>The source label is always written by the loader; frontmatter cannot claim one.</li>

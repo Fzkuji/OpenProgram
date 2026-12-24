@@ -35,6 +35,7 @@ from openprogram.state.store.snapshot.project_snapshots import contents as snaps
 
 from .history_ownership import unattributed_records
 from .rewind_marks import forget_read_baselines, rewind_meta_updates
+from .snapshot_facts import snapshot_facts
 
 _log = logging.getLogger(__name__)
 
@@ -325,6 +326,10 @@ def _build_plan(
     gap_reasons, unsaved = PromptCheckpoints(session_dir).shell_gaps(
         [node.id for node in suffix if node.role == "user"],
     )
+    facts = snapshot_facts(
+        store, session_dir, (row for turn_id in turn_ids for row in journal.list_file_history(turn_id)),
+        user_ids=[node.id for node in suffix if node.role == "user"],
+    ) if not capture_current else {}
     known = set(targets or {}) | set(seen_changed)
     _link_moved(rows + observed, moved, journal, known=known)
     # Records made before a command's record named the earlier path can hold the
@@ -378,6 +383,7 @@ def _build_plan(
         "skipped": skipped,
         "observed": observed,
         "shell_gaps": gap_reasons,
+        **facts,
         "code_available": gap is None and not skipped,
         "code_unavailable_reason": gap or ("conflict" if skipped else None),
         "error_code": "file_conflict" if conflicts else None,
@@ -535,9 +541,15 @@ def _restore_targets(journal, index, session_dir, suffix, turn_ids, branched):
             if after.get("kind") not in {"regular", "absent", "mesh_file", "mesh_absent"}:
                 changed.add(path)
             latest[path] = after
+        permissions = set()
         for path, after in latest.items():
-            if not journal._state_matches(journal._inspect_state(path), after):
+            now, (_, before) = journal._inspect_state(path), first_before[path]
+            if not journal._state_matches(now, after):
                 changed.add(path)
+            # Only a snapshot holds the bits of a file whose content stayed; those the user set since then stay.
+            elif before.get("snapshot") and after.get("mode") not in (None, before.get("mode")):
+                if now.get("mode") == after["mode"]:
+                    permissions.add(path)
         # Another branch's turns, or a scheduled run's, may have written the
         # same files: go back only as far as their work, and leave a file
         # alone when their write sits on top of this range's own edits.
@@ -577,6 +589,7 @@ def _restore_targets(journal, index, session_dir, suffix, turn_ids, branched):
         targets = {path: {**states.get(path, {"kind": "unavailable"}),
                           "changed_since_edit": path in changed,
                           "observed": path in observed,
+                          "permissions": path in permissions,
                           "root": roots.get(path)}
                    for path in latest}
         for path, source in _moved_from(records, targets, spelled).items():

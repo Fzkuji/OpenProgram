@@ -477,6 +477,19 @@ class DockerBackend(Backend):
             (*self.mounts, self.trash_dir or "", *extra),
         )
 
+    def host_folder(self, folder: str | None) -> str | None:
+        """The mounted folder of this computer that holds ``folder``, else the first one: a command
+        started anywhere in the container can write into it. A one-shot container mounts none."""
+        if not self.container or not self.mounts:
+            return None
+        inside = _container_path(folder) if folder else ""
+        for path in self.mounts:
+            mounted = _container_path(path).rstrip("/")
+            if inside == mounted or inside.startswith(f"{mounted}/"):
+                here = os.path.normpath(os.path.join(path, *inside[len(mounted):].split("/")))
+                return here if os.path.isdir(here) else path
+        return self.mounts[0]
+
     # ---- session container ------------------------------------------------
 
     def _ensure_container(self) -> str | None:

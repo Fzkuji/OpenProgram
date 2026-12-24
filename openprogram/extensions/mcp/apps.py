@@ -359,8 +359,7 @@ def _ask_approval(session_id: str, server: str, namespaced: str, args: dict) -> 
 
 
 def _app_tool(server: str, tool_name: str):
-    from .client import available
-    from .registry import get_client
+    from .registry import available, get_client
 
     client = get_client(server)
     if client is None or not available(client):
@@ -422,8 +421,7 @@ async def read_for_app(server: str, uri: Any) -> dict:
     The view names a URI only; the server is the one that sent the view, so
     it reads nothing another server holds.
     """
-    from .client import available
-    from .registry import get_client
+    from .registry import available, get_client
 
     if not isinstance(uri, str) or not uri or len(uri) > _MAX_URI:
         raise AppCallRefused("invalid_uri", "resources/read needs a uri")

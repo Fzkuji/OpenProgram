@@ -99,7 +99,7 @@ RUNNER = {
     "call start_subscription_catalog_refresher": "asks providers for their models over the network",
     "call start_update_watchdog": "waits for the result of an update",
     "call start_daily": "deletes tool outputs that no conversation names any more",
-    "call start_automatic": "makes the automatic backup under the profile's state lock, once a day at most",
+    "call start_automatic": "asks for the automatic backup when one is due; a process of the Utility host makes it",
     "call start_idle_reaper": "ends idle helper processes that this process started",
     "call _reloader.start_watcher": "applies changed settings to this process",
     "thread programs-watcher-start": "starts the watcher below after the first page",

@@ -47,7 +47,7 @@
 <tr><th scope="row">6. Huge build folder</th><td><code translate="no">rm</code>: trash. Other ways: not held, not mentioned</td><td>The same. The list says that the folder is left out</td></tr>
 <tr><th scope="row">7. Binary file</th><td>Deleted by <code translate="no">rm</code>: trash. Overwritten above 512 KB: lost</td><td>Overwritten: restored under the limits of row 2</td></tr>
 <tr><th scope="row">8. Conversation deleted meanwhile</th><td>Its checkpoints are gone. The trash and the user's own saves stay</td><td>Changes inside the project stay in the list for 30 days. Tool edits outside it are gone</td></tr>
-<tr><th scope="row">9. Remote computer</th><td>SSH: the trash on that host. No scan for remote commands</td><td>The same. A project folder mounted into a local container should be covered; not tested</td></tr>
+<tr><th scope="row">9. Remote computer</th><td>SSH: the trash on that host. No scan for remote commands</td><td>The same. A project folder mounted into a local container is covered like one on this computer</td></tr>
 <tr><th scope="row">10. The user edited after the Agent</th><td>Undo and the whole code rewind are refused</td><td>That file is left alone and named, the others are restored. It can be restored by itself; its present state is saved first</td></tr>
 </tbody>
 </table>
@@ -124,7 +124,7 @@
 <tr><th scope="row">Permissions, empty folders</th><td>Noted beside the snapshot, with the read-only mark, and set again by a restore. The modified time is that of the restore</td><td>Git keeps only the executable bit. A private <code translate="no">.env</code> could come back readable by other accounts</td></tr>
 <tr><th scope="row">Links and nested checkouts</th><td>A link to a folder is never followed. The files of a checkout or worktree inside the project are stored one by one like all others, so they count towards the limits below; its <code translate="no">.git</code> is left out</td><td>Git follows a Windows junction, so a restore could write outside the project. Of a nested checkout it stores only the commit id; today's scan does read its files</td></tr>
 <tr><th scope="row">Kept for</th><td>30 days, and longer while a Rewind point of an existing conversation needs it (its last 100 turns, as today). 5 GB over all projects; above that, the oldest snapshots of the largest project go first</td><td>30 days and 5 GB are the trash's values. By age alone, one large project would remove the history of the others</td></tr>
-<tr><th scope="row">Largest project</th><td>50,000 files and 2 GB, with twice the project's size free on the disk. Checked before the first copy and afterwards</td><td>Full disks are the most frequent complaint about the others. The values are proposals; step 5 measures them</td></tr>
+<tr><th scope="row">Largest project</th><td>50,000 files and 2 GB, with twice the project's size free on the disk. Checked before the first copy and afterwards. A larger project gets the scan, and Rewind says so</td><td>Full disks are the most frequent complaint about the others. <a href="#cost">Above 50,000 files</a> every command waits too long</td></tr>
 </tbody>
 </table>
 <p id="without">Three places get no snapshots and keep today's scan with its limits: the home folder, where a conversation without a project works; a computer without Git (the App brings its own); and a project above the largest size. The list says so there. A folder of 100 files deleted from PowerShell in such a place still ends with 64 stored.</p>
@@ -142,7 +142,19 @@
 </table>
 <p class="note">One Windows 11 computer, NTFS, virus protection on, other work running; the same measurement differed by up to a factor of six. Generated text files, 5.5 and 120 MB. First snapshots: single runs. The others: 3 to 7 runs.</p>
 <p class="note">Of the 10 changed files the scan recorded 9; the tenth was above its 4 MB. Not in the snapshot rows: reading permissions and empty folders, 0.05–0.17 s for 20,000 files.</p>
-<p>Speed does not decide between the two: with nothing changed they take about the same. With changes the scan takes longer, because it writes each file several times: 4 to 12 s for 64 files. Without Git the scan stops at 4,096 files. Not measured: macOS, Linux, larger projects.</p>
+<p>Speed does not decide between the two: with nothing changed they take about the same. With changes the scan takes longer, because it writes each file several times: 4 to 12 s for 64 files. Without Git the scan stops at 4,096 files. Not measured: macOS, Linux.</p>
+<table class="stack">
+<caption>The file limit, same computer, generated text files of 1.5 KB on average</caption>
+<thead><tr><th scope="col"></th><th scope="col">49,500 files, 78 MB</th><th scope="col">100,000 files, 157 MB, limit lifted</th></tr></thead>
+<tbody>
+<tr><th scope="row">First copy, every file read</th><td>82 s</td><td>190 s</td></tr>
+<tr><th scope="row">Nothing changed: snapshot before and after</th><td>4.6–5.2 s</td><td>11.5 s</td></tr>
+<tr><th scope="row">10 files changed: before, and after with the list</th><td>4.9 s</td><td>10.9 s</td></tr>
+<tr><th scope="row">Memory of the process at most</th><td>141 MB</td><td>180 MB</td></tr>
+<tr><th scope="row">Store</th><td>35 MB</td><td>71 MB</td></tr>
+</tbody>
+</table>
+<p>With the limit, the project of 100,000 files is refused in about a second, and the scan covers 4,096 of its files. Its first command waits about 2 s, because the virus protection looks at each file that is read; later ones wait 0.4 s.</p>
 <p>A store holds a compressed copy of all present files: 71 MB for the project of 120 MB, 85 MB for OpenProgram's own repository. Each worktree has its own. Restoring took 62 ms for a deleted folder with 100 files and 25 ms for an overwritten binary of 3 MB.</p>
 
 <h3 id="alternative">The simpler alternative: raise the scan's limits</h3>
@@ -270,7 +282,7 @@
 <tr><th scope="row">5. When some files changed since, does Rewind restore the others?</th><td>Yes, and it names those left alone</td><td>As today: one conflict stops everything</td></tr>
 <tr><th scope="row">6. Does Rewind put back command changes unasked?</th><td>No. As today they are selected, but a whole command at once</td><td>Yes, as OpenCode does: one step less, but a save the user made during the command is undone too</td></tr>
 <tr><th scope="row">7. Do file contents outlive a deleted conversation?</th><td>Yes, 30 days</td><td>Delete them with it: less stays on disk, and loss 8 remains</td></tr>
-<tr><th scope="row">8. Are these limits right: 50,000 files and 2 GB per project, 10 MB per file, 5 GB in all, and a delay per command of up to 1.3 s at 20,000 files, longer above that?</th><td>Yes, until step 5 has measured them</td><td>Smaller: less disk and delay, but more projects keep only the scan</td></tr>
+<tr><th scope="row">8. Are these limits right: 50,000 files and 2 GB per project, 10 MB per file, 5 GB in all, and a delay per command of up to 1.3 s at 20,000 files, longer above that?</th><td>Yes. <a href="#cost">Measured</a>: 4.8 s at the file limit, 11.5 s at 100,000 files</td><td>Smaller: less disk and delay, but more projects keep only the scan</td></tr>
 <tr><th scope="row">9. Keep ignored small files, <code translate="no">.env</code> included?</th><td>Yes, readable by the user's account only</td><td>Leave them out: no copies of secrets, but a deleted <code translate="no">.env</code> is gone. Today's scan and trash already copy it</td></tr>
 </tbody>
 </table>
@@ -278,13 +290,15 @@
 <h2 id="status">Implementation status</h2>
 <p>Step 5 is implemented in <code translate="no">state/store/snapshot/project_snapshots</code>: snapshots around the command tool, read by Rewind, by the comparison in Review and by the document history. <a href="../operations/file-management.html#project-snapshots">Snapshots around a command</a> describes them. The setting <code translate="no">execution.file_snapshots</code> returns to the scan, or runs both and logs what only the scan found.</p>
 <p>Step 6 is implemented: <code translate="no">execute_code</code>, <code translate="no">ptc_execute</code>, <code translate="no">write_stdin</code>, commands left running, the time from the first edit of a turn to its end, and the whole turn of an outside agent such as Claude Code or Codex, whose edits happen in its own process.</p>
+<p>Commands in a container that has the project mounted are recorded too, and tools that do not say which files they change, such as those of an MCP server.</p>
+<p>The Rewind dialog, Review and <code translate="no">/rewind</code> in the terminal say why a project has no snapshots, which other conversation worked in the folder at the same time, and which link or file has to be moved away before the files of a folder come back. <a href="../../../../server/backup.html#project-snapshots">Settings → Backup</a> shows the space per project and deletes its snapshots.</p>
 <p>Open:</p>
 <ul>
-<li>The size limits, the expiry and the times were measured on one Windows computer with up to 20,000 files, not on macOS and Linux nor with 100,000 files.</li>
-<li>A turn that changes files only through a tool that says nothing about them, such as an MCP server's, has no first edit and so no snapshot.</li>
+<li>The size limits, the expiry and the times were measured on one Windows computer, not on macOS and Linux.</li>
+<li>Commands in a container are tested with a simulated Docker environment, not with a running Docker.</li>
 <li>Without a snapshot, changes made after a turn by what it left running are not recorded.</li>
-<li>The Rewind dialog does not say that a project has no snapshots, nor which other conversation ran a command at the same time. The store records both for the list of step 3.</li>
+<li>The scan does not notice a change of permission bits alone, or of a link. It also covers what a command does to a file that changed while the first copy was made.</li>
+<li>The recorded changes of a folder (<code translate="no">project_snapshots.history</code>, <code translate="no">changes_of</code>) are kept for the list of step 3; no interface shows them yet.</li>
 <li>A program that overwrites a file with as many bytes and sets its old time again is not noticed on Windows. The scan does not notice it either.</li>
-<li>Files of a folder that a link or a file has taken the place of are named but not restored until that is moved away.</li>
 </ul>
 <p>The other mechanisms in use: <a href="../security/recoverable-delete.html">Recoverable delete</a> and <a href="../operations/file-management.html">File changes, Review and recovery</a>.</p>

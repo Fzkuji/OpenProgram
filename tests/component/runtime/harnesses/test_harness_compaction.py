@@ -385,7 +385,7 @@ def test_non_codex_harness_without_direct_model_emits_clear_compaction_failed(
     res = title_module.trigger_compaction("s1", agent_id="main", on_event=events.append)
 
     assert "Claude Code" in res["error"]
-    assert "Settings → Providers" in res["error"]
+    assert "Settings → Model Services" in res["error"]
     failed = [e["data"] for e in events if e["data"].get("type") == "compaction_failed"]
     assert len(failed) == 1
     assert failed[0]["user_initiated"] is True

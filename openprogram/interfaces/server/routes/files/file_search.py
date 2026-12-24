@@ -635,7 +635,21 @@ def _kept_listing(key: tuple, read: Callable[[], _Listing]) -> _Listing:
             _listings[key] = (time.monotonic() + kept, listing)
             while len(_listings) > _LISTINGS_KEPT:
                 del _listings[next(iter(_listings))]
+        # A listing of a large project takes tens of MB: it goes when it is no longer used, not with the next one.
+        forget = threading.Timer(kept + 0.1, _forget_listings)
+        forget.daemon = True
+        forget.start()
         return listing
+
+
+def _forget_listings() -> None:
+    """Drop the listings whose time is over, and the locks of folders that are neither listed nor read."""
+    with _listings_lock:
+        now = time.monotonic()
+        for key in [key for key, (until, _listing) in _listings.items() if until <= now]:
+            del _listings[key]
+        for key in [key for key, reading in _listing_locks.items() if key not in _listings and not reading.locked()]:
+            del _listing_locks[key]
 
 
 def _list_folder(folder: Path, max_scan: int) -> _Listing:

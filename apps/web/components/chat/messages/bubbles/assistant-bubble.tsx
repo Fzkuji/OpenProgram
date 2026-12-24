@@ -68,6 +68,7 @@ import { CitationSources } from "./web-sources";
 import { isProviderSearch } from "@/lib/chat/transcript/web-sources";
 import { blockIds, ownedChildren, spawnFacts } from "@/lib/chat/transcript/owned-children";
 import { isAgentRunning, isLive, isSettled, isStopped } from "@/lib/chat/transcript/model/row-status";
+import { agentFailure } from "@/lib/chat/transcript/agent-failure";
 import { toolSchemaError, toolSchemaErrorCopy } from "@/lib/chat/transcript/tool-schema-error";
 import { continuedRows, fallbackBlocks as flatBlocks, joinedReply } from "@/lib/chat/transcript/restart-continuation";
 import { useRowSessionId } from "../list/transcript-view-scope";
@@ -245,15 +246,16 @@ export function errorHeadline(
         );
     case "provider":
     case "transport":
-      return text(
+      return agentFailure(msg.errorDetail, msg.content || "", text) ?? text(
         "Temporary provider / network error — try again.",
         "提供商 / 网络临时错误 —— 重试即可。",
       );
     case "timeout":
       return text("The request timed out — try again.", "请求超时 —— 重试。");
     default:
-      // invalid / unknown → the raw message only, unless Auto had no model to choose
-      return autoRefusal(msg.errorDetail || msg.content || "", text);
+      // invalid / unknown → the raw message only, unless Auto had no model to
+      // choose or an outside agent could not run
+      return autoRefusal(msg.errorDetail || msg.content || "", text) ?? agentFailure(msg.errorDetail, msg.content || "", text);
   }
 }
 

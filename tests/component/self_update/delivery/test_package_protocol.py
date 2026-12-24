@@ -11,6 +11,7 @@ from openprogram.operations.self_update.delivery.package_protocol import validat
 from openprogram.operations.self_update.control.supervisor import Artifact
 from openprogram.operations.self_update.control.supervisor import _tree_digest
 from tests.component.config.test_distribution_release._support import _fake_desktop_app
+from tests.support.needs import macos_source_update, node
 
 ROOT = Path(__file__).resolve().parents[4]
 WRITER = ROOT / "apps/desktop/scripts/write-reopen-protocol.cjs"
@@ -63,6 +64,8 @@ def package_factory(tmp_path):
     return build
 
 
+@macos_source_update
+@node
 def test_after_pack_binds_actual_bytes_and_validator_does_not_write(package_factory):
     app = package_factory()
     before = _tree_digest(app)
@@ -75,6 +78,8 @@ def test_after_pack_binds_actual_bytes_and_validator_does_not_write(package_fact
     assert package["build"]["afterPack"] == "scripts/write-reopen-protocol.cjs"
 
 
+@macos_source_update
+@node
 @pytest.mark.parametrize("role", ["desktop", "installer", "backend", "routes", "frontend", "runtime_manifest"])
 def test_changed_packaged_bytes_are_rejected(package_factory, role):
     app = package_factory()
@@ -86,6 +91,8 @@ def test_changed_packaged_bytes_are_rejected(package_factory, role):
         validate_reopen_package(app)
 
 
+@macos_source_update
+@node
 @pytest.mark.parametrize("change", ["schema", "protocol", "path", "symlink", "directory", "oversized", "runtime_prefix"])
 def test_malformed_protocol_cannot_expand_reads(package_factory, tmp_path, change):
     app = package_factory()
@@ -117,6 +124,8 @@ def test_malformed_protocol_cannot_expand_reads(package_factory, tmp_path, chang
     assert descriptor.read_bytes() == before
 
 
+@macos_source_update
+@node
 @pytest.mark.parametrize("side", ["candidate", "installed", "frozen_installer"])
 def test_prepare_rejects_incompatible_side_before_invoking_installer(package_factory, tmp_path, monkeypatch, side):
     from openprogram.operations.self_update.control import supervisor
@@ -138,6 +147,8 @@ def test_prepare_rejects_incompatible_side_before_invoking_installer(package_fac
         supervisor._prepare_install(artifact, update, hashlib.sha256(controller.read_bytes()).hexdigest())
 
 
+@macos_source_update
+@node
 def test_writer_cli_rejects_missing_compiled_reopen_entry(package_factory):
     app = package_factory()
     resources = app / "Contents/Resources"
@@ -151,6 +162,8 @@ def test_writer_cli_rejects_missing_compiled_reopen_entry(package_factory):
     assert descriptor.read_bytes() == before
 
 
+@macos_source_update
+@node
 def test_view_protocol_binds_the_separately_bundled_control(package_factory):
     from openprogram.operations.self_update.delivery.package_protocol import validate_ui_package
 
@@ -165,6 +178,8 @@ def test_view_protocol_binds_the_separately_bundled_control(package_factory):
         validate_ui_package(app)
 
 
+@macos_source_update
+@node
 def test_validator_accepts_legacy_protocol_four_for_rollback(package_factory):
     """Old installed Apps remain readable while new packages advertise protocol 3."""
     from openprogram.operations.self_update.delivery.package_protocol import validate_ui_package
@@ -190,6 +205,8 @@ def test_validator_accepts_legacy_protocol_four_for_rollback(package_factory):
     assert validate_ui_package(app)["protocol"] == 4
 
 
+@macos_source_update
+@node
 def test_validator_accepts_previous_flat_package_layout_for_rollback(package_factory):
     from openprogram.operations.self_update.delivery.package_protocol import validate_ui_package
     app = package_factory("flat-layout", ui=True)

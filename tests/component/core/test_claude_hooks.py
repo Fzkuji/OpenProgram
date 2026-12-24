@@ -91,6 +91,53 @@ def test_a_condition_names_the_calls_a_hook_is_for(monkeypatch, tmp_path):
     assert condition_holds("", make_event("turn.stop", "system", {}))
 
 
+def test_a_bracket_in_a_folder_name_is_no_pattern(monkeypatch, tmp_path):
+    folder = tmp_path / "app [old]"
+    folder.mkdir()
+    monkeypatch.setattr(runtime_facts, "session_workdir", lambda session: str(folder))
+    for name, holds in (("src/a.py", True), ("lib/a.py", False)):
+        call = _tool("edit", {"file_path": str(folder / name)})
+        assert condition_holds("Edit(src/**)", call) is holds
+        assert condition_holds("Edit(src/a.py)", call) is holds
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="PowerShell commands are read on Windows")
+def test_a_condition_holds_for_a_powershell_command_that_cannot_be_read(monkeypatch):
+    from openprogram.runtime.permissions import rule
+    parse = rule.parse_command
+    monkeypatch.setattr(rule, "parse_command", lambda tool, args, shell=None: parse(tool, args, shell="powershell"))
+    hidden = _tool("bash", {"command": "$what = 'Remove-' + 'Item'; & $what $target -Recurse"})
+    assert condition_holds("Bash(rm *)", hidden)
+    assert not condition_holds("Bash(rm *)", _tool("bash", {"command": "Get-ChildItem"}))
+
+
+@pytest.mark.parametrize("fields", [
+    {"command": sys.executable, "args": ["-c", "raise SystemExit(3)"]},
+    {"command": "no-such-program-here", "args": []},
+    {"type": "http", "url": "http://127.0.0.1:9/none", "timeout": 1},
+    {"type": "prompt", "prompt": "p"},
+])
+def test_a_hook_that_cannot_run_does_not_have_the_conversation_go_on(monkeypatch, fields):
+    import openprogram.models.providers.streaming.background_llm as background
+    monkeypatch.setattr(background, "build_background_llm", lambda **_: None)
+    bus, entry = create_event_bus(), {**fields, "fail_closed": True}
+    install_config_hooks(bus, {"turn.stop": [entry], "tool.before": [entry]})
+    assert not bus.emit_gate(_tool("bash", {"command": "ls"})).allowed
+    assert bus.emit_gate(make_event("turn.stop", "system", {})).allowed
+
+
+def test_the_bus_starts_no_turn_for_a_gate_that_failed():
+    bus = create_event_bus()
+
+    def broken(_event):
+        raise RuntimeError("x")
+
+    for event in ("turn.stop", "tool.before"):
+        bus.subscribe_gate(event, broken, fail_closed=True)
+    assert bus.emit_gate(make_event("turn.stop", "system", {})).allowed
+    assert not bus.emit_gate(_tool("bash", {"command": "ls"})).allowed
+
+
 def test_an_entry_can_be_switched_off_and_can_refuse_what_it_did_not_check(tmp_path):
     crash = {"command": sys.executable, "args": ["-c", "raise SystemExit(3)"]}
     for entry, allowed in ((crash, True), ({**crash, "fail_closed": True}, False),

@@ -111,6 +111,8 @@ def test_invalid_or_manual_maintenance_never_admits_startup(environment, monkeyp
     elif damage == "oversize":
         path.write_text(" " * 2_097_153)
     elif damage == "fifo":
+        if not hasattr(os, "mkfifo"):
+            pytest.skip("a folder of Windows holds no pipe")
         os.mkfifo(path, 0o600)
     else:
         if damage in {"unknown", "conflict"}:

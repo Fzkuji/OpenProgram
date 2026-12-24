@@ -86,6 +86,7 @@ def _document(project_id: str, path: str) -> tuple[Path, str]:
 
 def _on_its_machine(project_id: str, call: Callable[[Any], Any]) -> Any:
     """``call`` with the project whose folder is on another machine, or None when the folder is on this computer."""
+    from openprogram.host.machines.remote import TooLarge
     from openprogram.interfaces.server.websocket_actions.files import remote
 
     project = remote.target(project_id)
@@ -95,6 +96,8 @@ def _on_its_machine(project_id: str, call: Callable[[Any], Any]) -> Any:
         return call(project)
     except FileNotFoundError as exc:
         raise DocumentHistoryError("document not found", "NOT_FOUND") from exc
+    except TooLarge as exc:
+        raise DocumentHistoryError(str(exc), "PAYLOAD_TOO_LARGE") from exc
     except ConnectionError as exc:
         raise DocumentHistoryError(str(exc), "PROJECT_LOCATION_UNAVAILABLE") from exc
     except OSError as exc:

@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import queue
+import sys
 import threading
 import time
 import uuid
@@ -530,9 +531,9 @@ async def _websocket_handler(ws):
         from openprogram.interfaces.server.server_runtime import private_chats
 
         private_chats.release(ws)
-        from openprogram.interfaces.server.websocket_actions.session.lifecycle import stop_side_questions
-
-        stop_side_questions(ws)
+        lifecycle = sys.modules.get("openprogram.interfaces.server.websocket_actions.session.lifecycle")
+        if lifecycle is not None:  # loaded by the first question asked
+            lifecycle.stop_side_questions(ws)
         await interface.application_windows(ws, {})
         from openprogram.interfaces.server.websocket_actions import embedded_window
 

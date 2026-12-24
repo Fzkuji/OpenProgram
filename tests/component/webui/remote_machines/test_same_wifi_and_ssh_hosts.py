@@ -19,7 +19,8 @@ def test_ssh_hosts_come_from_the_config_and_its_includes_without_patterns(tmp_pa
     home = tmp_path / "home"
     ssh = home / ".ssh"
     (ssh / "conf.d").mkdir(parents=True)
-    monkeypatch.setenv("HOME", str(home))
+    for name in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(name, str(home))
     (ssh / "config").write_text(
         "Include conf.d/*\n"
         "Host lab gpu-*\n  HostName 10.0.0.5\n"
@@ -34,7 +35,8 @@ def test_ssh_hosts_come_from_the_config_and_its_includes_without_patterns(tmp_pa
 
 
 def test_no_ssh_config_means_no_hosts(tmp_path, monkeypatch):
-    monkeypatch.setenv("HOME", str(tmp_path))
+    for name in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(name, str(tmp_path))
     assert config_hosts() == []
 
 

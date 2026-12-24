@@ -13,13 +13,16 @@ export interface PanelProps {
   close: () => void;
 }
 
-/** A panel that loads, failed or has nothing. Esc and Enter close it. */
-export function PanelNote({ title, lines, tone = 'muted', onClose }: {
-  title: string; lines: string[]; tone?: 'muted' | 'error'; onClose: () => void;
+/** A panel that loads, failed or has nothing. Esc closes it, and Enter too unless it tries again. */
+export function PanelNote({ title, lines, tone = 'muted', onClose, onRetry }: {
+  title: string; lines: string[]; tone?: 'muted' | 'error'; onClose: () => void; onRetry?: () => void;
 }) {
   const colors = useColors();
   const width = usePanelWidth();
-  useInput((_input, key) => { if (key.escape || key.return) onClose(); });
+  useInput((_input, key) => {
+    if (key.return && onRetry) onRetry();
+    else if (key.escape || key.return) onClose();
+  });
   const bg = colors.surface.subtle;
   return (
     <Box
@@ -30,7 +33,7 @@ export function PanelNote({ title, lines, tone = 'muted', onClose }: {
       {lines.map((line, i) => (
         <Text key={i} color={tone === 'error' ? colors.error : colors.muted} backgroundColor={bg} wrap="wrap">{line}</Text>
       ))}
-      <Text color={colors.muted} backgroundColor={bg}>esc close</Text>
+      <Text color={colors.muted} backgroundColor={bg}>{onRetry ? 'enter try again · esc close' : 'esc close'}</Text>
     </Box>
   );
 }

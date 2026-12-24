@@ -30,7 +30,7 @@ import threading
 import time
 from contextlib import closing
 from pathlib import Path
-from typing import Any, Callable, Iterable
+from typing import Any, Callable, Iterable, NamedTuple
 
 #: The shortest value, and the characters a pattern starts with: anything
 #: shorter stands in ordinary text too, and the model would misread it.
@@ -45,7 +45,8 @@ _log = logging.getLogger(__name__)
 _lock = threading.RLock()
 _key: tuple[str, bytes] | None = None
 _state: tuple[str, float, tuple[int, int] | None, dict[str, list[dict[str, Any]]]] | None = None
-_compiled: tuple[dict[str, Any], list[tuple[re.Pattern[str] | str, str]]] | None = None
+_compiled: tuple[dict[str, Any], tuple[tuple[re.Pattern[str] | str, str], ...]] | None = None
+_files: _Files | None = None  # of the profile asked for last (_located)
 _problem = ""  # why the file was not read the last time, or ""
 
 
@@ -61,12 +62,31 @@ class NotAccepted(ValueError):
         self.code = code
 
 
-def _folder() -> Path | None:
-    """The folder of this profile's file and key; ``None`` in a run that may not touch the profile."""
+class _Files(NamedTuple):
+    """Where a profile keeps the choices and the placeholder key."""
+
+    state: str  # the profile's folder
+    folder: Path
+    file: Path
+    name: str  # the file as a text
+
+
+def _located() -> _Files | None:
+    """This profile's files; ``None`` in a run that may not touch the profile. Every text of a request or an
+    import asks, so the paths are put together once for a profile."""
+    global _files
     from openprogram.state.paths import get_state_dir
     from openprogram.state.standalone import profile_closed
 
-    return None if profile_closed() else get_state_dir() / "secrets"
+    if profile_closed():
+        return None
+    state = get_state_dir()
+    known = _files
+    if known is None or known.state != str(state):
+        folder = state / "secrets"
+        file = folder / "request-redaction.sqlite"
+        known = _files = _Files(str(state), folder, file, str(file))
+    return known
 
 
 def placeholder_key() -> bytes:
@@ -74,8 +94,8 @@ def placeholder_key() -> bytes:
     run that may not touch the profile, or a folder that cannot be written,
     gets one for this process."""
     global _key
-    folder = _folder()
-    path = None if folder is None else folder / "redaction.key"
+    located = _located()
+    path = None if located is None else located.folder / "redaction.key"
     with _lock:
         if _key is not None and _key[0] == str(path or ""):
             return _key[1]
@@ -138,8 +158,8 @@ def _make_folder(folder: Path) -> None:
 
 
 def _file() -> Path | None:
-    folder = _folder()
-    return None if folder is None else folder / "request-redaction.sqlite"
+    located = _located()
+    return None if located is None else located.file
 
 
 def _open(path: Path) -> sqlite3.Connection:
@@ -204,12 +224,13 @@ def _plain_or_empty(text: str, path: Path) -> str:
 def _choices() -> dict[str, list[dict[str, Any]]]:
     """The file as it is now; the last one read while it cannot be read."""
     global _problem, _state
-    path = _file()
-    if path is None:
+    located = _located()
+    if located is None:
         return {"own": [], "allowed": []}
+    path, name = located.file, located.name
     with _lock:
         now = time.monotonic()
-        known = _state if _state is not None and _state[0] == str(path) else None
+        known = _state if _state is not None and _state[0] == name else None
         if known is not None and now - known[1] < _KEPT_FOR:
             return known[3]
         stamp = _stamp(path)
@@ -224,7 +245,7 @@ def _choices() -> dict[str, list[dict[str, Any]]]:
                     _log.warning("the choices for request redaction were not read", exc_info=True)
                 _problem, stamp = f"{path}: {error}", None
                 data = known[3] if known is not None else {"own": [], "allowed": []}
-        _state = (str(path), now, stamp, data)
+        _state = (name, now, stamp, data)
         return data
 
 
@@ -256,8 +277,9 @@ def _pattern(text: str) -> re.Pattern[str]:
     return re.compile(r"(?<![A-Za-z0-9])" + "".join(_WILD.get(char) or re.escape(char) for char in re.sub(r"\*+", "*", text)))
 
 
-def _entries() -> list[tuple[re.Pattern[str] | str, str]]:
-    """Each own value, and each own pattern compiled, with its name."""
+def own_entries() -> tuple[tuple[re.Pattern[str] | str, str], ...]:
+    """Each own value, and each own pattern compiled, with its name: what
+    :func:`own_values` looks for."""
     global _compiled
     data = _choices()
     with _lock:
@@ -271,14 +293,15 @@ def _entries() -> list[tuple[re.Pattern[str] | str, str]]:
                     escaped = json.dumps(text, ensure_ascii=False)[1:-1]
                     if row.get("kind") != "pattern" and escaped != text:
                         out.append((escaped, name))  # as JSON holds it: a quote, a backslash or a line break
-            _compiled = (data, out)
+            _compiled = (data, tuple(out))
         return _compiled[1]
 
 
-def own_values(text: str) -> list[tuple[str, str]]:
-    """``(value, entry name)`` of what the user's own entries match in ``text``."""
+def own_values(text: str, entries: Iterable[tuple[re.Pattern[str] | str, str]] | None = None) -> list[tuple[str, str]]:
+    """``(value, entry name)`` of what the user's own entries match in ``text``.
+    A reader of many texts passes the ``entries`` it asked for once."""
     out: list[tuple[str, str]] = []
-    for entry, name in _entries():
+    for entry, name in own_entries() if entries is None else entries:
         if isinstance(entry, str):
             if entry in text:
                 out.append((entry, name))
@@ -416,5 +439,5 @@ def allowed_digests(project_id: Callable[[], str]) -> frozenset[str]:
 
 __all__ = [
     "ALWAYS", "NotAccepted", "NotStored", "PROJECT", "add_own", "allow", "allowed", "allowed_digests", "allowed_rows",
-    "check_own", "digest", "own", "own_values", "placeholder_key", "problem", "remove_own", "revoke",
+    "check_own", "digest", "own", "own_entries", "own_values", "placeholder_key", "problem", "remove_own", "revoke",
 ]

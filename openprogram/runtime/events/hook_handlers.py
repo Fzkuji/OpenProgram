@@ -19,8 +19,9 @@ A hook entry, in ``config.json``'s ``hooks`` or a plugin's hooks, names its
   "reason": "..."}``; ``ok: false`` denies. A prompt hook on a notify event
   is skipped, as a shell hook on a transform event is.
 
-Every hook fails open: a hook that cannot run, times out or answers
-something unreadable allows the action, with a warning in the log.
+A hook that cannot run, times out or answers something unreadable allows the
+action, with a warning in the log. With ``"fail_closed": true`` it refuses the
+action, except on an event of ``registry.CONTINUES``.
 """
 from __future__ import annotations
 
@@ -89,6 +90,15 @@ class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
 _HOOK_URL_OPENER = urllib.request.build_opener(_NoRedirectHandler)
 
 
+def _not_checked(ev, fail_closed: bool, why: str) -> str | None:
+    """What a gate says when its hook gave no answer: the reason to refuse, or None to allow."""
+    from openprogram.runtime.events.registry import CONTINUES
+
+    closed = fail_closed and getattr(ev, "type", "") not in CONTINUES
+    _log.warning("%s (%s)", why, "fail-closed" if closed else "fail-open")
+    return why if closed else None
+
+
 def _post(url: str, body: str, headers: dict[str, str], timeout_s: float) -> tuple[int, str]:
     _validate_hook_url(url)
     request = urllib.request.Request(
@@ -140,16 +150,15 @@ def make_http_gate(url: str, timeout_s: float = DEFAULT_TIMEOUT_S, *,
                 timeout_s,
             )
         except Exception as exc:  # noqa: BLE001 - a broken hook must not brick the action
-            _log.warning("http gate failed (%s): %s: %s", "fail-closed" if fail_closed else "fail-open", url, exc)
-            return f"hook {url} did not answer: {exc}" if fail_closed else None
+            return _not_checked(ev, fail_closed, f"hook {url} did not answer: {exc}")
         directive = parse_hook_json_output(text, hook_name=url)
         if directive is not None:
             record_hook_directive(ev, directive)
             if directive.decision == "deny":
                 return directive.reason or "denied by hook"
         refused = denial(status, text)
-        if refused is None and fail_closed and not 200 <= status < 300:
-            return f"hook {url} answered {status}"
+        if refused is None and not 200 <= status < 300:
+            return _not_checked(ev, fail_closed, f"hook {url} answered {status}")
         return refused
     return gate
 
@@ -187,18 +196,20 @@ JUDGE_SYSTEM = (
 )
 
 
-def verdict(text: str) -> str | None:
-    """The reason a model's answer denies with, ``None`` when it allows."""
+def _judged(text: str) -> dict | None:
+    """The JSON object a model's answer holds, None when it says neither yes nor no."""
     match = re.search(r"\{.*\}", text or "", re.S)
     try:
         data = json.loads(match.group(0)) if match else None
     except ValueError:
-        data = None
-    if not isinstance(data, dict) or data.get("ok") is not False:
-        if not isinstance(data, dict):
-            _log.warning("prompt gate answer unreadable (fail-open): %r", (text or "")[:200])
         return None
-    return str(data.get("reason") or "denied by hook")
+    return data if isinstance(data, dict) and isinstance(data.get("ok"), bool) else None
+
+
+def verdict(text: str) -> str | None:
+    """The reason a model's answer denies with, ``None`` when it allows."""
+    data = _judged(text)
+    return str(data.get("reason") or "denied by hook") if data is not None and not data["ok"] else None
 
 
 _PROMPT_GATE_EXECUTOR_LOCK = threading.Lock()
@@ -229,35 +240,34 @@ def _get_prompt_gate_executor() -> ThreadPoolExecutor:
     return _PROMPT_GATE_EXECUTOR
 
 
-def make_prompt_gate(prompt: str, timeout_s: float = DEFAULT_TIMEOUT_S) -> Callable:
-    """A gate the background model decides by ``prompt``."""
+def make_prompt_gate(prompt: str, timeout_s: float = DEFAULT_TIMEOUT_S, *, fail_closed: bool = False) -> Callable:
+    """A gate the background model decides by ``prompt``.
+
+    ``fail_closed`` refuses the action when the model gives no usable answer."""
     def gate(ev):
         from openprogram.models.providers.streaming.background_llm import build_background_llm
+
+        def not_checked(why: str) -> str | None:
+            return _not_checked(ev, fail_closed, f"a rule that a model decides by was not checked: {why}")
+
         llm = build_background_llm(call_kind="hook", max_tokens=300)
         if llm is None:
-            _log.warning("prompt gate has no model yet (fail-open)")
-            return None
+            return not_checked("no model was used yet")
         payload = event_json(ev)
         user = prompt.replace("$ARGUMENTS", payload) if "$ARGUMENTS" in prompt \
             else f"{prompt}\n\nThe action:\n{payload}"
 
-        def ask() -> str:
-            try:
-                return str(llm(JUDGE_SYSTEM, user) or "")
-            except Exception as exc:  # noqa: BLE001
-                _log.warning("prompt gate failed (fail-open): %s", exc)
-                return ""
-
         ctx = contextvars.copy_context()
-        fut = _get_prompt_gate_executor().submit(ctx.run, ask)
+        fut = _get_prompt_gate_executor().submit(ctx.run, llm, JUDGE_SYSTEM, user)
         try:
-            raw = fut.result(timeout=timeout_s)
+            raw = str(fut.result(timeout=timeout_s) or "")
         except FuturesTimeoutError:
             fut.cancel()
-            _log.warning("prompt gate timed out after %ss (fail-open)", timeout_s)
-            return None
-        if not raw:
-            return None
+            return not_checked(f"no answer within {timeout_s:g} seconds")
+        except Exception as exc:  # noqa: BLE001 - whatever the model request ended with, the rule was not checked
+            return not_checked(f"the request failed: {exc}")
+        if _judged(raw) is None:
+            return not_checked(f"the answer is unreadable: {raw[:200]!r}")
         return verdict(raw)
     return gate
 
@@ -295,7 +305,7 @@ def subscriber(
         if kind != "gate":
             _log.warning("%s: a prompt hook only decides gate events, entry skipped", label)
             return None
-        return "gate", make_prompt_gate(prompt, timeout)
+        return "gate", make_prompt_gate(prompt, timeout, fail_closed=entry.get("fail_closed") is True)
     return None
 
 

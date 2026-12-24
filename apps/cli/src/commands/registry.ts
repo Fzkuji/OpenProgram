@@ -22,6 +22,7 @@ export const SLASH_COMMANDS: SlashCommand[] = [
   { name: 'private', description: 'Start a private chat: kept nowhere, deleted when you leave it' },
   { name: 'continue', description: 'Go on after a usage limit; /continue cancel stops the automatic continuation' },
   { name: 'running', description: 'Show background commands and MCP calls, their output, and stop them' },
+  { name: 'rewind', description: 'Go back to an earlier message, with or without the files, or undo that' },
   { name: 'preview', description: 'Start, open or stop the web preview of this project' },
   { name: 'pr', description: 'Pull requests: checks, review comments, automatic repair, merge (/pr 12)' },
   { name: 'model', description: 'Change the model (/model auto: one is picked for each message)' },

@@ -419,6 +419,19 @@ def kept_file(path: str | os.PathLike, session_id: str | None) -> Optional[Path]
     return resolve_session_attachment(path, session_id, [folder / "files" for folder in folders]) if folders else None
 
 
+#: The field of a conversation on another machine that names the files and folders of this computer attached to it by
+#: their place, which are not copied: ``{absolute path: true}``. Only a message the owner sends from a client adds one.
+ATTACHED_HERE = "attached_here"
+
+
+def attached_here(path: str | os.PathLike, session_id: str | None) -> Optional[Path]:
+    """What ``path`` names of the files and folders in ``ATTACHED_HERE``, or None."""
+    attached = _session_meta(session_id).get(ATTACHED_HERE) if session_id else None
+    if not isinstance(attached, dict) or not attached:
+        return None
+    return resolve_within(drive_path(path), [Path(str(place)).resolve() for place in attached])
+
+
 def sendable_roots(session_id: str | None = None) -> list[Path]:
     """Directories the agent may send a file OUT of.
 

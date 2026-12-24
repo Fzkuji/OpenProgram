@@ -30,7 +30,7 @@ import re
 from typing import Any, Iterable, Iterator, Mapping
 
 from . import choices
-from .shapes import SHAPES, secret_values
+from .shapes import SHAPES, Shape, secret_values, shapes_in
 
 PLACEHOLDER = "[secret removed]"
 _ACTIVE_RUNTIME_SECRETS: ContextVar[frozenset[str]] = ContextVar(
@@ -179,10 +179,11 @@ def remove_secrets(text: str, replacement: str = "[secret removed]") -> str:
     for it back. Emails are not secrets and stay."""
     if not text or len(text) < 12:
         return text
-    text = found_removed(_scrub_active_secrets(text, replacement), replacement)
-    for shape in SHAPES:
-        if any(needle in text for needle in shape.needles):
-            text = shape.pattern.sub(replacement, text)
+    text = _scrub_active_secrets(text, replacement)
+    shapes = shapes_in(text)
+    text = found_removed(text, replacement, shapes)
+    for shape in shapes:
+        text = shape.pattern.sub(replacement, text)
     folded = text.lower() if text.isascii() else text.casefold()
     if "bearer" in folded:
         text = SECRET_ASSIGNMENT_PATTERNS[0].sub(
@@ -195,9 +196,10 @@ def remove_secrets(text: str, replacement: str = "[secret removed]") -> str:
     return text
 
 
-def found_removed(text: str, replacement: str = PLACEHOLDER) -> str:
-    """``text`` without what ``shapes.py`` finds and what the user added."""
-    values = [*secret_values(text), *(value for value, _ in choices.own_values(text))]
+def found_removed(text: str, replacement: str = PLACEHOLDER, shapes: tuple[Shape, ...] | None = None) -> str:
+    """``text`` without what ``shapes.py`` finds and what the user added.
+    ``shapes``: what ``shapes_in`` answers for it, when the caller asked."""
+    values = [*secret_values(text, shapes), *(value for value, _ in choices.own_values(text))]
     for value in sorted(set(values), key=len, reverse=True):
         text = text.replace(value, replacement)
     return text

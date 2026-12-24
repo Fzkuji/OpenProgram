@@ -112,6 +112,28 @@ def test_an_unchanged_message_stays_the_same_object() -> None:
     assert first.messages[0] is second.messages[0] and first.messages[1] is context.messages[1]
 
 
+def test_another_secret_leaves_the_messages_before_it_as_they_were_sent() -> None:
+    """What the wire form and the token counts keep for a message is kept with the object."""
+    first = [UserMessage(content=f"key: {KEY}", timestamp=1), UserMessage(content="go", timestamp=2)]
+    more = [*first, UserMessage(content=f"token: {TOKEN}", timestamp=3), UserMessage(content=f"use {TOKEN}", timestamp=4)]
+    sent, later = redact_context(Context(messages=first), Vault()), redact_context(Context(messages=more), Vault())
+    assert later.messages[0] is sent.messages[0] and later.messages[1] is first[1]
+    assert [message.content for message in later.messages[2:]] == [f"token: {_shown(TOKEN)}", f"use {_shown(TOKEN)}"]
+
+
+def test_a_value_the_user_adds_or_allows_is_followed_in_messages_searched_before(monkeypatch) -> None:
+    context = Context(messages=[UserMessage(content=f"key: {KEY}, call it Bluebird-7", timestamp=1)])
+    before = redact_context(context, Vault()).messages[0].content
+    assert before == f"key: {_shown(KEY)}, call it Bluebird-7"
+    monkeypatch.setattr(redaction.choices, "own_entries", lambda: (("Bluebird-7", "project"),))
+    vault = Vault()
+    hidden = redact_context(context, vault).messages[0].content
+    assert hidden == f"key: {_shown(KEY)}, call it {_shown('Bluebird-7')}"
+    assert {found["kind"] for found in vault.found.values()} == {"anthropic", "own"}
+    allowed = Vault(allowed=frozenset({redaction.choices.digest(KEY, b"k" * 32)}))
+    assert redact_context(context, allowed).messages[0].content == f"key: {KEY}, call it {_shown('Bluebird-7')}"
+
+
 def test_signed_thinking_keeps_words_the_provider_signed() -> None:
     signed = ThinkingContent(thinking=f"password={PASSWORD} or {KEY}", thinking_signature="sig")
     context = Context(messages=[UserMessage(content=f"key {KEY}", timestamp=1), _message([signed])])
@@ -155,6 +177,27 @@ def test_random_values_are_found_in_every_form(form: str) -> None:
         missed += value in redacted
         assert vault.restore(redacted) == text
     assert missed <= 6
+
+
+@pytest.mark.parametrize(("text", "value"), [
+    ("aws_secret_access_key = /JalrXUtnFEMI7K7MDENGbPxRfiCYzEXkMPLEKEY", "/JalrXUtnFEMI7K7MDENGbPxRfiCYzEXkMPLEKEY"),
+    ('{"client_secret": "/JalrXUt9FEMI/K7MDENG+bPxRfiC="}', "/JalrXUt9FEMI/K7MDENG+bPxRfiC="),
+    ("DB_PASSWORD=@k3Jd92LsQx7", "@k3Jd92LsQx7"), ("password: <k3Jd92LsQx7", ""),
+    # A line of a .env file is one value, also with what elsewhere is code or ends a value.
+    ("A=1\nDB_PASSWORD=k3Jd(92LsQx7\nB=2", "k3Jd(92LsQx7"), ("DB_PASSWORD=k3Jd92Ls)Qx7)", "k3Jd92Ls)Qx7)"),
+    ("export DB_PASSWORD=k3J;d92LsQx7ab8  # the test one", "k3J;d92LsQx7ab8"),
+    ("    12\tDB_PASSWORD=k3Jd9,2LsQx7bQ8\r\n", "k3Jd9,2LsQx7bQ8"),
+    ("app/.env:3:DB_PASSWORD=[k3Jd92LsQx7", "[k3Jd92LsQx7"),
+    ('{"content": "A=1\\nDB_PASSWORD=k3J;d92LsQx7ab8\\nB=2"}', "k3J;d92LsQx7ab8"),
+    ("Password=k3Jd92LsQx7;Server=db1", "k3Jd92LsQx7"), ("    token=k3Jd92LsQx7,", "k3Jd92LsQx7"),
+    # Paths, references and code.
+    ("PRIVATE_KEY=/etc/ssl/k1/9f2aB3c4.pem", ""), ("private_key: /run/secrets/3f9aB2c4D5e6", ""),
+    ('token = "@acme/x1-y2z3"', ""), ("password=~/k1/a2b3c4d5", ""), ('api_key = "<token-1a2b>"', ""),
+    ("API_KEY=cfg[k1].a2b3()", ""), ("TOKEN=getToken2(x1)", ""), ("    password=mk(a1b2c3d4),", ""),
+    ("TOKEN=$(a1b2c3d4)", ""),
+])
+def test_a_first_character_or_a_bracket_does_not_show_a_random_value(text: str, value: str) -> None:
+    assert secret_values(text) == ([value] if value else [])
 
 
 def test_a_secret_argument_is_known_by_its_name() -> None:
@@ -404,6 +447,26 @@ def test_a_value_that_left_the_conversation_still_comes_back() -> None:
     """Sealed reasoning may name a value whose message was dropped since."""
     redact_context(Context(messages=[UserMessage(content=KEY, timestamp=1)]), Vault())
     assert Vault().restore(f"use {_shown(KEY)}") == f"use {KEY}"
+
+
+def test_an_agent_of_the_gateway_gets_no_value_of_another_one_or_of_a_conversation(monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    from openprogram.models.providers import usage_port
+
+    for held in (redaction._unknown, redaction.hidden._missed):
+        held.clear()
+    own, codex = Vault().redact(KEY), Vault(agent="codex").redact(TOKEN)
+    text = f"{own} {codex}"
+    assert Vault().restore(text) == f"{KEY} {codex}"
+    assert Vault(agent="codex").restore(text) == f"{own} {TOKEN}"
+    assert Vault(agent="pi").restore(text) == text
+    # The provider call the gateway makes for an agent's turn is the agent's as well.
+    for kind, seen in (("harness", f"{own} {TOKEN}"), ("chat", f"{KEY} {codex}")):
+        monkeypatch.setitem(usage_port._providers, "request_context",
+                            lambda _=None, kind=kind: SimpleNamespace(call_kind=kind, call_label="codex"))
+        _, vault = redaction.prepared(Context(messages=[UserMessage(content=text, timestamp=1)]))
+        assert vault is not None and vault.restore(text) == seen
 
 
 def test_every_model_call_redacts_and_restores(monkeypatch) -> None:

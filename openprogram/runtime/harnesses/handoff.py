@@ -320,13 +320,21 @@ def read_records(db: Any, session_id: str, provider: str, machine: Optional[str]
 _OWN_TURNS_KEPT = 1000
 
 
-def _left_threads(before: Any, now: Optional[str] = None) -> list[str]:
-    """The threads this branch had before the one it has now: the agent keeps them, and a
-    private conversation removes them at its end."""
+def _place(record: Any) -> dict:
+    """Where the thread of ``record`` is kept: the folder it ran in and the machine it is on ("" for this computer)."""
+    return {"cwd": str(record.get("cwd") or ""), "machine": str(record.get("machine") or "")}
+
+
+def _left_threads(before: Any, now: Optional[str] = None) -> list[dict]:
+    """The threads this branch had before the one it has now, each with its own place, since the
+    conversation can have moved: the agent keeps them, and a private conversation removes them at its end."""
     before = before if isinstance(before, dict) else {}
-    left = [str(thread) for thread in before.get("left_threads") or []]
-    had = before.get("thread_id")
-    return [*left, str(had)] if had and now and had != now and str(had) not in left else left
+    # A thread kept by its id alone is where its record is.
+    left = [thread if isinstance(thread, dict) else {"id": str(thread), **_place(before)}
+            for thread in before.get("left_threads") or []]
+    had = str(before.get("thread_id") or "")
+    return [*left, {"id": had, **_place(before)}] if had and now and had != now and all(
+        thread["id"] != had for thread in left) else left
 
 
 def threads_of(session: Any) -> list[dict]:
@@ -337,11 +345,9 @@ def threads_of(session: Any) -> list[dict]:
         for record in (records.values() if isinstance(records, dict) else ()):
             if not isinstance(record, dict) or record.get("shared"):
                 continue        # the person's own session, which the app has too
-            for thread in (*(record.get("left_threads") or ()), record.get("thread_id")):
-                if thread:
-                    found[provider, str(thread)] = {"provider": provider, "id": str(thread),
-                                                    "cwd": str(record.get("cwd") or ""),
-                                                    "machine": str(record.get("machine") or "")}
+            for thread in (*_left_threads(record), {"id": str(record.get("thread_id") or ""), **_place(record)}):
+                if thread["id"]:
+                    found[provider, thread["id"]] = {"provider": provider, **thread}
     return list(found.values())
 
 
@@ -356,6 +362,8 @@ def write_record(db: Any, session_id: str, provider: str, key: str, record: dict
         # The engine went on here: the thread now holds this branch's turns, so
         # another branch forks it instead of taking it as the app's shared one.
         merged = {**old, **record, **({"shared": False} if old.get("shared") else {})}
+        if merged.get("thread_id"):
+            merged.pop("compacted", None)  # the thread that starts fresh after the compaction
         if earlier := _left_threads(records.get(key), record.get("thread_id")):
             merged["left_threads"] = earlier
         if "seen" in record and "prior" not in record:

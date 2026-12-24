@@ -1608,7 +1608,7 @@ def result_error(line: dict[str, Any]):
     lower = said.lower()
     if "login" in lower or "api key" in lower or "authenticat" in lower or "oauth" in lower:
         return GatewayError(502, "api_error", "Claude Code isn't signed in to a Claude plan on this computer "
-                                              f"(Settings → Third-Party Harnesses → Claude Code → Sign In): {said}")
+                                              f"(Settings → Third-Party Clients → Claude Code → Sign In): {said}")
     if "limit" in lower and ("usage" in lower or "rate" in lower or "reset" in lower):
         return GatewayError(429, "rate_limit", f"Claude plan: {said}")
     return GatewayError(502, "api_error", f"Claude Code: {said}")

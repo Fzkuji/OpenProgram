@@ -213,6 +213,12 @@ export async function loadAttachments(
     ?? { images: [], docs: [] };
 }
 
+/** Remove the stored copy alone: the composer keeps its files and takes more. */
+export function forgetStoredAttachments(sessionId: string): Promise<void> {
+  return deleteRecord(sessionId);
+}
+
+/** Remove the attachments of a closed chat, in the composer and in the store. */
 export async function deleteAttachments(sessionId: string): Promise<void> {
   markAttachmentOwnerClosed(sessionId);
   return deleteRecord(sessionId);

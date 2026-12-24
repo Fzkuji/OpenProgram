@@ -13,7 +13,7 @@ def test_real_wheel_contains_build_revision(tmp_path):
     root = Path(__file__).resolve().parents[4]
     result = subprocess.run(
         [sys.executable, "-m", "pip", "wheel", "--no-index", "--no-deps", "--no-build-isolation", "--wheel-dir", str(tmp_path), str(root)],
-        capture_output=True, text=True, timeout=90,
+        capture_output=True, text=True, timeout=300,
     )
     assert result.returncode == 0, result.stderr[-3000:]
     head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip()

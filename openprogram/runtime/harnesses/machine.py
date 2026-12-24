@@ -449,10 +449,12 @@ def host_of(url: str) -> str:
 COPY_BYTES = 32 * 1024 * 1024
 
 
-def message_text(req: Any, machine: Optional["Machine"], *, strip_images: bool = False) -> str:
-    """The person's words with each attached file named by the path the agent opens it at."""
+def message_text(req: Any, machine: Optional["Machine"], *, strip_images: bool = False,
+                 text: Optional[str] = None) -> str:
+    """The person's words with each attached file named by the path the agent opens it at. ``text``
+    is a message sent while the turn of ``req`` runs, in place of the one that began it."""
     from openprogram.state.messages.attachment_markers import format_for_outside
-    text = getattr(req, "user_text", None) or ""
+    text = (getattr(req, "user_text", None) if text is None else text) or ""
     if machine is None:
         return format_for_outside(text, strip_images=strip_images)
     from openprogram.runtime.context.session_database import default_db
@@ -470,6 +472,28 @@ def message_text(req: Any, machine: Optional["Machine"], *, strip_images: bool =
 
 #: Where the files attached to a message are copied to, below the home folder of an SSH host.
 _COPIES = ".cache/openprogram/attachments"
+
+
+#: How long a copy stays after it was last attached to a message. Attached again, it is copied again.
+_COPY_DAYS = 30
+_TIDY_SECONDS = 24 * 3600.0
+_tidied: dict[str, float] = {}
+
+
+def _remove_old_copies(machine: "Machine") -> None:
+    """Delete the copies nobody attached for :data:`_COPY_DAYS`, at most once a day for a machine. Those of
+    a private conversation go with it."""
+    from openprogram.host.machines.remote import RemoteFS
+    now = time.monotonic()
+    if now - _tidied.get(machine.id, float("-inf")) < _TIDY_SECONDS:
+        return
+    _tidied[machine.id] = now
+    code, _out, err = RemoteFS(machine).run(
+        f'cd "$HOME/{_COPIES}" || exit 1\n'
+        f"find . -type f ! -path './private-*' -mtime +{_COPY_DAYS} -exec rm -f -- {{}} +\n"
+        'for op_d in [!p]*/; do rmdir -- "$op_d" 2>/dev/null; done; :', None, 60)
+    if code:
+        _log.info("old copies on %s were not removed: %s", machine.id, err.decode("utf-8", "replace").strip())
 
 
 def private_files(session_id: str) -> str:
@@ -508,8 +532,10 @@ def path_there(machine: "Machine", path: str, folder: str = "") -> str:
         copies = "/".join(part for part in (tools(machine).home.rstrip("/"), _COPIES, folder) if part)
         there = f"{copies}/{hashlib.sha256(data).hexdigest()[:16]}/{name}"
         fs = RemoteFS(machine)
-        if not fs.stat(there).exists:
+        # Used again, a copy counts as new.
+        if fs.run(f"[ -f {shlex.quote(there)} ] && touch -- {shlex.quote(there)}", None, 60)[0]:
             fs.write_bytes(there, data)
+            _remove_old_copies(machine)
         return there
     except OSError as exc:  # ConnectionError is one
         _log.info("attached file not copied to %s: %s", machine.id, exc)

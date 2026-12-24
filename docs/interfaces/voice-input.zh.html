@@ -66,7 +66,7 @@
 <tr><th scope="row"><code translate="no">local</code></th><td><code translate="no">large-v3-turbo-q5_0</code>，约 570 MB，首次使用时下载到状态目录，也可以提前在<strong>设置 &gt; 功能</strong>里下载，并在那里卸载。输入框显示下载进度，下载完成后加入你说的文字；在其他程序里听写和语音对话需要事先下载</td><td>不需要：<a href="https://github.com/ggml-org/whisper.cpp">whisper.cpp</a>（pywhispercpp，约 5 MB）随模型一起下载，已装 <code translate="no">whisper-cli</code> 时直接用它。Intel Mac 需要 <code translate="no">brew install whisper-cpp</code></td><td>留在本机。Apple 芯片上每句一到两秒。</td></tr>
 </tbody>
 </table>
-<p class="note"><code translate="no">auto</code> 的顺序：已下载模型的本地服务、OpenAI、Groq、需首次下载的本地服务。页面显示正在使用的服务和本机可用的服务。<a href="../capabilities/computer-use.html#recording-sound"><code translate="no">computer_use</code></a> 录下的声音也由同一服务转写。</p>
+<p class="note"><code translate="no">auto</code> 的顺序：已下载模型的本地服务、OpenAI、Groq、需首次下载的本地服务。页面显示正在使用的服务和本机可用的服务。<a href="../capabilities/computer-use.zh.html#recording-sound"><code translate="no">computer_use</code></a> 录下的声音也由同一服务转写。</p>
 <h2 id="read-aloud">朗读</h2>
 <p>点回复下方的喇叭按钮开始朗读，再点一次停止。同一时间只朗读一条回复。代码块、图片和网址会跳过。在<strong>设置 → 语音 → 朗读</strong>里选择服务。</p>
 <table class="stack">
@@ -107,7 +107,7 @@
 <table class="stack fixed">
 <thead><tr><th scope="col">请求</th><th scope="col">怎么说</th></tr></thead>
 <tbody>
-<tr><th scope="row">问题</th><td>选项的编号或名称；可以多选时说“第一个和第三个”；允许自由回答的问题可以直接说你的回答。“跳过”略过这个问题。多个问题会逐个提问。</td></tr>
+<tr><th scope="row">问题</th><td>选项的编号或名称；可以多选时说“第一个和第三个”；允许自由回答的问题可以直接说你的回答。名称可以单独说，也可以放在“用 Postgres 吧”这样的短句里；“不要用 Postgres”不会选中任何选项。“跳过”略过这个问题。多个问题会逐个提问。</td></tr>
 <tr><th scope="row">批准</th><td>“允许一次”或“拒绝”。说“好的”或“可以”不会批准任何操作，会再问一次。长期允许请在卡片上选择。</td></tr>
 <tr><th scope="row">确认</th><td>“确认”或“取消”</td></tr>
 <tr><th scope="row">只能在屏幕上处理</th><td>高风险或在沙箱外执行的操作、超过 280 个字符的命令、无法用语言说清的操作（例如点击），以及表单。仍然可以说“拒绝”或“跳过”。</td></tr>

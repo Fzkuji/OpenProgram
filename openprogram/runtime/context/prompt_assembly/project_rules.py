@@ -83,16 +83,17 @@ def read(folder: Path, relative: str) -> Optional[RuleFile]:
     if not body.strip() or _POINTS_AT_AGENTS_MD.fullmatch(body):
         return None
     globs = _globs(about.get("paths") or about.get("globs") or about.get("applyTo"))
-    if set(globs) <= {"**", "**/*", "*"}:
-        globs = ()
-    described = str(about.get("description") or "").strip()
-    always = str(about.get("alwaysApply")).lower() == "true" or about.get("trigger") == "always_on"
-    applies = "always"
-    if not always and globs:
-        applies = "files"
-    elif not always and relative.endswith(".mdc"):
-        # Cursor leaves a rule without files to the agent, by its description.
-        applies = "described"
+    trigger = str(about.get("trigger") or "")
+    # Windsurf reads a manual rule only when the person names it, whatever its description says.
+    described = "" if trigger == "manual" else str(about.get("description") or "").strip()
+    if str(about.get("alwaysApply")).lower() == "true" or trigger == "always_on":
+        applies = "always"
+    elif globs and trigger not in ("model_decision", "manual"):
+        applies = "always" if set(globs) <= {"**", "**/*", "*"} else "files"
+    else:
+        # Cursor, Copilot and Windsurf's other triggers leave a rule without
+        # files to the agent, by its description, or to the person who names it.
+        applies = "described" if trigger or relative.endswith((".mdc", ".instructions.md")) else "always"
     return RuleFile(relative, owner, body.strip(), globs if applies == "files" else (), described, applies)
 
 

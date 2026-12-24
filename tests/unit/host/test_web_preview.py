@@ -1,8 +1,9 @@
 """Finding the commands that serve a web project, and reading a server's address."""
 from __future__ import annotations
 
-import json
 from dataclasses import replace
+import json
+import socket
 import sys
 import threading
 
@@ -199,6 +200,54 @@ def test_a_server_that_ends_is_shown_as_failed(tmp_path, conversation):
     assert (ended["status"], ended["exit_code"]) == ("failed", 3)
     assert "no module" in web_preview.output(started["id"])
     assert web_preview.listed(conversation)[0]["status"] == "failed"
+
+
+#: A server that serves on 8000 or the port in its arguments, and on no taken one, as Django's does.
+TAKES_ONE_PORT = '''import socket, sys, time
+port = int(sys.argv[2]) if len(sys.argv) > 2 else {port}
+held = socket.socket()
+if sys.platform == "win32":
+    held.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+held.bind(("127.0.0.1", port))
+held.listen()
+print(f"Starting development server at http://127.0.0.1:{{port}}/", flush=True)
+time.sleep(60)
+'''
+
+
+def test_a_server_that_reads_no_PORT_is_told_a_free_one_when_its_own_is_taken(tmp_path, conversation, monkeypatch):
+    from openprogram.host._platform.command_shell import resolve_shell
+
+    monkeypatch.setattr(web_preview, "_shell_is_powershell", lambda: resolve_shell().is_powershell)
+    monkeypatch.setattr(web_preview, "_python", lambda *_folders: sys.executable)
+    with socket.create_server(("127.0.0.1", 0)) as taken:
+        port = taken.getsockname()[1]
+        write(tmp_path / "manage.py", TAKES_ONE_PORT.format(port=port))
+        [found] = web_preview.detect(tmp_path)
+        assert found.name == "django"
+        started = web_preview.start(replace(found, port=port), report_exit=False)
+        ready = web_preview.wait(started["id"], 30)
+    assert ready["status"] == "ready", web_preview.output(started["id"])
+    assert web_preview._port(ready["url"]) != port
+    assert web_preview.start(replace(found, port=port))["id"] == started["id"], "the same server on its other port"
+
+
+@pytest.mark.parametrize("files, option", [
+    ({"main.py": "from fastapi import FastAPI\napp = FastAPI()\n"}, " --port "),
+    ({"app.py": "from flask import Flask\napp = Flask(__name__)\n"}, " --port "),
+    ({"_config.yml": "", "Gemfile": ""}, " --port "),
+    ({"package.json": {"scripts": {"start": "ng serve"}}}, " -- --port "),
+    ({"package.json": {"scripts": {"dev": "next dev -p 4100"}}, "yarn.lock": ""}, " --port "),
+    # These read PORT or move to a free port themselves.
+    ({"package.json": {"scripts": {"dev": "next dev"}}}, ""),
+    ({"package.json": {"scripts": {"dev": "vite"}}}, ""),
+    # The arguments would go to the last command.
+    ({"package.json": {"scripts": {"start": "ng serve & node api.js"}}}, ""),
+])
+def test_how_a_server_is_told_its_port(tmp_path, files, option):
+    for name, text in files.items():
+        write(tmp_path / name, text)
+    assert web_preview.detect(tmp_path)[0].port_option == option
 
 
 def test_what_is_missing_is_installed_first_in_the_same_process(tmp_path, conversation, monkeypatch):

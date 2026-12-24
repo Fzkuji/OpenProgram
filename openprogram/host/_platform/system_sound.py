@@ -23,7 +23,9 @@ partial chunk; ``cancel`` drops it.
 When the source cannot start, the capture reports ``unavailable`` with a
 reason: ``unsupported`` (another system, an older Windows, or PyObjC's
 ScreenCaptureKit is missing), ``permission`` (macOS refused the capture),
-``program`` (the chosen program has ended), or ``error``.
+``program`` (the chosen program has ended), or ``error``. A source that ends
+by itself later reports ``unavailable`` with ``error`` too; what it had recorded
+is handed over.
 """
 from __future__ import annotations
 
@@ -57,7 +59,11 @@ class Unavailable(RuntimeError):
 
 
 class Source(Protocol):
-    """Where the samples come from: pushes float32 buffers into ``sink`` until stopped."""
+    """Where the samples come from: pushes float32 buffers into ``sink`` until stopped.
+
+    One that can tell that it ended by itself says why through ``on_failure``,
+    which :class:`SystemAudio` sets before the start.
+    """
 
     def start(self, sink: Sink) -> None: ...
 
@@ -178,6 +184,7 @@ class ProcessLoopbackSource:
     def __init__(self, program: str = ""):
         self._program = program
         self._stream = None
+        self.on_failure: Callable[[str], None] = _log.warning
 
     def start(self, sink: Sink) -> None:
         if _windows_build() < WINDOWS_BUILD:
@@ -190,7 +197,7 @@ class ProcessLoopbackSource:
             if pid is None:
                 # Never the whole computer instead: the choice was to leave the rest out.
                 raise Unavailable("program", "The chosen program is no longer running.")
-        stream = ProcessLoopback(pid, sink)
+        stream = ProcessLoopback(pid, sink, self.on_failure)
         stream.start()
         self._stream = stream
 
@@ -211,9 +218,11 @@ class SystemAudio:
     """One recording's ``system`` track: samples in, 30-second WAV chunks out."""
 
     def __init__(self, deliver: Deliver, source: Source, clock_ms: Callable[[], int], *,
-                 chunk_ms: int = CHUNK_MS, rate: int = RATE):
+                 chunk_ms: int = CHUNK_MS, rate: int = RATE, on_change: Callable[[], None] | None = None):
+        """``on_change`` is called when :meth:`status` changes during the recording."""
         self._deliver = deliver
         self._source = source
+        self._on_change = on_change
         self._clock = clock_ms
         self._rate = rate
         self._chunk_bytes = max(SAMPLE_BYTES, int(rate * chunk_ms / 1000) * SAMPLE_BYTES)
@@ -235,18 +244,33 @@ class SystemAudio:
         self._thread = threading.Thread(target=self._work, name="system-sound", daemon=True)
         self._thread.start()
         try:
+            if hasattr(self._source, "on_failure"):
+                self._source.on_failure = self._ended
             self._source.start(self._take)
         except Unavailable as exc:
             self._unavailable(exc.reason, exc.message)
         except Exception as exc:  # the recording takes the microphone regardless
             self._unavailable("error", str(exc) or type(exc).__name__)
         else:
-            self.state = "recording"
+            with self._lock:
+                if not self._closed:
+                    self.state = "recording"
+
+    def _ended(self, why: str) -> None:
+        """The source ended by itself: keep what it recorded and say so."""
+        with self._lock:
+            if self._closed:
+                return
+            if self._size:
+                self._cut()
+        self._unavailable("error", f"it ended during the recording: {why}")
+        if self._on_change is not None:
+            self._on_change()
 
     def _unavailable(self, reason: str, message: str) -> None:
         _log.info("system sound unavailable (%s): %s", reason, message)
-        self.state, self.reason, self.message = "unavailable", reason, message
         with self._lock:
+            self.state, self.reason, self.message = "unavailable", reason, message
             self._closed = True
         self._queue.put(None)
 

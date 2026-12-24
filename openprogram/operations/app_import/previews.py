@@ -22,7 +22,7 @@ from .found import (
 from .journal import Journal
 from .hooks import _clean as hook_without_secrets
 from .servers import looks_secret
-from .writers import Hooks, Instructions, Servers, Skills, Styles, Texts, _block, pending
+from .writers import Commands, Hooks, Instructions, Servers, Skills, Styles, _block, pending
 
 MAX_FILES = 60
 MAX_CHARS = 60_000
@@ -116,8 +116,9 @@ def preview(ident: str) -> dict[str, Any]:
     elif item.kind == SKILL:
         parts = _folder(item.payload[1], Skills().here(item.target, item) if update else None)
     elif item.kind == COMMAND:
-        before = Texts().here(item.target, item) if update else None
-        parts = [_part(item.key, item.payload[1], before and without_secrets(before)[0])]
+        commands = Commands()
+        before = commands.here(item.target, item) if update else None
+        parts = [_part(item.target, commands.forms_here(item)[1], before and without_secrets(before)[0])]
     elif item.kind == INSTRUCTIONS:
         block = _block(item.id).search(Instructions().text) if update else None
         parts = [_part("AGENTS.md", item.payload[1], without_secrets(block[1])[0] if block else None)]

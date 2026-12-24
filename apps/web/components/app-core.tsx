@@ -13,6 +13,7 @@ import { usePathname } from "next/navigation";
 import { useAppRouter } from "@/lib/nav/use-app-router";
 import { BuiltinAgentLanguage } from "@/lib/agents/agents-query";
 import { shellPart, shellParts } from "./shell-part";
+import { ReportProblem } from "./support/report-problem-shell";
 import { ToastHost } from "./ui/toast-host";
 import { ConnectionBanner } from "./ui/connection-banner";
 import { noteOpened } from "@/lib/runtime-bridge/session/opened-conversation";
@@ -341,7 +342,8 @@ export function AfterStartup({ now = false, children }: { now?: boolean; childre
   return settled || now ? children : null;
 }
 
-/** App-wide notices and the dialogs a rewind opens, on every route. */
+/** App-wide notices and the dialogs a page opens through a store, on every
+ *  route of the desktop window and of the phone. */
 export function AppNotices() {
   const hasRewindFlow = useRewindStore((s) => Boolean(s.flow));
   const hasRewindPicker = useRewindStore((s) => Boolean(s.picker));
@@ -355,6 +357,7 @@ export function AppNotices() {
       </AfterStartup>
       {hasRewindFlow ? <RewindDialog /> : null}
       {hasRewindPicker ? <RewindPicker /> : null}
+      <ReportProblem />
     </>
   );
 }

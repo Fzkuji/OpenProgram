@@ -87,6 +87,8 @@ export function ImportAgentSection({ agent }: { agent: Harness }) {
   }
 
   const todo = (rows ?? []).filter(pending).map((row) => row.source_id);
+  /** Those whose agent does not say when they were last active. */
+  const unchecked = (rows ?? []).filter((row) => row.state === "unchecked").map((row) => row.source_id);
   const importing = busy.size > 0;
   const shown = showAll ? rows ?? [] : (rows ?? []).slice(0, PREVIEW_ROWS);
   return (
@@ -105,6 +107,16 @@ export function ImportAgentSection({ agent }: { agent: Harness }) {
       ) : rows && todo.length ? (
         <Button variant="elevated" disabled={finding} onClick={() => void runImport(todo)}>
           {text(`Import new (${todo.length})`, `导入新对话（${todo.length}）`)}
+        </Button>
+      ) : unchecked.length ? (
+        <Button
+          variant="elevated"
+          disabled={finding}
+          title={text(`${agent.label} does not say when a conversation was last active, so each is read again.`,
+            `${agent.label} 不提供对话的最后活动时间，因此会重新读取每个对话。`)}
+          onClick={() => void runImport(unchecked)}
+        >
+          {text(`Update (${unchecked.length})`, `更新（${unchecked.length}）`)}
         </Button>
       ) : (
         <Button variant="elevated" disabled={finding || importing} onClick={() => void find()}>

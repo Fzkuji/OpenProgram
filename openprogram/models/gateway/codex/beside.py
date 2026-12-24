@@ -46,6 +46,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, AsyncIterator, Mapping, Optional
 
+from ..masking import decoded, masked_bytes, restored_bytes
+
 _log = logging.getLogger(__name__)
 
 ORIGIN = "https://chatgpt.com"
@@ -241,7 +243,6 @@ def _turn_of(headers: Mapping[str, str], body: bytes) -> tuple[str, bool]:
     user's (In turn moves on there) rather than going on after a tool call."""
     try:
         encoding = next((v for k, v in headers.items() if k.lower() == "content-encoding"), "")
-        from ..masking import decoded
         data = json.loads(decoded(body, encoding) or b"{}")
     except Exception:  # noqa: BLE001 - not read: no model, a turn of its own
         return "", True
@@ -259,7 +260,6 @@ async def relay_masked(method: str, rest: str, query: str, headers: Mapping[str,
     and the reply with the real values (``masking.py``), as Codex sent it when
     there are none or request redaction is off: a turn on Codex's accounts in
     turn (:func:`relay_turn`), any other request on ``sign``."""
-    from ..masking import masked_bytes, restored_bytes
     path = "/" + rest.strip("/")
     body, headers, vault = await masked_bytes(body, headers, "codex", note="responses" if path == "/responses" else "",
                                               keep=path == "/responses/compact")

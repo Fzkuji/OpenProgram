@@ -1,6 +1,11 @@
 import sys
 
+import pytest
+
 from openprogram.host import system_access
+
+# What an update of the App does to the grants of macOS; its receipt is locked with fcntl.
+pytest.importorskip("fcntl")
 
 
 def test_public_report_and_request_recover_updated_app_once(monkeypatch, tmp_path):

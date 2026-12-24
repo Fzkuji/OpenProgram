@@ -228,6 +228,27 @@ describe('handleDomainSlash', () => {
     expect(await run('/harness import pi')).toContain('does not list its conversations');
   });
 
+  it('/harness import reads conversations again whose agent gives no time', async () => {
+    const candidates = [{ source_id: 'a', title: 'A', state: 'unchecked' }, { source_id: 'b', title: 'B', state: 'imported' }];
+    const sent: string[][] = [];
+    globalThis.fetch = vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
+      if (!String(url).endsWith('/import')) return Response.json({ candidates });
+      const { ids } = JSON.parse(String(init?.body)) as { ids: string[] };
+      sent.push(ids);
+      return Response.json({ results: ids.map(() => ({ status: 'appended' })) });
+    }) as typeof fetch;
+    const { client } = makeMockClient();
+    const { ctx, system } = makeCtx(client);
+    const run = async (line: string) => {
+      handleDomainSlash(line, ctx);
+      for (let at = 0; at < 6; at += 1) await flush();
+      return system.at(-1);
+    };
+    expect(await run('/harness import goose')).toContain('/harness import goose all reads the 1 that were read before again');
+    expect(await run('/harness import goose all')).toBe('Imported 1 conversation. /resume opens them.');
+    expect(sent).toEqual([['a']]);
+  });
+
   it('/project lists projects, opens picker, and moves sessions', () => {
     const { client, sent, emit } = makeMockClient();
     const { ctx, system, pickers } = makeCtx(client);

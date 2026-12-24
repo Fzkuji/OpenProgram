@@ -1,3 +1,5 @@
+import type { SnapshotFacts } from "@/lib/files/project-snapshots";
+
 export type ReviewScope = "turn" | "unstaged" | "staged" | "branch";
 export type ReviewCategory = "All" | "Code" | "Tests" | "Docs" | "Large";
 export type ReviewSort = "path" | "alpha" | "category" | "recent";
@@ -26,7 +28,7 @@ export interface LinkedImpact {
   worktree_id?: string | null;
 }
 
-export interface ScopeState {
+export interface ScopeState extends SnapshotFacts {
   loading: boolean;
   status: string;
   source?: string;
@@ -61,6 +63,8 @@ export interface DiffState {
   line_count?: number;
   /** The page goes on with a hunk of the page before it. */
   continued?: boolean;
+  /** The permission bits before and after, where they changed. */
+  modes?: [string, string];
   error?: string;
 }
 

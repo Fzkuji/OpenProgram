@@ -11,7 +11,8 @@ of two shapes:
   "${CLAUDE_PLUGIN_ROOT}/check.sh"}]}]}}``. Its events map onto bus events
   (:data:`CLAUDE_EVENTS`); ``matcher`` names tools as Claude Code does or as
   OpenProgram does (``runtime/events/claude_hooks.py``);
-  ``${CLAUDE_PLUGIN_ROOT}`` is the plugin directory.
+  ``${CLAUDE_PLUGIN_ROOT}`` is the plugin directory and
+  ``${CLAUDE_PLUGIN_DATA}`` the folder it keeps across updates.
 
 Each command follows the protocol of ``events/shell_hooks.py`` (the event
 as JSON on stdin; on a gate event exit 2 denies with stderr as the reason)
@@ -61,19 +62,21 @@ class CommandHook:
     entry: dict = field(default_factory=dict, compare=False, hash=False)
     shell: str = "bash"
     args: tuple[str, ...] | None = None
-    # ``command`` with the plugin directory in PowerShell syntax, for a bash
+    # ``command`` with the plugin's folders in PowerShell syntax, for a bash
     # hook on a Windows host without bash.
     powershell_command: str = field(default="", compare=False)
     # ``command`` and ``args`` of a bash or args hook as the manifest writes them.
     written: tuple[str, tuple[str, ...] | None] | None = field(default=None, compare=False)
 
-    def placed(self, root: str) -> tuple[str, list[str] | None]:
-        """``command`` and ``args`` for a machine on which the plugin directory is ``root``."""
+    def placed(self, root: str, data: str = "") -> tuple[str, list[str] | None]:
+        """``command`` and ``args`` for a machine on which the plugin directory
+        is ``root`` and the folder it keeps across updates ``data``."""
         command, args = self.written or (self.command, self.args)
+        folders = _folders(root, data)
         if args is None:
-            return _substitute_plugin_root(command, root), None
-        # No shell reads these, so the folder needs no quoting.
-        return command.replace(_ROOT_TOKEN, root), [arg.replace(_ROOT_TOKEN, root) for arg in args]
+            return _substitute_folders(command, folders), None
+        # No shell reads these, so a folder needs no quoting.
+        return _with_folders(command, folders), [_with_folders(arg, folders) for arg in args]
 
 
 def _timeout(entry: dict) -> float:
@@ -83,7 +86,17 @@ def _timeout(entry: dict) -> float:
         return 60.0
 
 
-_ROOT_TOKEN = "${CLAUDE_PLUGIN_ROOT}"
+def _folders(root: str, data: str) -> dict[str, str]:
+    """The variables of a plugin's folders and what they stand for; a folder that is not known is left out."""
+    return {token: folder for token, folder in (("${CLAUDE_PLUGIN_ROOT}", root), ("${CLAUDE_PLUGIN_DATA}", data)) if folder}
+
+
+def _with_folders(text: str, folders: dict[str, str]) -> str:
+    for token, folder in folders.items():
+        text = text.replace(token, folder)
+    return text
+
+
 # What comes before a word that a shell parses as source once more: the argument
 # of ``bash -c`` and of ``eval`` or ``trap``.
 _SHELL_SOURCE_NEXT = re.compile(
@@ -94,24 +107,16 @@ _SHELL_SOURCE_NEXT = re.compile(
     \s+$""", re.VERBOSE)
 
 
-def _substitute_plugin_root(command: str, root: str) -> str:
-    """Substitute ``${CLAUDE_PLUGIN_ROOT}`` in bash source safely based on quoting context."""
-    # A program that gets the string may read the path as source, where a
-    # backslash is an escape; Windows accepts slashes.
-    slashed = root.replace("\\", "/") if sys.platform == "win32" else root
-
+def _substitute_folders(command: str, folders: dict[str, str]) -> str:
+    """Substitute the plugin's folders in bash source safely based on quoting context."""
     def in_double_quotes(path: str) -> str:
         return path.replace("\\", "\\\\").replace('"', '\\"').replace("$", "\\$").replace("`", "\\`")
 
-    # A quoted string cannot hold its own quote: it ends, and another one holds the quote.
-    single = slashed.replace("'", "'\"'\"'")
-    quoted = shlex.quote(root)
     out: list[str] = []
     i = 0
     in_single = False
     in_double = False
     word = 0  # Where the current word starts.
-    token = _ROOT_TOKEN
     n = len(command)
     while i < n:
         ch = command[i]
@@ -131,18 +136,24 @@ def _substitute_plugin_root(command: str, root: str) -> str:
             out.append(ch)
             i += 1
             continue
-        if command.startswith(token, i):
+        token = next((name for name in folders if command.startswith(name, i)), None)
+        if token is not None:
+            folder = folders[token]
+            # A program that gets the string may read the path as source, where a
+            # backslash is an escape; Windows accepts slashes.
+            slashed = folder.replace("\\", "/") if sys.platform == "win32" else folder
             source = (in_single or in_double) and _SHELL_SOURCE_NEXT.search(
                 re.sub(r"\\\r?\n", " ", command[:word]))
             if source and in_single:
                 # The second shell expands the exported variable, whatever characters the path has.
                 out.append(token)
             elif in_single:
-                out.append(single)
+                # A quoted string cannot hold its own quote: it ends, and another one holds the quote.
+                out.append(slashed.replace("'", "'\"'\"'"))
             elif in_double:
-                out.append(in_double_quotes(slashed if source else root))
+                out.append(in_double_quotes(slashed if source else folder))
             else:
-                out.append(quoted)
+                out.append(shlex.quote(folder))
             i += len(token)
             continue
         out.append(ch)
@@ -152,49 +163,51 @@ def _substitute_plugin_root(command: str, root: str) -> str:
 
 # The parts of PowerShell source that expand no variable (here-strings and
 # strings in single quotes; PowerShell reads the typographic quotes as quotes
-# too), the parts that are kept as they are, and the plugin directory.
+# too), the parts that are kept as they are, and the plugin's folders.
 _POWERSHELL_PARTS = re.compile(
     r"""(?P<literal>@['\u2018-\u201b][ \t]*\r?\n.*?\n['\u2018-\u201b]@)
     |(?P<single>['\u2018-\u201b](?:[^'\u2018-\u201b]|['\u2018-\u201b]{2})*['\u2018-\u201b])
     |@["\u201c-\u201e][ \t]*\r?\n.*?\n["\u201c-\u201e]@
     |["\u201c-\u201e](?:[^`"\u201c-\u201e]|`.|["\u201c-\u201e]{2})*["\u201c-\u201e]
     |`. |<\#.*?\#> |(?<![^\s;|&(){}])\#[^\n]*
-    |(?P<root>\$\{CLAUDE_PLUGIN_ROOT\})""",
+    |\$\{(?P<folder>CLAUDE_PLUGIN_(?:ROOT|DATA))\}""",
     re.DOTALL | re.VERBOSE)
 _POWERSHELL_STATEMENT_START = re.compile(r"(?:^|(?<!`)(?<!`\r)[\n;|{(]|&&)\s*$")
 
 
-def _powershell_plugin_root(command: str, root: str, *, call: bool) -> str:
-    """Substitute ``${CLAUDE_PLUGIN_ROOT}`` in PowerShell source.
+def _powershell_folders(command: str, folders: dict[str, str], *, call: bool) -> str:
+    """Substitute the plugin's folders in PowerShell source.
 
-    It becomes PowerShell's spelling of the environment variable the hook
-    gets, and the directory itself in a string that expands no variable. A
+    Each becomes PowerShell's spelling of the environment variable the hook
+    gets, and the folder itself in a string that expands no variable. A
     path that starts a statement is an expression to PowerShell; with
     ``call`` it is called as the program it names, as bash does.
     """
     from openprogram.host._platform.command_shell import powershell_quoted
 
-    variable = "${env:CLAUDE_PLUGIN_ROOT}"
+    variables = {token: token.replace("${", "${env:") for token in folders}
 
     def substituted(part: re.Match) -> str:
         text = part.group()
         if part["literal"]:
-            return text.replace(_ROOT_TOKEN, root)
+            return _with_folders(text, folders)
         if part["single"]:
-            return text.replace(_ROOT_TOKEN, powershell_quoted(root)[1:-1])
-        if part["root"]:
+            return _with_folders(text, {token: powershell_quoted(folder)[1:-1] for token, folder in folders.items()})
+        if part["folder"]:
+            variable = variables.get(text, text)
             starts = (call and command[part.end():part.end() + 1] in ("/", "\\")
                       and _POWERSHELL_STATEMENT_START.search(command[:part.start()]))
             return f"& {variable}" if starts else variable
         if text.startswith(("`", "#", "<#")):
             return text
-        return text.replace(_ROOT_TOKEN, variable)
+        return _with_folders(text, variables)
 
     return _POWERSHELL_PARTS.sub(substituted, command)
 
 
-def command_hooks(value: Any, root: str = "") -> list[CommandHook]:
-    """The command hooks a manifest's ``hooks`` value declares."""
+def command_hooks(value: Any, root: str = "", data: str = "") -> list[CommandHook]:
+    """The command hooks a manifest's ``hooks`` value declares. ``root`` is the
+    plugin directory and ``data`` the folder it keeps across updates."""
     from openprogram.runtime.events.shell_hooks import entry_shell
 
     if not isinstance(value, dict):
@@ -231,14 +244,14 @@ def command_hooks(value: Any, root: str = "") -> list[CommandHook]:
                 in_powershell = ""
                 hook = CommandHook(bus_event, command, written=(command, None if args is None else tuple(args)))
                 if root and args is not None:
-                    command, args = hook.placed(root)
+                    command, args = hook.placed(root, data)
                 elif root and shell == "powershell":
-                    command = _powershell_plugin_root(command, root, call=True)
+                    command = _powershell_folders(command, _folders(root, data), call=True)
                 elif root:
                     # A path that starts a statement names a shell script here,
                     # which Windows would open in an application instead.
-                    in_powershell = _powershell_plugin_root(command, root, call=False)
-                    command, _ = hook.placed(root)
+                    in_powershell = _powershell_folders(command, _folders(root, data), call=False)
+                    command, _ = hook.placed(root, data)
                 found.append(replace(hook, command=command, timeout=_timeout(item),
                                      matcher=str(entry.get("matcher") or ""),
                                      condition=str(item.get("if") or ""), shell=shell,

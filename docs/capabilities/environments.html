@@ -79,12 +79,18 @@
 </tbody>
 </table>
 <h2 id="limits">Limits</h2>
-<ul>
-<li>A turn's undo restores the files the OpenProgram agent's file tools changed on an SSH host or in a WSL distribution too. Files changed there by a shell command or by a third-party agent are not in its record: the rewind dialog says so, and Git there can restore them.</li>
-<li>A project on an SSH host or in a WSL distribution has no automatic commits and no <strong>Reveal in file manager</strong>. Its git pill, Review, worktrees and pull requests use the <code translate="no">git</code>, the <code translate="no">gh</code> and the GitHub sign-in there. The Files panel and <code translate="no">@</code> file search read the folder there; its files can be edited, without version history, and dropped files are refused.</li>
-<li>Claude Code, Codex, Gemini CLI, Hermes and the ACP agents run <a href="#agents">on the project's machine</a>. DeepSeek Harness, Antigravity and Cursor run on this computer only. In a Docker project every third-party agent runs on this computer, in the project's folder.</li>
-<li>Stopping a command on an SSH host or in a WSL distribution ends it there with everything it started. If the machine does not answer at that moment, what it started can go on running there.</li>
-<li>On an SSH host or in a WSL distribution a file must be read before it is edited, and an edit is refused if it changed since that read. A file attached to the conversation stays on this computer, where <code translate="no">read</code> opens it; the agent copies it to the host when a command needs it.</li>
-<li>The local sandbox applies only to this computer. SSH, WSL and Docker have the permissions of the remote account, the distribution's user or the container.</li>
-<li>If the machine is removed or switched off, even during a turn, the conversation's next command or file call stops with an error, never falling back to this computer. Add it back with the same ID, switch it on, or open the project's folder on another machine.</li>
-</ul>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Aspect</th><th scope="col">Limit</th></tr></thead>
+<tbody>
+<tr><th scope="row">Undo</th><td>A turn's undo restores the files the OpenProgram agent's file tools changed on an SSH host or in a WSL distribution too. Files changed there by a shell command or by a third-party agent are not in its record: the rewind dialog says so, and Git there can restore them.</td></tr>
+<tr><th scope="row">Git</th><td>A project on an SSH host or in a WSL distribution has no automatic commits and no <strong>Reveal in file manager</strong>. Its git pill, Review, worktrees and pull requests use the <code translate="no">git</code>, the <code translate="no">gh</code> and the GitHub sign-in there.</td></tr>
+<tr><th scope="row">Files panel</th><td>The Files panel and <code translate="no">@</code> file search read the folder on the machine; its files can be edited, without version history, and files added to it are copied to the machine. A save compares the file on the machine in the same step that writes it: when somebody changed it there meanwhile, it is a conflict and nothing is overwritten.</td></tr>
+<tr><th scope="row">Large files</th><td>Videos, images and downloads of any size are sent on as they are read. A document opens up to 64 MiB, as on this computer.</td></tr>
+<tr><th scope="row">Third-party agents</th><td>Claude Code, Codex, Gemini CLI, Hermes and the ACP agents run <a href="#agents">on the project's machine</a>. DeepSeek Harness, Antigravity and Cursor run on this computer only. In a Docker project every third-party agent runs on this computer, in the project's folder.</td></tr>
+<tr><th scope="row">Stop</th><td>Stopping a command on an SSH host or in a WSL distribution ends it there with everything it started. If the machine does not answer at that moment, what it started can go on running there.</td></tr>
+<tr><th scope="row">Edits by the agent</th><td>On an SSH host or in a WSL distribution a file must be read before it is edited, and an edit is refused if it changed since that read.</td></tr>
+<tr><th scope="row">Attached files</th><td>A file or folder attached to the conversation stays on this computer, where <code translate="no">read</code>, <code translate="no">list</code>, <code translate="no">glob</code> and <code translate="no">grep</code> reach it; the agent copies a file to the host when a command needs it.</td></tr>
+<tr><th scope="row">Sandbox</th><td>The local sandbox applies only to this computer. SSH, WSL and Docker have the permissions of the remote account, the distribution's user or the container.</td></tr>
+<tr><th scope="row">Machine removed or off</th><td>If the machine is removed or switched off, even during a turn, the conversation's next command or file call stops with an error, never falling back to this computer. Add it back with the same ID, switch it on, or open the project's folder on another machine.</td></tr>
+</tbody>
+</table>

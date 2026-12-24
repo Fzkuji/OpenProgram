@@ -806,7 +806,7 @@ class _FakeFS:
             raise FileNotFoundError(path)
         return self.files[path]
 
-    def write_bytes(self, path, data):
+    def write_bytes(self, path, data, **_checked):
         self.files[path] = data
 
 

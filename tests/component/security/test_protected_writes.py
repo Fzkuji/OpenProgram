@@ -300,6 +300,29 @@ def test_a_command_that_was_ended_is_looked_at_later(project, monkeypatch):
     assert not list(repository_watch._records().iterdir())
 
 
+def test_a_pointer_that_could_not_be_read_beforehand_stays(project, monkeypatch):
+    monkeypatch.setattr(repository_watch, "_look_after_ended_commands", lambda: None)
+    monkeypatch.setattr(repository_watch, "_PAUSE_SECONDS", 0)
+    pointer = project / ".git" / "worktrees" / "linked" / "commondir"
+    read, held = repository_watch._read, []
+
+    def busy(path, *, times):
+        """Another program has the file open the first ``times`` times."""
+        if os.path.basename(path) == "commondir" and "linked" in path and len(held) < times:
+            held.append(path)
+            return repository_watch._UNREADABLE
+        return read(path)
+
+    before = pointer.read_bytes()
+    for times, sentences in ((3, 0), (repository_watch._TRIES, 1)):
+        held.clear()
+        monkeypatch.setattr(repository_watch, "_read", lambda path, times=times: busy(path, times=times))
+        record = json.loads(open(repository_watch.prepare(str(project), _policy()), encoding="utf-8").read())
+        said = repository_watch._look(record)
+        assert len(said) == sentences and all("could not be read before" in sentence for sentence in said)
+        assert pointer.read_bytes() == before
+
+
 def test_a_file_of_another_repository_is_left_alone(home, project, monkeypatch):
     monkeypatch.setattr(repository_watch, "_look_after_ended_commands", lambda: None)
     record = json.loads(open(repository_watch.prepare(str(project), _policy()), encoding="utf-8").read())

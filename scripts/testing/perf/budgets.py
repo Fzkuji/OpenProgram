@@ -70,6 +70,8 @@ def compare(budgets: dict, results: dict[str, dict[str, dict]]) -> Report:
     """``results`` is {scale: {scenario: {metric: value}}}."""
     report = Report()
     limits = budgets.get("limits", {})
+    report.notes += [f"{scenario}: its budget is an estimate ({why})"
+                     for scenario, why in sorted(budgets.get("unmeasured", {}).items())]
     for scenario, per_scale in sorted(budgets["scenarios"].items()):
         for scale in SCALES:
             budget = per_scale.get(scale)
@@ -122,13 +124,20 @@ def compare(budgets: dict, results: dict[str, dict[str, dict]]) -> Report:
 
 
 def updated(budgets: dict, results: dict[str, dict[str, dict]]) -> dict:
-    """The budget file with today's counts as the budgets (times left out)."""
+    """The budget file with today's counts as the budgets (times left out). A scenario
+    with a result leaves ``unmeasured``, which names those with an estimate."""
     scenarios: dict[str, dict] = {}
     for scale in SCALES:
         for scenario, actual in results.get(scale, {}).items():
             scenarios.setdefault(scenario, {})[scale] = {
                 metric: value for metric, value in sorted(actual.items()) if metric not in TIMED}
-    return dict(budgets, scenarios=dict(sorted(scenarios.items())))
+    out = dict(budgets, scenarios=dict(sorted(scenarios.items())))
+    estimated = {name: why for name, why in budgets.get("unmeasured", {}).items() if name not in scenarios}
+    if estimated:
+        out["unmeasured"] = estimated
+    else:
+        out.pop("unmeasured", None)
+    return out
 
 
 def merge_runs(runs: list[dict[str, dict[str, dict]]]) -> dict[str, dict[str, dict]]:

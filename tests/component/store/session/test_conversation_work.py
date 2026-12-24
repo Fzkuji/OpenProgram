@@ -174,12 +174,13 @@ def test_serial_tasks_reuse_pool_and_reclaim_after_idle(monkeypatch):
         for _ in range(100):
             tid = await run_for_conversation("reuse", threading.get_ident)
             seen_threads.add(tid)
-            seen_pools.add(id(conversation_work._pools[loop_id]))
+            pool = conversation_work._pools[loop_id]
+            seen_pools.add(id(pool))
+            # The thread counts as idle only a moment after its result was handed over.
+            while not pool._idle_semaphore._value:
+                await asyncio.sleep(0)
         assert len(seen_pools) == 1
-        # The pool adds a second thread when a call arrives after the previous
-        # result was handed over and before that thread counts as idle. A thread
-        # for each call is what must not happen.
-        assert len(seen_threads) <= 3
+        assert len(seen_threads) == 1
         first_pool = conversation_work._pools[loop_id]
 
         # Arriving before idle reclaim cancels the timer and keeps the exact same pool.

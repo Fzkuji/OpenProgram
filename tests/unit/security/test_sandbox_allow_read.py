@@ -157,6 +157,7 @@ def test_local_backend_attaches_matched_path_and_rule(monkeypatch):
     )
     monkeypatch.setattr("openprogram.host.sandbox.unavailable_reason", lambda: None)
     if os.name == "nt":
+        monkeypatch.setattr(sandbox.platform_environment, "windows_wsl_sandbox_reason", lambda: None)
         monkeypatch.setattr(
             sandbox.platform_environment,
             "windows_wsl_exec_prefix",

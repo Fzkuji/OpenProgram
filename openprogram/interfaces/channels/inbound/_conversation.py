@@ -456,6 +456,19 @@ def continue_after_limit(
         return f"[error] {type(e).__name__}: {e}"
 
 
+def pull_requests(*, channel: str, account_id: str, peer_kind: str, peer_id: str, arg: str) -> str:
+    """``/pull-requests``: 这个对话的项目文件夹所在仓库的拉取请求. 路由和 /stop 一样只读."""
+    route = _route(channel, account_id, {"kind": peer_kind or "direct", "id": str(peer_id)}, rotate=False)
+    if isinstance(route, str):
+        return route
+    from openprogram.operations.pull_request_command import run
+    try:
+        return run(arg, session_id=route[1])
+    except Exception as e:  # noqa: BLE001
+        _log.exception("[%s:%s] /pull-requests failed", channel, account_id)
+        return f"[error] {type(e).__name__}: {e}"
+
+
 def _already_admitted(session_key: str, request_id: str) -> bool:
     from openprogram.runtime.execution import default_store
     return default_store().execution_for_request(session_key, request_id) is not None

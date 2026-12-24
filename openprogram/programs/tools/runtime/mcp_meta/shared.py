@@ -17,8 +17,7 @@ def ready_client(server: str):
     when the server is unknown or not ready. A server in standby is
     ready: the request starts it.
     """
-    from openprogram.extensions.mcp.client import available
-    from openprogram.extensions.mcp.registry import get_client
+    from openprogram.extensions.mcp.registry import available, get_client
     from openprogram.extensions.mcp.scope import serves_here
 
     client = get_client(server)
@@ -36,8 +35,8 @@ async def list_across_servers(server: Optional[str], method: str) -> str:
     ``server`` field. Servers without support return nothing and are
     skipped silently; per-server failures surface as ``_error`` rows.
     """
-    from openprogram.extensions.mcp.client import available
-    from openprogram.extensions.mcp.registry import list_clients
+    from openprogram.extensions.mcp.registry import available, list_clients
+    # blocking-ok: the registry has loaded it
     from openprogram.extensions.mcp.scope import serves_here
 
     if server:

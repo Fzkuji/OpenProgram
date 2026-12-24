@@ -86,6 +86,33 @@ def test_text_in_another_encoding_is_found(peer):
     assert lines("name = ") == {"gbk.py:2:name = '单位'"}  # Found as ASCII, and still shown as it reads.
 
 
+def test_a_file_type_holds_for_text_in_another_encoding(peer):
+    for name in ("gbk.py", "gbk.txt", "GBK.PY"):
+        (peer.folder / "legacy" / name).parent.mkdir(exist_ok=True)
+        (peer.folder / "legacy" / name).write_bytes("# coding: gbk\nname = '单位'\n".encode("gbk"))
+    (peer.folder / "page.tsx").write_text("单位\n", encoding="utf-8")
+
+    def paths(file_type: str) -> set[str]:
+        return {row["path"].lower() for row in peer.grep_result("单位", "", file_type=file_type)["matches"]}
+
+    assert paths("py") == {"legacy/gbk.py"} and paths("txt") == {"legacy/gbk.txt"}
+    assert paths("tsx") == {"page.tsx"}  # rg has no type of this name.
+    assert paths("") == {"legacy/gbk.py", "legacy/gbk.txt", "page.tsx"}
+
+
+def test_a_folder_rg_may_not_open_does_not_discard_what_it_found(peer, monkeypatch):
+    if remote_ops.ripgrep() is None:
+        pytest.skip("the walk leaves such a folder out")
+    (peer.folder / "big.txt").write_text("hit\n" + "x\n" * 1_200_000, encoding="utf-8")
+    run = remote_ops.run_with_deadline
+    # A path that is not there ends rg the same way: exit code 2 after everything else is searched.
+    monkeypatch.setattr(remote_ops, "run_with_deadline", lambda command, **options: run([*command, "missing"], **options))
+    answer = peer.grep_result("hit", "")
+    assert answer["engine"] == "rg" and {row["path"] for row in answer["matches"]} == COVERED | {"big.txt"}
+    assert "could not be read" in answer["incomplete"]
+    assert "could not be read" in _remote.mesh_grep("hit", "mesh://peer/p/")
+
+
 def test_an_older_computer_is_listed_folder_by_folder(peer, monkeypatch):
     monkeypatch.setattr(type(peer), "find_files", lambda self, *a, **k: None)
     assert _paths(_remote.mesh_glob("*.py", "mesh://peer/p/")) == {"a.py", "out/o.py", "src/deep/b.py"}

@@ -53,6 +53,7 @@ from typing import Any, AsyncIterator, Mapping, Optional
 from urllib.parse import unquote, urlparse, urlunparse
 
 from .conversion import GatewayError
+from .masking import masked_bytes, protocol_of, restored_bytes
 
 _log = logging.getLogger(__name__)
 
@@ -527,9 +528,6 @@ async def serve(method: str, provider: str, raw_rest: str, query: str, headers: 
 async def _masked(body: bytes, headers: Mapping[str, str], harness: str, path: str) -> tuple[bytes, Mapping[str, str], Any]:
     """A JSON body with its secrets as placeholders, its headers and what the
     answer is restored with (``masking.py``); any other body as it came."""
-    from openprogram.models.providers.request_hygiene.raw_requests import protocol_of
-
-    from .masking import masked_bytes
     return await masked_bytes(body, headers, harness, note=protocol_of(path))
 
 
@@ -537,7 +535,6 @@ def _unmasked(reply: Reply, vault: Any) -> Reply:
     """The vendor's answer to a masked body, with the real values."""
     if vault is None:
         return reply
-    from .masking import restored_bytes
     headers = {k: v for k, v in reply.headers.items() if k != "content-length"}
     return Reply(reply.status, headers, restored_bytes(reply.body, reply.headers.get("content-type", ""), vault))
 

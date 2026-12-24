@@ -127,7 +127,7 @@ def test_a_computer_that_does_not_allow_it_is_answered_with_where_to_turn_it_on(
                        "args": {"x": 1, "y": 1}}, "conv")
     assert result.is_error
     assert "Studio does not let paired devices operate it" in result.text
-    assert "Settings → Devices → This computer → Let paired devices operate this computer" in result.text
+    assert "Settings → Permissions → Let paired devices operate this computer" in result.text
 
 
 class _Clock:

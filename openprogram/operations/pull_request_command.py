@@ -4,7 +4,9 @@ The list, one pull request with its checks and review comments, and the
 switches that are OpenProgram's own: the automatic repair of failed checks,
 which needs a conversation to run in, ready or draft, and closed or open. It serves the
 terminal interface and the chat channels; the web interface has a window for
-the same (``websocket_actions/pull_requests.py``). Writing a comment and
+the same (``websocket_actions/pull_requests.py``). It acts with the owner's
+sign-in at GitHub, so nobody else runs it: an API key uses the actions of that
+window, which ask for its scopes. Writing a comment and
 merging from a terminal are ``gh pr comment`` and ``gh pr merge``.
 """
 from __future__ import annotations
@@ -156,13 +158,15 @@ def _reply(words: list[str], folder: str, session_id: str) -> str:
     except FolderGitError as exc:
         if exc.code == "pull_not_found":
             return f"This repository has no pull request #{head}."
-        step = _NEXT_STEP.get(exc.code or "")
+        step = f"Allow it with: {exc.command}" if exc.command else _NEXT_STEP.get(exc.code or "")
         return f"{exc}\n{step}" if step else str(exc)
     return USAGE
 
 
 def pull_requests_command(session_ctx: dict[str, Any], raw_args: str) -> dict[str, str]:
     given = session_ctx or {}
+    if given.get("scoped"):
+        return {"text": "Only the owner of this computer can use its sign-in at GitHub."}
     return {"text": run(raw_args, session_id=str(given.get("session_id") or ""), cwd=str(given.get("cwd") or ""))}
 
 

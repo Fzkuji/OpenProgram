@@ -6,6 +6,7 @@ buffers the way the stream's output does, and a fake clock says when.
 from __future__ import annotations
 
 import io
+import sys
 import threading
 import wave
 from array import array
@@ -154,7 +155,7 @@ def test_windows_records_everything_through_process_loopback(monkeypatch):
     opened = []
 
     class Loopback:
-        def __init__(self, pid, sink):
+        def __init__(self, pid, sink, on_failure):
             opened.append((pid, sink))
 
         def start(self):
@@ -184,7 +185,7 @@ def test_one_program_is_recorded_alone_on_windows(monkeypatch):
     from openprogram.host._platform import playing_programs, process_loopback_audio
 
     opened = []
-    monkeypatch.setattr(process_loopback_audio, "ProcessLoopback", lambda pid, sink: type(
+    monkeypatch.setattr(process_loopback_audio, "ProcessLoopback", lambda pid, sink, on_failure: type(
         "Loopback", (), {"start": lambda self: opened.append(pid), "stop": lambda self: None})())
     monkeypatch.setattr(system_audio.sys, "platform", "win32")
     monkeypatch.setattr(system_audio, "_windows_build", lambda: system_audio.WINDOWS_BUILD)
@@ -245,6 +246,38 @@ def test_a_recording_names_its_program_and_says_when_it_ended(tmp_path, monkeypa
                                  system_source=refused, program="42:7")
     other._start_system()
     assert (other.status()["system_audio"], other.status()["system_audio_reason"]) == ("unavailable", "unsupported")
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="process loopback is a part of Windows")
+def test_sound_that_ends_during_the_recording_is_told_and_what_it_had_is_kept(monkeypatch):
+    """The Windows Audio service restarts: the capture fails after it had started."""
+    from openprogram.host._platform import process_loopback_audio
+    from openprogram.programs._host.ui import audio as recordings
+
+    fail = threading.Event()
+
+    def capture(loopback, _kernel32, _event):
+        loopback._sink(samples(1.5))
+        loopback._ready.set()
+        assert fail.wait(10)
+        raise OSError("the device is gone")
+
+    monkeypatch.setattr(process_loopback_audio.ProcessLoopback, "_capture", capture)
+    monkeypatch.setattr(system_audio, "_windows_build", lambda: system_audio.WINDOWS_BUILD)
+    recording = recordings.Recording({"id": "i"}, {"id": "a", "recording": {"ingest": "x"}}, "k", "f", ("system",), 60,
+                                     system_source=system_audio.ProcessLoopbackSource)
+    chunks, changed = [], threading.Event()
+    monkeypatch.setattr(recording, "take", lambda track, seq, t_ms, data, suffix: chunks.append((seq, 0, data)))
+    recording._start_system()
+    assert recording.status()["system_audio"] == "recording"
+    monkeypatch.setattr(recording, "_changed", changed.set)
+    fail.set()
+    assert changed.wait(10)
+    status = recording.status()
+    assert (status["system_audio"], status["system_audio_reason"]) == ("unavailable", "error")
+    assert status["system_audio_message"] == "it ended during the recording: the device is gone"
+    recording._system.stop()
+    assert durations(chunks) == [(0, 0, 1500)]
 
 
 def test_screen_capture_errors_are_told_apart(monkeypatch):

@@ -184,6 +184,13 @@ test("the window lists, opens, answers, resolves, repairs and merges", async () 
   await act(async () => root.unmount()); host.remove();
 });
 
+test("a pull request of another fork is not the folder's, though its branch has the same name", async () => {
+  const pulls = [true, false].map((in_origin, at) => ({ ...PULL, number: at + 1, title: `T${at + 1}`, in_origin, updated_at: null, checks: null }));
+  const w = await open(() => ({ ok: true, repository: "o/r", total: 2, after: null, pulls }));
+  assert.match(w.button("T1").textContent, /this branch/);
+  assert.doesNotMatch(w.button("T2").textContent, /this branch/);
+});
+
 test("the list filters, searches, goes on and opens a number", async () => {
   const row = (number) => ({ ...PULL, number, title: `T${number}`, branch: `b${number}`, updated_at: null, checks: null });
   const page = (which, after) => (which !== "all" ? { pulls: [], total: 0, after: null }
@@ -210,12 +217,13 @@ test("the list filters, searches, goes on and opens a number", async () => {
 test("every state of gh says what to do, and reading again goes on", async () => {
   for (const code of ["gh_missing", "gh_signed_out", "git_signed_out", "gh_sso", "gh_offline", "gh_rate_limited", "gh_no_default",
     "gh_no_repository", "gh_forbidden", "pull_not_found", "head_moved", "conflicts", "behind", "rules_unmet", "auto_merge_off", "push_rejected", "push_protected",
-    "git_timeout", "folder_missing", "not_a_repository", "no_branch", "no_remote", "no_commits", "conversation_missing", "pull_not_open", "text_moved"]) {
+    "git_timeout", "dubious_ownership", "folder_missing", "not_a_repository", "no_branch", "no_remote", "no_commits", "conversation_missing", "pull_not_open", "text_moved"]) {
     const both = describeProblem({ error: "raw", code }, (en, zh) => `${en}|${zh}`);
     assert.match(both.title, /^[^|]+\|[^|]+$/, code);
     assert.equal(both.said, "raw");
   }
   assert.deepEqual(describeProblem({ error: "raw" }, en), { title: "raw", said: undefined });
+  assert.equal(describeProblem({ error: "raw", code: "dubious_ownership", command: "git config x" }, en).command, "git config x");
   let signedIn = false;
   const w = await open(() => (signedIn ? { ok: true, repository: "o/r", total: 0, after: null, pulls: [] }
     : { ok: false, code: "gh_signed_out", error: "run: gh auth login" }));
@@ -260,6 +268,21 @@ test("a new pull request starts from the branch, keeps what was typed and is cre
   w = await open(answer, { start: "new" });
   assert.equal(fields()[0].value, "Add b", "a created one is not kept");
   await w.close();
+});
+
+test("the unsent form of one machine is not that of the same folder on another", async () => {
+  const answer = () => ({ ok: true, draft: DRAFT });
+  const titleOn = async (machineId, typed) => {
+    const w = await open(answer, { start: "new", machineId });
+    const shown = w.host.querySelector("input").value;
+    if (typed) await w.type(w.host.querySelector("input"), typed);
+    await w.close();
+    return shown;
+  };
+  await titleOn("m1", "For the first machine");
+  assert.equal(await titleOn("m2"), "Add b");
+  assert.equal(await titleOn(undefined), "Add b");
+  assert.equal(await titleOn("m1"), "For the first machine");
 });
 
 test("a new pull request says why there can be none", async () => {

@@ -217,7 +217,7 @@ def test_a_link_is_not_followed_and_what_it_leads_to_is_not_held(store, project,
             link_directory(outside, project / "src")
         _command(project, change)
     plan = plan_rewind("s", "u1")
-    assert {row["path"]: row["reason"] for row in plan["observed"]} == {str(project / "src/a.txt"): "unsafe_path"}
+    assert {row["path"]: row["reason"] for row in plan["observed"]} == {str(project / "src/a.txt"): "in_the_way"}
     assert _files(outside) == {"private.txt": b"p"}
 
 

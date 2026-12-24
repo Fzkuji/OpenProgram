@@ -4,7 +4,7 @@ import test from "node:test";
 import { installLoader, STUBS } from "../../_support/load.mjs";
 installLoader({ stubs: {
   "@/lib/i18n": STUBS.i18n,
-  "@/components/chat/composer/attach/attach-idb": "export const deleteAttachments = () => {};",
+  "@/components/chat/composer/attach/attach-idb": "export const forgetStoredAttachments = () => {};",
   "@/components/chat/top-bar/menus/harness-menu": "export const useHarness = () => ({});",
   "@/lib/chat/send/session-draft-persistence": "export const updateSessionDraftState = () => {};",
   "@/lib/session-store": "export const useSessionStore = () => false;",

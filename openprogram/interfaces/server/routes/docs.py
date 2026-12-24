@@ -119,13 +119,10 @@ def _maybe_rebuild() -> None:
             except OSError:
                 out_mtime = 0.0
             if src_mtime > out_mtime:
-                from openprogram.operations.utility_host.service import UtilityHost
+                from openprogram.operations.utility_host.service import own_process
 
-                host = UtilityHost("docs")
-                try:
+                with own_process("docs") as host:
                     host.call("docs.build")
-                finally:
-                    host.stop()
         except Exception as e:  # never let a build error 500 the whole route
             _log.warning("auto-rebuild failed: %s", e, exc_info=True)
         finally:

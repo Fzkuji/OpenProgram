@@ -81,6 +81,16 @@ def test_the_request_is_sent_again_as_it_was_for_one_token(sent):
     assert 0 < rest.due - rest.refreshed_at < 300
 
 
+def test_a_refresh_tells_auto_that_the_cache_is_still_warm(sent, monkeypatch):
+    from openprogram.models.listing import auto_model
+    warm = []
+    monkeypatch.setattr(auto_model, "cache_read", lambda *branch_and_model: warm.append(branch_and_model))
+    rest = _turn(req=SimpleNamespace(session_id="c", branch_id="b"))
+    assert cache_refresh._refresh(rest) is not None and warm == [("c", "b", MODEL)]
+    sent.answer[0] = _reply(read=0)
+    assert cache_refresh._refresh(rest) is None and len(warm) == 1
+
+
 def test_the_pauses_the_user_took_bound_the_refreshes(sent, monkeypatch):
     rest = _turn()
     while rest is not None:

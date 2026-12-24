@@ -16,6 +16,7 @@ import pytest
 from openprogram.operations.self_update import SelfUpdateStore, UpdatePhase, UpdateRequest
 from openprogram.operations.self_update.control.supervisor import Artifact
 from openprogram.operations.self_update.control.supervisor import run_supervisor
+from tests.support.needs import macos_source_update
 
 
 def _staging(root: Path, *, timeout_seconds: int = 1800) -> SelfUpdateStore:
@@ -267,6 +268,7 @@ def test_quiescence_waits_without_cancelling_sessions_or_jobs(monkeypatch) -> No
     assert polls == 2
 
 
+@macos_source_update
 def test_build_runs_fixed_entry_in_private_network_denied_sandbox(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

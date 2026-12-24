@@ -6,7 +6,6 @@
  * replaces an existing name.
  */
 import { HttpError, jsonFetch } from "@/lib/net/fetch-client";
-import { officeCapability } from "@/lib/documents/file-formats";
 import { fileResponseMatchesOwner } from "@/lib/files/drafts/file-state-shared";
 import type { SearchProblem } from "@/lib/files/search-problem";
 import { FILE_SEARCH_WAIT_MS } from "@/lib/files/use-project-file-search";
@@ -48,32 +47,26 @@ export async function createOfficeDocument(projectId: string, kind: OfficeKind):
   throw new Error("too many untitled documents; rename some first");
 }
 
-const SEARCHED = [".docx", ".xlsx", ".pptx", ".odt", ".ods", ".odp", ".doc", ".xls", ".ppt"];
+const ENDINGS = ".docx .xlsx .pptx .odt .ods .odp .doc .xls .ppt";
 
-interface SearchPage { results?: { path?: string; name: string; type: string; mtime?: number }[]; error_code?: string | null; error?: string | null }
+interface SearchPage { results?: { path?: string; name: string; type: string }[]; total?: number; error_code?: string | null; error?: string | null }
 
 export interface OfficeDocumentList {
   paths: string[];
+  /** How many the project has; `paths` are the last changed of them. */
+  total: number;
   /** Why documents may be missing: more files than the search reads (the home-folder default project), a machine out of reach. */
   problem: SearchProblem | null;
 }
 
-/** Office documents anywhere in a project (relative paths), most recently
- *  changed first, through the Files panel's project search. A search
- *  that did not cover the project is reported as such, not as empty. */
+/** Office documents anywhere in a project (relative paths), the last changed
+ *  first, by one search of the kind the Files panel uses. A search that did
+ *  not cover the project is reported as such, not as empty. */
 export async function listOfficeDocuments(projectId: string): Promise<OfficeDocumentList> {
-  const found = new Map<string, number>();
-  let problem: SearchProblem | null = null;
-  await Promise.all(SEARCHED.map(async (needle) => {
-    const payload = { project_id: projectId, path: "", query: needle, mode: "contains", type: "file", page_size: 100 };
-    const page = await wsRequest<SearchPage>("project_file_search", payload, "project_file_search_result",
-      data => fileResponseMatchesOwner(data as unknown as Record<string, unknown>, payload), FILE_SEARCH_WAIT_MS).catch(() => null);
-    const code = page ? page.error_code : "NO_REPLY";
-    if (code) problem = { code, detail: page?.error };
-    for (const row of page?.results ?? []) {
-      const path = row.path ?? row.name;
-      if (row.type === "file" && officeCapability(path)) found.set(path, row.mtime ?? 0);
-    }
-  }));
-  return { paths: [...found].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([path]) => path), problem };
+  const payload = { project_id: projectId, path: "", query: ENDINGS, mode: "suffix", type: "file", sort: "recent", page_size: 100 };
+  const page = await wsRequest<SearchPage>("project_file_search", payload, "project_file_search_result",
+    data => fileResponseMatchesOwner(data as unknown as Record<string, unknown>, payload), FILE_SEARCH_WAIT_MS).catch(() => null);
+  const code = page ? page.error_code : "NO_REPLY";
+  const paths = (page?.results ?? []).map(row => row.path ?? row.name);
+  return { paths, total: page?.total ?? paths.length, problem: code ? { code, detail: page?.error } : null };
 }

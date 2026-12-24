@@ -25,6 +25,7 @@ import {
   requiredPaths,
   shellGapLine,
   skippedLine,
+  snapshotLines,
   statsLine,
   type RewindMode,
 } from "@/lib/chat/rewind/rewind-logic";
@@ -66,6 +67,7 @@ export function RewindDialog() {
   const labels = observedLabels(observed, text);
   const required = requiredPaths(flow.plan);
   const gap = checking || noCode ? "" : shellGapLine(flow.plan?.shell_gaps ?? [], text);
+  const facts = checking || noCode ? [] : snapshotLines(flow.plan, text);
   // The block keeps its height when hidden, so changing the option does not
   // resize the dialog under the pointer.
   const statsHidden = mode === "conversation" && !noCode;
@@ -137,7 +139,7 @@ export function RewindDialog() {
                 </div>
               </fieldset>
             ) : null}
-            {gap ? <p className="text-fs-xs text-text-muted">{gap}</p> : null}
+            {[...(gap ? [gap] : []), ...facts].map(line => <p key={line} className="text-fs-xs text-text-muted">{line}</p>)}
             <p className={noCode ? "hidden" : checking ? "invisible text-fs-xs text-text-muted" : "text-fs-xs text-text-muted"}>
               {text(
                 "Only changes made by edit tools are put back by themselves. Commits stay.",
@@ -146,7 +148,9 @@ export function RewindDialog() {
             </p>
           </div>
         ) : null}
-        {!showSelect && gap ? <p className="text-fs-xs text-text-muted">{gap}</p> : null}
+        {showSelect ? null : [...(gap ? [gap] : []), ...facts].map(line => (
+          <p key={line} className="text-fs-xs text-text-muted">{line}</p>
+        ))}
         {slow ? (
           <p className="text-fs-sm text-text-muted" role="status">
             {text(

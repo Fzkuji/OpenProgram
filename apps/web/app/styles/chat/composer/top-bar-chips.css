@@ -230,6 +230,7 @@
 
 /* Git segment: branch icon, short branch name, +N −N diff badge. */
 .git-seg .git-icon { opacity: 0.8; flex-shrink: 0; }
+.git-seg-blocked .git-seg-label { color: var(--accent-orange); }
 .git-seg-label {
   min-width: 0;
   max-width: 24ch;

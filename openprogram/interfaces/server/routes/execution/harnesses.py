@@ -22,6 +22,7 @@ import contextlib
 from fastapi import Request
 from fastapi.responses import JSONResponse
 
+from openprogram.interfaces.server.websocket_actions import harnesses as harness_actions
 from openprogram.runtime.events import emit_ws_frame
 
 #: OpenProgram's own engine; the stored setting is ``None`` for it.
@@ -231,13 +232,12 @@ def register(app):
     @app.get("/api/harnesses")
     async def list_harnesses(request: Request, refresh: bool = False, session_id: str = "", project_id: str = ""):
         from openprogram.interfaces.server.rbac import require_route_scope
-        from openprogram.interfaces.server.websocket_actions.harnesses import _list
 
         _, _, auth_err = require_route_scope(request, "chat:read")
         if auth_err is not None:
             return auth_err
         asked = {"refresh": refresh, "session_id": session_id, "project_id": project_id}
-        return JSONResponse(content=await asyncio.to_thread(_list, asked))
+        return JSONResponse(content=await asyncio.to_thread(harness_actions._list, asked))
 
     @app.get("/api/harnesses/acp-agents")
     async def list_acp_agents(request: Request):
@@ -271,13 +271,12 @@ def register(app):
     @app.post("/api/harnesses/{harness}/check")
     async def check_harness(harness: str, request: Request, session_id: str = "", project_id: str = ""):
         from openprogram.interfaces.server.rbac import require_owner_route
-        from openprogram.interfaces.server.websocket_actions.harnesses import _check
 
         _, auth_err = require_owner_route(request, "system:reload")
         if auth_err is not None:
             return auth_err
         entry = await asyncio.to_thread(
-            _check, {"harness": harness, "session_id": session_id, "project_id": project_id})
+            harness_actions._check, {"harness": harness, "session_id": session_id, "project_id": project_id})
         if not entry:
             return JSONResponse({"error": "unknown_harness", "code": "unknown_harness"}, status_code=404)
         return JSONResponse(content={"harness": entry})

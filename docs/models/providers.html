@@ -94,7 +94,7 @@ openprogram config set model_fallback.models '["anthropic/claude-sonnet-5-5", "o
 <tr><th scope="row">No reset time given, or more than eight days away</th><td>Nothing continues by itself. A spent balance never does</td></tr>
 </tbody>
 </table>
-<p>In the terminal the line above the input shows the time; <code translate="no">/continue cancel</code> cancels and <code translate="no">/continue</code> asks for it again. A <a href="../integrations/channels.html#chat-commands">chat channel</a> gets the time with the error, the same two commands, and the continued reply.</p>
+<p>In the terminal the line above the input shows the time; <code translate="no">/continue cancel</code> cancels and <code translate="no">/continue</code> asks for it again. A <a href="../integrations/channels.html#chat-commands">chat channel</a> gets the time with the error, the same two commands, and the continued reply, or a message that nothing continues when OpenProgram was off for too long, automatic continuation was turned off or the start failed.</p>
 <p class="note">Otherwise the continued turn has the model, tools and permissions of the turn that stopped. Turn it off under Settings → Model Services → Behavior, or with <code translate="no">openprogram config set limits.auto_continue false</code>.</p>
 <h2 id="redacting-secrets-in-requests">Redacting secrets in requests</h2>
 <p>On by default. Before each request to a model provider, also one of an agent connected through the model gateway, these become placeholders such as <code translate="no">[[SECRET_3f9a1c2b]]</code>:</p>
@@ -136,6 +136,7 @@ openprogram redaction allow 3f9a1c2b --project shop</code></pre>
 <h3 id="what-is-not-hidden">What is not hidden</h3>
 <ul>
 <li>A password in free text with no name before it, or one made of plain words. Add it as an entry of your own</li>
+<li>A password without quotes that holds a bracket, or a comma or semicolon near its start, except in a line that is <code translate="no">NAME=value</code> alone, as in a <code translate="no">.env</code> file. Write it in quotes</li>
 <li>What Claude Code, Codex and other agents send on their own sign-in. Their requests go from their program straight to the provider. Requests of an agent connected through the model gateway are covered, also those of ChatGPT's own models in Codex</li>
 <li>Files sent as files: images, audio and uploads to a provider's file storage</li>
 </ul>

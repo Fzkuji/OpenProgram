@@ -579,6 +579,35 @@ def _volume_keeps_access_lists(path: str) -> bool:
     return bool(flags.value & 0x8)  # FILE_PERSISTENT_ACLS
 
 
+def _below(path: str, root: str) -> bool:
+    return _inside(path, root) and os.path.normcase(path) != os.path.normcase(root)
+
+
+def _denied(patterns: Iterable[str]) -> Callable[[str], bool]:
+    """The test for the paths of ``sandbox.deny_write``."""
+    from . import _regex_path, _regexes_for
+
+    compiled = [re.compile(pattern, re.IGNORECASE) for pattern in _regexes_for(tuple(patterns))]
+    return lambda path: bool(compiled) and any(pattern.match(_regex_path(path)) for pattern in compiled)
+
+
+def _named_paths(root: str, cwd: str, policy: Any) -> list[str]:
+    """The paths below ``root`` that are looked for before every command, as bubblewrap does.
+
+    They may not exist: the protected paths of the repository, the protected
+    names in ``root`` itself and the paths of ``sandbox.deny_write`` without a
+    wildcard. A protected name deeper in the folder, or a file that a wildcard
+    covers, is found only when the folder gets its labels.
+    """
+    from . import _concrete_paths, protected_writes
+
+    names = (*protected_writes.PROTECTED_NAMES, *protected_writes.PROTECTED_NAME_TREES,
+             *protected_writes.PROTECTED_NAME_FILES)
+    paths = [*protected_writes.repository_git_paths(cwd), *(os.path.join(root, name) for name in names),
+             *_concrete_paths(tuple(policy.deny_write))]
+    return [path for path in dict.fromkeys(paths) if _below(path, root)]
+
+
 def _protection(cwd: str, policy: Any) -> Callable[[str], bool]:
     """The test for what a command may not write inside a writable root.
 
@@ -586,7 +615,7 @@ def _protection(cwd: str, policy: Any) -> Callable[[str], bool]:
     ``sandbox.deny_write``. They get no label, and neither does anything below
     them.
     """
-    from . import _regexes_for, _regex_path, protected_writes
+    from . import protected_writes
 
     names = {name.casefold() for name in protected_writes.PROTECTED_NAMES}
     endings = tuple(os.path.normcase(os.sep + name) for name in
@@ -595,15 +624,13 @@ def _protection(cwd: str, policy: Any) -> Callable[[str], bool]:
     exact.update(os.path.normcase(os.path.realpath(tree)) for tree in protected_writes.home_trees())
     if _state_folder is not None:
         exact.add(os.path.normcase(os.path.realpath(_state_folder)))
-    denied = [re.compile(pattern, re.IGNORECASE) for pattern in _regexes_for(tuple(policy.deny_write))]
+    denied = _denied(policy.deny_write)
 
     def protected(path: str) -> bool:
         if os.path.basename(path).casefold() in names:
             return True
         spelled = os.path.normcase(path)
-        if spelled in exact or spelled.endswith(endings):
-            return True
-        return bool(denied) and any(pattern.match(_regex_path(path)) for pattern in denied)
+        return spelled in exact or spelled.endswith(endings) or denied(path)
 
     return protected
 
@@ -652,6 +679,27 @@ def _changing(path: Path) -> Iterator[None]:
         yield
 
 
+def _related(path: Path, root: str) -> list[tuple[Path, dict[str, Any]]]:
+    """The other records whose folder contains ``root`` or lies in it."""
+    return [(item, other) for item in sorted(path.parent.glob("*.json"))
+            if item != path and (other := _read_record(item)) is not None
+            and (_inside(root, other["root"]) or _inside(other["root"], root))]
+
+
+@contextlib.contextmanager
+def _changing_with_related(path: Path, root: str) -> Iterator[None]:
+    """:func:`_changing` for a record and the ones :func:`_related` to it.
+
+    ``path`` is written before. So of two commands that prepare folders one of
+    which contains the other, at least one waits here for the other's labels.
+    """
+    with contextlib.ExitStack() as locks:
+        # Sorted: whoever needs several takes them in the same order.
+        for item in sorted([path, *(item for item, _ in _related(path, root))], key=lambda item: item.name):
+            locks.enter_context(_changing(item))
+        yield
+
+
 class _Use:
     """Marks a record as in use by this process until it ends, however it ends.
 
@@ -685,22 +733,22 @@ def _touch(record: Path) -> None:
         os.utime(record)
 
 
-def _label_tree(root: str, protected: Callable[[str], bool]) -> tuple[list[str], list[str]]:
-    """Label everything below ``root`` a command may write.
+def _folders_above(path: str, root: str) -> Iterator[str]:
+    """The folders from the one that holds ``path`` up to ``root``."""
+    folder = os.path.dirname(path)
+    while _inside(folder, root):
+        yield folder
+        folder = os.path.dirname(folder)
 
-    Returns the folders that hold something protected, and what is protected.
-    """
-    guarded: dict[str, None] = {}
+
+def _label_tree(root: str, protected: Callable[[str], bool]) -> list[str]:
+    """Label everything below ``root`` a command may write, and return what is protected."""
     unlabelled: list[str] = []
 
     def writable() -> Iterator[tuple[str, bool]]:
         for path, is_folder, enter in _entries_below(root):
             if protected(path):
                 unlabelled.append(path)
-                folder = os.path.dirname(path)
-                while folder not in guarded and _inside(folder, root):
-                    guarded[folder] = None
-                    folder = os.path.dirname(folder)
             elif is_folder or not path.lower().endswith(_PROGRAMS):
                 enter()
                 yield path, is_folder
@@ -708,7 +756,7 @@ def _label_tree(root: str, protected: Callable[[str], bool]) -> tuple[list[str],
     refused = _set_labels(writable(), on=True)
     if refused:
         _log.info("sandbox: %d entries below the project stay read-only", refused)
-    return list(guarded), unlabelled
+    return unlabelled
 
 
 def _with_everything_below(path: str) -> Iterator[tuple[str, bool]]:
@@ -718,53 +766,121 @@ def _with_everything_below(path: str) -> Iterator[tuple[str, bool]]:
         yield entry, is_folder
 
 
-def _hold_root(root: str, protected: Callable[[str], bool], repository: Iterable[str] = ()) -> tuple[_Use, Path]:
+def _carries_label(path: str) -> bool:
+    handle = _open(path, _READ_CONTROL)
+    if handle is None:
+        return False
+    try:
+        return _level_of(handle) == _sid(LEVEL)
+    finally:
+        _api().CloseHandle(handle)
+
+
+def _missing(named: Iterable[str], kept: Iterable[str]) -> list[str]:
+    """Those of ``named`` that are there and lie in nothing of ``kept``."""
+    kept = tuple(kept)
+    return [item for item in named if os.path.lexists(item) and not any(_inside(item, place) for place in kept)]
+
+
+def _unprotected(record: dict[str, Any], named: Iterable[str]) -> list[str]:
+    """What a labelled folder has to protect and does not.
+
+    Of ``named``, what is there now and was not when the folder got its labels:
+    it inherited one. And what a program outside the sandbox has replaced since,
+    as ``git config`` does with the file it changes.
+    """
+    kept = record.get("protected") or ()
+    return [*_missing(named, kept), *(item for item in kept if _carries_label(item))]
+
+
+def _covers_deny(record: dict[str, Any], deny: Iterable[str], path: Path) -> bool:
+    """Whether the labels were made for the current ``sandbox.deny_write``.
+
+    Patterns of a command that still runs with another policy stay in force.
+    """
+    made_for, wanted = set(record.get("deny") or ()), set(deny)
+    return wanted == made_for or wanted < made_for and _in_use(path)
+
+
+def _hold_root(root: str, protected: Callable[[str], bool], named: Iterable[str] = (),
+               deny: Iterable[str] = ()) -> tuple[_Use, Path]:
     """Make ``root`` writable for sandboxed commands and keep it so while the mark is held.
 
-    ``repository`` names the protected paths of the repository. One of them that is
-    there now and was not when the folder got its labels inherited one of them.
+    ``named`` are the paths of :func:`_named_paths` and ``deny`` the patterns of
+    ``sandbox.deny_write``, which ``protected`` covers too.
     """
     path = _record_path(root)
     path.parent.mkdir(parents=True, exist_ok=True)
+    named, deny = list(named), sorted(set(deny))
     with _changing(path):
-        known = _read_record(path)
-        record = known or {}
-        kept = {os.path.normcase(item) for item in record.get("protected") or ()}
-        if any(os.path.normcase(item) not in kept and _inside(item, root) and os.path.lexists(item)
-               for item in repository):
-            record["ready"] = False
-        if not record.get("ready"):
-            # Written first, so that labels never exist without a record of them.
-            # A command that was ended can have left entries on the folders it guarded.
-            record = {"root": root, "ready": False, "guarded": record.get("guarded") or []}
-            _write_record(path, record)
-        # Checked each time: the folder can have been made anew since.
-        code = _set_label(root, folder=True, on=True)
+        record = _read_record(path)
+        if record is None:
+            # Written first, so that labels never exist without a record of them, and
+            # so that the command of a folder around this one learns what it protects.
+            _write_record(path, {"root": root, "ready": False, "protected": [p for p in named if os.path.lexists(p)]})
+        elif record.get("ready") and _covers_deny(record, deny, path) and not _unprotected(record, named):
+            _label_root(root)  # Checked each time: the folder can have been made anew since.
+            return _Use(path), path
+    with _changing_with_related(path, root):
+        _prepare_root(path, root, protected, named, deny)
+        return _Use(path), path
+
+
+def _label_root(root: str) -> None:
+    code = _set_label(root, folder=True, on=True)
+    if code:
+        raise _failed(f"{root} could not be made writable for it; use a folder that you own", code)
+
+
+def _prepare_root(path: Path, root: str, protected: Callable[[str], bool], named: list[str], deny: list[str]) -> None:
+    """Add the labels ``root`` lacks, and take away those that what is protected carries."""
+    record = _read_record(path) or {"root": root}
+    labelled = "guarded" in record  # Labels were added before, by a command that may have been ended.
+    others = [other for _item, other in _related(path, root)]
+    labelled_around = [other["root"] for other in others if _inside(root, other["root"])]
+    whole = not (record.get("ready") and _covers_deny(record, deny, path))
+    kept = [item for item in record.get("protected") or () if os.path.lexists(item)]
+    record = {**record, "ready": False, "guarded": record.get("guarded") or []}
+    _write_record(path, record)
+    try:
+        _label_root(root)
+    except SandboxSetupError:
+        if not labelled:
+            path.unlink(missing_ok=True)
+        raise
+    if whole:
+        in_use = _in_use(path)
+        started = time.monotonic()
+        # What the commands of other conversations protect stays protected: those that
+        # run in this folder, and those of a folder in it.
+        held = {os.path.normcase(item) for item in (
+            *(kept if in_use else ()), *(item for other in others for item in other.get("protected") or ()))}
+        before = set(record.get("deny") or ()) if in_use else set()
+        denied_before = _denied(before)
+        record["deny"] = sorted(before.union(deny))
+        _write_record(path, record)
+        added = _label_tree(root, lambda item: (
+            protected(item) or os.path.normcase(item) in held or denied_before(item)))
+        added += _missing(named, added)
+        record["protected"] = added
+        shortest, longest = _KEEP_SECONDS
+        record["keep"] = min(longest, max(shortest, (time.monotonic() - started) * _KEEP_FACTOR))
+    else:
+        added = _unprotected(record, named)
+        record["protected"] = list(dict.fromkeys([*kept, *added]))
+    # A folder around this one that is labelled too: there a command could move this one away.
+    top = min([root, *labelled_around], key=len)
+    guarded = list(dict.fromkeys(folder for item in added for folder in _folders_above(item, top)))
+    record["guarded"] = list(dict.fromkeys([*record["guarded"], *guarded]))
+    _write_record(path, record)
+    if labelled or labelled_around:
+        for item in added:
+            _set_labels(_with_everything_below(item), on=False)
+    for folder in guarded:
+        code = _guard(folder, on=True)
         if code:
-            if known is None:
-                path.unlink(missing_ok=True)
-            raise _failed(f"{root} could not be made writable for it; use a folder that you own", code)
-        if not record.get("ready"):
-            started = time.monotonic()
-            guarded, unlabelled = _label_tree(root, protected)
-            record |= {"guarded": list(dict.fromkeys([*record["guarded"], *guarded])), "protected": unlabelled}
-            _write_record(path, record)
-            if known is not None:
-                for item in unlabelled:
-                    _set_labels(_with_everything_below(item), on=False)
-            for folder in guarded:
-                code = _guard(folder, on=True)
-                if code:
-                    raise _failed(f"what {folder} protects could not be kept safe", code)
-            shortest, longest = _KEEP_SECONDS
-            keep = min(longest, max(shortest, (time.monotonic() - started) * _KEEP_FACTOR))
-            _write_record(path, {**record, "keep": keep, "ready": True})
-        else:
-            # One that a program outside has replaced since, as `git config` does, inherited a label.
-            for item in record.get("protected") or ():
-                _set_label(item, folder=False, on=False)
-        use = _Use(path)
-    return use, path
+            raise _failed(f"what {folder} protects could not be kept safe", code)
+    _write_record(path, {**record, "ready": True})
 
 
 def _release_record(path: Path) -> bool:
@@ -929,7 +1045,7 @@ def hold_roots(cwd: str, policy: Any, *, trash: str = "") -> Iterator[None]:
 
     ``trash`` names the root among them that is the run's trash folder.
     """
-    from . import _writable_roots, protected_writes
+    from . import _writable_roots
 
     protected = _protection(cwd, policy)
     held: list[tuple[_Use, Path]] = []
@@ -948,7 +1064,7 @@ def hold_roots(cwd: str, policy: Any, *, trash: str = "") -> Iterator[None]:
             if not _volume_keeps_access_lists(root):
                 raise SandboxSetupError(f"{root} is on a volume without access control (FAT or exFAT), "
                                         "where this sandbox cannot limit writing")
-            held.append(_hold_root(root, protected, protected_writes.repository_git_paths(cwd)))
+            held.append(_hold_root(root, protected, _named_paths(root, cwd, policy), policy.deny_write))
         yield
     finally:
         for use, path in held:

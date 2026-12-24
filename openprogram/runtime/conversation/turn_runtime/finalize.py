@@ -284,6 +284,22 @@ def _person_talked(req: Any) -> bool:
                 and not is_runtime_prompt(req))
 
 
+def model_that_answered(req: "Any") -> Optional[str]:
+    """``provider/model`` the turn ended on: the one it was given, or the backup that answered when that failed."""
+    switch = getattr(req, "model_switch", None)
+    return switch["answered"] if switch else req.model_override
+
+
+def _tell_auto(req: "Any", status: Optional[str]) -> None:
+    """A turn on Auto ended: its outcome counts in the next choice of a model."""
+    from openprogram.models.listing.auto_model import learn
+    on_auto = bool(getattr(req, "auto_choice", None))
+    switch = getattr(req, "model_switch", None) if on_auto else None
+    learn(req.session_id, answered=None if status == "cancelled" else status != "error",
+          model=req.model_override if on_auto else None, by=switch["answered"] if switch else None,
+          branch_id=getattr(req, "branch_id", None))
+
+
 def finalize_turn(
     *,
     db,
@@ -307,12 +323,7 @@ def finalize_turn(
     None that step is skipped, matching the old inline behavior where a
     failed resolve fell through the try/except.
     """
-    if assistant_msg.get("status") != "cancelled":
-        # A turn on Auto: its outcome counts in the next choice of a model.
-        from openprogram.models.listing.auto_model import learn
-        switch = getattr(req, "model_switch", None) if getattr(req, "auto_choice", None) else None
-        learn(req.session_id, answered=assistant_msg.get("status") != "error",
-              by=switch["answered"] if switch else None)
+    _tell_auto(req, assistant_msg.get("status"))
     # 6. Update session bookkeeping (head_id, token tracking, model).
     # ``head_id`` is decided by the TurnWriter (turn_writer.py) — None
     # on a spawned turn, which update_session treats as "don't touch".
@@ -339,7 +350,7 @@ def finalize_turn(
                 req.session_id,
                 head_id=head_id,
                 last_prompt_tokens=prompt_tokens,
-                model=req.model_override or session.get("model"),
+                model=model_that_answered(req) or session.get("model"),
                 **TurnWriter(db, req).on_own_branch(),
             )
         except BranchConfigConflict:
@@ -515,8 +526,7 @@ def finalize_error_turn(
     all run. A retry then forks from this node's predecessor and
     the failed line stays visible without entering the retry's context.
     """
-    from openprogram.models.listing.auto_model import learn
-    learn(req.session_id, answered=False)
+    _tell_auto(req, "error")
     # Project auto-commit: the agent may well have edited files before
     # failing, and those edits are just as real as a successful turn's.
     try:

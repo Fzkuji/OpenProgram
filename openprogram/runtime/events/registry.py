@@ -28,6 +28,12 @@ class EventSpec:
     payload_doc: str  # what the payload dict carries
 
 
+#: Gate events that refuse nothing: a denial starts one more model turn. A hook
+#: that gave no answer never denies there, not even with ``fail_closed``: it
+#: would start model turns for as long as it cannot run.
+CONTINUES = frozenset({"turn.stop"})
+
+
 EVENTS: dict[str, EventSpec] = {
     "ws.frame": EventSpec(
         kind="notify",

@@ -508,6 +508,40 @@ def _handle_context(console, agent, session_id: str) -> bool:
     return False
 
 
+_NO_SNAPSHOT = {
+    "no_git": "Snapshots need Git, and none was found on this computer.",
+    "disk_full": "Snapshots need free disk space of twice the project's size.",
+    "no_folder": "The project folder could not be read for a snapshot.",
+    "off": "Snapshots are switched off (openprogram config set execution.file_snapshots snapshots).",
+    "home": "This conversation has no project, so its folder gets no snapshots.",
+    "first_copy": "The first snapshot of this project was not complete yet.",
+}
+
+
+def _rewind_facts(plan: dict) -> list[str]:
+    """What is in the way of a file, why there were no snapshots and who else worked in the folder: a line for each."""
+    kinds = {"link": "a link", "file": "a file"}
+    lines = [
+        f"{row['path']}: {kinds.get(row.get('blocker_kind'), 'a folder')} is now at {row.get('blocker')}. "
+        "Move or rename it, then rewind again."
+        for row in [*(plan.get("skipped") or []), *(plan.get("observed") or [])] if row.get("reason") == "in_the_way"
+    ]
+    if reasons := plan.get("no_snapshots"):
+        limits = plan["snapshot_limits"]
+        large = (f"The project has more than {limits['files']:,} files or {limits['bytes'] >> 30} GB, "
+                 "too many for snapshots.")
+        lines += [large if reason == "too_large" else _NO_SNAPSHOT.get(reason, "A snapshot of the project failed.")
+                  for reason in reasons]
+        lines.append(f"Of what commands and other tools changed, only files up to {limits['scanned_bytes'] >> 10} KB "
+                     "have a copy, 64 for each command.")
+    if beside := plan.get("beside"):
+        names = ", ".join(f'"{one["title"] or "Untitled"}"' if one["session_id"] else "one that is private or deleted"
+                          for one in beside)
+        lines.append(f"Other conversations worked in this folder at the same time: {names}. "
+                     "Some of these changes can be theirs.")
+    return lines
+
+
 def _handle_rewind(args: list[str], console, session_id: str) -> bool:
     """Roll back code + conversation to a chosen point (Claude Code /rewind style)."""
     if not session_id:
@@ -573,6 +607,8 @@ def _handle_rewind(args: list[str], console, session_id: str) -> bool:
             console.print("[dim]Commands ran on another machine. Files they changed there are not restored.[/]")
         if set(gaps) & {"background", "scan_limit"}:
             console.print("[dim]Commands may have changed other files that were not recorded.[/]")
+        for line in _rewind_facts(plan):
+            console.print(line, style="dim", markup=False)
         confirmed = len(args) > 1 and args[1].lower() == "confirm"
         if not confirmed:
             console.print(

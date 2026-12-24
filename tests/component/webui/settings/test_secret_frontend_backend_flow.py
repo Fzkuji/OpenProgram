@@ -27,6 +27,7 @@ from openprogram.models.auth.store import AuthStore, set_store_for_testing
 from openprogram.models.auth.types import Credential, CredentialData
 from openprogram.interfaces.server.routes.identity import provider_credentials, providers
 from openprogram.interfaces.server.routes.settings import config
+from tests.support.needs import node
 
 
 _STORED_SECRET = "sk-stored-secret-abc4"
@@ -120,6 +121,7 @@ def _displayed_mask(client: TestClient) -> str:
     return "····" + listing["credentials"][0]["key_tail"]
 
 
+@node
 def test_empty_submission_never_reaches_the_backend(secret_flow):
     """Blank input stops in the form, so the stored key survives untouched."""
     mask = _displayed_mask(secret_flow.client)
@@ -156,6 +158,7 @@ def test_every_mask_form_is_structurally_unsubmittable(secret):
     assert not is_nonempty_printable_ascii(mask)
 
 
+@node
 def test_resubmitted_mask_is_refused_by_form_and_backend(secret_flow):
     """The displayed mask is rejected twice over — and stores nothing.
 
@@ -175,6 +178,7 @@ def test_resubmitted_mask_is_refused_by_form_and_backend(secret_flow):
     assert _stored_secret(secret_flow.store) == _STORED_SECRET
 
 
+@node
 def test_form_drops_a_resubmitted_value_matching_the_displayed_mask(secret_flow):
     """The mask-equality guard itself, exercised with an ASCII stand-in.
 
@@ -186,6 +190,7 @@ def test_form_drops_a_resubmitted_value_matching_the_displayed_mask(secret_flow)
     ) == [None, None]
 
 
+@node
 def test_valid_replacement_rotates_and_retires_the_old_secret(secret_flow):
     """A real new value goes through, and the old one is gone for good."""
     mask = _displayed_mask(secret_flow.client)
@@ -228,6 +233,7 @@ def test_no_read_path_returns_either_secret_in_plaintext(secret_flow, monkeypatc
         assert _STORED_SECRET not in response.text, f"{path} leaked the credential"
 
 
+@node
 def test_config_save_round_trip_masks_on_read_back(secret_flow):
     """Saving through /api/config yields a mask, never the value."""
     save = secret_flow.client.post(

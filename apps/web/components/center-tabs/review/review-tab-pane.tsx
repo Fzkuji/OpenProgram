@@ -4,8 +4,9 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { ArrowLeft, ChevronDown, Eye, FileDiff, Minus, MoreHorizontal, Plus, Sparkles, Square } from "lucide-react";
 import { FileTypeIcon } from "@/components/files/file-type-icon";
 import { FileViewer } from "@/components/files/file-viewer";
-import { useChatFilesHere } from "@/lib/files/files-here";
-import { isAbsolutePath } from "@/lib/files/prose-file-paths";
+import { useChatFilesHere, useFolderHere } from "@/lib/files/files-here";
+import { useCurrentProject } from "@/lib/files/files-shared";
+import { besideLine, noSnapshotLine } from "@/lib/files/project-snapshots";
 import { OpenInEditorButton, useOpenInEditor } from "@/components/files/open-in-editor";
 import { Button } from "@/components/ui/button";
 import { HoverTip } from "@/components/ui/tooltip";
@@ -31,6 +32,7 @@ import {
 import { useTranslation } from "@/lib/i18n";
 import { ReviewDiff } from "./review-diff";
 import { canPreview } from "./review-diff-rows.ts";
+import { reviewFilePlace } from "./review-file-place.ts";
 import styles from "./review-tab-pane.module.css";
 
 import type {
@@ -320,6 +322,9 @@ const data = await requestReviewScope({
         error: data.error as string | undefined,
         reason: data.reason,
         linked_impacts: (data.linked_impacts as LinkedImpact[] | undefined) ?? [],
+        no_snapshots: data.no_snapshots,
+        snapshot_limits: data.snapshot_limits,
+        beside: data.beside,
         category: data.category as ReviewCategory | undefined,
         query: data.query as string | undefined,
         sort: data.sort as ReviewSort | undefined,
@@ -411,6 +416,7 @@ const data = await requestReviewScope({
         prev_cursor: data.prev_cursor as string | null | undefined,
         line_count: data.line_count as number | undefined,
         continued: data.continued as boolean | undefined,
+        modes: data.modes as [string, string] | undefined,
         error: data.error as string | undefined,
       });
     })();
@@ -439,23 +445,33 @@ const data = await requestReviewScope({
     [scopeState.files, selectedPath],
   );
   const selectedIndex = scopeState.files.findIndex((file) => file.path === selectedPath);
-  const previewable = selected ? canPreview(selected) : false;
+  // The working file, here or in the project's folder on another machine.
+  // The project read before counts while the list is read again.
+  const listed = useCurrentProject({ sessionId, chatKey: sessionId });
+  const [known, setKnown] = useState({ sessionId, project: listed });
+  if (known.sessionId !== sessionId || (listed !== undefined && known.project !== listed)) setKnown({ sessionId, project: listed });
+  const project = known.project;
+  const folderHere = useFolderHere(project);
+  const chatHere = useChatFilesHere(sessionId);
+  const place = selected && selected.op !== "delete"
+    ? reviewFilePlace(selected.path, scopeState.source === "git", { project, folderHere, chatHere }) : null;
+  const previewable = place && selected ? canPreview(selected) : false;
   const showPreview = view === "preview" && previewable;
-  // The working file on this computer: not a deleted one, nor one of a
-  // paired computer.
-  const filesHere = useChatFilesHere(sessionId);
-  const editorPath = filesHere && selected && selected.op !== "delete" && isAbsolutePath(selected.path) ? selected.path : null;
+  const editorPath = place?.editor ?? null;
   const firstChange = () => {
     const [hunk] = diffState.diff ? reviewHunks(diffState.diff, selected?.op, diffState.continued) : [];
     return hunk ? hunkFirstChange(hunk) : undefined;
   };
   const codeEditor = useOpenInEditor({ path: editorPath ?? "" });
-  const shownLine = !showPreview && editorPath && fileLine?.path === selectedPath ? fileLine.line : null;
+  const shownLine = !showPreview && place && fileLine?.path === selectedPath ? fileLine.line : null;
   const showFileLine = (line: number) => {
     diffScroll.current = diffBody.current?.scrollTop ?? 0;
     setFileLine({ path: selectedPath, line });
   };
   const backToDiff = () => setFileLine(null);
+  const fileShown = showPreview || shownLine !== null;
+  const undrawn = ["large", "large_line", "binary", "submodule"].includes(diffState.diff_state ?? "");
+  const diffDrawn = !!selected && !!diffState.diff && !diffState.error && scopeState.status === "ready" && !undrawn;
   useLayoutEffect(() => {
     if (shownLine === null && diffScroll.current && diffBody.current) {
       diffBody.current.scrollTop = diffScroll.current;
@@ -513,6 +529,8 @@ const data = await requestReviewScope({
   // why the server could not list them. Nothing while they are read.
   const notice = reviewScopeIsEmpty(scopeState) ? text("No changes in this scope", "此范围没有修改")
     : !scopeState.loading && scopeState.status === "unavailable" ? unlisted[scopeState.reason ?? ""] : undefined;
+  // Only the lists of what the agent changed say it; Git answers the others.
+  const facts = scopeState.loading ? [] : [noSnapshotLine(scopeState, text), besideLine(scopeState.beside, text)].filter(Boolean);
   const diffPages = Boolean(selected) && !showPreview && shownLine === null
     && (diffHistory.length > 0 || diffState.next_cursor != null);
 
@@ -782,6 +800,9 @@ const data = await requestReviewScope({
           </DropdownMenuContent>
         </DropdownMenu>
       </header>
+      {facts.length ? (
+        <div className={styles.facts}>{facts.map((line) => <p key={line}>{line}</p>)}</div>
+      ) : null}
 
       <div className={`${styles.body} grid grid-cols-[minmax(0,1fr)] flex-1 min-h-0`}>
         <aside className={styles.files} aria-label={text("Changed files", "修改的文件")}>
@@ -987,10 +1008,8 @@ const data = await requestReviewScope({
               <div className={styles.empty}>
                 {scopeState.files.length ? text("Select a file to inspect", "选择文件以查看差异") : notice}
               </div>
-            ) : shownLine !== null ? (
-              <div className={styles.preview}><FileViewer projectId="" path={selected.path} abs sessionId={sessionId} line={shownLine} /></div>
-            ) : showPreview ? (
-              <div className={styles.preview}><FileViewer projectId="" path={selected.path} abs sessionId={sessionId} /></div>
+            ) : fileShown && place ? (
+              <div className={styles.preview}><FileViewer {...place.view} sessionId={sessionId} line={shownLine ?? undefined} /></div>
             ) : diffState.diff === undefined || diffState.error || scopeState.status !== "ready" ? (
               // No diff to draw: still on its way, refused, or the scope was
               // too large to keep for reading diffs from.
@@ -1001,9 +1020,18 @@ const data = await requestReviewScope({
               <div className={styles.empty}>{text("Binary file", "二进制文件")}</div>
             ) : diffState.diff_state === "submodule" ? (
               <div className={styles.empty}>{text("Submodule", "子模块")}</div>
-            ) : diffState.diff ? (
-              <ReviewDiff
-                diff={diffState.diff}
+            ) : diffDrawn ? null : (
+              <div className={styles.empty}>
+                {diffState.modes
+                  ? text(`Permissions changed from ${diffState.modes[0]} to ${diffState.modes[1]}`,
+                    `权限由 ${diffState.modes[0]} 改为 ${diffState.modes[1]}`)
+                  : text("No textual changes", "没有文本改动")}
+              </div>
+            )}
+            {diffDrawn ? (
+              // It stays mounted behind the file, with a comment that is being written.
+              <div className={fileShown ? "hidden" : undefined}><ReviewDiff
+                diff={diffState.diff!}
                 continued={diffState.continued}
                 op={selected?.op}
                 // Revert writes the working file on this computer, so not the
@@ -1013,7 +1041,7 @@ const data = await requestReviewScope({
                 onStageHunk={stageChange}
                 onOpenLine={editorPath && codeEditor.current ? (line) => void codeEditor.open(undefined, line) : undefined}
                 openLineLabel={codeEditor.label}
-                onShowLine={editorPath ? showFileLine : undefined}
+                onShowLine={place ? showFileLine : undefined}
                 onComment={commentOnLine}
                 comments={fileComments}
                 onEditComment={(id, body) => notes.editComment(sessionId, id, body)}
@@ -1021,10 +1049,8 @@ const data = await requestReviewScope({
                 findings={fileFindings}
                 onDismissFinding={(id) => notes.removeFinding(sessionId, id)}
                 onFixFinding={fixFinding}
-              />
-            ) : (
-              <div className={styles.empty}>{text("No textual changes", "没有文本改动")}</div>
-            )}
+              /></div>
+            ) : null}
             {diffPages ? (
               <div className={styles.diffPagination}>
                 <Button

@@ -77,6 +77,7 @@ export function ExplorerHeader({
   actions,
   searchOpen,
   onSearchOpenChange,
+  searchRequest = 0,
   query,
   onQueryChange,
   mode,
@@ -102,6 +103,8 @@ export function ExplorerHeader({
   actions?: ReactNode;
   searchOpen: boolean;
   onSearchOpenChange: (open: boolean) => void;
+  /** Counts the times the search was asked for outside the header; each one focuses the field. */
+  searchRequest?: number;
   query: string;
   onQueryChange: (query: string) => void;
   mode: ExplorerSearchMode;
@@ -141,7 +144,7 @@ export function ExplorerHeader({
   useEffect(() => () => clearRevealTimer(), []);
   useEffect(() => {
     if (searchOpen) searchRef.current?.focus();
-  }, [searchOpen, folder, mode]);
+  }, [searchOpen, folder, mode, searchRequest]);
 
   const closeSearch = () => {
     onQueryChange("");

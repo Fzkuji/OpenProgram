@@ -118,6 +118,51 @@ def test_the_list_has_each_pull_requests_branch_and_checks_and_goes_on(gh) -> No
     assert _sent(gh[-1])["variables"]["after"] == "p2"
 
 
+def test_checks_past_the_first_hundred_are_counted_and_known_as_required(gh, monkeypatch) -> None:
+    """GitHub gives a hundred checks at a time; the failing one is number 201."""
+    names = [f"build ({n})" for n in range(200)] + ["last"]
+    view = [{"__typename": "CheckRun", "name": name, "status": "COMPLETED",
+             "conclusion": "FAILURE" if name == "last" else "SUCCESS", "detailsUrl": "d"} for name in names]
+
+    def page(start):
+        return {"nodes": [{"commit": {"statusCheckRollup": {"contexts": {
+            "pageInfo": {"hasNextPage": start + 100 < len(view), "endCursor": f"at {start + 100}"},
+            "nodes": [{**row, "isRequired": row["name"] == "last"} for row in view[start:start + 100]]}}}}]}
+    answered = pull_requests._gh
+    more = []
+
+    def answer(root, *args, stdin=None, timeout=0):
+        query = json.loads(stdin)["query"] if stdin else ""
+        if "MoreChecks" not in query:
+            return answered(root, *args, stdin=stdin, timeout=timeout)
+        more.append(query)
+        start = next(start for start in (100, 200) if f'"at {start}"' in query)
+        return json.dumps({"data": {"repository": {"p7": {"commits": page(start)}}}})
+    monkeypatch.setattr(pull_requests, "_gh", answer)
+    monkeypatch.setitem(ROW, "commits", page(0))
+    monkeypatch.setitem(THREADS["data"]["repository"]["pullRequest"], "commits", page(0))
+    monkeypatch.setitem(VIEW, "statusCheckRollup", view)
+    (row,) = pull_requests.list_open("/repo")["pulls"]
+    assert (row["checks"]["total"], row["checks"]["passed"], row["checks"]["failed_count"]) == (201, 200, 1)
+    assert row["checks"]["failed"] == [{"name": "last", "url": "d"}] and len(more) == 2
+    checks = pull_requests.read("/repo", 7)["checks"]
+    assert [check["name"] for check in checks if check["required"]] == ["last"]
+
+
+@pytest.mark.parametrize("origin, head, cross, own", [
+    ("o", "o", False, True), ("o", "stranger", True, False),
+    # A checkout of the person's own fork: its pull request comes from there, not from the repository asked.
+    ("Me", "me", True, True), ("me", "o", False, False),
+    (None, "o", False, True), (None, "stranger", True, False), ("o", None, True, False),
+])
+def test_a_branch_of_another_fork_is_not_the_folders(gh, monkeypatch, origin, head, cross, own) -> None:
+    monkeypatch.setattr(folder_git, "_push_owner", lambda root: origin)
+    monkeypatch.setitem(ROW, "isCrossRepository", cross)
+    monkeypatch.setitem(ROW, "headRepositoryOwner", {"login": head} if head else None)
+    assert pull_requests.list_open("/repo")["pulls"][0]["in_origin"] is own
+    assert "headRepositoryOwner" in _sent(gh[-1])["query"]
+
+
 @pytest.mark.parametrize("which, words, terms", [
     ("mine", "", "repo:o/r is:pr is:open author:@me sort:updated-desc"),
     ("review", "", "repo:o/r is:pr is:open review-requested:@me sort:updated-desc"),

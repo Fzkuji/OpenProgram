@@ -6,7 +6,7 @@
 <thead><tr><th scope="col">Platform</th><th scope="col">Install</th><th scope="col">Terminal panes</th></tr></thead>
 <tbody>
 <tr><th scope="row">macOS</th><td>Architecture-matched DMG, copy <code translate="no">OpenProgram.app</code> to <code translate="no">/Applications</code>. Developer ID signed, notarized.</td><td>Login shell</td></tr>
-<tr><th scope="row">Windows</th><td>From v1.2.0: per-user <code translate="no">win-x64.exe</code> on a <a href="https://github.com/Fzkuji/OpenProgram/releases">GitHub Release</a> (<a href="../install/install.html#windows">steps</a>). Before that, use a source checkout and the browser UI.</td><td>PowerShell through ConPTY</td></tr>
+<tr><th scope="row">Windows</th><td>From v1.2.0: per-user <code translate="no">win-x64.exe</code> on a <a href="https://github.com/Fzkuji/OpenProgram/releases">GitHub Release</a> (<a href="../install/install.html#windows">steps</a>). Before that, use a source checkout and the browser UI.</td><td>PowerShell through ConPTY, or <a href="#terminal-tabs">another installed shell</a></td></tr>
 <tr><th scope="row">Linux</th><td><a href="../install/install.html#linux">deb or AppImage</a>, from v1.1.0.</td><td>Absolute <code translate="no">SHELL</code>, then <code translate="no">/bin/bash</code>, <code translate="no">/bin/sh</code>. Reports a missing shell before starting.</td></tr>
 </tbody>
 </table>
@@ -196,12 +196,12 @@
 <thead class="sr"><tr><th scope="col">Aspect</th><th scope="col">Behavior</th></tr></thead>
 <tbody>
 <tr><th scope="row">Commands found</th><td>The configurations of <code translate="no">.claude/launch.json</code> (the file Claude Code reads), then the <code translate="no">dev</code>, <code translate="no">develop</code>, <code translate="no">start</code> or <code translate="no">serve</code> script of <code translate="no">package.json</code> in the project, its folders and those below <code translate="no">apps</code> and <code translate="no">packages</code>, then Django, Flask, FastAPI, Streamlit, Gradio, Rails, Laravel, Hugo, Jekyll and plain <code translate="no">index.html</code> pages</td></tr>
-<tr><th scope="row">Address</th><td>Read from what the server prints, else the port the command uses. If that port is taken, a free one is passed in <code translate="no">PORT</code>.</td></tr>
+<tr><th scope="row">Address</th><td>Read from what the server prints, else the port the command uses. If that port is taken, a free one is passed in <code translate="no">PORT</code>, or in the command for a server that takes its port there, such as Django, Flask, FastAPI and Jekyll.</td></tr>
 <tr><th scope="row">Missing dependencies</th><td>The chip asks before it installs them, then starts the server; you can also start without installing. <code translate="no">package.json</code>: with the project's package manager. <code translate="no">uv.lock</code> and <code translate="no">requirements.txt</code>: into the project's own environment, <code translate="no">.venv</code>, which is created when there is none. <code translate="no">composer.json</code>: with Composer. Ruby gems and other lists are yours to install.</td></tr>
 <tr><th scope="row">While it runs</th><td>The chip shows the page again or stops the server. The server is also listed in <strong>Activity</strong> with its output, where you can show its page or stop it.</td></tr>
 <tr><th scope="row">New chat</th><td>Works before the first message once a project is chosen. The server goes on when you send; it stops when you close the chat without sending.</td></tr>
 <tr><th scope="row">If it ends</th><td>The chip shows the last line it printed, and the install command when the dependencies are missing</td></tr>
-<tr><th scope="row">Stops</th><td>When you stop it, when the conversation is deleted or archived, a minute after the App it was started in is closed, and when OpenProgram's background service stops</td></tr>
+<tr><th scope="row">Stops</th><td>When you stop it, when the conversation is deleted or archived (those its sub-agents started too), a minute after the App it was started in is closed, and when OpenProgram's background service stops</td></tr>
 <tr><th scope="row">The Agent</th><td>Starts the same preview with <code translate="no">project_preview</code> when you ask, under the permission rules of <code translate="no">bash</code>. While one runs it is told to check: the page reloads, and it reads the screenshot, the console errors and the failed requests.</td></tr>
 </tbody>
 </table>
@@ -294,9 +294,9 @@
 <h3 id="terminal-tabs">Terminal tabs</h3>
 <p>Click the shell's name at the top of a Terminal tab to open another tab with a different shell, or to choose the <strong>Default shell</strong> for new terminals. A Claude Code tab has the same menu for the shell it starts through; <strong>Automatic</strong> uses the shell of your system.</p>
 <p>On Windows the list holds PowerShell 7, Windows PowerShell, Command Prompt, Git Bash and each WSL distribution, as far as they are installed; on macOS and Linux the installed shells.</p>
-<p>After the App restarts, a terminal you typed into shows its earlier text and a line that its program has ended, then starts a new shell in the folder the old one was last in. On Windows, scroll up to see the text.</p>
+<p>After the App restarts, or when you return to a terminal whose shell has ended or whose window was closed, a terminal you typed into shows its earlier text and a line that its program has ended, then starts a new shell in the folder the old one was last in. On Windows, scroll up to see the text.</p>
 <p>If the folder is gone or the shell did not report it, the new shell starts in the project folder. Closing the tab, <strong>Clear terminal</strong> and <strong>Restart process</strong> delete the text.</p>
-<p>The text is encrypted for your Windows user on Windows; on macOS and Linux only your user can read the files. To keep none, turn off <strong>Settings → General → Terminal → Keep terminal text after a restart</strong>, which also deletes what is kept.</p>
+<p>The text is encrypted for your Windows user on Windows; on macOS and Linux only your user can read the files. To keep none, turn off <strong>Settings → General → Terminal → Keep terminal text after a restart</strong>, which also deletes what is kept. What a terminal shows before you turn it on again is not kept later.</p>
 <h3>Shared terminals</h3>
 <p>Select a Terminal resource to attach its view. Agent and user share shell, directory, environment and output; hiding the view leaves the shell running.</p>
 <table class="stack fixed">

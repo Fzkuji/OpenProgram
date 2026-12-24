@@ -1,11 +1,13 @@
 """Turn-context helpers used by trusted file-mutating tools."""
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import logging
 import os
 import threading
 import time
+from collections import Counter, OrderedDict
 from collections.abc import Callable
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -275,12 +277,80 @@ def _snapshot_folder(shim, workdir: str | Path, worktree: str | None) -> str | N
     return os.path.expanduser(str(project.path))
 
 
+def _why_no_folder(shim) -> str | None:
+    """The reason of ``NoSnapshot`` for a conversation :func:`_snapshot_folder` finds no folder for.
+
+    ``None`` for a project on another machine, whose files no scan here looks for either.
+    """
+    from openprogram.state.store.project import project_for_session
+    from openprogram.state.store.project.project_store import folder_is_here
+
+    project = project_for_session(shim.session_id)
+    if project is None or not getattr(project, "path", "") or getattr(project, "is_default", False):
+        return "home"
+    return "no_folder" if folder_is_here(project) else None
+
+
+#: The reasons noted for running turns, so that each is written once.
+_noted: set[tuple[str, str, str]] = set()
+
+
+def _note_no_snapshot(shim, turn_id: str, reason: str | None) -> None:
+    """Keep why a tool of the turn had no snapshot, for Rewind and Review to say."""
+    if reason is None:
+        return
+    key = str(shim.store._session_dir(shim.session_id)), turn_id, reason
+    if key in _noted:
+        return
+    try:
+        with _locked_checkpoint() as active:
+            if active is not None:
+                PromptCheckpoints(active[0].session_dir).note_no_snapshot(turn_id, reason)
+        if len(_noted) > 10_000:
+            _noted.clear()
+        _noted.add(key)
+    except Exception:
+        _log.debug("the reason for no snapshot is not noted", exc_info=True)
+
+
 def _lies_in(path: str | Path, folder: str | Path) -> bool:
     return under(os.path.normcase(resolved_path(path)), os.path.normcase(resolved_path(folder)))
 
 
 #: The snapshot from before the first edit or command of each running turn.
 _turns: dict[tuple[str, str], Any] = {}
+#: How many loops of each turn run: a function called in a turn has one of its own.
+_loops: Counter[tuple[str, str]] = Counter()
+#: The turns that ended last. A snapshot that was still being taken then is not kept for them.
+_ended_turns: OrderedDict[tuple[str, str], None] = OrderedDict()
+_ENDED_TURNS = 10_000
+_turns_lock = threading.Lock()
+
+
+def _turn_key(shim, turn_id: str) -> tuple[str, str]:
+    return str(shim.store._session_dir(shim.session_id)), turn_id
+
+
+def begin_turn() -> None:
+    """The turn that runs here starts, or goes on; :func:`finish_turn` is the other end."""
+    active = _active_turn()
+    if active is not None:
+        key = _turn_key(*active)
+        with _turns_lock:
+            _loops[key] += 1
+            _ended_turns.pop(key, None)
+
+
+def _keep_for_turn(key: tuple[str, str], point) -> None:
+    """Hold the snapshot for :func:`finish_turn`, unless that ran while the snapshot was taken."""
+    from openprogram.state.store.snapshot import project_snapshots
+
+    with _turns_lock:
+        if key not in _ended_turns and _turns.get(key) is None:
+            _turns[key] = point
+            return
+    if point is not None:
+        project_snapshots.drop(point)
 
 
 def _snapshot_turn(path: str) -> None:
@@ -293,19 +363,20 @@ def _snapshot_turn(path: str) -> None:
     from openprogram.state.facts.execution import current_worktree
 
     active = _active_turn()
-    if active is None or (active[0].session_id, active[1]) in _turns or project_snapshots.mode() == project_snapshots.SCAN:
+    if active is None or _turn_key(*active) in _turns or project_snapshots.mode() == project_snapshots.SCAN:
         return
     shim, turn_id = active
     try:
         folder = _snapshot_folder(shim, path, current_worktree())
         if folder is None or not _lies_in(path, folder):
             return
-        _turns[shim.session_id, turn_id] = project_snapshots.take(folder, shim.session_id, turn_id, wait=0, tool="turn")
+        point = project_snapshots.take(folder, shim.session_id, turn_id, wait=0, tool="turn")
+        _keep_for_turn(_turn_key(shim, turn_id), point)
     except project_snapshots.NoSnapshot as reason:
         if reason.reason != "first_copy":
-            _turns[shim.session_id, turn_id] = None
+            _keep_for_turn(_turn_key(shim, turn_id), None)
     except Exception:
-        _turns[shim.session_id, turn_id] = None
+        _keep_for_turn(_turn_key(shim, turn_id), None)
         _log.warning("no snapshot before the first edit of a turn", exc_info=True)
 
 
@@ -319,7 +390,15 @@ def finish_turn() -> None:
     if active is None:
         return
     shim, turn_id = active
-    point = _turns.pop((shim.session_id, turn_id), None)
+    key = _turn_key(shim, turn_id)
+    with _turns_lock:
+        point = _turns.pop(key, None)
+        _loops[key] -= 1
+        if _loops[key] <= 0:
+            del _loops[key]
+            _ended_turns[key] = None
+            while len(_ended_turns) > _ENDED_TURNS:
+                _ended_turns.popitem(last=False)
     record_left_running()
     if point is not None:
         try:
@@ -382,6 +461,8 @@ class _FirstCopy:
         self.root = folder
         self._lock = threading.Lock()
         self._point = None
+        #: Why there is none (``NoSnapshot.reason``).
+        self.reason = "first_copy"
         self._over = False
         self._waits = True
         self._waiting = threading.Thread(target=self._wait, name="first-snapshot-of-a-turn", daemon=True)
@@ -393,7 +474,8 @@ class _FirstCopy:
         try:
             store = project_snapshots.open_store(self.root)
             store.begin_first_copy(until - time.monotonic())
-        except project_snapshots.NoSnapshot:
+        except project_snapshots.NoSnapshot as refusal:
+            self.reason = refusal.reason
             return None
         self._waits, store.waited = not store.waited, True
         self._take["before"] = time.monotonic()
@@ -409,6 +491,7 @@ class _FirstCopy:
             point = project_snapshots.take_first(self.root, **self._take)
         except project_snapshots.NoSnapshot as reason:
             _log.info("the scan covers this turn, there is no snapshot: %s", reason)
+            self.reason = reason.reason
             return
         except Exception:
             _log.warning("the scan covers this turn, the snapshot failed", exc_info=True)
@@ -437,8 +520,12 @@ def _snapshot_before(
     """
     from openprogram.state.store.snapshot import project_snapshots
 
-    folder = _snapshot_folder(shim, workdir, worktree) if project_snapshots.mode() != project_snapshots.SCAN else None
+    if project_snapshots.mode() == project_snapshots.SCAN:
+        _note_no_snapshot(shim, turn_id, "off")
+        return None, False
+    folder = _snapshot_folder(shim, workdir, worktree)
     if folder is None:
+        _note_no_snapshot(shim, turn_id, _why_no_folder(shim))
         return None, False
     try:
         if _lies_in(workdir, folder) and not project_snapshots.open_store(folder).complete():
@@ -450,8 +537,10 @@ def _snapshot_before(
         return point, _lies_in(workdir, folder)
     except project_snapshots.NoSnapshot as reason:
         _log.info("the scan covers this command, there is no snapshot: %s", reason)
+        _note_no_snapshot(shim, turn_id, reason.reason)
     except Exception:
         _log.warning("the scan covers this command, the snapshot failed", exc_info=True)
+        _note_no_snapshot(shim, turn_id, "failed")
     return None, False
 
 
@@ -459,8 +548,9 @@ def _share_with_turn(shim, turn_id: str, point) -> None:
     """Let :func:`finish_turn` compare with the snapshot before the first command of a turn."""
     from openprogram.state.store.snapshot import project_snapshots
 
-    if _turns.get((shim.session_id, turn_id)) is None:
-        _turns[shim.session_id, turn_id] = project_snapshots.share(point, "turn")
+    key = _turn_key(shim, turn_id)
+    if _turns.get(key) is None and key not in _ended_turns:
+        _keep_for_turn(key, project_snapshots.share(point, "turn"))
 
 
 def prepare_bash_checkpoint(
@@ -513,6 +603,98 @@ def prepare_bash_checkpoint(
     except Exception:
         _log.debug("prepare_bash_checkpoint skipped", exc_info=True)
         return None
+
+
+async def prepared_in_thread(prepare: Callable[..., dict[str, Any] | None], *args: Any, **options: Any) -> dict[str, Any] | None:
+    """What ``prepare`` answers, one of the two functions here that look at the files before a tool.
+
+    It runs in a thread. When the turn is stopped while it runs, nobody records
+    what comes after, so what it answers is dropped.
+    """
+    lock, answers, over = threading.Lock(), [], False
+
+    def work() -> None:
+        state = prepare(*args, **options)
+        with lock:
+            if not over:
+                answers.append(state)
+                return
+        _discard(state)
+
+    try:
+        await asyncio.to_thread(work)
+    except asyncio.CancelledError:
+        with lock:
+            over = True
+        for state in answers:
+            _discard(state)
+        raise
+    return answers[0]
+
+
+def _discard(state: dict[str, Any] | None) -> None:
+    """Forget the snapshot of a tool that did not run."""
+    from openprogram.state.store.snapshot import project_snapshots
+
+    point = (state or {}).get("snapshot")
+    if isinstance(point, _FirstCopy):
+        point = point.close(0)
+    if point is not None:
+        project_snapshots.drop(point)
+
+
+def prepare_unreported_changes(tool: str) -> dict[str, Any] | None:
+    """What the files are before ``tool`` runs, which changes files and does not say which: an MCP server's, say.
+
+    The snapshot is the turn's: :func:`finish_turn` compares with it, so
+    later tools of the turn take none, and the answer is ``None``. Any other
+    answer is for :func:`record_unreported_changes` once the tool returned:
+    the scan covers the tool, the first copy of the project goes on, or the
+    snapshot of the turn is of another folder.
+    """
+    from openprogram.state.facts.execution import current_worktree
+    from openprogram.state.store.snapshot import project_snapshots
+
+    active = _active_turn()
+    if active is None:
+        return None
+    try:
+        worktree = current_worktree()
+        folder = worktree or _snapshot_folder(active[0], "", None)
+        if folder is None:
+            _note_no_snapshot(*active, _why_no_folder(active[0]))
+            return None
+        if not os.path.isdir(folder):
+            return None  # The project is on another machine.
+        point = _turns.get(_turn_key(*active))
+        if point is not None and _lies_in(folder, point.root):
+            return None
+    except Exception:
+        _log.debug("prepare_unreported_changes skipped", exc_info=True)
+        return None
+    state = prepare_bash_checkpoint(folder, worktree=worktree, tool=tool)
+    if state is None:
+        return None
+    point = _turns.get(_turn_key(*active))
+    # The turn holds one snapshot; after a change of the worktree it is of another folder.
+    if "scan" not in state and point is not None and point.root == state["snapshot"].root:
+        project_snapshots.drop(state["snapshot"])
+        return None
+    return {**state, "folder": folder}
+
+
+def record_unreported_changes(tool: str, state: dict[str, Any] | None, *, left: str | None = None) -> None:
+    """Record what changed while ``tool`` ran, where :func:`finish_turn` does not.
+
+    ``left`` is the background session in which the tool goes on:
+    :func:`record_left_running` records what it changes later.
+    """
+    from openprogram.state.facts.execution import current_worktree
+
+    folder = state.pop("folder") if state is not None else None
+    if left is not None and state is None and (folder := current_worktree()) and os.path.isdir(folder):
+        state = prepare_bash_checkpoint(folder, worktree=folder, tool=tool)
+    record_bash_mutations(folder, state, still_running=left is not None, tool=tool, command=left)
 
 
 def _paired_by_file(before: workspace_scan.Scan, after: workspace_scan.Scan) -> workspace_scan.Scan:
@@ -705,7 +887,10 @@ def record_bash_mutations(
     covered = None
     if isinstance(pre_state.get("snapshot"), _FirstCopy):
         # The turn is over, so this is not the wait of its start; it is due once in a project.
-        pre_state["snapshot"] = pre_state["snapshot"].close(_FIRST_COPY_SECONDS)
+        first = pre_state["snapshot"]
+        pre_state["snapshot"] = first.close(_FIRST_COPY_SECONDS)
+        if pre_state["snapshot"] is None and (active := _active_turn()) is not None:
+            _note_no_snapshot(*active, first.reason)
         pre_state["unsure"] = pre_state["snapshot"].unsure if pre_state["snapshot"] is not None else None
     if pre_state.get("snapshot") is not None:
         if command is not None:
@@ -774,7 +959,7 @@ def _record_snapshot(
                 turn_id, reasons, [path for path in changes.unsaved if path not in elsewhere])
         files = [change for change in changes.files if change.path not in elsewhere]
         if rest and files:
-            state = lambda value: (value.get("kind"), value.get("digest"))
+            state = lambda value: (value.get("kind"), value.get("digest"), value.get("mode"))
             known = {os.path.normcase(str(row.get("path"))): state(row.get("after") or {})
                      for row in store.list_file_history(turn_id)}
             files = [change for change in files if known.get(os.path.normcase(change.path)) != state(change.after)]

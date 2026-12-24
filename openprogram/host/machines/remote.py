@@ -5,12 +5,19 @@ Every operation is one shell command through the machine's backend, which
 takes bytes on stdin and returns them on stdout (``run_bytes``), so nothing
 is lost to text decoding.
 
+A file replaced by :meth:`RemoteFS.write_bytes` can be held to the content it had
+(``expected``): the command compares the file's SHA-256 on the machine right
+before it puts the new one in its place. A file sent by :meth:`RemoteFS.put`
+arrives in pieces and takes its name only when all of it is there. One read
+by :meth:`RemoteFS.get` comes in pieces too, whatever its size.
+
 Read-before-edit protection works like the local one: a successful
 read records the file's SHA-256 for the session, and a later edit or
 overwrite is refused when the file was never read or has changed since.
 """
 from __future__ import annotations
 
+import contextlib
 import functools
 import hashlib
 import json
@@ -18,6 +25,7 @@ import os
 import re
 import secrets
 import shlex
+import subprocess
 import threading
 from dataclasses import dataclass
 from typing import Optional
@@ -25,7 +33,8 @@ from typing import Optional
 from openprogram.host.machines import Machine, MachineError, current_environment, get_environment
 
 
-MAX_READ_BYTES = 32 * 1024 * 1024
+#: The largest file read at once; as large as a document opened on this computer may be.
+MAX_READ_BYTES = 64 * 1024 * 1024
 _MODE = re.compile(r"[0-7]{3,4}")
 _CACHE_MAX_ENTRIES = 512
 _workdirs: dict[tuple[str, str], str] = {}
@@ -47,6 +56,45 @@ FRESH = "fresh"
 
 def _q(path: str) -> str:
     return shlex.quote(path)
+
+
+class ChangedThere(OSError):
+    """The file on the machine does not have the content it was expected to have."""
+
+
+class TooLarge(OSError):
+    """The file is larger than what is read at once."""
+
+
+class SumUnavailable(OSError):
+    """The machine has no program that computes a SHA-256."""
+
+
+#: ``expected`` of a file that is not there.
+ABSENT = "absent"
+#: What the commands here exit with.
+_CHANGED, _NO_SUM, _EXISTS, _NO_FOLDER, _CUT_OFF = 31, 32, 33, 34, 35
+#: ``op_sum FILE`` prints the SHA-256 of a file, or nothing where no program computes one.
+_SUM = ('op_sum() { { sha256sum < "$1" || shasum -a 256 < "$1" || openssl dgst -sha256 -r < "$1"; } '
+        "2>/dev/null | cut -c1-64; }; ")
+#: ``op_new FROM TO`` gives a finished file a name that is free, in one step; it fails when the name is taken.
+#: Where the drive has no hard links, an empty file takes the name first and is then replaced.
+_NEW = ('op_new() { ln -- "$1" "$2" 2>/dev/null && { rm -f -- "$1"; return 0; }; '
+        '{ [ -e "$2" ] || [ -L "$2" ]; } && return 1; '
+        '( set -C; : > "$2" ) 2>/dev/null && mv -f -- "$1" "$2"; }; ')
+
+
+def _still(expected: str) -> str:
+    """Shell that ends the command unless ``$p`` has the content ``expected`` (a SHA-256)."""
+    return (f'[ -f "$p" ] || exit {_CHANGED}; op_is=$(op_sum "$p"); [ -n "$op_is" ] || exit {_NO_SUM}; '
+            f'[ "$op_is" = {_q(expected)} ] || exit {_CHANGED}; ')
+
+
+def _raise_unexpected(code: int, path: str) -> None:
+    if code == _CHANGED:
+        raise ChangedThere(f"{path} changed on its machine meanwhile; nothing was written")
+    if code == _NO_SUM:
+        raise SumUnavailable(f"no program there computes the SHA-256 of {path}")
 
 
 @dataclass
@@ -111,7 +159,7 @@ class RemoteFS:
             f"sz=$(printf '%s' \"$sz\" | tr -d '[:space:]'); "
             f"if [ \"$sz\" -gt {MAX_READ_BYTES} ]; then echo \"$sz\" >&2; exit 24; fi; "
             f"cat -- {qp}",
-            timeout=120,
+            timeout=240,
         )
         if code == 21:
             raise IsADirectoryError(path)
@@ -119,14 +167,36 @@ class RemoteFS:
             raise FileNotFoundError(path)
         if code == 24:
             size_str = err.decode("utf-8", "replace").strip() or f">{MAX_READ_BYTES}"
-            raise OSError(f"{path} is {size_str} bytes; the remote read limit is {MAX_READ_BYTES} bytes")
+            raise TooLarge(f"{path} is {size_str} bytes; the remote read limit is {MAX_READ_BYTES} bytes")
         if code != 0:
             raise OSError(err.decode("utf-8", "replace").strip() or f"cat exited {code}")
         return out
 
-    def write_bytes(self, path: str, data: bytes, mode: str = "") -> None:
+    def write_bytes(self, path: str, data: bytes, mode: str = "", *, expected: str | None = None) -> None:
         """Replace the file, which keeps its mode and stays the target of a link to it. ``mode`` is the
-        octal mode of one that is not there."""
+        octal mode of one that is not there.
+
+        With ``expected`` (the SHA-256 of its content, or ``ABSENT``) the command that writes also
+        compares, and :class:`ChangedThere` says that the file is another one now. A machine
+        without a program for the SHA-256 has the file compared here, before the write.
+        """
+        if expected is None or expected == ABSENT:
+            return self._write_bytes(path, data, mode, expected)
+        try:
+            self._write_bytes(path, data, mode, expected)
+        except SumUnavailable:
+            self._compare_here(path, expected)
+            self._write_bytes(path, data, mode, None)
+
+    def _compare_here(self, path: str, expected: str) -> None:
+        try:
+            current = hashlib.sha256(self.read_bytes(path)).hexdigest()
+        except FileNotFoundError:
+            current = ABSENT
+        if current != expected:
+            _raise_unexpected(_CHANGED, path)
+
+    def _write_bytes(self, path: str, data: bytes, mode: str, expected: str | None) -> None:
         # Write to a sibling temp file and rename, so a dropped connection
         # never leaves a half-written target behind.
         tmp = f"{path}.openprogram-tmp-{os.getpid()}-{secrets.token_hex(4)}"
@@ -142,10 +212,16 @@ class RemoteFS:
             "if [ -L \"$p\" ]; then r=$(readlink -f -- \"$p\" 2>/dev/null) && [ -n \"$r\" ] && p=$r; fi; "
             f"if [ -f \"$p\" ]; then cp -p -- \"$p\" {_q(tmp)}"
             + (f"; else : > {_q(tmp)} && chmod {mode} {_q(tmp)}" if mode else "")
-            + f"; fi && cat > {_q(tmp)} && mv -f -- {_q(tmp)} \"$p\"",
+            # A file that its owner may not write is made writable for the length of the write.
+            + f"; fi && op_ro= && {{ [ ! -e {_q(tmp)} ] || [ -w {_q(tmp)} ] || {{ op_ro=1; chmod u+w {_q(tmp)}; }}; }} && cat > {_q(tmp)} && "
+            + f"{{ [ -z \"$op_ro\" ] || chmod u-w {_q(tmp)}; }} && "
+            + (f"mv -f -- {_q(tmp)} \"$p\"" if expected is None
+               else f'{{ {_NEW}op_new {_q(tmp)} "$p" || {{ [ -e "$p" ] && exit {_CHANGED}; exit 1; }}; }}' if expected == ABSENT
+               else f"{{ {_SUM}{_still(expected)}mv -f -- {_q(tmp)} \"$p\"; }}"),
             data=data, timeout=120)
         if code != 0:
             self._run(f"rm -f -- {_q(tmp)}")
+            _raise_unexpected(code, path)
             raise OSError(err.decode("utf-8", "replace").strip() or f"write exited {code}")
 
     def mode(self, path: str) -> str:
@@ -154,14 +230,171 @@ class RemoteFS:
         said = out.decode("utf-8", "replace").strip()
         return said if code == 0 and _MODE.fullmatch(said) else ""
 
-    def delete(self, path: str) -> None:
-        code, _, err = self._run(f"rm -f -- {_q(path)}")
+    def delete(self, path: str, *, expected: str | None = None) -> None:
+        """Remove the file; with ``expected`` (a SHA-256) only while it has that content, as ``write_bytes``."""
+        check = "" if expected is None else f"p={_q(path)}; {_SUM}{_still(expected)}"
+        code, _, err = self._run(f"{check}rm -f -- {_q(path)}")
+        if code == _NO_SUM and expected is not None:
+            self._compare_here(path, expected)
+            return self.delete(path)
         if code != 0:
+            _raise_unexpected(code, path)
             raise OSError(err.decode("utf-8", "replace").strip())
+
+    def put(self, path: str, size: int, *, replace: str | None = None) -> "Incoming":
+        """Start sending a file of ``size`` bytes to ``path``, whose missing folders are made.
+
+        It takes the name only when all of it has arrived, and never one that is taken, unless
+        ``replace`` is given: a shell command that puts the file ``$p`` that is there away.
+        """
+        parent = path.rsplit("/", 1)[0] or "/"
+        tmp = f"{parent.rstrip('/')}/.openprogram-upload-{secrets.token_hex(8)}"
+        taken = f'{{ [ -e "$p" ] || [ -L "$p" ]; }} && exit {_EXISTS}; '
+        # A folder is never replaced by a file.
+        there = taken if replace is None else f'[ -d "$p" ] && exit {_EXISTS}; '
+        command = (
+            f"p={_q(path)}; t={_q(tmp)}; {_NEW}"
+            f"mkdir -p -- {_q(parent)} || exit {_NO_FOLDER}; {there}"
+            """trap 'rm -f -- "$t"' EXIT; trap 'exit 1' HUP INT TERM; """
+            f'cat > "$t" || exit 1; [ "$(($(wc -c < "$t")))" -eq {int(size)} ] || exit {_CUT_OFF}; '
+            + ("" if replace is None else f'if [ -e "$p" ] || [ -L "$p" ]; then ( {replace}\n) || exit 1; fi; ')
+            + f'op_new "$t" "$p" || {{ {taken}exit 1; }}')
+        try:
+            return Incoming(self, path, self._feed(command))
+        except (RuntimeError, OSError) as exc:
+            raise ConnectionError(str(exc)) from exc
+
+    def get(self, path: str, first: int | None = None, last: int | None = None) -> "Outgoing":
+        """Start reading a file, whole or from byte ``first`` to byte ``last``; without ``first``, its
+        ``last`` last bytes. One command tells its size and sends the bytes.
+
+        Raises as :meth:`read_bytes`, but for no size.
+        """
+        start = f"a={int(first)}" if first is not None else f"a=$((s - {int(last)})); [ $a -ge 0 ] || a=0" \
+            if last is not None else "a=0"
+        end = f"e={int(last)}; [ $e -lt $s ] || e=$((s - 1))" if first is not None and last is not None else "e=$((s - 1))"
+        try:
+            client = self._feed(
+                f"p={_q(path)}; [ -d \"$p\" ] && exit 21; [ -e \"$p\" ] || exit 22; "
+                f's=$(($(wc -c < "$p"))) && [ -r "$p" ] || exit 23; {start}; {end}; echo "$s $a $e"; '
+                '[ $a -gt $e ] || tail -c +$((a + 1)) -- "$p" | head -c $((e - a + 1))')
+        except (RuntimeError, OSError) as exc:
+            raise ConnectionError(str(exc)) from exc
+        outgoing = Outgoing(self, client)
+        try:
+            outgoing.begin(path)
+        except BaseException:
+            outgoing.close()
+            raise
+        return outgoing
+
+    def _feed(self, command: str) -> subprocess.Popen:
+        return self.backend.feed(command)
+
+    def _note(self, reachable: bool, message: str = "") -> None:
+        from openprogram.host.machines.status import note
+        note(self.machine, reachable, *([message] if message else []))
 
     def shell(self, command: str, timeout: float = 60.0) -> tuple[int, str, str]:
         code, out, err = self._run(command, timeout=timeout)
         return code, out.decode("utf-8", "replace"), err.decode("utf-8", "replace")
+
+
+class Outgoing:
+    """Bytes ``first`` to ``last`` of a file of ``size`` bytes on their way from a machine (:meth:`RemoteFS.get`)."""
+
+    def __init__(self, fs: RemoteFS, client: subprocess.Popen) -> None:
+        self.fs, self._client = fs, client
+        self.size, self.first, self.last = 0, 0, -1
+
+    def begin(self, path: str) -> None:
+        with contextlib.suppress(OSError):
+            self._client.stdin.close()
+        head = self._client.stdout.readline().split()
+        if len(head) == 3:
+            self.size, self.first, self.last = (int(value) for value in head)
+            self.fs._note(True)
+            return
+        said = self._client.stderr.read().decode("utf-8", "replace").replace("\0", "").strip()
+        code = self._client.wait()
+        if code == 21:
+            raise IsADirectoryError(path)
+        if code == 22:
+            raise FileNotFoundError(path)
+        if code in (255, -1, 127, 0xFFFFFFFF):
+            message = f"machine {self.fs.label} cannot be reached: {said or 'connection error'}"
+            self.fs._note(False, message)
+            raise ConnectionError(message)
+        raise OSError(said or f"the read exited {code}")
+
+    def read(self, most: int = 256 * 1024) -> bytes:
+        """The next bytes, as soon as there are some; none at the end, also when the connection was lost."""
+        try:
+            return self._client.stdout.read1(most)
+        except (OSError, ValueError):
+            return b""
+
+    def close(self) -> None:
+        with contextlib.suppress(OSError):
+            self._client.kill()
+        self._client.wait()
+        for stream in (self._client.stdin, self._client.stdout, self._client.stderr):
+            with contextlib.suppress(OSError, ValueError):
+                stream.close()
+
+
+class Incoming:
+    """A file on its way to a machine (:meth:`RemoteFS.put`). Ended early, it leaves nothing there."""
+
+    def __init__(self, fs: RemoteFS, path: str, client: subprocess.Popen) -> None:
+        self.fs, self.path, self._client = fs, path, client
+
+    def write(self, chunk: bytes) -> bool:
+        """Send the next bytes. False when the machine takes no more: :meth:`finish` then says why."""
+        try:
+            self._client.stdin.write(chunk)
+        except (OSError, ValueError):
+            return False
+        return True
+
+    def finish(self, timeout: float = 120.0) -> None:
+        """Wait until the file has its name.
+
+        ``FileExistsError``: the name is taken. ``NotADirectoryError``: its folder cannot be made.
+        ``ConnectionError``: the machine is out of reach, or not every byte arrived. Any other
+        ``OSError`` is the machine's own refusal.
+        """
+        try:
+            _out, err = self._client.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired as exc:
+            self.cancel()
+            raise ConnectionError(f"machine {self.fs.label} did not answer in {timeout:.0f}s") from exc
+        except (OSError, ValueError):
+            err = b""
+            self._client.wait()
+        code, said = self._client.returncode, err.decode("utf-8", "replace").replace("\0", "").strip()
+        if code in (255, -1, 127, 0xFFFFFFFF):
+            message = f"machine {self.fs.label} cannot be reached: {said or 'connection error'}"
+            self.fs._note(False, message)
+            raise ConnectionError(message)
+        self.fs._note(True)
+        if code == _EXISTS:
+            raise FileExistsError(self.path)
+        if code == _NO_FOLDER:
+            raise NotADirectoryError(said or self.path)
+        if code == _CUT_OFF:
+            raise ConnectionError(f"the connection to {self.fs.label} ended before the whole file was there")
+        if code:
+            raise OSError(said or f"the write exited {code}")
+
+    def cancel(self) -> None:
+        """End the transfer. The machine removes what has arrived: it is not the whole file."""
+        with contextlib.suppress(OSError):
+            self._client.kill()
+        for stream in (self._client.stdin, self._client.stdout, self._client.stderr):
+            with contextlib.suppress(OSError, ValueError):
+                stream.close()
+        self._client.wait()
 
 
 class RefusedFS(RemoteFS):
@@ -179,6 +412,9 @@ class RefusedFS(RemoteFS):
 
     def _run(self, command: str, data: bytes | None = None,
              timeout: float = 60.0) -> tuple[int, bytes, bytes]:
+        raise ConnectionError(self.reason)
+
+    def _feed(self, command: str) -> subprocess.Popen:
         raise ConnectionError(self.reason)
 
 
@@ -366,6 +602,11 @@ def stale_message(path: str, state: str) -> str:
 
 
 __all__ = [
+    "ABSENT",
+    "ChangedThere",
+    "Incoming",
+    "Outgoing",
+    "TooLarge",
     "checkpoint_apply",
     "checkpoint_inspect",
     "file_uri",

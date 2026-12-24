@@ -73,6 +73,7 @@
 <dt>Why Unstaged and Staged</dt><dd>One "Workspace" diff mixed two segments a reader treats differently: what is about to be committed and what is not. Two scopes give each its own action (Stage, Unstage) and keep Revert on the side it writes, the working file.</dd>
 <dt>Git chip</dt><dd>"N uncommitted files" opens Unstaged: the changes not yet in a commit or the index are the ones a person usually checks first. Both cover the folder of that chip; <a href="../composer/git-folder-pills.html">its menu</a> says how many files changed elsewhere in the repository.</dd>
 <dt>Snapshot</dt><dd>Each scope is a pinned snapshot (HEAD, index blobs, working file identity, the commit checked out in a changed submodule). Stage, Unstage and Revert run only against the snapshot on screen; a newer one refuses and the pane reloads.</dd>
+<dt>Folder on another machine</dt><dd>A listing takes five connections to the machine. A diff takes one, which compares only its own file with the snapshot.</dd>
 </dl>
 
 <h3 id="working-folders">Working folders</h3>
@@ -122,9 +123,9 @@
 <thead class="sr"><tr><th scope="col">Item</th><th scope="col">Behaviour</th></tr></thead>
 <tbody>
 <tr><th scope="row">Buttons</th><td>Only the hovered or focused line has them: the file, the code editor (where one is found, in the Desktop App), a comment. On a touch screen a tapped line shows them. Keys on the focused line: F, E, Enter or C</td></tr>
-<tr><th scope="row">File</th><td>The whole working file in place of the diff, read again, at that line, which is marked. <strong>Back to the changes</strong> or Escape returns to the same place of the diff. In Staged the bar says that the file can differ from what is staged.</td></tr>
+<tr><th scope="row">File</th><td>The whole working file in place of the diff, read again, at that line, which is marked. <strong>Back to the changes</strong> or Escape returns to the same place of the diff, which stays mounted with a comment being written. A file of a project on another machine is read through the project, and no editor of this computer is offered (<code translate="no">review-file-place.ts</code>). In Staged the bar says that the file can differ from what is staged.</td></tr>
 <tr><th scope="row">Line number</th><td>The line of the working file: a removed line counts as the one that follows it (<code translate="no">workingLine</code>)</td></tr>
-<tr><th scope="row">Not offered</th><td>For a deleted file and a file on another computer</td></tr>
+<tr><th scope="row">Not offered</th><td>For a deleted file, and a file on another computer that is not in the project's folder there</td></tr>
 </tbody>
 </table>
 

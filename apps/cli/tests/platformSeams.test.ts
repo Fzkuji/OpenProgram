@@ -61,19 +61,19 @@ describe('paths typed and shown in the prompt', () => {
     expect(mentionPath('src/screens/REPL.tsx', '/')).toBe('src/screens/REPL.tsx');
   });
 
-  it('finds a nested file by the path the user types', () => {
+  it('finds a nested file by the path the user types', async () => {
     const root = mkdtempSync(path.join(tmpdir(), 'openprogram-cli-'));
     try {
       mkdirSync(path.join(root, 'src', 'screens'), { recursive: true });
       writeFileSync(path.join(root, 'src', 'screens', 'REPL.tsx'), '');
-      expect(fileCompletions('src/screens/re', root))
-        .toEqual([{ path: 'src/screens/REPL.tsx', isDir: false }]);
+      expect(await fileCompletions('src/screens/re', root))
+        .toEqual({ matches: [{ path: 'src/screens/REPL.tsx', isDir: false }] });
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
   });
 
-  it('leaves out what Git ignores, and offers hidden files', () => {
+  it('leaves out what Git ignores, and offers hidden files', async () => {
     const root = mkdtempSync(path.join(tmpdir(), 'openprogram-cli-'));
     try {
       for (const name of ['.github/x-ci.yml', 'out/x-made.js', 'node_modules/x-left/i.js', 'src/deep/x-a.ts', 'src/ax-b.ts']) {
@@ -82,10 +82,34 @@ describe('paths typed and shown in the prompt', () => {
       }
       writeFileSync(path.join(root, '.gitignore'), '/out/\n');
       execFileSync('git', ['init', '-q', root]);
-      expect(fileCompletions('x-', root).map((match) => match.path))
+      expect((await fileCompletions('x-', root)).matches.map((match) => match.path))
         .toEqual(['.github/x-ci.yml', 'src/deep/x-a.ts', 'src/ax-b.ts']);
-      expect(fileCompletions('deep', root)).toEqual([
+      expect((await fileCompletions('deep', root)).matches).toEqual([
         { path: 'src/deep', isDir: true }, { path: 'src/deep/x-a.ts', isDir: false }]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('reads a folder in the background, once for the letters typed meanwhile, and says when it is cut', async () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'openprogram-cli-'));
+    try {
+      for (let index = 0; index < 300; index += 1) writeFileSync(path.join(root, `m${index}.txt`), '');
+      let answered = false;
+      const first = fileCompletions('m', root).then((found) => { answered = true; return found; });
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(answered, 'the terminal goes on while Git runs').toBe(false);
+      const second = fileCompletions('m29', root);
+      expect((await first).matches.map((match) => match.path).slice(0, 3)).toEqual(['m0.txt', 'm1.txt', 'm10.txt']);
+      // Written after the listing began: the second answer comes from the same one.
+      writeFileSync(path.join(root, 'm29-new.txt'), '');
+      expect((await second).matches.map((match) => match.path)).toHaveLength(11);
+      const other = path.join(root, 'more');
+      mkdirSync(path.join(other, 'deep'), { recursive: true });
+      for (const name of ['a1', 'a2', 'deep/a3']) writeFileSync(path.join(other, name), '');
+      const cut = await fileCompletions('a', other, 12, 2);
+      expect(cut.matches.map((match) => match.path)).toEqual(['a1', 'a2']);
+      expect(cut.problem).toContain('too many files');
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

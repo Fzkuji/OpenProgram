@@ -433,12 +433,14 @@ def test_without_whisper_cli_the_row_downloads_whisper_cpp_with_the_model_and_un
     monkeypatch.setattr(speech_to_text, "local_cli", lambda: None)
     monkeypatch.setattr(speech_to_text, "local_package_offered", lambda: True)
     monkeypatch.setattr(speech_to_text, "_announce_download", lambda: None)
+    monkeypatch.setattr(features, "_shared_megabytes", lambda huggingface=False: 0)  # as where numpy is here
     assert features._whisper_probe() == {"installed": False, "size": "about 552 MB", "size_zh": "约 552 MB"}
 
     def pip(argv, **_):
         target = Path(argv[argv.index("--target") + 1])
-        (target / "pywhispercpp").mkdir(parents=True)
-        (target / "pywhispercpp" / "__init__.py").write_text("")
+        for package in ("pywhispercpp", "numpy"):  # what pip brings where they are not here
+            (target / package).mkdir(parents=True)
+            (target / package / "__init__.py").write_text("")
         return SimpleNamespace(returncode=0, stdout="", stderr="")
 
     def fetch(model, target, progress=None):

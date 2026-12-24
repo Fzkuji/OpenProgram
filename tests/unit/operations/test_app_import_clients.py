@@ -48,6 +48,15 @@ def test_a_person_sees_imports_and_takes_back_from_the_command_line(home, state,
     assert run("--undo", "--yes", "--json")[0] == 1
 
 
+def test_the_command_line_says_the_name_before_and_after(home, run):  # noqa: F811
+    _write(home / ".codex" / "prompts" / "review.md", "Look.\n")
+    assert "OpenProgram uses this name itself; added as /review-codex" in run("--list")[1]
+    assert "added as /review-codex" in run("--show", "codex/command/review.md")[1]
+    assert "/review is /review-codex here." in run("--yes")[1]
+    assert "/review is /review-codex here" in run("--list")[1]
+    assert "review: added, /review is /review-codex" in run("--history")[1]
+
+
 def test_import_in_a_conversation(home, state, monkeypatch):  # noqa: F811
     loaded = []
     monkeypatch.setattr(import_loading, "_load", loaded.append)

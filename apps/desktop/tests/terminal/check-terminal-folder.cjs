@@ -124,6 +124,20 @@ test("on Linux the process itself names its folder", async (t) => {
   used(first, "$ "); first.quit();
   assert.equal((await app(t, files, { platform: "linux", env, folders }).start({ cwd: "/project" })).start_cwd, "/srv");
 });
+test("a folder of another computer, reported through ssh, is not taken", async (t) => {
+  const reports = createFolderReports({ platform: "darwin", shell: "bash", host: "Mac.local" });
+  reports.feed("\x1b]7;file://mac/Users/me\x07"); reports.feed("\x1b]7;file://server/home/bob\x07");
+  assert.equal(reports.folder(), "/Users/me");
+  reports.feed("\x1b]7;file:///tmp\x07"); assert.equal(reports.folder(), "/tmp");
+  // On Linux the process is right, whatever the output says, and up to the line that ends it.
+  const files = disk(), links = { "/proc/900/cwd": "/project" }, options = { platform: "linux", env: { SHELL: "/bin/bash" }, folders: ["/project", "/srv", "/home/bob"], links };
+  const f = app(t, files, options);
+  await f.start({ cwd: "/project" }); used(f, "\x1b]7;file:///home/bob\x07$ ");
+  links["/proc/900/cwd"] = "/srv"; used(f, "exit\r\n");
+  delete links["/proc/900/cwd"]; f.pties[0].exit({ exitCode: 0 });
+  assert.equal((await f.start({ cwd: "/project" })).start_cwd, "/srv"); f.quit();
+  assert.equal((await app(t, files, options).start({ cwd: "/project" })).start_cwd, "/srv");
+});
 test("with the switch off nothing is kept, and what was kept is deleted", async (t) => {
   const files = disk(), folders = ["C:\\project", "C:\\other"];
   const first = app(t, files, { folders });

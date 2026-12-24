@@ -158,13 +158,16 @@ def _activate(pid: int, mode: int):
 class ProcessLoopback:
     """One running capture: what the process tree of ``pid`` plays, or with ``None`` everything.
 
-    Each buffer's float32 bytes go to ``sink``, on the capture's own thread.
+    Each buffer's float32 bytes go to ``sink``, on the capture's own thread. There
+    ``on_failure`` is told, once, why a capture that had started ended by itself.
     """
 
-    def __init__(self, pid: int | None, sink: Callable[[bytes], None]):
+    def __init__(self, pid: int | None, sink: Callable[[bytes], None],
+                 on_failure: Callable[[str], None] | None = None):
         self._pid = NO_PROCESS if pid is None else pid
         self._mode = EXCLUDE_TARGET_PROCESS_TREE if pid is None else INCLUDE_TARGET_PROCESS_TREE
         self._sink = sink
+        self._on_failure = on_failure
         self._stop = threading.Event()
         self._ready = threading.Event()
         self._thread = threading.Thread(target=self._run, name="process-loopback", daemon=True)
@@ -205,14 +208,18 @@ class ProcessLoopback:
         kernel32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
         kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
         event = kernel32.CreateEventW(None, False, False, None)
+        failed_later = False
         try:
             self._capture(kernel32, event)
         except Exception as exc:  # noqa: BLE001 - reported by start(), or kept in ``error``
             self.error = str(exc) or type(exc).__name__
+            failed_later = self._ready.is_set() and not self._stop.is_set()
         finally:
             self._ready.set()
             kernel32.CloseHandle(event)
             comtypes.CoUninitialize()
+        if failed_later and self._on_failure is not None:
+            self._on_failure(self.error)
 
     def _capture(self, kernel32, event) -> None:
         _, CaptureClient, *_ = _interfaces()

@@ -17,6 +17,7 @@ import argparse
 from datetime import datetime, timezone
 import difflib
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -124,8 +125,8 @@ def _repository_path(name: str, manifest: dict) -> str:
 
 def _patch(old: bytes | None, new: bytes | None, path: str) -> str:
     try:
-        before = (old or b"").decode("utf-8").splitlines(keepends=True)
-        after = (new or b"").decode("utf-8").splitlines(keepends=True)
+        # A line of a patch ends with LF alone: str.splitlines would also split at a form feed or a CR.
+        before, after = (list(io.StringIO((content or b"").decode("utf-8"), newline="\n")) for content in (old, new))
     except UnicodeDecodeError:
         return f"# binary file not included in this patch: {path}\n"
     lines = list(difflib.unified_diff(
@@ -217,7 +218,7 @@ def capture(root: Path, version: str) -> dict:
                 patch_parts.append(_patch(old, _current_bytes(source), path))
             for name in removed:
                 patch_parts.append(_patch(pristine.read(name), None, _repository_path(name, manifest)))
-            (saved / "changes.patch").write_text("".join(patch_parts), encoding="utf-8")
+            (saved / "changes.patch").write_text("".join(patch_parts), encoding="utf-8", newline="")
             (saved / "manifest.json").write_text(json.dumps({
                 "version": version,
                 "commit": manifest.get("commit"),

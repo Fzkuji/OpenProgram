@@ -22,7 +22,7 @@ def prepare_command(
     Remote paths are interpreted by the remote shell, not the host filesystem.
     """
     from openprogram.host import sandbox
-    from openprogram.host._platform.filesystem import drive_path
+    from openprogram.host._platform.filesystem import container_path, drive_path
 
     if workdir is None:
         if backend_id == "mesh" and worktree:
@@ -90,6 +90,9 @@ def prepare_command(
         raise ValueError("SSH/WSL/Docker workdir must use a POSIX path")
     if posixpath.isabs(workdir):
         target = workdir
+    elif backend_id == "docker" and worktree and ntpath.splitdrive(worktree)[0]:
+        # A folder of this Windows computer, at the path the container has it mounted at.
+        target = posixpath.join(container_path(worktree), workdir)
     elif worktree and posixpath.isabs(worktree) and "\\" not in worktree:
         # Preserve symlink/.. semantics for the remote filesystem.
         target = posixpath.join(worktree, workdir)

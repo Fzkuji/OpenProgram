@@ -286,6 +286,30 @@ class PromptCheckpoints:
             sorted({path for value in held for path in value.get("paths") or []}),
         )
 
+    def note_no_snapshot(self, turn_id: str, reason: str) -> None:
+        """Say why the scan, with its limits, and no snapshot recorded what a tool of a turn changed.
+
+        ``reason`` is that of ``project_snapshots.NoSnapshot``.
+        """
+        with self._lock():
+            rows = self.all()
+            owner = next((row for row in rows if turn_id in (row.get("turn_ids") or [])), None)
+            owner = owner or (rows[-1] if rows else None)
+            if owner is None:
+                return
+            held = owner.setdefault("no_snapshots", {}).setdefault(turn_id, [])
+            if reason not in held:
+                held.append(reason)
+                manifest.save(self._path(str(owner["user_msg_id"])), owner)
+
+    def no_snapshots(self, user_ids: list[str] | None = None, turn_ids: list[str] | None = None) -> list[str]:
+        """The reasons noted for the turns of the listed prompts, or for ``turn_ids``."""
+        there = self.ids()
+        rows = self.all() if user_ids is None else [self.get(name) or {} for name in user_ids if name in there]
+        return sorted({
+            reason for row in rows for turn, reasons in (row.get("no_snapshots") or {}).items()
+            if turn_ids is None or turn in turn_ids for reason in reasons})
+
     def store_bytes_blob(self, data: bytes) -> str:
         """Persist raw bytes into the shared blob store and return the hex digest."""
         self.blobs.mkdir(parents=True, exist_ok=True)

@@ -43,8 +43,12 @@ def list_dir(path: str, show_hidden: bool = False) -> str:
     """
     from ._remote import is_mesh_uri, mesh_list_dir, remote_target
     _remote_fs = remote_target()
-    if _remote_fs is not None:
-        from . import _remote
+    from . import _remote
+    # A folder attached to the conversation is on this computer, wherever the conversation works.
+    kept = _remote.kept_here(path) if _remote_fs is not None else None
+    if kept is not None:
+        path = kept
+    elif _remote_fs is not None:
         return _remote.list_dir(_remote_fs, path, show_hidden)
     if is_mesh_uri(path):
         return mesh_list_dir(path, show_hidden)

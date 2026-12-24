@@ -461,7 +461,7 @@ def _rewind_plan(session_id: str, msg_id: str, mode: str, restore_observed: list
     )
     return {key: plan.get(key) for key in (
         "status", "mode", "files", "summary", "has_changes", "skipped",
-        "observed", "shell_gaps",
+        "observed", "shell_gaps", "no_snapshots", "snapshot_limits", "beside",
         "code_available", "code_unavailable_reason", "checkpoint", "conflicts",
         "unavailable", "plan_hash", "plan_hashes", "idempotency_key", "user_text",
         "attachments", "linked_impacts", "turns_reverted", "error", "error_code",

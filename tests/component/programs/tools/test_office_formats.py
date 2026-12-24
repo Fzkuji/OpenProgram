@@ -9,6 +9,8 @@ import importlib
 from pathlib import Path
 import struct
 import sys
+import threading
+from types import SimpleNamespace
 import zipfile
 
 import pytest
@@ -512,14 +514,90 @@ def test_a_stop_ends_the_conversion_and_the_next_read_starts_it_again(tmp_path, 
     from openprogram.host.cancellation import Cancelled, cancel_scope
 
     begun = tmp_path / "begun"
-    (tmp_path / "convert.py").write_text(f"import time; open({str(begun)!r}, 'w').close(); time.sleep(60)", encoding="utf-8")
+    ended = tmp_path / "ended"
+    (tmp_path / "convert.py").write_text(
+        f"import sys, time\nif sys.argv[1] == 'leftovers': sys.exit(open({str(ended)!r}, 'w').close())\n"
+        f"open({str(begun)!r}, 'w').close(); time.sleep(60)", encoding="utf-8")
     monkeypatch.setattr(_office, "_CONVERTER", tmp_path / "convert.py")
     old = tmp_path / "old.doc"
     old.write_bytes(word([("z\r", 0, b"")], version=104))
     with cancel_scope(SimpleNamespace(is_set=begun.exists)), pytest.raises(Cancelled):
         read_file(old)
+    assert ended.exists() == (sys.platform == "win32"), "the Office program is no child of the converter"
     (tmp_path / "convert.py").write_text(f"import shutil, sys; shutil.copyfile({str(FIXTURES / 'office-baseline.docx')!r}, sys.argv[3])", encoding="utf-8")
     assert "起始内容" in read_file(old)
+
+
+def test_a_conversion_waits_for_no_other_file_and_the_wait_ends_with_a_stop(monkeypatch):
+    from openprogram.host.cancellation import Cancelled, cancel_scope
+
+    monkeypatch.setattr(_office, "_CONVERTED", type(_office._CONVERTED)())
+    begun, goes_on, made = threading.Semaphore(0), threading.Event(), []
+
+    def convert(data, suffix, _reason):
+        begun.release()
+        if data != b"quick":
+            assert goes_on.wait(30)
+        made.append(data)
+        return data, "new" + suffix
+
+    monkeypatch.setattr(_office, "_convert", convert)
+    results = []
+    slow = [threading.Thread(target=lambda: results.append(_office._converted(b"slow", ".doc", ""))) for _ in range(2)]
+    for thread in slow:
+        thread.start()
+    try:
+        assert begun.acquire(timeout=10)
+        assert _office._converted(b"quick", ".xlsb", "")[0] == b"quick", "while the other goes on"
+        third = threading.Thread(target=_office._converted, args=(b"second", ".ppt", ""))
+        third.start()
+        slow.append(third)
+        assert begun.acquire(timeout=10) and begun.acquire(timeout=10)
+        stop = threading.Event()
+        threading.Timer(0.3, stop.set).start()
+        with cancel_scope(stop), pytest.raises(Cancelled):
+            _office._converted(b"later", ".doc", "")
+    finally:
+        goes_on.set()
+        for thread in slow:
+            thread.join(30)
+    assert len(results) == 2 and sorted(made) == [b"quick", b"second", b"slow"], "two readers of a file convert it once"
+
+
+def test_a_conversion_that_failed_after_a_long_time_is_not_tried_again_at_once(monkeypatch):
+    now, ran = [1000.0], []
+
+    def convert(_data, _suffix, _reason):
+        ran.append(now[0])
+        now[0] += took
+        raise _office.Unreadable("it hangs", "needs_program")
+
+    monkeypatch.setattr(_office, "_convert", convert)
+    monkeypatch.setattr(_office, "_FAILED", type(_office._FAILED)())
+    monkeypatch.setattr(_office, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    for took, tries in ((1, 2), (180, 3), (180, 3)):
+        with pytest.raises(_office.Unreadable, match="it hangs") as caught:
+            _office._converted(b"hangs", ".xlsb", "")
+        assert caught.value.code == "needs_program"
+        if took == 1:
+            ran.append(0)
+        assert len(ran) == tries
+    now[0] += 601
+    with pytest.raises(_office.Unreadable):
+        _office._converted(b"hangs", ".xlsb", "")
+    assert len(ran) == 4
+
+
+@pytest.mark.parametrize("name, at", [("office-legacy.xls", 2838), ("office-legacy.doc", 17783)])
+def test_a_file_whose_numbers_are_cut_is_named_as_damaged(tmp_path, name, at):
+    """Bytes of the list of streams are changed: a record ends within a number, which ``struct`` refuses."""
+    data = bytearray((FIXTURES / name).read_bytes())
+    data[at:at + 2] = b"\0\0" if name.endswith("xls") else b"\xff\xff"
+    (tmp_path / name).write_bytes(data)
+    assert "Its text cannot be read: unpack_from" in read_file(tmp_path / name)
+    with pytest.raises(OfficeFallbackError) as caught:
+        extract_office_preview(tmp_path / name)
+    assert caught.value.code == "damaged"
 
 
 @pytest.mark.parametrize("name", ["a.doc", "a.xls", "a.ppt", "a.rtf", "a.odt"])

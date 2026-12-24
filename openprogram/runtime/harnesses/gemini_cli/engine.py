@@ -83,6 +83,7 @@ class GeminiTurn(DshTurn):
     acp: Any = client
     resume_method = "session/load"
     holds_sent_prompt = True
+    titles_commands = True
     #: When the last update before the prompt came (a replay's), or None.
     _early_at: Optional[float] = None
 

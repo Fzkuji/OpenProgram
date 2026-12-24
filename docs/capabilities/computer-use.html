@@ -239,7 +239,7 @@ computer_use(device="lab", type="screen", action="click", args={"x": 640, "y": 4
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Part</th><th scope="col">Rule</th></tr></thead>
 <tbody>
-<tr><th scope="row">On the other computer</th><td>Turn on <strong>Settings → Devices → This computer → Let paired devices operate this computer</strong>. It is off by default; until then each call fails and says where to turn it on.</td></tr>
+<tr><th scope="row">On the other computer</th><td>Turn on <strong>Settings → Permissions → Let paired devices operate this computer</strong>. It is off by default; until then each call fails and says where to turn it on.</td></tr>
 <tr><th scope="row">Its rules apply</th><td>Its whole screen stays off unless turned on there, its system permissions apply, and its own computer use rules apply: a rule that denies or asks refuses the call, since nobody there is asked.</td></tr>
 <tr><th scope="row">Here</th><td>You are asked once per application, screen or browser, with a key that names the computer: <code translate="no">studio window safari</code>, <code translate="no">studio screen</code>, <code translate="no">studio browser chrome</code>.</td></tr>
 <tr><th scope="row">When it fails</th><td>Offline: answered at once, nothing sent. Revoked there: pair again. An older OpenProgram there: update it.</td></tr>
@@ -287,7 +287,7 @@ computer_use(lab:*)       everything on device lab</code></pre>
 </details>
 <p>An interrupted step does not hold up the next. The model is told its outcome is unknown, looks at the screen and goes on; the step stays in Activity.</p>
 <h2 id="system-access">System access</h2>
-<p>Settings → Devices → This computer shows live desktop access on the execution computer; <code translate="no">openprogram doctor</code>, TUI <code translate="no">/doctor</code> and <code translate="no">GET /api/system/access</code> expose the same checks. Viewing them requests nothing. Missing access does not stop ordinary chat or upgrades.</p>
+<p>Settings → Permissions shows live desktop access on the execution computer; <code translate="no">openprogram doctor</code>, TUI <code translate="no">/doctor</code> and <code translate="no">GET /api/system/access</code> expose the same checks. Viewing them requests nothing. Missing access does not stop ordinary chat or upgrades.</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Platform</th><th scope="col">Rule</th></tr></thead>
 <tbody>

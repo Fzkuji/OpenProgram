@@ -125,6 +125,37 @@ def test_a_resumed_turn_takes_the_model_of_its_checkpoint():
     assert session_model.settle_auto_model(req, "other/other-opus", saved_model=saved) == "other/other-opus"
 
 
+def test_a_paused_turn_goes_on_with_its_model_when_its_agent_is_on_auto(enabled, monkeypatch):
+    """The stored request names no model: the branch has none of its own."""
+    from openprogram.models.providers.types import AgentTool
+    from openprogram.runtime.agent.turns.request import TurnRequest
+    from openprogram.runtime.conversation import turn_runtime as dispatcher
+    from openprogram.runtime.conversation.turn_runtime import loop_runner
+    from openprogram.runtime.execution.admission_input.runtime_contract import validate_runtime_contract
+
+    monkeypatch.setattr(session_model, "read_session_chat_model", lambda _sid: (None, None))
+    monkeypatch.setattr(session_model, "new_session_chat_model", lambda _agent=None: AUTO_PAIR)
+    monkeypatch.setattr(dispatcher, "_load_agent_profile", lambda *_: {})
+    monkeypatch.setattr(dispatcher, "_resolve_model", lambda _profile, override: next(
+        m for m in enabled.models if f"{m.provider}/{m.id}" == override))
+    tool = AgentTool(name="read", label="read", description="read", parameters={"type": "object"}, execute=lambda *_: None)
+    monkeypatch.setattr(loop_runner, "_resolve_tools", lambda *_, **__: [tool])
+    monkeypatch.setattr("openprogram.runtime.context.prompt_assembly.components.build_system_prompt",
+                        lambda *_, **__: "system")
+
+    def turn(**fields):
+        request = TurnRequest("paused", HARD, "main", "web", **fields)
+        request._execution_revision_id = "test-revision"
+        return request
+
+    saved = loop_runner.resolve_agent_runtime(turn(model_override=AUTO_REF))[-1]
+    assert saved["model"]["id"] == BIG.id
+    again = turn()
+    resumed = loop_runner.resolve_agent_runtime(again, saved_runtime_contract=saved)[-1]
+    validate_runtime_contract(saved, resumed)
+    assert again.model_override == "other/other-opus" and again.auto_choice["why"] == "begun"
+
+
 def test_a_model_an_outside_agent_calls_auto_is_not_auto():
     from openprogram.models.auto_ref import is_auto_pick
     assert is_auto_pick(*AUTO_PAIR) and is_auto_pick(None, AUTO_REF)

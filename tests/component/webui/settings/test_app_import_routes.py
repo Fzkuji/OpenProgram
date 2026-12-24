@@ -121,3 +121,15 @@ def test_a_request_without_items_is_refused(monkeypatch):
     client = _client(monkeypatch)
     for body in ({}, {"items": []}, {"items": "a"}, {"items": ["a"], "with_secrets": "a"}, []):
         assert client.post("/api/app-import", json=body).status_code == 400
+
+
+def test_a_look_that_fails_says_why(monkeypatch):
+    def refused():
+        raise PermissionError("config.toml")
+
+    monkeypatch.setattr(routes, "_scan", refused)
+    monkeypatch.setattr(routes, "_history", refused)
+    client = _client(monkeypatch)
+    for path in ("/api/app-import", "/api/app-import/history"):
+        answer = client.get(path)
+        assert (answer.status_code, answer.json()) == (500, {"error": "PermissionError: config.toml"})

@@ -999,7 +999,8 @@ def _restore_if_requested() -> None:
     from openprogram.state.paths import get_state_dir
 
     state = get_state_dir()
-    if not any((state / name).exists() for name in (".restore-request.json", ".restore-journal.json")):
+    if not any((state / name).exists()
+               for name in (".restore-request.json", ".restore-running.json", ".restore-journal.json")):
         return
     from openprogram.operations.backup_requests import apply_requested_restore
 

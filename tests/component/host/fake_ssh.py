@@ -1,7 +1,9 @@
-"""A stand-in for ``ssh``: one host, whose login shell is this computer's POSIX shell.
+"""A stand-in for ``ssh``: one host, whose login shell reads a command as ``zsh`` does.
 
 ``python fake_ssh.py <home> <reachable 0|1> <shell folder> <ssh arguments…>``. As ``sshd`` does, it hands
-the command to the account's shell as one string. Every call is appended to ``<home>/../calls.jsonl``.
+the command to the account's login shell as one string. That shell is this computer's Bash with two of
+``zsh``'s rules, on which a script for ``sh`` fails: a pattern that matches no file ends the whole command, and
+an unquoted variable is one word. Every call is appended to ``<home>/../calls.jsonl``.
 """
 from __future__ import annotations
 
@@ -13,6 +15,8 @@ import sys
 
 #: The options of ``ssh`` used here that take a value.
 _WITH_VALUE = ("-o", "-S", "-p", "-i")
+#: ``failglob`` ends the group it happens in. ``IFS`` is not exported, so a shell the command starts has the usual one.
+_AS_ZSH = "shopt -s failglob; IFS=\n{ %s\n}"
 
 
 def main() -> int:
@@ -25,9 +29,9 @@ def main() -> int:
     if reachable != "1":
         print(f"ssh: connect to host {target} port 22: Connection refused", file=sys.stderr)
         return 255
-    shell = str(Path(shell_folder, "sh" + (".exe" if os.name == "nt" else "")))
+    shell = str(Path(shell_folder, "bash" + (".exe" if os.name == "nt" else "")))
     env = {**os.environ, "HOME": home, "PATH": os.pathsep.join([str(Path(home, "bin")), shell_folder, os.environ.get("PATH", "")])}
-    return subprocess.run([shell, "-c", " ".join(command)], env=env, cwd=home).returncode
+    return subprocess.run([shell, "-c", _AS_ZSH % " ".join(command)], env=env, cwd=home).returncode
 
 
 if __name__ == "__main__":

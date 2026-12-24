@@ -9,7 +9,7 @@
     "import mcp.client.sse": 1,
     "import mcp.client.streamable_http": 1,
     "import mcp.shared.auth": 2,
-    "import mcp.types": 10,
+    "import mcp.types": 8,
     "import openprogram.extensions.mcp.elicitation": 1,
     "import openprogram.extensions.mcp.oauth_flow": 2,
     "import openprogram.extensions.mcp.sampling": 1,
@@ -21,9 +21,6 @@
   },
   "openprogram/extensions/mcp/oauth_flow.py": {
     "webbrowser.open": 1
-  },
-  "openprogram/extensions/mcp/registry.py": {
-    "import openprogram.extensions.mcp.oauth_flow": 1
   },
   "openprogram/extensions/mcp/sampling.py": {
     "import mcp": 1,
@@ -230,7 +227,7 @@
   },
   "openprogram/interfaces/server/routes/execution/harnesses.py": {
     "import openprogram.runtime.harnesses.claude_code.sign_in": 1,
-    "import openprogram.runtime.harnesses.models": 3
+    "import openprogram.runtime.harnesses.models": 2
   },
   "openprogram/interfaces/server/routes/execution/lifecycle.py": {
     "import openprogram.interfaces.server.websocket_actions.chat.attachments": 1,
@@ -290,17 +287,11 @@
     "import openprogram.runtime.context.session_database": 1,
     "import openprogram.state.store.session.reading.export": 1
   },
-  "openprogram/interfaces/server/routes/files/upload.py": {
-    "os.fsync": 1,
-    "os.unlink": 1,
-    "tempfile.mkstemp": 1
-  },
   "openprogram/interfaces/server/routes/gateway.py": {
     "import openprogram.models.gateway": 5,
     "import openprogram.models.gateway.artifacts": 2,
     "import openprogram.models.gateway.conversion": 3,
     "import openprogram.models.gateway.dsh_compact": 1,
-    "import openprogram.models.gateway.masking": 2,
     "import openprogram.models.gateway.mcp": 1,
     "import openprogram.models.gateway.status": 1,
     "import openprogram.models.gateway.unrouted": 1
@@ -430,7 +421,7 @@
   "openprogram/interfaces/server/routes/settings/config.py": {
     "import openprogram.host.worker.ports": 1,
     "import openprogram.interfaces.server.request_validation": 1,
-    "import openprogram.models.auth.services": 3,
+    "import openprogram.models.auth.services": 2,
     "import openprogram.state.settings": 1
   },
   "openprogram/interfaces/server/routes/settings/memory.py": {
@@ -557,9 +548,6 @@
   },
   "openprogram/interfaces/server/websocket_actions/folder_git.py": {
     "import openprogram.state.worktree.folder_git": 2
-  },
-  "openprogram/interfaces/server/websocket_actions/harnesses.py": {
-    "import openprogram.runtime.harnesses.models": 2
   },
   "openprogram/interfaces/server/websocket_actions/interface.py": {
     "import openprogram.programs._host.framework": 1,
@@ -737,7 +725,6 @@
     "import openprogram.models.gateway": 2
   },
   "openprogram/models/gateway/masking.py": {
-    "import openprogram.models.gateway.unrouted": 1,
     "import openprogram.models.providers.request_hygiene.redaction": 1
   },
   "openprogram/models/gateway/mcp/forward.py": {

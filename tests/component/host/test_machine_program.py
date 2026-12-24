@@ -150,6 +150,11 @@ def test_a_stopped_command_is_ended_there_by_its_supervisor(machine, monkeypatch
     assert ended()
 
 
+def test_an_empty_trash_there_is_listed(machine):
+    from openprogram.host.sandbox import remote_delete
+    assert remote_delete.list_on_machine(machine, where="machine box") == []
+
+
 def test_a_folder_that_is_not_there(machine):
     program = Program(machine, [f"{machine.home}/talks"], f"{machine.home}/it's gone", chat="c1")
     process = program.popen(creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))

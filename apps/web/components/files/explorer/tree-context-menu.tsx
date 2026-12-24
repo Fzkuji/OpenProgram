@@ -34,6 +34,9 @@ export interface TreeContextMenuProps {
   onSearchIn?: () => void;
   onNewFile: () => void;
   onNewFolder: () => void;
+  /** Copies of files from the computer the page is open on. */
+  onAddFiles: () => void;
+  onAddFolder: () => void;
   onCopyPath: () => void;
   onCopyRelativePath: () => void;
   onCut: () => void;
@@ -57,6 +60,8 @@ export function TreeContextMenu(props: TreeContextMenuProps) {
       <ContextMenuSeparator />
       <ContextMenuItem onSelect={props.onNewFile}><MenuRow glyph="document-add" label={text("New File", "新建文件")} /></ContextMenuItem>
       <ContextMenuItem onSelect={props.onNewFolder}><MenuRow glyph="add-folder" label={text("New Folder", "新建文件夹")} /></ContextMenuItem>
+      <ContextMenuItem onSelect={props.onAddFiles}><MenuRow glyph="import" label={text("Add Files…", "添加文件…")} /></ContextMenuItem>
+      <ContextMenuItem onSelect={props.onAddFolder}><MenuRow glyph="folder-with-files" label={text("Add Folder…", "添加文件夹…")} /></ContextMenuItem>
       <ContextMenuSeparator />
       <ContextMenuItem onSelect={props.onCopyPath}><MenuRow glyph="copy" label={text("Copy Path", "复制路径")} /></ContextMenuItem>
       <ContextMenuItem onSelect={props.onCopyRelativePath}><MenuRow glyph="copy" label={text("Copy Relative Path", "复制相对路径")} /></ContextMenuItem>

@@ -1,10 +1,8 @@
 import { onReconnected } from "@/lib/net/ws/change-bus";
-import { wsFire, wsRequest } from "@/lib/net/ws/ws-request";
+import { REPLY_WAIT_MS, wsFire, wsRequest } from "@/lib/net/ws/ws-request";
 import { getSocket } from "@/lib/net/ws/socket";
 import type { DiffState, ReviewCategory, ReviewScope, ReviewSort } from "./review-tab-types";
 import type { ReviewHunk } from "./review-diff-rows.ts";
-
-const TIMEOUT_MS = 10_000;
 
 export function requestReviewDiff(
   values: {
@@ -44,7 +42,7 @@ export function requestReviewDiff(
       && value.category === values.category
       && value.query === values.query
       && value.sort === values.sort,
-    TIMEOUT_MS,
+    REPLY_WAIT_MS,
     { signal: values.signal },
   );
 }
@@ -92,7 +90,6 @@ export function requestRevertHunk(values: {
     },
     "review_revert_hunk_result",
     { requestId: true },
-    TIMEOUT_MS,
   );
 }
 
@@ -128,7 +125,6 @@ export function requestStage(values: {
     },
     "review_stage_result",
     { requestId: true },
-    TIMEOUT_MS,
   );
 }
 

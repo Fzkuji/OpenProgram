@@ -54,6 +54,8 @@ _MAX_DIFF_LINES = 12
 _FILES_PAGE = 50
 _MAX_PATCH = 400_000
 _MAX_LINE_COMMENTS = 100
+#: Checks come a hundred at a time, which is all GitHub gives in one answer.
+_MAX_CHECK_PAGES = 20
 _MERGE_METHODS = ("squash", "merge", "rebase")
 _CAN_WRITE = {"ADMIN", "MAINTAIN", "WRITE"}
 _PULL_URL = re.compile(r"^https?://([^/\s]+)/([^/\s]+)/([^/\s]+)/pull/\d+")
@@ -68,10 +70,24 @@ _TEMPLATES = ("pull_request_template.md", "PULL_REQUEST_TEMPLATE.md")
 _ROW = """
 fragment row on PullRequest {
   number title url state isDraft reviewDecision updatedAt headRefName baseRefName author { login }
-  commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) { nodes {
+  isCrossRepository headRepositoryOwner { login }
+  commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) { pageInfo { hasNextPage endCursor } nodes {
     __typename
     ... on CheckRun { name status conclusion detailsUrl }
     ... on StatusContext { context state targetUrl }
+  } } } } } }
+}
+"""
+_MORE_CHECKS = """
+query MoreChecks($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { %s } }
+"""
+_CHECKS_OF_ONE = """
+p%(number)d: pullRequest(number: %(number)d) {
+  commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100, after: %(after)s) {
+    pageInfo { hasNextPage endCursor } nodes {
+      __typename
+      ... on CheckRun { name status conclusion detailsUrl isRequired(pullRequestNumber: %(number)d) }
+      ... on StatusContext { context state targetUrl isRequired(pullRequestNumber: %(number)d) }
   } } } } } }
 }
 """
@@ -101,7 +117,7 @@ query($owner: String!, $name: String!, $number: Int!, $first: Int!, $before: Str
     pullRequest(number: $number) {
       viewerDidAuthor viewerCanUpdate viewerCanUpdateBranch viewerCanClose viewerCanReopen
       isMergeQueueEnabled isInMergeQueue mergeQueueEntry { position state }
-      commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) { nodes {
+      commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) { pageInfo { hasNextPage endCursor } nodes {
         ... on CheckRun { name isRequired(pullRequestNumber: $number) }
         ... on StatusContext { context isRequired(pullRequestNumber: $number) }
       } } } } } }
@@ -232,11 +248,34 @@ def _repository(root: str) -> tuple[str, str, str]:
     return place
 
 
-def _rollup(node: dict[str, Any]) -> list[dict[str, Any]]:
-    """The checks of the newest commit in an answer of the GraphQL queries."""
+def _rollup(node: dict[str, Any]) -> tuple[list[dict[str, Any]], str | None]:
+    """The checks of the newest commit in an answer of the GraphQL queries, and where the next of them start."""
     commits = (node.get("commits") or {}).get("nodes") or [{}]
     rollup = ((commits[0] or {}).get("commit") or {}).get("statusCheckRollup") or {}
-    return [row for row in (rollup.get("contexts") or {}).get("nodes") or () if isinstance(row, dict)]
+    contexts = rollup.get("contexts") or {}
+    info = contexts.get("pageInfo") or {}
+    return ([row for row in contexts.get("nodes") or () if isinstance(row, dict)],
+            info.get("endCursor") if info.get("hasNextPage") else None)
+
+
+def _checks(root: str, place: tuple[str, str, str], pulls: dict[int, dict[str, Any]]) -> dict[int, list[dict[str, Any]]]:
+    """All checks of these pull requests by number. One request asks for the next hundred of each that has more."""
+    host, owner, name = place
+    found: dict[int, list[dict[str, Any]]] = {number: [] for number in pulls}
+    for _page in range(_MAX_CHECK_PAGES):
+        more = {}
+        for number, node in pulls.items():
+            rows, after = _rollup(node)
+            found[number] += rows
+            if after:
+                more[number] = after
+        if not more:
+            break
+        query = _MORE_CHECKS % "".join(
+            _CHECKS_OF_ONE % {"number": number, "after": json.dumps(after)} for number, after in more.items())
+        answer = _graphql(root, host, query, {"owner": owner, "name": name}).get("repository") or {}
+        pulls = {number: answer.get(f"p{number}") or {} for number in more}
+    return found
 
 
 def list_open(path: object, *, which: object = "all", words: object = "", after: object = None) -> dict[str, Any]:
@@ -261,16 +300,21 @@ def list_open(path: object, *, which: object = "all", words: object = "", after:
                  f'in:title "{title}"' if title else "", "sort:updated-desc"]
         found = _graphql(root, host, _SEARCH_QUERY, {"q": " ".join(filter(None, terms)), **page}).get("found") or {}
     info = found.get("pageInfo") or {}
+    rows = [row for row in found.get("nodes") or () if isinstance(row, dict) and row.get("number")]
+    checks = _checks(root, (host, owner, name), {row["number"]: row for row in rows})
+    origin = (folder_git._push_owner(root) or "").casefold()
     return {
         "repository": f"{owner}/{name}", "total": int(found.get("total") or 0),
         "after": info.get("endCursor") if info.get("hasNextPage") else None,
         "pulls": [{
             "number": row.get("number"), "title": row.get("title") or "", "url": row.get("url"),
             "author": _login(row.get("author")), "branch": row.get("headRefName"), "base": row.get("baseRefName"),
+            # A branch of another fork is not the folder's, whatever its name.
+            "in_origin": _login(row.get("headRepositoryOwner")).casefold() == origin if origin else not row.get("isCrossRepository"),
             "state": str(row.get("state") or "OPEN").upper(),
             "is_draft": bool(row.get("isDraft")), "review_decision": row.get("reviewDecision") or None,
-            "updated_at": row.get("updatedAt"), "checks": folder_git._checks_summary(_rollup(row)),
-        } for row in found.get("nodes") or () if isinstance(row, dict) and row.get("number")],
+            "updated_at": row.get("updatedAt"), "checks": folder_git._checks_summary(checks[row["number"]]),
+        } for row in rows],
     }
 
 
@@ -352,7 +396,8 @@ def read(path: object, number: object, *, threads: object = _THREAD_PAGE) -> dic
         "mergeable,mergeStateStatus,reviewDecision,additions,deletions,changedFiles,autoMergeRequest,"
         "comments,reviews,statusCheckRollup",
     )
-    repository, found, total = _threads(root, repository_of(data.get("url")), num, wanted)
+    place = repository_of(data.get("url"))
+    repository, found, total = _threads(root, place, num, wanted)
     pull = repository.get("pullRequest") or {}
     with _threads_lock:
         _threads_read[str(data["url"])] = {str(row["id"]) for row in found}
@@ -361,7 +406,8 @@ def read(path: object, number: object, *, threads: object = _THREAD_PAGE) -> dic
     ) if repository.get(field)]
     default = str(repository.get("viewerDefaultMergeMethod") or "").lower()
     entry = pull.get("mergeQueueEntry") or {}
-    required = {str(row.get("name") or row.get("context")) for row in _rollup(pull) if row.get("isRequired")}
+    required = {str(row.get("name") or row.get("context")) for row in _checks(root, place, {num: pull})[num]
+                if row.get("isRequired")}
     checks = [{**row, "required": row["name"] in required}
               for row in folder_git.check_rows(data.get("statusCheckRollup"))]
     return {

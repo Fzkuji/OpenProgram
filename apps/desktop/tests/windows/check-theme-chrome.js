@@ -217,6 +217,13 @@ function checkErrorPageAndListingUseThemeSurface() {
     assert.equal(themeChrome.waitPagePhase(silentUrl), "silent");
     assert.match(decodeURIComponent(silentUrl), new RegExp(`restartWorker\\(\\)[^]*>${label}</button>`));
   }
+  // A worker that restores a backup: the page says so and offers no restart, which would reverse it.
+  for (const [chinese, title] of [[false, "Restoring the backup"], [true, "正在恢复备份"]]) {
+    const restoring = themeChrome.buildErrorPageUrl(chrome, "", "restoring", { chinese });
+    assert.equal(themeChrome.waitPagePhase(restoring), "restoring");
+    assert.match(decodeURIComponent(restoring), new RegExp(title));
+    assert.doesNotMatch(decodeURIComponent(restoring), /<button/);
+  }
   assert.doesNotMatch(html, /<button/, "an ordinary start shows no button");
   // A page built before the marker existed is still the waiting page.
   const legacy = "data:text/html;charset=utf-8," + encodeURIComponent("<h2>Waiting for backend to start...</h2>");

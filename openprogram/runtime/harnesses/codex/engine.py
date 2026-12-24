@@ -651,6 +651,8 @@ class CodexTurn:
                 raise
             raise _invalid(exc, self.model_id) from exc
         self.server = server
+        if fresh:
+            rate_limits.watch(server)
         unlisten = server.listen(self._listen)
         crashed = False
         finished = False
@@ -1022,12 +1024,13 @@ class CodexTurn:
         for steer in steering.taken(self.req, self.execution_context, assistant_msg_id=self.assistant_msg_id,
                                     blocks=self.blocks, on_event=self.on_event):
             self.text_item = None
-            entries = [{"type": "text", "text": steer.text}]
             if self.machine is None:
-                entries += [{"type": "localImage", "path": str(image["path"])} for image in steer.images]
+                images = [{"type": "localImage", "path": str(image["path"])} for image in steer.images]
             else:
                 urls = (_image_url({**image, "type": "image"}) for image in steer.images)
-                entries += [{"type": "image", "url": url} for url in urls if url]
+                images = [{"type": "image", "url": url} for url in urls if url]
+            text = machines.message_text(self.req, self.machine, strip_images=bool(images), text=steer.text)
+            entries = [{"type": "text", "text": text}, *images]
             try:
                 assert self.server is not None
                 self.server.request("turn/steer", {"threadId": self.thread_id,
@@ -1229,6 +1232,8 @@ class CodexCompaction:
                 raise
             return self._emit_failed(str(exc), cancelled=False, tokens_before=tokens_before, started=started)
         self.server = server
+        if fresh:
+            rate_limits.watch(server)
         unlisten = server.listen(self._listen)
         crashed = False
         completed: Optional[dict] = None

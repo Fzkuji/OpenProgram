@@ -11,6 +11,7 @@ import pytest
 from openprogram.operations.self_update import UpdatePhase
 from openprogram.operations.self_update.control import supervisor
 from tests.component.self_update.control.test_supervisor import _staging, _installer
+from tests.support.needs import macos_source_update
 
 
 @pytest.fixture
@@ -61,6 +62,7 @@ def test_ready_reentry_rejects_changed_artifact_before_activation(staged, mutati
     assert not (v.store.root / "maintenance.json").exists()
 
 
+@macos_source_update
 def test_real_controller_sigkill_releases_lock_and_preserves_ready(staged, monkeypatch):
     v = staged
     code = """

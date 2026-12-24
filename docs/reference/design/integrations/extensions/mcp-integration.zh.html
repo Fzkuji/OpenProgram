@@ -77,7 +77,7 @@
 <p>地址里也可能有凭据，因此状态中的地址不显示可能是凭据的部分（<code translate="no">disclosure.shown_address</code>）：</p>
 <ul>
 <li>用户部分、查询参数的值、片段和像密钥的路径段各以 <code translate="no">***</code> 代替。</li>
-<li>适用于 <code translate="no">url</code>、安装来源 catalog 的地址，以及 <code translate="no">command</code> 参数里的地址。其他参数原样显示：凭据应放在 <code translate="no">env</code>。</li>
+<li>适用于 <code translate="no">url</code>、安装来源 catalog 的地址，以及 <code translate="no">command</code> 参数里的地址。其他参数原样显示，但不写入日志：凭据应放在 <code translate="no">env</code>。</li>
 <li>原样发回即表示已存的地址；改动过的地址必须完整。</li>
 <li><code translate="no">POST /api/mcp/test</code> 带 <code translate="no">"stored": name</code> 时，用该 server 保留的凭据测试这次编辑。</li>
 </ul>
@@ -130,6 +130,7 @@
 <tr><th scope="row">用包运行器启动的服务</th><td>沙箱里主目录是只读的，所以 <code translate="no">npx</code>、<code translate="no">uvx</code> 等会在状态目录的 <code translate="no">mcp/cache/</code> 下得到自己可写的下载缓存。</td></tr>
 <tr><th scope="row">启动中关闭</th><td>启动被取消并排空；客户端、supervisor、回调资源和注册都释放；不会迟到注册</td></tr>
 <tr><th scope="row">所有者删除或停用排队中的服务</th><td>保持缺失或停用；没有新进程或工具；管理操作的替换优先于启动快照</td></tr>
+<tr><th scope="row">同时对一个服务发出多个请求</th><td>以最后一个为准。它立即取得这个名称及其工具，等该名称之前的服务全部停止后再启动自己的服务（<code translate="no">registry._replace</code>），因此不会遗留进程</td></tr>
 <tr><th scope="row">自有 OAuth 回调被取消</th><td>释放 socket、线程和等待者，不伪造 code；正常的 code 和 state 校验不变</td></tr>
 </tbody>
 </table>
@@ -272,7 +273,7 @@
 <li>后台调用是受管进程存储中的一条记录，带 <code translate="no">kind: "mcp"</code>，其 supervisor 是 worker。因此运行面板、<code translate="no">write_stdin</code>、停止以及结束时的通知轮次都与后台命令一致。</li>
 <li>停止会取消请求（<code translate="no">notifications/cancelled</code>）或 task（<code translate="no">tasks/cancel</code>）。</li>
 <li>远程服务上的 task 通过该服务当前的连接来跟踪：每次连接时 <code translate="no">registry</code> 都会通知 <code translate="no">background.server_connected</code>。没有连接时，记录说明正在等待什么。worker 结束时，记录保留 task 的 id、所属会话和地址的摘要；<code translate="no">resume</code> 在下次启动时继续跟踪。</li>
-<li>没有账号的服务只在创建 task 的会话中认得它。如果新会话不认得该 task，就用原来的 <code translate="no">Mcp-Session-Id</code> 查询。</li>
+<li>没有账号的服务只在创建 task 的会话中认得它。如果新会话不认得该 task，就用原来的 <code translate="no">Mcp-Session-Id</code> 查询。该连接失败时按没有回答处理：再次查询这个 task，错误信息不包含服务器地址。</li>
 <li>其他调用随连接结束，其通知说明结果未知。服务被移除、关闭或更换地址时，其调用立即结束（<code translate="no">background.end_calls</code>）。</li>
 <li>结果中的图片保存在会话的文件里。记录列出它们；通知把它们作为附件交给接受图片的模型，对其他模型则写出路径；回复中会显示它们。</li>
 <li>只有会话自己的轮次会把调用转到后台。子 agent 的运行随其轮次结束，所以它会等待；worker 之外的脚本也会等待。</li>

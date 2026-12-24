@@ -88,11 +88,11 @@ def windows_compile_script(vcvars: Path | None, architecture: str, source: Path,
 
 def _find_vcvars() -> Path:
     installer = Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)"))
+    finder = installer / "Microsoft Visual Studio/Installer/vswhere.exe"  # installed with Visual Studio
     found = subprocess.run(
-        [str(installer / "Microsoft Visual Studio/Installer/vswhere.exe"), "-latest", "-products", "*",
-         "-find", r"VC\Auxiliary\Build\vcvarsall.bat"],
+        [str(finder), "-latest", "-products", "*", "-find", r"VC\Auxiliary\Build\vcvarsall.bat"],
         capture_output=True, text=True,
-    ).stdout.strip().splitlines()
+    ).stdout.strip().splitlines() if finder.is_file() else []
     if not found:
         raise SystemExit("Visual Studio's C++ tools are required to build the Windows launcher; install them and run this again.")
     return Path(found[0])

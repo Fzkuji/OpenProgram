@@ -8,8 +8,8 @@ the price in the model catalogue, or from the model's name when no price is
 known, and turns the decision back into a ``Model``.
 
 A turn keeps one model: tool rounds, compaction and nested calls run on the
-model its message was given. Between turns a conversation stays on its last
-model while the provider's prompt cache is warm and the scores are close. When
+model its message was given. Between turns a branch stays on its last model
+while the provider's prompt cache is warm (:func:`_stay`). When
 the model fails before it wrote anything, the next of its ``Choice.backups``
 answers, whether or not fallback models are set up, and the rest of the turn
 stays on the one that answered.
@@ -30,7 +30,7 @@ _log = logging.getLogger(__name__)
 
 WORKSPACE = "default"
 
-#: The decision of each conversation's running turn, until the turn ends.
+#: The decision of each branch's running turn (:func:`_lane`), until the turn ends.
 _awaiting: OrderedDict[str, Any] = OrderedDict()
 _awaiting_lock = threading.Lock()
 _MOST_AWAITING = 512
@@ -180,12 +180,11 @@ def _ref(model: Any) -> str:
     return f"{model.provider}/{model.id}"
 
 
-def _decide(models: dict[str, Any], prompt: str, *, session_id: Optional[str], attachments: int, tools: int,
-            turns: int, record: bool):
+def _decide(models: dict[str, Any], prompt: str, *, before: Optional[str], context_tokens: int, attachments: int,
+            tools: int, turns: int, record: bool):
     from dataclasses import replace
 
     from openprogram.models.providers.streaming.bandit_router import get_bandit_model_router, make_policy_override
-    from openprogram.models.providers.streaming.native_bandit import _apply_prefix_affinity
     from openprogram.state.bandit_routing import CascadeTierArm
 
     arms = []
@@ -207,24 +206,89 @@ def _decide(models: dict[str, Any], prompt: str, *, session_id: Optional[str], a
         decision = router.select_route(**fields)
         if decision is not None and decision.selected_arm.model not in models:
             decision = None
+        if decision is not None:
+            arms = list(saved.tiers)
     if decision is None:
         # Thompson sampling keeps the whole penalty for a message above a
         # model's class however often the model has answered.
         policy = replace(make_policy_override(WORKSPACE, {"prefer_mesh_gpu": False, "algorithm": "thompson"}),
                          tiers=arms)
         decision = router.select_route(**fields, policy_override=policy)
-    if decision is None:
-        return None
-    return _apply_prefix_affinity(decision, session_id=session_id, fallback_provider="")
+    return None if decision is None else _stay(decision, models, arms, before, context_tokens)
 
 
-def _last_model(session_id: Optional[str]) -> Optional[str]:
-    """The model whose prompt cache the conversation's last message wrote."""
+def _input_price(model: Any) -> float:
+    """Dollars per thousand tokens of a request's input, estimated from the class when the price is unknown."""
+    return float(model.cost.input) / 1000 if model.cost.input else model_class(model)[1]
+
+
+def _stay(decision: Any, models: dict[str, Any], arms: list[Any], before: Optional[str], context_tokens: int) -> Any:
+    """``decision`` moved to the model ``before``, whose prompt cache holds the conversation.
+
+    Among models of one class it always moves there. To a stronger model it
+    does when the scores are close, or when reading the conversation from the
+    cache there costs no more than the chosen model takes to read it anew. To
+    a weaker one only when the message is not too demanding for it and the
+    scores are close. A model at its limit has no score here and is not kept.
+    """
+    from dataclasses import replace
+
+    from openprogram.state.bandit_routing import TIER_RANK
+    if before not in models or decision.selected_arm.model == before:
+        return decision
+    scored = next((row for row in decision.scored_candidates if row["model"] == before), None)
+    arm = next((arm for arm in arms if scored and arm.arm_id == scored["arm_id"]), None)
+    if arm is None:
+        return decision
+    stronger = TIER_RANK.get(arm.tier, 1) - TIER_RANK.get(decision.selected_arm.tier, 1)
+    close = decision.score - scored["score"] <= abs(decision.score) * 0.10 + 0.05
+    if stronger < 0:
+        stays = close and decision.complexity.score <= arm.max_complexity + 0.05
+    elif stronger > 0:
+        last = models[before]
+        cached = float(last.cost.cache_read) / 1000 if last.cost.cache_read else _input_price(last) / 10
+        stays = close or (context_tokens > 0 and cached <= _input_price(models[decision.selected_arm.model]))
+    else:
+        stays = True
+    return replace(decision, selected_arm=replace(arm, model=before), score=scored["score"]) if stays else decision
+
+
+def _lane(session_id: str, branch_id: Optional[str]) -> str:
+    """A branch of a conversation, whose turns follow each other."""
+    return f"{session_id}@{branch_id}" if branch_id else session_id
+
+
+def _last_model(session_id: Optional[str], branch_id: Optional[str] = None) -> Optional[str]:
+    """The model whose prompt cache the branch's last message wrote, or for a
+    branch without one the conversation's last message."""
     if not session_id:
         return None
     from openprogram.models.providers.streaming.routing import get_adaptive_model_router
-    pinned = get_adaptive_model_router().get_pinned_route(session_id)
+    router = get_adaptive_model_router()
+    pinned = router.get_pinned_route(_lane(session_id, branch_id)) or router.get_pinned_route(session_id)
     return "/".join(pinned) if pinned else None
+
+
+def _cache_lifetime_s(provider: str) -> float:
+    """How long the provider keeps a prompt cache that is not read."""
+    from openprogram.models.providers.settings.cache_spec import cache_mode, get_cache_spec, with_lifetime_setting
+    if cache_mode(provider) == "explicit" and with_lifetime_setting(None) == "long":
+        return 3600.0
+    return float(get_cache_spec(provider).get("lifetime_seconds") or 300)
+
+
+def _cache_written(session_id: str, branch_id: Optional[str], provider: str, model_id: str) -> None:
+    """The branch's cache is with this model, from now on for as long as the provider keeps one."""
+    from openprogram.models.providers.streaming.routing import get_adaptive_model_router
+    router = get_adaptive_model_router()
+    for key in {_lane(session_id, branch_id), session_id}:
+        router.record_prefix_affinity(key, provider, model_id, ttl_s=_cache_lifetime_s(provider))
+
+
+def cache_read(session_id: str, branch_id: Optional[str], model: Any) -> None:
+    """A resting conversation's cache was refreshed (``conversation/cache_refresh.py``): it stays warm longer."""
+    if _last_model(session_id, branch_id) == _ref(model):
+        _cache_written(session_id, branch_id, model.provider, model.id)
 
 
 def _why(picked: Any, decision: Any, models: dict[str, Any], *, images: bool, context_tokens: int,
@@ -263,8 +327,9 @@ def choose(prompt: str = "", **options: Any) -> Any:
     return choice_for(prompt, **options).model
 
 
-def choice_for(prompt: str = "", *, session_id: Optional[str] = None, images: bool = False, attachments: int = 0,
-               tools: int = 0, turns: int = 1, context_tokens: int = 0, record: bool = True) -> Choice:
+def choice_for(prompt: str = "", *, session_id: Optional[str] = None, branch_id: Optional[str] = None,
+               images: bool = False, attachments: int = 0, tools: int = 0, turns: int = 1, context_tokens: int = 0,
+               record: bool = True) -> Choice:
     """The model that answers ``prompt``, why, and its backups.
 
     ``record`` keeps the decision, so the turn's outcome teaches the next
@@ -276,11 +341,11 @@ def choice_for(prompt: str = "", *, session_id: Optional[str] = None, images: bo
         from openprogram.models.providers.failures.errors import ErrorReason, LLMError
         message = NO_IMAGE_MODEL if images and candidates() else NO_ALLOWED_MODEL if excluded() else NO_MODEL
         raise LLMError(message=message, reason=ErrorReason.INVALID_REQUEST, retryable=False)
-    before = _last_model(session_id)
+    before = _last_model(session_id, branch_id)
     decision = None
     try:
-        decision = _decide(models, prompt, session_id=session_id, attachments=attachments, tools=tools,
-                           turns=turns, record=record)
+        decision = _decide(models, prompt, before=before, context_tokens=context_tokens, attachments=attachments,
+                           tools=tools, turns=turns, record=record)
     except Exception:  # noqa: BLE001 - an unreadable routing store must not stop the message
         _log.warning("automatic model choice failed; using the first balanced model", exc_info=True)
     picked = models.get(decision.selected_arm.model) if decision is not None else None
@@ -289,7 +354,7 @@ def choice_for(prompt: str = "", *, session_id: Optional[str] = None, images: bo
                       next(iter(models.values())))
         decision = None
     if record:
-        _remember(picked, decision, session_id)
+        _remember(picked, decision, session_id, branch_id, before)
     return Choice(picked, model_class(picked)[0],
                   _why(picked, decision, models, images=images, context_tokens=context_tokens, before=before),
                   _backups(picked, models))
@@ -317,50 +382,55 @@ def answered_choice(choice: dict, answered: Optional[str]) -> dict:
     return {"tier": choice.get("tier"), "why": choice.get("why")}
 
 
-def _remember(picked: Any, decision: Any, session_id: Optional[str]) -> None:
+def _remember(picked: Any, decision: Any, session_id: Optional[str], branch_id: Optional[str],
+              before: Optional[str]) -> None:
     """Keep the choice for the turn's feedback and the next turn's choice."""
     try:
         from openprogram.models.providers.catalog.last_used import record_auto_choice
-        from openprogram.models.providers.streaming.routing import get_adaptive_model_router
 
         record_auto_choice(picked.provider, picked.id)
         if not session_id:
             return
-        router = get_adaptive_model_router()
-        before = router.get_pinned_route(session_id)
-        if before is not None and before != (picked.provider, picked.id):
+        if before is not None and before != _ref(picked):
             # Another model reads none of the cache the last one wrote.
             from openprogram.models.usage.prefix_fingerprint import expect_break
             expect_break(session_id, "model_switch")
-        router.record_prefix_affinity(session_id, picked.provider, picked.id)
+        _cache_written(session_id, branch_id, picked.provider, picked.id)
+        lane = _lane(session_id, branch_id)
         with _awaiting_lock:
-            _awaiting.pop(session_id, None)
+            _awaiting.pop(lane, None)
             if decision is not None:
-                _awaiting[session_id] = decision
+                _awaiting[lane] = decision
                 while len(_awaiting) > _MOST_AWAITING:
                     _awaiting.popitem(last=False)
     except Exception:  # noqa: BLE001 - the choice stands without its record
         _log.debug("automatic model choice not recorded", exc_info=True)
 
 
-def learn(session_id: Optional[str], *, answered: bool, by: Optional[str] = None) -> None:
+def learn(session_id: Optional[str], *, answered: Optional[bool], model: Optional[str] = None,
+          by: Optional[str] = None, branch_id: Optional[str] = None) -> None:
     """Tell the router how the turn whose model it chose ended. Nothing for
-    a turn on a model picked by name. ``by`` is the ``provider/model`` that
-    answered in place of the chosen one: it counts as a failure of the choice,
-    and the conversation stays on the model whose cache the turn wrote."""
+    a turn on a model picked by name.
+
+    ``answered`` is None for a turn the person stopped, which says nothing
+    about the model. ``model`` is the ``provider/model`` that was chosen and
+    ``by`` the one that answered in its place, which counts as a failure of
+    the choice. The branch stays on the model whose cache the turn wrote, and
+    that cache's lifetime runs from the turn's end."""
     with _awaiting_lock:
-        decision = _awaiting.pop(session_id, None) if session_id else None
-    if answered and by and session_id:
-        answered = False
+        decision = _awaiting.pop(_lane(session_id, branch_id), None) if session_id else None
+    if session_id and answered is not False and (by or model):
         try:
-            from openprogram.models.providers.catalog.last_used import record_auto_choice
-            from openprogram.models.providers.streaming.routing import get_adaptive_model_router
-            provider, _, model = by.partition("/")
-            record_auto_choice(provider, model)
-            get_adaptive_model_router().record_prefix_affinity(session_id, provider, model)
+            provider, _, model_id = (by or model).partition("/")
+            if by:
+                from openprogram.models.providers.catalog.last_used import record_auto_choice
+                record_auto_choice(provider, model_id)
+            _cache_written(session_id, branch_id, provider, model_id)
         except Exception:  # noqa: BLE001 - the next choice is made without it
             _log.debug("the model that answered was not recorded", exc_info=True)
-    if decision is None:
+    if by and answered:
+        answered = False
+    if decision is None or answered is None:
         return
     try:
         from openprogram.models.providers.streaming.bandit_router import get_bandit_model_router
@@ -370,5 +440,5 @@ def learn(session_id: Optional[str], *, answered: bool, by: Optional[str] = None
         _log.debug("automatic model choice got no outcome", exc_info=True)
 
 
-__all__ = ["CLASSES", "Choice", "answered_choice", "candidates", "choice_for", "choice_of", "choose", "excluded", "learn",
+__all__ = ["CLASSES", "Choice", "answered_choice", "cache_read", "candidates", "choice_for", "choice_of", "choose", "excluded", "learn",
            "model_class", "overview", "set_allowed"]

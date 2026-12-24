@@ -86,6 +86,29 @@ def _written_manifest(folder: Path, name: str, extra: dict[str, Any]) -> dict[st
     return manifest
 
 
+def _renamed(manifest: Any) -> list[dict[str, str]]:
+    """What the plugin calls its commands, skills and Agents, and what each is
+    called here, for those whose name something else has."""
+    from openprogram.extensions.plugins import loader
+    from openprogram.extensions.skills.loader import _iter_source_skills
+    from openprogram.runtime.commands.own_names import plugin_command
+
+    plugin, parts = loader.Plugin(manifest), manifest.entrypoints
+    commands = parts.get("commands")
+    try:
+        names = [str(name) for name, entry in commands.items() if isinstance(entry, dict)] \
+            if isinstance(commands, dict) else [entry["name"] for entry in loader._md_commands(plugin, commands)]
+        for folder in loader._listed(parts.get("skills")):
+            if isinstance(folder, str):
+                names += [s.name for s in _iter_source_skills(f"plugin:{plugin.name}", loader._rel(plugin, folder))]
+        labels = [str(entry.get("name") or "").strip() for entry in loader._agent_definitions(plugin, parts.get("agents"))]
+    except (OSError, ValueError):
+        return []  # A path out of its folder: the plugin's own page says so once it is here.
+    pairs = [(f"/{name}", f"/{plugin_command(plugin.name, name)}") for name in names]
+    pairs += [(label, loader.agent_name(plugin.name, label)[1]) for label in labels if label]
+    return [{"from": before, "to": after} for before, after in dict.fromkeys(pairs) if before != after]
+
+
 def _found(app: str, key: str, folder: Path, version: str, options: dict[str, Any], extra: dict[str, Any],
            enabled: bool, left_out: Any) -> Iterator[Found]:
     from openprogram.extensions.plugins.manifest import _from_dict, _standard_layout, _lift_entrypoints, code_refusal
@@ -105,7 +128,7 @@ def _found(app: str, key: str, folder: Path, version: str, options: dict[str, An
     yield Found(app, PLUGIN, key, manifest.name, str(folder), detail=", ".join(parts),
                 payload={"folder": folder, "manifest": written, "options": options, "enabled": enabled,
                          "stamp": fingerprint((version, sorted(contents.items()), written))},
-                notes=[] if enabled else [{"code": "off"}],
+                notes=[] if enabled else [{"code": "off"}], renamed=_renamed(manifest),
                 # One with hooks or servers runs programs of its own: the person says so.
                 suggested=enabled and not ({"hooks", "mcpServers", "lspServers"} & manifest.entrypoints.keys()))
 

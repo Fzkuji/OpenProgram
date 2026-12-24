@@ -135,11 +135,13 @@ export const ControlsCluster = memo(function ControlsCluster({
   const liveControl = useLiveControlBar(plusMenuOpen);
   const plusIconRef = useRef<AnimatedNavIconHandle>(null);
   const effortIconRef = useRef<AnimatedNavIconHandle>(null);
-  // An outside agent searches and runs commands its own way: no web search or sandbox switch.
+  // An outside agent searches and runs commands its own way: no web search switch, and a sandbox
+  // switch only while the sandbox is on, because the agent refuses to run then.
   const chat = useSessionAgentSettings().chat;
   const outside = !!(chat?.harness ?? harnessOf(chat?.provider));
+  const sandboxBlocks = outside && sandboxEnabled && sandboxAvailable;
   const anyToolActive =
-    (!outside && webSearchEnabled) || unattended || liveControl.open || (!outside && sandboxEnabled && sandboxAvailable);
+    (!outside && webSearchEnabled) || unattended || liveControl.open || sandboxBlocks || (!outside && sandboxEnabled && sandboxAvailable);
   const effortColor = effortLevelColor(thinkingOptions, thinking);
 
   return (
@@ -229,7 +231,7 @@ export const ControlsCluster = memo(function ControlsCluster({
                 <DropdownMenuSeparator className={MENU_SEPARATOR} />
 
                 {/* Toggles keep the menu open (keepOpen). */}
-                {outside ? null : <>
+                {outside ? null : (
                 <PlusMenuRow
                   active={webSearchEnabled}
                   keepOpen
@@ -237,12 +239,17 @@ export const ControlsCluster = memo(function ControlsCluster({
                   label={text("Web Search", "网页搜索")}
                   onSelect={() => toggleWebSearch()}
                 />
+                )}
 
+                {outside && !sandboxBlocks ? null : <>
                 <PlusMenuRow
                   active={sandboxEnabled && sandboxAvailable}
                   keepOpen
                   disabled={!sandboxAvailable}
-                  title={sandboxReason || (sandboxWritesOnly ? text(
+                  title={sandboxReason || (sandboxBlocks ? text(
+                    "This agent does not run while Sandbox is on.",
+                    "沙箱开启时，这个 Agent 不能运行。",
+                  ) : sandboxWritesOnly ? text(
                     "Commands write only in the project folder and a temporary folder. Reading and the network are not limited.",
                     "命令只能写入项目文件夹和一个临时文件夹。读取和网络不受限制。",
                   ) : undefined)}
@@ -292,8 +299,10 @@ export const ControlsCluster = memo(function ControlsCluster({
                   />
                 </HoverTip>
               )}
-              {sandboxEnabled && sandboxAvailable && !outside && (
-                <HoverTip label={<TipBody title={text("Sandbox on", "沙箱已开启")} detail={sandboxWritesOnly
+              {sandboxEnabled && sandboxAvailable && (!outside || sandboxBlocks) && (
+                <HoverTip label={<TipBody title={text("Sandbox on", "沙箱已开启")} detail={sandboxBlocks
+                  ? text("This agent does not run while Sandbox is on. Click to turn off.", "沙箱开启时，这个 Agent 不能运行。点击关闭。")
+                  : sandboxWritesOnly
                   ? text("Commands write only in the project folder and a temporary folder; reading and the network are not limited. Click to turn off.", "命令只能写入项目文件夹和一个临时文件夹；读取和网络不受限制。点击关闭。")
                   : text("Commands run in an isolated sandbox. Click to turn off.", "命令在隔离的沙箱里运行。点击关闭。")} />}>
                   <ToolChip

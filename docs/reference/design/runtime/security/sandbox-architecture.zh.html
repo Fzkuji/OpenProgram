@@ -117,7 +117,7 @@
 <p>以下情况仍未覆盖：</p>
 <ul>
 <li>在 Linux 和 Windows 上，新建这类文件的命令仍在运行时，沙箱外的 Git 会读取它。对后台命令影响最大。</li>
-<li>命令运行期间，用户在这些位置新建的内容也会移到回收站。</li>
+<li>命令运行期间，用户在这些位置新建的内容也会移到回收站。说明中会写出保存位置；<code translate="no">openprogram trash restore</code> 不写入这些位置，所以需要手动移回。后台命令或语言服务器在运行期间一直如此。</li>
 <li>命令自己新建的仓库，其 hooks 在用户于其中工作时运行。命令用 <code translate="no">git add</code> 把它加入外层仓库后，外层仓库的 <code translate="no">git status</code> 也会读取它的配置。</li>
 <li>命令未完成的 rebase 中的 <code translate="no">exec</code> 行，在 <code translate="no">git rebase --continue</code> 时运行。</li>
 <li>用户的 Git 配置所指定的项目内文件可写，例如工作树中的 <code translate="no">core.hooksPath</code>。</li>

@@ -36,12 +36,13 @@ installLoader({
       export const SimpleSelect = ({ value, onValueChange, options, "aria-label": label }) =>
         h("div", { "data-simple-select": label, "data-value": value }, options.map((o) => h("button", { key: o.value, type: "button", onClick: () => onValueChange(o.value) }, o.label)));
     `,
-    "@/components/animated-icons": "export const FileTextIcon = () => null; export const RefreshCwIcon = () => null; export const SearchIcon = () => null; export const XIcon = () => null;",
+    "@/components/animated-icons": "export const FileTextIcon = () => null; export const RefreshCwIcon = () => null; export const SearchIcon = () => null; export const QuoteIcon = () => null; export const XIcon = () => null;",
     "@/components/chat/messages/bubbles/use-action-icon-animation": "export const useActionIconAnimation = () => ({});",
     "@/lib/documents/office-editor": "export const convertOfficeDocument = async (...args) => { (globalThis.__officeConvertCalls ??= []).push(args); return { path: args[2] }; };",
     "@/lib/documents/raster-format": "export const convertRasterToPng = async (...args) => { (globalThis.__pngConvertCalls ??= []).push(args); return { path: args[2] }; };",
   },
   replace: {
+    "/lib/files/open-html-page.ts": "export const openHtmlPage = () => {}; export const projectFileAbsolutePath = async (id, path) => `/work/${id}/${path}`;",
     "/components/files/surfaces/office-surface.tsx": "export const OfficeSurface = () => null;",
     "/components/files/surfaces/pdf-surface.tsx": "export const PdfSurface = () => null;",
     "/components/files/surfaces/raster-surface.tsx": "export const RasterSurface = () => null;",
@@ -152,6 +153,33 @@ test("BROW-02: PNG conversion opens controlled radix-nova Dialog (Cancel elevate
   await view.unmount();
   documentControllers.delete(key);
   delete globalThis.__pngConvertCalls;
+});
+
+test("an image opened as a file is named to the chat after its edits are saved", async () => {
+  const { useSessionStore } = await import("../../../lib/session-store/index.ts");
+  useSessionStore.setState({ currentSessionId: "s1", activeChatKey: "s1", composerDrafts: { s1: "Typed before." } });
+  const key = documentIdentityKey({ kind: "project", projectId: "p1", path: "img/a.png" });
+  const controller = makeController("img/a.png");
+  const saves = [];
+  controller.hasLocalChanges = () => true;
+  controller.flush = async () => { saves.push("saved"); };
+  documentControllers.set(key, controller);
+  const view = await render(h(DocumentWindow, { projectId: "p1", path: "img/a.png" }));
+  const button = () => [...view.container.querySelectorAll("button")].find((each) => each.getAttribute("aria-label") === "Edit by description");
+  assert.ok(button(), "the preview of an open image has the button");
+  const press = () => view.act(async () => { button().click(); await new Promise((resolve) => setTimeout(resolve, 50)); });
+  const draft = () => useSessionStore.getState().composerDrafts.s1;
+  await press();
+  assert.deepEqual(saves, ["saved"]);
+  assert.match(draft(), /^Typed before\.\n\nEdit the image "\/work\/p1\/img\/a\.png"\. Change:/);
+
+  const before = draft();
+  controller.flush = async () => { throw new Error("The file changed on disk"); };
+  await press();
+  assert.equal(draft(), before, "the tool would read the picture without the edits");
+  assert.match(view.container.querySelector('[role="alert"]').textContent, /The file changed on disk/);
+  await view.unmount();
+  documentControllers.delete(key);
 });
 
 test("BROW-04: OfficeSurface hides its editor host while the content is shown in its place", () => {

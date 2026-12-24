@@ -16,9 +16,10 @@ import hashlib
 import posixpath
 import shlex
 import time
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Iterator
 from typing import Optional
 
+from openprogram.host.machines.remote import ChangedThere, Incoming, Outgoing
 from openprogram.state.files.text_encoding import UndecodableText, UnwritableText, decoded, file_text, wide_encoding
 
 from . import shared as _shared
@@ -203,24 +204,61 @@ def content(remote: Remote, path: str) -> tuple[bytes, str]:
     return remote.fs.read_bytes(remote.full(relative(path)[0] or "")), before
 
 
-def raw_response(remote: Remote, path: str):
-    """``/files/raw`` for a file on the machine, with the headers of a local one."""
+def raw_response(remote: Remote, path: str, asked_range: str = ""):
+    """``/files/raw`` for a file on the machine, with the headers of a local one.
+
+    The bytes go on to the page as they arrive, whatever their number, and ``asked_range`` (the ``Range``
+    header) names a part of them: a video is played from its middle by it.
+    """
     import mimetypes
+    import re
     from urllib.parse import quote
 
-    from fastapi.responses import Response
+    from fastapi.responses import Response, StreamingResponse
+
+    rel, error = relative(path)
+    if error or not rel:
+        return Response(error or "not a file", status_code=403 if error else 404, media_type="text/plain")
+    # Of several parts the whole file is sent, which a server may do.
+    part = re.fullmatch(r"bytes=(\d*)-(\d*)", asked_range.replace(" ", ""))
+    first, last = (int(value) if value else None for value in part.groups()) if part else (None, None)
+    if first is not None and last is not None and last < first:
+        first = last = None
     try:
-        raw, _version = content(remote, path)
-    except (OSError, ConnectionError) as exc:
+        file = remote.fs.get(remote.full(rel), first, last)
+    except ConnectionError as exc:
+        return Response(str(exc), status_code=503, media_type="text/plain")
+    except (FileNotFoundError, IsADirectoryError) as exc:
         return Response(str(exc) or "not found", status_code=404, media_type="text/plain")
-    headers = {"X-Content-Type-Options": "nosniff"}
+    except OSError as exc:
+        return Response(str(exc), status_code=500, media_type="text/plain")
+    headers = {"X-Content-Type-Options": "nosniff", "Accept-Ranges": "bytes"}
+    ranged = first is not None or last is not None
+    if ranged and file.first > file.last:
+        file.close()
+        return Response(status_code=416, headers={**headers, "Content-Range": f"bytes */{file.size}"})
+    if ranged:
+        headers["Content-Range"] = f"bytes {file.first}-{file.last}/{file.size}"
+    headers["Content-Length"] = str(file.last - file.first + 1)
     media = mimetypes.guess_type(path)[0] or ""
     if media != "application/pdf":
         headers["Content-Security-Policy"] = "sandbox"
         if media.split("/")[0] not in {"image", "video", "audio"}:
             media = "application/octet-stream"
             headers["Content-Disposition"] = "attachment; filename*=UTF-8''" + quote(posixpath.basename(path), safe="")
-    return Response(raw, media_type=media, headers=headers)
+    return StreamingResponse(_sent(file), status_code=206 if ranged else 200, media_type=media, headers=headers)
+
+
+async def _sent(file: Outgoing) -> AsyncIterator[bytes]:
+    """The bytes of ``file``; the command on the machine ends with the last one, or when the page leaves."""
+    import asyncio
+
+    try:
+        while chunk := await asyncio.to_thread(file.read):
+            yield chunk
+    finally:
+        # Not waited for: a page that left cancels what is awaited here.
+        asyncio.get_running_loop().run_in_executor(None, file.close)
 
 
 def version(remote: Remote, path: str) -> str:
@@ -246,15 +284,16 @@ def replace(remote: Remote, path: str, raw: bytes, baseline: str) -> dict:
     if error or not rel:
         raise IsADirectoryError(error or path)
     full = remote.full(rel)
-    try:
-        current = hashlib.sha256(remote.fs.read_bytes(full)).hexdigest()
-    except FileNotFoundError:
-        current = "absent"
     revision = hashlib.sha256(raw).hexdigest()
-    if current != revision:
-        if current != baseline:
+    try:
+        remote.fs.write_bytes(full, raw, expected=baseline or "-")
+    except ChangedThere:
+        try:
+            current = hashlib.sha256(remote.fs.read_bytes(full)).hexdigest()
+        except FileNotFoundError:
+            current = ""
+        if current != revision:
             return {"ok": False, "status": "conflict", "error_code": "CONFLICT", "error": "document changed on disk"}
-        remote.fs.write_bytes(full, raw)
     return {"ok": True, "status": "committed", "revision": revision, "mtime": _mtime(remote, full)}
 
 
@@ -267,7 +306,10 @@ def _mtime(remote: Remote, full: str) -> Optional[float]:
 
 
 def write_file(remote: Remote, path: str, content: str, expected_revision: Optional[str]) -> dict:
-    """Replace a file's content when it still is what the editor read (``expected_revision``)."""
+    """Replace a file's content when it still is what the editor read (``expected_revision``).
+
+    The machine compares it once more in the command that writes, so a change made there meanwhile is a conflict.
+    """
     rel, error = relative(path)
     if error or not rel:
         return {"error": error or "path is required"}
@@ -288,13 +330,36 @@ def write_file(remote: Remote, path: str, content: str, expected_revision: Optio
         raw = encoded.encode("utf-8") if isinstance(encoded, str) else encoded
         if len(raw) > _shared._WRITE_MAX_BYTES:
             return {"error": "content exceeds 5 MB"}
-        remote.fs.write_bytes(full, raw)
+        remote.fs.write_bytes(full, raw, expected=expected_revision)
+    except ChangedThere:
+        return {"conflict": True, "error_code": "CONFLICT"}
     except (UndecodableText, UnwritableText) as exc:
         return {"error": f"{posixpath.basename(full)} {exc}"}
     except (OSError, ConnectionError) as exc:
         return {"error": f"{type(exc).__name__}: {exc}"}
     revision = hashlib.sha256(raw).hexdigest()
     return {"ok": True, "status": "ready", "revision": revision, "after_revision": revision}
+
+
+def names_taken(remote: Remote, paths: list[str]) -> set[str]:
+    """Those of ``paths`` (checked by :func:`relative`) that are there. Raises ConnectionError when the machine is not reached."""
+    if not paths:
+        return set()
+    each = 'for f do { [ -e "$f" ] || [ -L "$f" ]; } && printf "%s\\0" "$f"; done; :'
+    code, out, err = remote.fs.run(f"cd -- {_q(remote.root)} && xargs -0 sh -c {_q(each)} sh",
+                                   b"".join(b"./" + path.encode("utf-8") + b"\0" for path in paths), 60.0)
+    if code != 0:
+        raise OSError(err.decode("utf-8", "replace").strip() or f"exited {code}")
+    return {name.removeprefix("./") for name in out.decode("utf-8", "replace").split("\0") if name}
+
+
+def incoming(remote: Remote, path: str, size: int, *, replace: bool = False) -> Incoming:
+    """A new file of ``size`` bytes at ``path`` (checked by :func:`relative`), sent in pieces; its folders are made.
+
+    With ``replace`` a file that is there goes to the machine's trash, as a deleted one does.
+    """
+    full = remote.full(path)
+    return remote.fs.put(full, size, replace=f'{_trash_prelude(remote)}rm -- "$p"' if replace else None)
 
 
 def create_entry(remote: Remote, path: str, kind: str) -> dict:
@@ -336,25 +401,30 @@ def _move(remote: Remote, path: str, new_path: str, verb: str) -> dict:
                            f"{outside}{verb} -- {_q(a)} {_q(b)}")
 
 
-def delete_entry(remote: Remote, path: str) -> dict:
-    """Move an entry into the machine's own OpenProgram trash, so it can be got back there.
+def _trash_prelude(remote: Remote) -> str:
+    """Shell after which ``rm`` moves entries into the machine's own OpenProgram trash.
 
     The same trash and record agent commands on the machine use
     (``host.sandbox.remote_delete``), under ``files/<project>``, which
     ``openprogram trash list --machine <id>`` lists and restores.
     """
+    from openprogram.host.sandbox.recoverable_delete import TrashScope
+    from openprogram.host.sandbox.remote_delete import SSH_TRASH_BASE, prelude
+
+    project_key = hashlib.sha256(remote.project.id.encode("utf-8")).hexdigest()[:24]
+    return prelude(SSH_TRASH_BASE, TrashScope("files", project_key, {
+        "kind": "file panel", "project_id": remote.project.id}))
+
+
+def delete_entry(remote: Remote, path: str) -> dict:
+    """Move an entry into the machine's trash (:func:`_trash_prelude`), so it can be got back there."""
     rel, error = relative(path)
     if error:
         return {"error": error}
     if not rel:
         return {"error": "refusing to delete project root"}
-    from openprogram.host.sandbox.recoverable_delete import TrashScope
-    from openprogram.host.sandbox.remote_delete import SSH_TRASH_BASE, prelude
-
     full = remote.full(rel)
-    project_key = hashlib.sha256(remote.project.id.encode("utf-8")).hexdigest()[:24]
-    scope = TrashScope("files", project_key, {"kind": "file panel", "project_id": remote.project.id})
-    return _change(remote, prelude(SSH_TRASH_BASE, scope)
+    return _change(remote, _trash_prelude(remote)
                    + f"[ -e {_q(full)} ] || [ -L {_q(full)} ] || {{ echo {_q('does not exist: ' + rel)} >&2; exit 3; }}; "
                    f"rm -r -- {_q(full)}")
 
@@ -417,4 +487,4 @@ def folder_size(remote: Remote, path: str, operation: str) -> dict:
 
 
 __all__ = ["Remote", "copy_entry", "create_entry", "delete_entry", "directory", "file_info", "folder_size",
-           "ignored", "read_file", "relative", "rename_entry", "search", "target", "write_file"]
+           "ignored", "incoming", "names_taken", "read_file", "relative", "rename_entry", "search", "target", "write_file"]

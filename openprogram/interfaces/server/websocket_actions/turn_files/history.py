@@ -79,6 +79,24 @@ def _current_scope(ws, values: dict) -> dict:
     return {"status": "error", "error": f"unknown review scope {scope!r}"}
 
 
+def _scope_of_diff(ws, values: dict) -> dict:
+    """The scope the file of a diff is in, as it is now.
+
+    For a folder on another machine it is the listing the page has, while that is kept: another one takes
+    several connections, and ``_workspace_file_diff`` asks there whether the file itself is as listed.
+    """
+    session_id, scope = values["session_id"], values["scope"]
+    if scope in _WORKSPACE_SCOPES:
+        folder = _named_folder(session_id, values["folder"]) if values["folder"] else project_folder(session_id)
+        saved = _get_review_snapshot(values["snapshot_id"])
+        if (isinstance(folder, MachineFolder) and saved is not None and saved.get("scope") == scope
+                and saved.get("owner") == {"session_id": session_id, "root": str(folder)}
+                and all(saved.get(name) == values[name] for name in ("category", "query", "sort"))
+                and (not values["folder"] or folder in _working_folders(ws, session_id))):
+            return {**saved["payload"], "files": saved["files"]}
+    return _current_scope(ws, values)
+
+
 def _operation_receipt(session_id: str, direction: str, msg_id: str, key: str, operation_id: object) -> dict:
     """What became of Undo or Redo of a turn's files, by the key of the request."""
     unavailable = {"status": "error", "error_code": "RECEIPT_UNAVAILABLE"}
@@ -289,7 +307,7 @@ async def handle_review_file_diff(ws, cmd: dict) -> None:
         result = {"diff": "", "diff_state": "unavailable", "error": "session_id and path are required"}
     else:
         try:
-            current_scope = await _run(lambda: _current_scope(ws, values))
+            current_scope = await _run(lambda: _scope_of_diff(ws, values))
             saved_snapshot = _get_review_snapshot(snapshot_id)
             member = next(
                 (row for row in current_scope.get("files", []) if row.get("path") == path),

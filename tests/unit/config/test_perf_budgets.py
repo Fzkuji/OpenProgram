@@ -110,6 +110,15 @@ def test_updated_budgets_take_the_largest_count_of_several_runs_and_drop_times()
     assert budgets.spread(runs) == ["open [N] api: 2..3"]
 
 
+def test_an_estimated_budget_is_named_until_it_is_measured() -> None:
+    estimated = dict(BUDGETS, unmeasured={"open": "no browser"})
+    results = {scale: {"open": dict(BUDGETS["scenarios"]["open"][scale])} for scale in budgets.SCALES}
+    assert "open: its budget is an estimate (no browser)" in budgets.compare(estimated, results).notes
+    assert "unmeasured" not in budgets.updated(estimated, results)
+    assert budgets.updated(estimated, {})["unmeasured"] == {"open": "no browser"}
+    assert set(budgets.load().get("unmeasured", {})) <= {scenario.name for scenario in declared()}
+
+
 def test_the_budget_file_covers_every_declared_scenario_at_both_scales() -> None:
     written = budgets.load()
     names = {scenario.name for scenario in declared()}

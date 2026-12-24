@@ -18,6 +18,11 @@ A value of the second family counts only when it looks random
 type names and descriptions far more often than to a secret, and a model
 that sees a placeholder there misreads the code. Placeholders of
 documentation (``sk-ant-xxxx``, ``your-api-key``) do not count either.
+
+A value without quotes ends at a comma or a semicolon and holds no bracket,
+because it is code more often than not. Only a line that is an assignment and
+nothing else, as in a ``.env`` file (:func:`_line_value`), gives its whole
+value; it ends at a quote there too.
 """
 
 from __future__ import annotations
@@ -86,6 +91,17 @@ SHAPES: tuple[Shape, ...] = (
     _shape("jwt", "eyJ", r"\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}"),
 )
 
+_NEEDLES = tuple((needle, at) for at, shape in enumerate(SHAPES) for needle in shape.needles)
+
+
+def shapes_in(text: str) -> tuple[Shape, ...]:
+    """The formats of which ``text`` holds a needle. Every text a request or an
+    import brings is asked, and nearly all hold none, so nothing is called for
+    each of the needles."""
+    held = {at for needle, at in _NEEDLES if needle in text}
+    return tuple([SHAPES[at] for at in sorted(held)]) if held else ()
+
+
 #: What the user reads for each kind, in English and Chinese.
 KIND_LABELS: dict[str, tuple[str, str]] = {
     "private_key": ("Private key", "私钥"),
@@ -148,13 +164,21 @@ _ASSIGNED = re.compile(
     r"(?:[bru]{1,2}(?=[\"']))?" + _VALUE)
 _OPTION = re.compile(r"\s{1,4}" + _VALUE)
 _BEARER = re.compile(r"\s{1,4}([A-Za-z0-9._~+/\-]{16,2048}=*)")
+# A name that starts its line, also after the line number of a file's listing or
+# of a search, and as JSON writes a line break; and the rest of the line, when
+# it is one word and at most a comment.
+_LINE_NAME = re.compile(r"(?:\A|\n|\\n|\d[\t:|→] ?)[+\-]?(?:(?:export|set|SET|ENV)[ \t]+)?[A-Za-z_][\w.\-]{0,63}\Z")
+_LINE_VALUE = re.compile(r"=([^\s\"'`]{8,512}?)(?:\\[nrt]|[ \t]*(?:[ \t]#[^\n]*)?(?:\r?\n|\Z))")
 _CREDENTIALS = re.compile(r"[^\s/:@\"'<>]{0,64}:([^\s/@\"'<>]{8,256})@")
 
 # What a documented example says instead of a value.
 _EXAMPLE = re.compile(r"example|placeholder|change[_-]?me|replace|your[_-]|redacted|removed|dummy|x{4,}|\*{3,}|\.{3}|…"
                       r"|\[\[(?:SECRET|EMAIL)_", re.IGNORECASE)
 # Templates and code: a value read from somewhere else, not written here.
-_REFERENCE = re.compile(r"\$[{(]|\{\{|%\(|%[sd]\b|\$env:|^\$|^[{(\[<@&]|^\.{0,2}/|^~|^[A-Za-z]:[\\/]|://|\\[dwsDWSbnux]")
+_REFERENCE = re.compile(r"\$[{(]|\{\{|%\(|%[sd]\b|\$env:|^\$|^\.{1,2}/|^~/|^[A-Za-z]:[\\/]|://|\\[dwsDWSbnux]")
+# First characters of a path, a reference or a template, which a random value can have too (_refers).
+_LEADS = "/@&~<([{"
+_CLOSING = {"<": ">", "(": ")", "[": "]", "{": "}"}
 _CODE = re.compile(r"[(){}\[\]<>|]")
 _PIECES = re.compile(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])|\d+")
 _SPECIAL = re.compile(r"[!@#$%^&*+?~]")
@@ -174,6 +198,21 @@ def _looks_random(value: str) -> bool:
     return digits > 1 and not re.search(r"[-_./:]", value)
 
 
+def _refers(value: str) -> bool:
+    """Whether ``value`` is a path, a reference or a template by its first
+    character: ``/etc/key1.pem``, ``@param2``, ``&buffer1``, ``<token-1>``. A
+    random value that begins with one (Base64 has the slash) has no word
+    between its separators and nothing that closes its bracket."""
+    if value[:1] not in _LEADS:
+        return False
+    if _CLOSING.get(value[0], "\0") in value:
+        return True
+    parts = [part for part in re.split(r"[/.\\_:-]", value[1:]) if part]
+    letters = [piece for piece in _PIECES.findall(value) if not piece.isdigit()]
+    return (any(re.fullmatch(r"[A-Za-z]?[a-z]{2,}|[A-Z]{3,}|v\d+", part) for part in parts)
+            or not letters or sum(map(len, letters)) / len(letters) >= 3)
+
+
 def _assigned(value: str, *, quoted: bool, password: bool) -> str:
     """The secret in an assigned ``value``, or ``""`` when it is none."""
     if quoted:
@@ -181,7 +220,7 @@ def _assigned(value: str, *, quoted: bool, password: bool) -> str:
     else:
         value = re.split(r"&\w+=|\\[nrt]|\\?$", value, maxsplit=1)[0].rstrip(")]}>.")
     if (len(value) < 8 or any(char.isspace() for char in value) or _EXAMPLE.search(value)
-            or _REFERENCE.search(value) or not quoted and _CODE.search(value)):
+            or _REFERENCE.search(value) or _refers(value) or not quoted and _CODE.search(value)):
         return ""
     if value[-1] in "-_" and len(value) < 20:
         return ""  # an issuer's prefix alone, as code compares with
@@ -226,15 +265,37 @@ def _name_at(text: str, at: int, end: int) -> str:
     return ((before.group(0) if before else "") + text[at:end]).lstrip("-.")
 
 
+def _line_value(text: str, end: int) -> str:
+    """The value of a line that is ``NAME=value`` and nothing else, as a
+    ``.env`` file has it, where the name ends at ``end``; ``""`` for any other
+    place. It is taken whole: a password there needs no quotes for a bracket,
+    a comma or a semicolon."""
+    if not text.startswith("=", end) or _LINE_NAME.search(text, max(0, end - 96), end) is None:
+        return ""
+    match = _LINE_VALUE.match(text, end)
+    if match is None:
+        return ""
+    value = match[1].rstrip(",;")
+    # Several pairs in one line (``Password=…;Server=…``) are no such value, nor is a call or an index.
+    return "" if re.search(r"[;,&]\w+=|\(\)|^[A-Za-z_][\w.]*[(\[].*[)\]]$", value) else value
+
+
 def _named(text: str, folded: str, found: list[tuple[int, Secret]]) -> None:
     """The values assigned to a secret's name, and those of ``--token`` options."""
     for word, password in _NAMES:
+        if word not in folded:
+            continue
         for at in _positions(folded, word):
             if word == "key" and not _KEY_KINDS.search(folded, max(0, at - 12), at):
                 continue
             if word == "token" and _NO_ACCESS.search(folded, max(0, at - 17), at):
                 continue
             end = at + len(word)
+            whole = _line_value(text, end)
+            value = whole and _assigned(whole, quoted=True, password=password)
+            if value:
+                found.append((at, Secret(value, "password" if password else "named", _name_at(text, at, end))))
+                continue
             match = _ASSIGNED.match(text, end)
             if match is None and _OPTION_NAME.search(folded, max(0, at - 32), at):
                 match = _OPTION.match(text, end)
@@ -246,14 +307,13 @@ def _named(text: str, folded: str, found: list[tuple[int, Secret]]) -> None:
                 found.append((at, Secret(value, "password" if password else "named", _name_at(text, at, end))))
 
 
-def find_secrets(text: str) -> list[Secret]:
-    """Every secret in ``text``, in the order they stand, each value once."""
+def find_secrets(text: str, shapes: tuple[Shape, ...] | None = None) -> list[Secret]:
+    """Every secret in ``text``, in the order they stand, each value once.
+    ``shapes``: what :func:`shapes_in` answers for it, when the caller asked."""
     if len(text) < 8:
         return []
     found: list[tuple[int, Secret]] = []
-    for kind, needles, pattern, checked in SHAPES:
-        if not any(needle in text for needle in needles):
-            continue
+    for kind, _needles, pattern, checked in shapes_in(text) if shapes is None else shapes:
         for match in pattern.finditer(text):
             value = match.group(0)
             if value.startswith("-----"):
@@ -268,6 +328,8 @@ def find_secrets(text: str) -> list[Secret]:
     folded = _lower(text)
     _named(text, folded, found)
     for scheme in ("bearer", "basic"):
+        if scheme not in folded:
+            continue
         for at in _positions(folded, scheme):
             match = _BEARER.match(text, at + len(scheme))
             value = _assigned(match[1], quoted=True, password=False) if match else ""
@@ -294,9 +356,9 @@ def find_secrets(text: str) -> list[Secret]:
 _BY_NAME = frozenset({"password", "named", "url_password"})
 
 
-def secret_values(text: str) -> list[str]:
+def secret_values(text: str, shapes: tuple[Shape, ...] | None = None) -> list[str]:
     """The values of :func:`find_secrets`."""
-    return [secret.value for secret in find_secrets(text)]
+    return [secret.value for secret in find_secrets(text, shapes)]
 
 
 def field_secret(name: str, value: str) -> str:
@@ -312,4 +374,4 @@ def field_secret(name: str, value: str) -> str:
     return ""
 
 
-__all__ = ["KIND_LABELS", "SHAPES", "Secret", "Shape", "field_secret", "find_secrets", "secret_values"]
+__all__ = ["KIND_LABELS", "SHAPES", "Secret", "Shape", "field_secret", "find_secrets", "secret_values", "shapes_in"]

@@ -31,6 +31,8 @@ class Journal:
         self.data: dict[str, Any] = kept if isinstance(kept, dict) else {}
         #: The ids the other apps have now; of a hook, only its content tells whether it changed.
         self.listed: frozenset[str] = frozenset()
+        #: The listed item that gets a name as a slash command, by that name in lower case.
+        self.promised: dict[str, Any] = {}
 
     def _part(self, name: str, empty: Any) -> Any:
         if not isinstance(self.data.get(name), type(empty)):

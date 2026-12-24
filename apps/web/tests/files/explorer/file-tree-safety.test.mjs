@@ -32,7 +32,7 @@ const mocks = {
     export const ContextMenuContent=({children})=><div data-menu>{children}</div>; export const ContextMenuSeparator=()=>null;
     export const ContextMenuSub=()=>null; export const ContextMenuSubContent=()=>null; export const ContextMenuSubTrigger=()=>null;
     export const ContextMenuItem=({children,disabled,onSelect})=><button data-menu-item disabled={disabled} onClick={onSelect}>{children}</button>;`,
-  '@/components/ui/confirm-dialog': `import React from 'react';
+  '@/components/ui/confirm-dialog': `import React from 'react'; export const chooseAction = async () => 'cancel';
     export const ConfirmDialog=({onConfirm})=><button data-confirm onClick={onConfirm}>Confirm</button>;`,
   '../explorer/pierre-file-tree': `import React,{forwardRef,useImperativeHandle} from 'react';
     const Tree=forwardRef(({entries=[],matches=[],onContextMenu},ref)=>{

@@ -122,6 +122,8 @@ class DshTurn:
     #: The session keeps the person's message once the prompt was sent, though the turn
     #: failed. Without it only messages the agent wrote (their ``messageId``) say so.
     holds_sent_prompt = False
+    #: The agent sends a command as the title of its call, and no ``rawInput``.
+    titles_commands = False
 
     def __init__(self, *, req, history, on_event, cancel_event, assistant_msg_id,
                  ordered_blocks_out, execution_context) -> None:
@@ -144,6 +146,8 @@ class DshTurn:
         self.message_ids: list[str] = []
         self.last_message: Optional[str] = None
         self.open_cards: dict[str, dict] = {}
+        #: The kind of each tool call, by id, from the update that named it.
+        self.kinds: dict[str, str] = {}
         self.server: Optional[AppServer] = None
         self.thread_key = handoff.thread_key(req, history)
         self.pool_key = f"{req.session_id}:{self.thread_key}"
@@ -580,7 +584,10 @@ class DshTurn:
             if method == "session/request_permission":
                 self._answer(message)
             else:
-                self._update((message.get("params") or {}).get("update") or {})
+                update = (message.get("params") or {}).get("update") or {}
+                if update.get("toolCallId") and update.get("kind"):
+                    self.kinds[str(update["toolCallId"])] = str(update["kind"])
+                self._update(update)
 
     def _update(self, update: dict) -> None:
         kind = update.get("sessionUpdate")
@@ -614,13 +621,19 @@ class DshTurn:
         card = self.open_cards.get(str(call.get("toolCallId") or "")) or {}
         allow = {"outcome": {"outcome": "selected", "optionId": _option(params, "allow_once", "allow-once")}}
         reject = {"outcome": {"outcome": "selected", "optionId": _option(params, "reject_once", "reject-once")}}
-        # The request names its tool call; the card may not exist yet.
-        tool = str(call.get("title") or card.get("tool") or "tool")
-        arguments = call.get("rawInput") if isinstance(call.get("rawInput"), dict) else _loads(card.get("input"))
-        kind = str(call.get("kind") or "")
         from openprogram.runtime.harnesses.permissions import (
-            allowed_now, current_request, evaluate_harness_permission,
+            allowed_now, current_request, evaluate_harness_permission, names_a_tool,
         )
+        # The request names its tool call and may leave out what the call's updates said (ACP
+        # ``ToolCallUpdate``); the card may not exist yet.
+        tool, known = str(call.get("title") or ""), str(card.get("tool") or "")
+        if not tool or names_a_tool(known) and not names_a_tool(tool):
+            tool = known or "tool"
+        said = call.get("rawInput") if isinstance(call.get("rawInput"), dict) else {}
+        arguments = {**_loads(card.get("input") or {}), **said}
+        kind = str(call.get("kind") or self.kinds.get(str(call.get("toolCallId") or "")) or "")
+        if self.titles_commands and kind == "execute" and "command" not in arguments:
+            arguments["command"] = tool
         # The mode chosen now: one changed while the turn runs decides this request.
         verdict, _reason = evaluate_harness_permission(
             current_request(self.req), tool=tool, arguments=arguments, kind=kind,

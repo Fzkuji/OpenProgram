@@ -53,6 +53,7 @@ export function HookDialog({ hook, onSave, onClose }: {
     if (seconds.trim()) clean.timeout = Number(seconds); else delete clean.timeout;
     if (!about.tool && !cursor) delete clean.if;
     for (const key of ["matcher", "if", "cwd"] as const) if (!String(clean[key] ?? "").trim()) delete clean[key];
+    if (about.continues) delete clean.fail_closed;
     for (const key of ["async", "fail_closed"] as const) if (!clean[key]) delete clean[key];
     setSaving(true);
     const why = await onSave({ event, entry: clean });
@@ -158,7 +159,7 @@ export function HookDialog({ hook, onSave, onClose }: {
               <p role="alert" className="text-fs-xs text-destructive">{text("Enter a whole number of seconds.", "请输入整数秒数。")}</p>
             ) : null}
           </div>
-          {about.answers && kind !== "prompt" ? (
+          {about.answers && !about.continues ? (
             <label className="flex items-center justify-between gap-3 text-fs-base text-text-primary">
               {text("Refuse when it cannot run, fails or takes too long", "无法运行、出错或超时时拒绝")}
               <Switch checked={entry.fail_closed === true} onCheckedChange={(on) => set({ fail_closed: on })} />

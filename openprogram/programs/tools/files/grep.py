@@ -21,7 +21,9 @@ from openprogram.host._platform.ripgrep import ripgrep
 from openprogram.host.cancellation import check_cancelled
 from openprogram.programs._host.runtime import function
 from openprogram.runtime.permissions import tool_profiles
-from openprogram.state.files.search_scope import SearchScope, SearchTimeout
+from openprogram.state.files.search_scope import (
+    FILE_TYPE_ENDINGS, SearchScope, SearchTimeout, file_type_endings, rg_file_type,
+)
 from openprogram.state.files.text_encoding import (
     NOT_UTF_8, UndecodableText, code_page, decoded, file_text, wide_encoding,
 )
@@ -43,36 +45,6 @@ _DESCRIPTION = (
 
 _MAX_FALLBACK_FILE_BYTES = 2 * 1024 * 1024
 _MAX_NAMED_LARGE_FILES = 20
-_FILE_TYPE_EXTS: dict[str, tuple[str, ...]] = {
-    "py": (".py", ".pyi"),
-    "python": (".py", ".pyi"),
-    "ts": (".ts", ".tsx", ".mts", ".cts"),
-    "tsx": (".tsx",),
-    "js": (".js", ".jsx", ".mjs", ".cjs"),
-    "jsx": (".jsx",),
-    "rust": (".rs",),
-    "rs": (".rs",),
-    "go": (".go",),
-    "java": (".java",),
-    "kotlin": (".kt", ".kts"),
-    "swift": (".swift",),
-    "c": (".c", ".h"),
-    "cpp": (".cc", ".cpp", ".cxx", ".hpp", ".hh", ".h"),
-    "cs": (".cs",),
-    "rb": (".rb",),
-    "php": (".php",),
-    "sh": (".sh", ".bash", ".zsh"),
-    "yaml": (".yml", ".yaml"),
-    "json": (".json", ".jsonl"),
-    "toml": (".toml",),
-    "md": (".md", ".mdx"),
-    "markdown": (".md", ".mdx"),
-    "html": (".html", ".htm"),
-    "css": (".css", ".scss", ".less"),
-    "sql": (".sql",),
-}
-
-
 _SEARCH_SECONDS = 60
 _CANCEL_POLL_SECONDS = 0.2
 _DEFAULT_HEAD_LIMIT = 500
@@ -206,13 +178,11 @@ def legacy_text_of(data: bytes) -> _LegacyText | None:
 
 
 def _file_type_options(program: str, file_type: str) -> list[str]:
-    """rg's options for ``file_type``: the endings of ``_FILE_TYPE_EXTS``, rg's own type, else the name as an ending."""
+    """rg's options for ``file_type``: the endings of ``FILE_TYPE_ENDINGS``, rg's own type, else the name as an ending."""
     name = file_type.strip().lower().lstrip(".")
-    if name not in _FILE_TYPE_EXTS and name in _rg_types(program):
+    if name not in FILE_TYPE_ENDINGS and name in _rg_types(program):
         return ["-t", name]
-    globs = ("*" + "".join(f"[{char}{char.upper()}]" if char.isalpha() else char for char in ending)
-             for ending in file_type_endings(file_type))
-    return [*(option for glob in globs for option in ("--type-add", f"asked:{glob}")), "-t", "asked"]
+    return rg_file_type(file_type)
 
 
 @cache
@@ -296,6 +266,7 @@ def _run_rg(
     denied = read_denier() if limited else None
     legacy = cache(_legacy_text)
     problems: list[tuple[int | None, str]] = []
+    until = time.monotonic() + _SEARCH_SECONDS  # For all runs of rg together.
     # A file that is named is searched whatever ``glob`` and ``file_type`` say.
     folder = path if os.path.isdir(filesystem_path(path)) else None
     scope = SearchScope(folder, glob, include_ignored=include_ignored) if folder else None
@@ -319,7 +290,7 @@ def _run_rg(
             [program, "--no-config", "--color=never", *options, "--", *where], folder, mode,
             lambda records: _rg_lines(
                 records if shown_as is None else _with_path(records, shown_as), mode, folder or "", denied, path_end=path_end if mode == output_mode else "", **reading),
-            problems, source)
+            problems, until, source)
 
     def legacy_rows() -> Generator[str, None, None]:
         """The matches in files of other encodings: rg reads each in its own, or gets the decoded text."""
@@ -397,12 +368,15 @@ def _with_path(records: Iterator[bytes], path: str) -> Iterator[bytes]:
 def _rg_search(
     cmd: list[str], cwd: str | None, output_mode: str,
     lines: Callable[[Iterator[bytes]], Iterator[str]], problems: list[tuple[int | None, str]],
-    source: BinaryIO | None = None,
+    until: float, source: BinaryIO | None = None,
 ) -> Generator[str, None, None]:
     """The result lines of one run of rg, which ends when they are read no further.
 
     ``problems`` gets the exit code, ``None`` for a timeout, and what rg said.
+    Nothing runs after a timeout. ``until`` is when this run is ended, on the clock of ``time.monotonic``.
     """
+    if any(code is None for code, _said in problems):
+        return
     timed_out, ended = threading.Event(), threading.Event()
     with (
         tempfile.TemporaryFile() as errors,
@@ -411,7 +385,6 @@ def _rg_search(
         ) as proc,
     ):
         def watch() -> None:
-            until = time.monotonic() + _SEARCH_SECONDS
             while not ended.wait(_CANCEL_POLL_SECONDS):
                 if time.monotonic() > until:
                     timed_out.set()
@@ -440,12 +413,6 @@ def _rg_search(
         elif proc.returncode not in (0, 1):
             errors.seek(0)
             problems.append((proc.returncode, errors.read().decode("utf-8", "replace").strip()))
-
-
-def file_type_endings(file_type: str) -> tuple[str, ...]:
-    """The endings of the file names that ``file_type`` stands for."""
-    name = file_type.strip().lower().lstrip(".")
-    return _FILE_TYPE_EXTS.get(name, (f".{name}",))
 
 
 def _matches_file_type(filename: str, file_type: str | None) -> bool:
@@ -682,8 +649,12 @@ def grep(
     """
     from ._remote import is_mesh_uri, mesh_grep, remote_target
     _remote_fs = remote_target()
-    if _remote_fs is not None:
-        from . import _remote
+    from . import _remote
+    # What was attached to the conversation is on this computer, wherever the conversation works.
+    kept = _remote.kept_here(path) if _remote_fs is not None else None
+    if kept is not None:
+        path = kept
+    elif _remote_fs is not None:
         return _remote.grep(
             _remote_fs,
             pattern,

@@ -9,7 +9,9 @@ here since) or ``gone`` (it is no longer here).
 Two things that are here can be replaced, and the listing says so first: a
 copy an earlier import made, and a setting with another value. A name that
 something else has here stays with it, and the copy gets the app's name, or
-that of its project, after its own.
+that of its project, after its own. So does a command or a skill under a name
+that OpenProgram uses itself (``runtime.commands.own_names``) or that another
+listed one gets. ``Found.renamed`` says both names.
 """
 from __future__ import annotations
 
@@ -23,13 +25,16 @@ from openprogram.extensions.mcp.config import load_configs_with_revision, parse_
 from openprogram.host._platform.filesystem import (
     deep_directory, make_staging_directory, move_folder, name_kept_by_windows, remove_tree,
 )
+from openprogram.runtime.commands import frontmatter
+from openprogram.runtime.commands.loader import load_user, user_commands_dir
+from openprogram.runtime.commands.own_names import is_own
 from openprogram.state import paths, settings
 from openprogram.state.files.private import PrivateAtomicWriteError, _private_atomic_update
 from openprogram.state.files.text_encoding import decoded, text_or_none
 from openprogram.state.user import output_style
 
 from . import plugin_packages
-from .found import NEW, PRESENT, TAKEN, UPDATE, Found, NotImported
+from .found import COMMAND, NEW, PRESENT, SKILL, TAKEN, UPDATE, Found, NotImported, PartlyImported
 from .journal import Journal, Run, backup_folder
 from .sources import fingerprint, skill_files
 
@@ -75,9 +80,26 @@ class Copies:
         """What the copy can be: with its secrets, and without."""
         raise NotImplementedError
 
+    def forms_here(self, item: Found) -> tuple[Any, ...]:
+        """``forms`` as they are written under ``item.target``."""
+        return self.forms(item)
+
+    def called(self, item: Found, target: str) -> str:
+        """What a person calls the copy at ``target``."""
+        return target
+
+    def reserved(self, item: Found, journal: Journal) -> str:
+        """The code of a note when ``item.target`` is free here and yet cannot
+        be used, ``""`` when it can."""
+        return ""
+
     def here(self, name: str, item: Found) -> Any:
         """What is under ``name`` here, comparable with ``forms``; ``None`` for nothing."""
         raise NotImplementedError
+
+    def own(self, name: str, item: Found) -> Any:
+        """``here``, only where an import puts its copies."""
+        return self.here(name, item)
 
     def digest(self, name: str, item: Found) -> str:
         return fingerprint(self.here(name, item))
@@ -92,10 +114,11 @@ class Copies:
         known = journal.items.get(item.id) or {}
         same_source = known.get("source") == fingerprint(self.source(item))
         target = known.get("target")
-        have = self.here(target, item) if target and not known.get("removed") else None
+        have = self.own(target, item) if target and not known.get("removed") else None
         if have is not None:
             item.target = target
-            if same_source or have in self.forms(item):
+            self._tell(item)
+            if same_source or have in self.forms_here(item):
                 item.state = PRESENT
                 return
             item.state = UPDATE
@@ -103,23 +126,36 @@ class Copies:
                 item.notes.append({"code": "edited"})
                 item.suggested = False
             return
+        why = ""
         for number in range(1, 10):
             suffix = _suffix(item) if number == 2 else f"{_suffix(item)}-{number}"
             item.target = self.name(item) if number == 1 else self.join(self.name(item), suffix)
             have = self.here(item.target, item)
             if have is None:
-                item.state = NEW if number == 1 else TAKEN
-                break
-            if have in self.forms(item):
+                reason = self.reserved(item, journal)
+                if not reason:
+                    break
+            elif have in self.forms_here(item):
                 item.state = PRESENT
+                self._tell(item)
                 return
+            else:
+                reason = "renamed"
+            why = why or reason
         else:
             raise NotImported("name_taken", f"no free name for {self.name(item)!r}", name=self.name(item))
-        if item.state == TAKEN:
-            item.notes.append({"code": "renamed", "name": item.target})
-        elif same_source:
+        self._tell(item)
+        # Beside something of the person's it is added only when they say so.
+        item.state = TAKEN if why == "renamed" else NEW
+        if why:
+            item.notes.append({"code": why, "name": self.called(item, item.target)})
+        if item.state == NEW and same_source:
             item.notes.append({"code": "removed_here"})
             item.suggested = False
+
+    def _tell(self, item: Found) -> None:
+        before, after = self.called(item, self.name(item)), self.called(item, item.target)
+        item.renamed = [{"from": before, "to": after}] if before != after else []
 
     def write(self, item: Found, secret: bool, run: Run) -> Optional[Undo]:
         self.place(item, run.journal)
@@ -127,8 +163,9 @@ class Copies:
             undo = self.put(item, item.target, secret, item.state == UPDATE, run)
         else:
             undo = None
-        run.journal.items[item.id] = {"source": fingerprint(self.source(item)), "target": item.target,
-                                      "written": self.digest(item.target, item)}
+        if self.own(item.target, item) is not None:
+            run.journal.items[item.id] = {"source": fingerprint(self.source(item)), "target": item.target,
+                                          "written": self.digest(item.target, item)}
         return undo
 
 
@@ -230,11 +267,47 @@ def _merged(before: Any, entry: dict[str, Any]) -> dict[str, Any]:
 
 # --- skills ---------------------------------------------------------------------
 
-class Skills(Copies):
+def slash_name(item: Found, target: str) -> str:
+    """What is typed after the ``/`` for the copy of a skill or command at ``target``."""
+    if item.kind == SKILL:
+        return target
+    stem, own = Path(item.key).stem, Path(target).stem
+    # A name in the front matter counts before the file's, and gets the same ending.
+    return frontmatter.parse(item.payload[0], stem).name + own.removeprefix(stem)
+
+
+def promise(item: Found, journal: Journal) -> None:
+    """Keep the name ``item`` is listed with from the other items of the listing."""
+    if item.kind in (SKILL, COMMAND) and item.state != PRESENT:
+        journal.promised.setdefault(slash_name(item, item.target).casefold(), item)
+
+
+class Slash(Copies):
+    """What is run as ``/name``: skills and commands, which share their names."""
+
+    def names(self) -> set[str]:
+        """The names the other of the two kinds has here, in lower case."""
+        raise NotImplementedError
+
+    def reserved(self, item: Found, journal: Journal) -> str:
+        name = slash_name(item, item.target).casefold()
+        if is_own(name):
+            return "own_name"
+        other = journal.promised.get(name)
+        if other is not None and other.id != item.id and (other.kind, other.payload[0]) != (item.kind, item.payload[0]):
+            return "same_name"
+        return "renamed" if name in self.names() else ""
+
+
+class Skills(Slash):
     def __init__(self) -> None:
         from openprogram.extensions.skills.loader import all_skills
         # A skill kept in a database has no file.
         self.folders = {s.name: Path(s.path).parent for s in all_skills() if Path(s.path).name == "SKILL.md"}
+        self.commands = {command.spec.name.casefold() for command in load_user()}
+
+    def names(self) -> set[str]:
+        return self.commands
 
     def _folder(self, name: str) -> Path:
         from openprogram.extensions.skills.loader import user_dir
@@ -244,8 +317,14 @@ class Skills(Copies):
         return item.payload
 
     def here(self, name: str, item: Found) -> Any:
-        own = self._folder(name)
-        folder = own if own.exists() else self.folders.get(name)
+        own = self.own(name, item)
+        return self._files(self.folders.get(name)) if own is None else own
+
+    def own(self, name: str, item: Found) -> Any:
+        return self._files(self._folder(name))  # One of a plugin or the library is not the person's to replace.
+
+    @staticmethod
+    def _files(folder: Optional[Path]) -> Any:
         if folder is None or not folder.exists():
             return None
         try:
@@ -295,19 +374,15 @@ class Skills(Copies):
 # --- files of text -----------------------------------------------------------------
 
 class Texts(Copies):
-    """Commands and output styles: one Markdown file each."""
+    """Output styles, and with :class:`Commands` the commands: one Markdown file each."""
 
     join = staticmethod(_before_suffix)
 
     def root(self) -> Path:
-        from openprogram.runtime.commands.loader import user_commands_dir
-        return user_commands_dir()
+        raise NotImplementedError
 
-    def name(self, item: Found) -> str:
-        return item.key
-
-    def forms(self, item: Found) -> tuple[Any, ...]:
-        return item.payload
+    def called(self, item: Found, target: str) -> str:
+        return target.removesuffix(".md")
 
     def here(self, name: str, item: Found) -> Any:
         path = self.root() / name
@@ -316,7 +391,7 @@ class Texts(Copies):
     def put(self, item: Found, target: str, secret: bool, replace: bool, run: Run) -> Undo:
         path = Path(deep_directory(self.root())) / target
         path.parent.mkdir(parents=True, exist_ok=True)
-        text = self.forms(item)[0 if secret else 1]
+        text = self.forms_here(item)[0 if secret else 1]
         before = path.read_text(encoding="utf-8", errors="replace") if replace else None
         with open(path, "w" if replace else "x", encoding="utf-8", newline="\n") as handle:
             handle.write(text + "\n")
@@ -333,6 +408,33 @@ class Texts(Copies):
         else:
             path.unlink()
         return UNDONE
+
+
+class Commands(Texts, Slash):
+    def __init__(self) -> None:
+        from openprogram.extensions.skills.loader import all_skills
+        self.taken = {name.casefold() for name in (*(s.name for s in all_skills()), *(c.spec.name for c in load_user()))}
+
+    def root(self) -> Path:
+        return user_commands_dir()
+
+    def name(self, item: Found) -> str:
+        return item.key
+
+    def names(self) -> set[str]:
+        return self.taken
+
+    def called(self, item: Found, target: str) -> str:
+        return f"/{slash_name(item, target)}"
+
+    def forms(self, item: Found) -> tuple[Any, ...]:
+        return item.payload
+
+    def forms_here(self, item: Found) -> tuple[Any, ...]:
+        if item.target == item.key:
+            return item.payload
+        name = slash_name(item, item.target)
+        return tuple(frontmatter.named(text, name).strip() for text in item.payload)
 
 
 class Styles(Texts):
@@ -366,11 +468,13 @@ class Plugins(Copies):
         return plugin_packages.digest(folder) if folder.exists() else None
 
     def place(self, item: Found, journal: Journal) -> None:
+        renamed = item.renamed
         super().place(item, journal)
         if item.state == TAKEN:
             item.target = item.name
             item.suggested = False
             item.notes[-1] = {"code": "plugin_taken"}
+        item.renamed = renamed
 
     def put(self, item: Found, target: str, secret: bool, replace: bool, run: Run) -> Undo:
         import json
@@ -474,7 +578,7 @@ class Instructions:
         known = journal.items.get(item.id) or {}
         same_source = known.get("source") == fingerprint(item.payload[0])
         block = _block(item.id).search(self.text)
-        if any(text in self.text for text in item.payload) or block and same_source:
+        if self._present(item, self.text, block) or block and same_source:
             item.state = PRESENT
             return
         if block:
@@ -489,6 +593,12 @@ class Instructions:
         if size > MAX_BYTES:
             item.notes.append({"code": "size", "kilobytes": round(size / 1024), "limit": MAX_BYTES // 1024})
 
+    @staticmethod
+    def _present(item: Found, lines: str, block: Optional[re.Match[str]]) -> bool:
+        """Whether ``lines`` say all of the item and no more of it: a text from which something was
+        deleted there is a part of the block brought over before."""
+        return block[1] in item.payload if block else any(text in lines for text in item.payload)
+
     def write(self, item: Found, secret: bool, run: Run) -> Optional[Undo]:
         text = item.payload[0 if secret else 1]
         added = f"<!-- import {item.id} -->\n{text}\n<!-- /import {item.id} -->"
@@ -497,10 +607,10 @@ class Instructions:
 
         def update(lines: str) -> str:
             nonlocal before, present
-            if any(kept in lines for kept in item.payload):
+            block = _block(item.id).search(lines)
+            if self._present(item, lines, block):
                 present = True
                 return lines
-            block = _block(item.id).search(lines)
             if block:
                 before = block[1]
                 return lines[:block.start()] + added + lines[block.end():]
@@ -603,16 +713,24 @@ class Memories:
         texts = [text if caller.project or not folder else f"In {folder}: {text}" for _source, text in records]
         kind = memory.PROFILE if item.payload["about_user"] else memory.FACT
         done = journal.memory.setdefault(item.id, [])
-        ids: list[str] = []
+        item.target = caller.project.name if caller.project else "memory"
+        saved: Undo = {"item": item.id, "app": item.app, "folder": folder, "ids": [], "digests": []}
         for start in range(0, len(texts), memory.RECORDS_AT_ONCE):
             end = start + memory.RECORDS_AT_ONCE
-            ids += memory.save_records(caller, texts[start:end], kind) or []
+            try:
+                saved["ids"] += memory.save_records(caller, texts[start:end], kind) or []
+            except Exception as exc:
+                if not start:
+                    raise
+                raise PartlyImported(
+                    saved, "memory_partly", f"{start} of {len(texts)} records were saved; import it again for the "
+                    f"rest: {exc}", saved=str(start), records=str(len(texts)), reason=str(exc)) from exc
             # Kept after each part: one that fails later does not save these twice.
-            done.extend(fingerprint(source) for source, _text in records[start:end])
+            digests = [fingerprint(source) for source, _text in records[start:end]]
+            saved["digests"] += digests
+            done.extend(digests)
             journal.save()
-        item.target = caller.project.name if caller.project else "memory"
-        return {"item": item.id, "app": item.app, "folder": folder, "ids": ids,
-                "digests": [fingerprint(source) for source, _text in records]}
+        return saved
 
     def _caller(self, app: str, folder: str) -> Any:
         from openprogram.models.gateway.mcp import memory
@@ -845,7 +963,9 @@ class Hooks:
             left = list(self._have(config, undo["event"]))
             at = self._at(left, undo["entry"])
             if at >= 0:
-                left[at:at + 1] = [undo["before"]] if undo.get("before") else []
+                # Switched on or off as the entry is now: what a person switched off stays off.
+                off = {"enabled": False} if left[at].get("enabled") is False else {}
+                left[at:at + 1] = [{**undo["before"], **off}] if undo.get("before") else []
                 self._put(config, undo["event"], left)
                 said = UNDONE
 

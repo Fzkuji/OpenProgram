@@ -296,6 +296,24 @@ def test_sign_ins_with_one_redirect_address_wait_at_the_same_time():
     asyncio.run(run())
 
 
+def test_a_connection_that_sends_nothing_holds_no_sign_in_up():
+    import socket
+
+    async def run():
+        callback = oauth_flow.LocalhostCallback(timeout=10)
+        callback.expected_state = "s"
+        await callback.start()
+        with socket.create_connection(("127.0.0.1", callback.port)):
+            await asyncio.sleep(0.1)  # the listener has accepted it
+            async with httpx.AsyncClient(trust_env=False, timeout=5) as browser:
+                assert (await browser.get(callback.redirect_uri, params={"code": "c", "state": "s"})).status_code == 200
+            assert await callback.wait() == ("c", "s")
+            await asyncio.wait_for(callback.close(), 5)
+        assert not oauth_flow._listeners
+
+    asyncio.run(run())
+
+
 def test_the_pending_page_of_one_sign_in_ends_with_it_alone(monkeypatch):
     monkeypatch.setattr(oauth_flow, "_pending_auth_urls", {})
     for state in ("one", "two"):
@@ -470,6 +488,45 @@ def test_another_account_replaces_the_sign_in_only_when_it_is_finished(app, endi
     _with_a_connected_server(app, work)
     assert _token() == ("new" if ending == "finished" else "old")
     assert "former" not in FileTokenStorage("svc")._read()
+
+
+@pytest.mark.parametrize("ending", ["cancelled", "refused"])
+def test_a_sign_in_asked_for_twice_still_gives_the_former_one_back(app, ending):
+    async def work(http):
+        path = "/api/mcp/servers/svc/auth"
+        first = asyncio.create_task(http.post(f"{path}/reauth"))
+        await _waiting("svc")
+        waited = registry.get_client("svc")
+        second = asyncio.create_task(http.post(f"{path}/reauth"))
+        while registry.get_client("svc") is waited:
+            await asyncio.sleep(0.01)
+        await _waiting("svc")
+        if ending == "cancelled":
+            assert (await http.post(f"{path}/cancel")).json()["ready"]
+        else:
+            await http.post(f"{path}/callback", json={"address": "error=access_denied&state=s"})
+            status = (await second).json()
+            assert status["ready"] and status["sign_in_error"] == "the sign-in was refused"
+        await asyncio.gather(first, second)
+
+    _with_a_connected_server(app, work)
+    assert _token() == "old" and "former" not in FileTokenStorage("svc")._read()
+
+
+def test_an_address_changed_twice_and_cancelled_keeps_the_sign_in(app):
+    async def work(http):
+        moves = []
+        for place in ("one", "two"):
+            moves.append(asyncio.create_task(http.patch("/api/mcp/servers/svc", json={"url": f"https://{place}.example/mcp"})))
+            while (client := registry.get_client("svc")).config.url != f"https://{place}.example/mcp":
+                await asyncio.sleep(0.01)
+            await _waiting("svc")
+        assert (await http.post("/api/mcp/servers/svc/auth/cancel")).json()["ready"]
+        assert client is not registry.get_client("svc")
+        assert [answer.status_code for answer in await asyncio.gather(*moves)] == [409, 409]
+
+    _with_a_connected_server(app, work)
+    assert _token() == "old"
 
 
 def test_a_sign_in_left_open_by_a_restart_gives_the_former_one_back(state):

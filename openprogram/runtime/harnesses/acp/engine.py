@@ -27,7 +27,7 @@ from typing import Any, Optional
 from openprogram.runtime.harnesses.acp import agents, client
 from openprogram.runtime.harnesses.codex.client import AppServer, AppServerError
 from openprogram.runtime.harnesses.deepseek.engine import (
-    DeepSeekHarnessEngine, DshTurn, _error_reason, dsh_effort,
+    DeepSeekHarnessEngine, DshTurn, _content_text, _error_reason, dsh_effort,
 )
 from openprogram.runtime.harnesses.gemini_cli.engine import GeminiTurn
 from openprogram.runtime.harnesses.hermes.engine import _arguments, _result_text
@@ -37,6 +37,11 @@ _log = logging.getLogger(__name__)
 
 #: The states of a tool call that ended.
 _ENDED = ("completed", "failed")
+
+
+def _joined(known: Optional[dict], update: dict) -> dict:
+    """What is known of a call with what ``update`` says; a field that is ``null`` or ``{}`` says nothing."""
+    return {**(known or {}), **{key: value for key, value in update.items() if value not in (None, {})}}
 
 
 class _Agent:
@@ -59,6 +64,7 @@ class AcpEngine(DeepSeekHarnessEngine):
         self.label = agent.label if agent else agent_id
         self._turn = type("AcpAgentTurn", (AcpTurn,), {
             "provider": self.provider, "harness_id": agent_id, "label": self.label, "acp": _Agent(agent_id),
+            "titles_commands": agent_id == "gemini-cli",
         })
 
     @property
@@ -87,6 +93,8 @@ class AcpTurn(GeminiTurn):
         self._asked: dict[str, dict] = {}
         #: The newest output of each running call: an update names only what changed.
         self._output: dict[str, dict] = {}
+        #: The content that came with the announcement of a call: its result when no update has one.
+        self._first_content: dict[str, Any] = {}
 
     # -- the session ------------------------------------------------------
 
@@ -185,11 +193,15 @@ class AcpTurn(GeminiTurn):
             return
         call_id = str(update.get("toolCallId") or "")
         status = update.get("status")
+        if kind == "tool_call" and update.get("content"):
+            shown = _content_text(update["content"])
+            if not shown or shown != _arguments(update).get("input"):  # else it is the card's input
+                self._first_content[call_id] = update["content"]
         if call_id not in self.open_cards:
             known = self._announced.get(call_id) or self._asked.get(call_id)
             if known is None and kind == "tool_call_update":
                 return  # of a call that has ended, or one never announced
-            call = {**(known or {}), **{k: v for k, v in update.items() if v is not None}}
+            call = _joined(known, update)
             if known and known.get("title"):
                 call["title"] = known["title"]  # the tool's name; a later title says what it does
             if status in (None, "pending") and not _arguments(call):
@@ -202,7 +214,8 @@ class AcpTurn(GeminiTurn):
         if status in _ENDED:
             failed = status == "failed"
             output = self._output.pop(call_id, None) or update
-            self._end_card(call_id, _result_text(output), failed, "error" if failed else "completed")
+            result = _result_text(output) or _result_text({"content": self._first_content.get(call_id)})
+            self._end_card(call_id, result, failed, "error" if failed else "completed")
 
     def _open_call(self, call_id: str, call: dict) -> None:
         self._announced.pop(call_id, None)
@@ -227,8 +240,7 @@ class AcpTurn(GeminiTurn):
         call_id = str(call.get("toolCallId") or "")
         known = self._announced.get(call_id)
         if known is not None:
-            self._open_call(call_id, {**known, **{k: v for k, v in call.items() if v is not None},
-                                      "title": known.get("title") or call.get("title")})
+            self._open_call(call_id, {**_joined(known, call), "title": known.get("title") or call.get("title")})
         elif call_id and call_id not in self.open_cards:
             self._asked[call_id] = call
         choices = [o for o in params.get("options") or []
@@ -243,6 +255,10 @@ class AcpTurn(GeminiTurn):
                 # An agent that offers no one-time approval: its only one is what Allow means.
                 message = {**message, "params": {**params, "options": [
                     *params["options"], {**always, "kind": "allow_once"}]}}
+        if not call.get("rawInput"):
+            # The content or the files it names say something of a call that has no card.
+            message = {**message, "params": {**message["params"], "toolCall": {**call, "rawInput": _arguments(
+                {key: value for key, value in call.items() if key != "rawInput"})}}}
         DshTurn._answer(self, message)
 
     def _ask_choice(self, message: dict, question: str, choices: list[dict]) -> None:

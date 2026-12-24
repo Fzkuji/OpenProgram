@@ -150,7 +150,8 @@ class FolderGitError(ValueError):
     the switch would clobber uncommitted changes, ``files`` lists them;
     ``"stash_conflict"``: carried changes did not apply cleanly and stay
     in the stash; the codes of :mod:`.github_problems` for what ``gh`` or
-    GitHub refused). ``detail`` is git's own output for the fine print.
+    GitHub refused). ``detail`` is git's own output for the fine print, and
+    ``command`` what the person can type in a terminal to allow it.
     """
 
     def __init__(
@@ -160,8 +161,10 @@ class FolderGitError(ValueError):
         code: str | None = None,
         files: list[str] | None = None,
         detail: str | None = None,
+        command: str | None = None,
     ) -> None:
         super().__init__(message)
+        self.command = command
         self.code = code
         self.files = files or []
         self.detail = detail
@@ -174,6 +177,8 @@ class FolderGitError(ValueError):
             out["files"] = list(self.files)
         if self.detail:
             out["detail"] = self.detail
+        if self.command:
+            out["command"] = self.command
         return out
 
 
@@ -193,6 +198,37 @@ class _GitTimeout(FolderGitError):
 
     def __init__(self) -> None:
         super().__init__("git did not answer in time", code="git_timeout")
+
+
+class _NotTrusted(FolderGitError):
+    """Git reads no repository that belongs to another user, unless ``safe.directory`` names it.
+
+    So it is with most repositories on a network share: Windows gives them the
+    server's owner. OpenProgram leaves the decision and Git's settings to the
+    person, and passes on the command that Git names.
+    """
+
+    def __init__(self, said: str) -> None:
+        super().__init__("Git does not open this repository, because it belongs to another user",
+                         code="dubious_ownership", detail=said, command=_allow_command(said))
+
+
+_ALLOW = re.compile(r"^\s*(git config --global --add safe\.directory) (\S.*?)\s*$", re.M)
+
+
+def _allow_command(said: str) -> Optional[str]:
+    """The command in git's message that has it open the repository.
+
+    Git writes the folder in single quotes, which the Command Prompt takes as
+    part of its name; double quotes hold it there, in PowerShell and in Git Bash.
+    """
+    found = _ALLOW.search(said)
+    if not found:
+        return None
+    command, folder = found.groups()
+    if sys.platform == "win32" and _machine_shell.get() is None and re.fullmatch(r"'[^'\"$`]*'", folder):
+        folder = f'"{folder[1:-1]}"'
+    return f"{command} {folder}"
 
 
 def _env() -> dict[str, str]:
@@ -319,16 +355,19 @@ def checkout_root(folder: str) -> Optional[str]:
     when git does not say)."""
     try:
         place = _place(folder)
-    except _GitTimeout:
+    except FolderGitError:
         return None
     return place.root if place else None
 
 
 def _place(folder: str) -> Optional[_Place]:
-    code, out, _ = _read(
+    """None outside of a repository. Raises :class:`_NotTrusted` for one that git refuses to open."""
+    code, out, err = _read(
         folder, "rev-parse", "--path-format=absolute",
         "--show-toplevel", "--git-common-dir", "--git-dir", "--show-prefix",
     )
+    if code and "dubious ownership" in err:
+        raise _NotTrusted(err)
     lines = out.split("\n", 3)  # the prefix comes last: it alone may hold a line break
     if code or len(lines) < 4 or not lines[0]:
         return None
@@ -660,7 +699,9 @@ def folder_status(
     does: ``worktrees``, ``default_branch``, ``has_remote``, ``gh_available``
     (and with the last two unknown, no pull request) and ``gh_asks_keychain``.
 
-    A status with ``is_repo`` and ``error`` is a read git did not finish.
+    A status with ``is_repo`` and ``error`` is a read git did not finish; with
+    ``code`` ``dubious_ownership`` git refuses the repository because it is
+    another user's, ``detail`` is what git says and ``command`` what allows it.
     """
     try:
         folder = _folder(path)
@@ -670,6 +711,8 @@ def folder_status(
         return _status(folder, include_branches=include_branches, include_pr=include_pr, summary=summary)
     except _GitTimeout as exc:
         return {"path": folder, "is_repo": True, "error": str(exc)}
+    except _NotTrusted as exc:
+        return {"path": folder, "is_repo": True, **exc.as_dict()}
 
 
 def _status(folder: str, *, include_branches: bool, include_pr: bool, summary: bool) -> dict[str, Any]:

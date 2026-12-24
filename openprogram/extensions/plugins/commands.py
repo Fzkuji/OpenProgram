@@ -5,12 +5,14 @@ Plugins continue to declare commands through their manifest exactly
 as before (``entrypoints.commands`` either inline or as a markdown
 dir). The adapter materialises one :class:`CommandSpec` per item so
 the rest of the system can see plugin commands and user/project
-commands through the same API.
+commands through the same API. One whose name OpenProgram uses itself is
+``<plugin>:<name>`` here (``runtime.commands.own_names``).
 """
 from __future__ import annotations
 
 from openprogram.runtime.commands import registry as _reg
 from openprogram.runtime.commands.frontmatter import ParsedCommand
+from openprogram.runtime.commands.own_names import plugin_command
 
 
 def sync_into_registry() -> None:
@@ -30,6 +32,7 @@ def sync_into_registry() -> None:
             name = str(c.get("name") or "").strip()
             if not name:
                 continue
+            name = plugin_command(p.name, name)
             raw = ParsedCommand(
                 name=name,
                 description=str(c.get("description") or ""),

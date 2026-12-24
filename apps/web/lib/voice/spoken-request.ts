@@ -90,19 +90,71 @@ export function spokenNumber(phrase: string): number {
   return Number.parseInt(word, 10) || Math.max(NUMBER_WORDS.indexOf(word), ORDINAL_WORDS.indexOf(word)) + 1;
 }
 
+/** What may stand before and after the name of an option without changing what is chosen. */
+const LEAD = new RegExp("^(?:(?:"
+  + "um|uh|hmm|well|so|then|okay|ok|yes|yeah|yep|sure|please|just|i think|i would|id|i will|ill|i|we will|we|lets|let us"
+  + "|choose|pick|take|select|want|use|prefer|like|go with|go for|going with|to|the|option|my answer is|its|it is"
+  + ")(?![\\p{Script=Latin}\\p{N}])"
+  + "|那就是|就是|那就|那|就|请|嗯|好的|好|是的|我想要|我想用|我想选|我|还是|选择|选项|选|采用|使用|用|要)\\s*", "u");
+const TAIL = new RegExp("\\s*(?:(?<![\\p{Script=Latin}\\p{N}])(?:please|then|thanks|thank you|option|one|is fine|is good|sounds good)"
+  + "|吧|了|啦|就行|就好|就可以|可以|这个|那个|选项|谢谢)$", "u");
+/** Words that turn an option into its opposite: "deploy" does not name "Do not deploy". */
+const NEGATIONS = new Set([
+  "not", "no", "never", "dont", "doesnt", "wont", "cant", "cannot", "without", "except", "avoid", "skip", ..."不别勿无没非免除",
+]);
+/** Part of an option's name counts from this length. */
+const PART_CHARS = 4;
+
+/** `text` in lower case, with one space in place of any punctuation. */
+const spokenWords = (text: string) =>
+  text.normalize("NFKC").toLowerCase().replace(/['’]/g, "").replace(/[\s\p{P}\p{S}\p{C}]+/gu, " ").trim();
+
+/** The utterance, then what is left of it as the words around a choice go
+ *  ("I'd like Postgres, please"); `bare` is the shortest, "" when there were
+ *  only such words. Every other word stays, so "not Postgres" is not taken
+ *  for "Postgres". */
+function withoutFraming(said: string): { phrases: string[]; bare: string } {
+  const phrases: string[] = [];
+  for (let rest = spokenWords(said); ;) {
+    let bare = rest;
+    while (bare) {
+      phrases.push(bare);
+      const shorter = bare.replace(TAIL, "");
+      if (shorter === bare) break;
+      bare = shorter;
+    }
+    const next = rest.replace(LEAD, "");
+    if (next === rest) return { phrases, bare };
+    rest = next;
+  }
+}
+
+/** Whether whole words of `option` are `phrase`, and the others do not negate it. */
+function isPartOf(phrase: string, option: string): boolean {
+  const wanted = spokenKey(phrase);
+  if (wanted.length < PART_CHARS) return false;
+  const words = spokenWords(option).match(/\p{Script=Han}|[^\s\p{Script=Han}]+/gu) ?? [];
+  return words.some((_, from) => words.some((__, last) => last >= from
+    && words.slice(from, last + 1).join("") === wanted
+    && ![...words.slice(0, from), ...words.slice(last + 1)].some((word) => NEGATIONS.has(word))));
+}
+
 /** The option an utterance names, by its number or its text; null when none or several fit. */
 function optionOf(said: string, options: string[]): string | null {
   const named = said ? options.filter((option) => spokenKey(option) === spokenKey(said)) : [];
   if (named.length === 1) return named[0]!;
   const number = spokenNumber(said);
   if (number) return options[number - 1] ?? null;
-  const key = spokenKey(said);
-  if (key.length < 2) return null;
-  const near = options.filter((option) => {
-    const other = spokenKey(option);
-    return other.length > 1 && (key.includes(other) || (key.length >= 4 && other.includes(key)));
-  });
-  return near.length === 1 ? near[0]! : null;
+  const { phrases, bare } = withoutFraming(said);
+  for (const phrase of phrases) {
+    const same = options.filter((option) => spokenKey(option) === spokenKey(phrase));
+    if (same.length) return same.length === 1 ? same[0]! : null;
+  }
+  for (const phrase of bare ? phrases : []) {
+    const near = options.filter((option) => isPartOf(phrase, option));
+    if (near.length) return near.length === 1 ? near[0]! : null;
+  }
+  return null;
 }
 
 /** The options an utterance names together: "one and three", "第一个和第三个". */

@@ -103,6 +103,31 @@ def test_a_provider_without_an_editing_model_says_so(studio, monkeypatch):
     assert not sent and not (folder / "out").exists()
 
 
+def test_an_unknown_provider_of_an_edit_is_named_with_those_there_are(studio):
+    folder, source, sent = studio
+    result, text = invoke(prompt="Add a hat", image_paths=[str(source)], provider="unknown-controlled",
+                          output_dir=str(folder / "out"))
+    assert result.is_error and "'unknown-controlled'" in text and "openai/gpt-image-1" in text
+    assert not sent and not (folder / "out").exists()
+
+
+def test_a_service_that_fails_an_edit_is_a_failure_and_a_cancelled_one_is_cancelled(studio, monkeypatch):
+    from openprogram.models.gateway import media
+    folder, source, _ = studio
+    ended = [RuntimeError("controlled service unavailable"), asyncio.CancelledError()]
+
+    async def draw(*_args, **_kwargs):
+        raise ended.pop(0)
+
+    monkeypatch.setattr(media, "draw", draw)
+    asked = {"prompt": "Add a hat", "image_paths": [str(source)], "output_dir": str(folder / "out")}
+    result, text = invoke(**asked)
+    assert result.is_error and "RuntimeError: controlled service unavailable" in text
+    with pytest.raises(asyncio.CancelledError):
+        invoke(**asked)
+    assert not (folder / "out").exists()
+
+
 def test_a_file_that_is_no_image_is_refused(studio):
     folder, _, sent = studio
     notes = folder / "notes.txt"
@@ -118,3 +143,16 @@ def test_two_calls_in_one_second_keep_both_results(studio, monkeypatch):
         result, text = invoke(prompt="Add a hat", image_paths=[str(source)], output_dir=str(folder / "out"))
         assert not result.is_error, text
     assert len(list((folder / "out").glob("*.png"))) == 2
+
+
+def test_calls_whose_files_are_both_written_later_give_them_names_of_their_own(studio, monkeypatch):
+    """An image given by its address is downloaded first, so neither call sees the other's file in the folder."""
+    import importlib
+
+    folder, source, _ = studio
+    module, names = importlib.import_module("openprogram.programs.tools.web.image_generate.image_generate"), []
+    monkeypatch.setattr("time.strftime", lambda *_: "20260101_000000")
+    monkeypatch.setattr(module, "_save", lambda _image, out, stem, number: names.append(stem) or out / f"{stem}_{number}.png")
+    for _ in range(2):
+        invoke(prompt="Add a hat", image_paths=[str(source)], output_dir=str(folder / "out"))
+    assert len(set(names)) == 2 and all(name.startswith("20260101_000000") for name in names)

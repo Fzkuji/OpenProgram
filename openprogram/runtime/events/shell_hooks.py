@@ -28,7 +28,7 @@ decides nothing. ``"if": "Bash(git *)"`` narrows a tool event to the calls the
 permission rule names. ``"enabled": false`` keeps an entry without running it,
 ``"cwd"`` is the folder its command starts in, and ``"fail_closed": true``
 refuses the action when the command cannot run, times out or ends with another
-code. ``"cursor_event"`` marks a command written for Cursor
+code; it has no effect on ``turn.stop``, where there is nothing to refuse. ``"cursor_event"`` marks a command written for Cursor
 (``cursor_hooks``).
 
 An entry may say which language its command is written in, as Claude Code
@@ -60,7 +60,7 @@ import threading
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 
-from openprogram.runtime.events.registry import EVENTS
+from openprogram.runtime.events.registry import CONTINUES, EVENTS
 
 _log = logging.getLogger(__name__)
 
@@ -119,7 +119,7 @@ def _scrub_hook_env(
 
 DEFAULT_SHELL_TIMEOUT_S = 60
 #: Gate events that come after what they are about: a hook that cannot run there holds nothing back.
-AFTERWARDS = frozenset({"tool.finished", "tool.finished_with_error", "session.context"})
+AFTERWARDS = frozenset({"tool.finished", "tool.finished_with_error", "session.context"}) | CONTINUES
 #: Gate events where what a command prints is context for the model, without JSON around it.
 PRINTS_CONTEXT = frozenset({"turn.before", "session.context"})
 _MAX_HOOK_TIMEOUT_S = 300.0
@@ -193,8 +193,8 @@ FALLBACK_NOTICE = (
     "Install Git for Windows, give the hook \"shell\": \"powershell\", or write it as "
     "\"command\" plus \"args\" so it runs without a shell."
 )
-#: A plugin hook's ``command`` and ``args`` for the path its folder has where the hook runs.
-Placed = Callable[[str], tuple[str, list[str] | None]]
+#: A plugin hook's ``command`` and ``args`` for the paths its directory and its data folder have where the hook runs.
+Placed = Callable[[str, str], tuple[str, list[str] | None]]
 _told: set[str] = set()
 _told_lock = threading.Lock()
 
@@ -267,7 +267,7 @@ def _placed_in_wsl(placed: Placed, extra_env: dict[str, str]) -> tuple[str, list
                 continue  # The conversation's folder is told where it can be; the hook runs without it.
             raise SandboxUnavailable(str(exc)) from exc
     exports = " ".join(f"{name}={shlex.quote(path)}" for name, path in folders.items())
-    return (*placed(folders["CLAUDE_PLUGIN_ROOT"]), f"export {exports}\n")
+    return (*placed(folders["CLAUDE_PLUGIN_ROOT"], folders.get("CLAUDE_PLUGIN_DATA", "")), f"export {exports}\n")
 
 
 def _tell_fallback_once(ev) -> None:
@@ -445,8 +445,8 @@ def make_shell_gate(
     differently. ``cursor_event`` is the event of Cursor the command was
     written for. ``fail_closed`` refuses what the command could not check.
     """
-    def not_checked(why: str) -> str | None:
-        return f"hook {command} {why}" if fail_closed else None
+    def not_checked(ev, why: str) -> str | None:
+        return f"hook {command} {why}" if fail_closed and getattr(ev, "type", "") not in CONTINUES else None
 
     def gate(ev):
         from openprogram.runtime.events import cursor_hooks
@@ -476,7 +476,7 @@ def make_shell_gate(
         except subprocess.TimeoutExpired:
             _log.warning("shell gate timed out after %ss (%s): %s",
                          timeout_s, "fail-closed" if fail_closed else "fail-open", command)
-            return not_checked(f"timed out after {timeout_s:g} seconds")
+            return not_checked(ev, f"timed out after {timeout_s:g} seconds")
         except Exception as exc:  # noqa: BLE001 — broken hook fails open EXCEPT required sandbox denial
             from openprogram.host.sandbox import SandboxUnavailable
 
@@ -485,7 +485,7 @@ def make_shell_gate(
                 return f"plugin hook blocked: OS sandbox required ({exc})"
             _log.warning("shell gate failed to run (%s): %s: %s",
                          "fail-closed" if fail_closed else "fail-open", command, exc)
-            return not_checked(f"did not run: {exc}")
+            return not_checked(ev, f"did not run: {exc}")
         if proc.returncode == 0:
             printed = proc.stdout or ""
             directive = (cursor_hooks.directive(cursor_event, printed, command) if cursor_event
@@ -509,7 +509,7 @@ def make_shell_gate(
             return _truncate_hook_text(reason) if reason else f"denied by hook: {command}"
         _log.warning("shell gate exited %s (%s): %s",
                      proc.returncode, "fail-closed" if fail_closed else "fail-open", command)
-        return not_checked(f"ended with code {proc.returncode}")
+        return not_checked(ev, f"ended with code {proc.returncode}")
 
     return gate
 

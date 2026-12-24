@@ -5,9 +5,9 @@
 <dl class="pairs">
 <dt>地址</dt><dd><code translate="no">http://localhost:18100</code>：静态界面、<code translate="no">/api</code> 和 <code translate="no">/ws</code> 同一端口</dd>
 <dt>改端口</dt><dd><code translate="no">openprogram ports --port</code></dd>
-<dt>共享</dt><dd>与 TUI 和 CLI 共享会话：<a href="README.html">界面总览</a></dd>
+<dt>共享</dt><dd>与 TUI 和 CLI 共享会话：<a href="README.zh.html">界面总览</a></dd>
 <dt>按键</dt><dd>macOS 上的 ⌘ 在 Windows 和 Linux 上是 Ctrl</dd>
-<dt>工具能做什么</dt><dd><a href="../capabilities/permissions.html">权限</a></dd>
+<dt>工具能做什么</dt><dd><a href="../capabilities/permissions.zh.html">权限</a></dd>
 </dl>
 <figure><img src="../images/chat_hero.png" alt="OpenProgram 聊天页"></figure>
 
@@ -18,7 +18,7 @@
 <tr><th scope="row"><code translate="no">/chat</code>、<code translate="no">/s/&lt;session-id&gt;</code></th><td>聊天；单个会话的直达链接。切换会话不重载页面和 WebSocket。</td></tr>
 <tr><th scope="row"><code translate="no">/agents</code></th><td>创建、配置、开始对话：模型、能力、记忆、上下文</td></tr>
 <tr><th scope="row"><code translate="no">/applications</code></th><td>从本地文件夹安装；打开、启用、从新标签页隐藏、更新、卸载</td></tr>
-<tr><th scope="row"><code translate="no">/tasks</code></th><td><strong>收件箱</strong>：所有对话里常驻 Agent 的报告和定时任务的结果，先是等你决定的，然后是新的。<strong>定时任务</strong>：一次性、循环、监控任务和<a href="../capabilities/reminders.html">提醒</a>，按类型筛选，列表或<a href="../capabilities/reminders.html#calendar-view">日历</a>；暂停、恢复、删除</td></tr>
+<tr><th scope="row"><code translate="no">/tasks</code></th><td><strong>收件箱</strong>：所有对话里常驻 Agent 的报告和定时任务的结果，先是等你决定的，然后是新的。<strong>定时任务</strong>：一次性、循环、监控任务和<a href="../capabilities/reminders.zh.html">提醒</a>，按类型筛选，列表或<a href="../capabilities/reminders.zh.html#calendar-view">日历</a>；暂停、恢复、删除</td></tr>
 <tr><th scope="row"><code translate="no">/chats</code>、<code translate="no">/history</code></th><td>项目列表，主目录项目在最前；每个项目有聊天、记忆、设置、信息标签</td></tr>
 <tr><th scope="row"><code translate="no">/memory</code></th><td>打开记忆标签的 History：wiki、日志、核心记忆</td></tr>
 <tr><th scope="row"><code translate="no">/projects</code></th><td>打开聊天标签的 History；设置里有项目权限规则和默认值</td></tr>
@@ -33,9 +33,9 @@
 <thead class="sr"><tr><th scope="col">设置分组</th><th scope="col">内容</th></tr></thead>
 <tbody>
 <tr><th scope="row">个人</th><td>通用（语言、建议、代码编辑器、用户、启动、通知、网页服务）、权限（含这台电脑的系统权限）、功能、外观、快捷键</td></tr>
-<tr><th scope="row">模型与能力</th><td>模型服务（<a href="../models/README.html">模型</a>、凭据、路由、行为）、Token 用量（<strong>导出 CSV</strong> 保存当前时段的调用，每次一行，最多 50,000 行）、<a href="../models/third-party-harnesses.zh.html">第三方 Harness</a>、<a href="../capabilities/hooks.zh.html">Hook</a>、记忆、网页搜索、语音</td></tr>
+<tr><th scope="row">模型与能力</th><td>模型服务（<a href="../models/README.zh.html">模型</a>、凭据、路由、行为）、Token 用量（<strong>导出 CSV</strong> 保存当前时段的调用，每次一行，含 UTC 时间，最多 50,000 行）、<a href="../models/third-party-harnesses.zh.html">第三方客户端</a>、<a href="../capabilities/hooks.zh.html">Hook</a>、记忆、网页搜索、语音</td></tr>
 <tr><th scope="row">电脑与连接</th><td>设备、浏览器、消息渠道</td></tr>
-<tr><th scope="row">数据</th><td>导入（<a href="../reference/session-import.zh.html#setup">其他应用的配置</a>和对话）、<a href="../server/backup.zh.html#app">备份</a>、版本与更新（应用版本和更新、保留的版本、报告问题）</td></tr>
+<tr><th scope="row">数据</th><td>导入（<a href="../reference/session-import.zh.html#setup">其他应用的配置</a>和对话）、<a href="../server/backup.zh.html#app">备份</a>（含项目快照）、版本与更新（应用版本和更新、保留的版本、报告问题）</td></tr>
 </tbody>
 </table>
 <details>
@@ -276,7 +276,7 @@
 <tr><th scope="row">长粘贴</th><td>超过 2,000 字符变成 <strong>Pasted · N lines</strong>：悬停预览，退格删除。全文发送；消息显示可展开的标记。<strong>lost</strong> 表示需重新粘贴。</td></tr>
 <tr><th scope="row"><code translate="no">@path</code></th><td>在工作目录搜索：worktree 或项目文件夹，否则默认项目；新聊天用所选项目。不列出忽略的文件：<a href="../capabilities/tools.zh.html#files-and-code">规则</a>。文件夹过大或过慢而未能全部列出，或其所在机器无法连接时，菜单会说明。变成标记。</td></tr>
 <tr><th scope="row"><code translate="no">@</code> 网页、窗口和应用</th><td>文件之上：这个会话 Resources 列出的全部网页（不含其他会话的网页）、标签页里的其他应用窗口和运行中应用，按标题、地址、名称或 bundle id 匹配。查询含 <code translate="no">/</code> 时只搜文件。Agent 永不操作的应用隐藏。</td></tr>
-<tr><th scope="row">密钥</th><td>token 和私钥遮蔽显示，有眼睛开关：GitHub、OpenAI 和 Anthropic <code translate="no">sk-</code>、AWS <code translate="no">AKIA</code>、Slack、Stripe、Google、Hugging Face、npm、GitLab、JWT、PEM。只影响显示：模型收到全文。</td></tr>
+<tr><th scope="row">密钥</th><td>token 和私钥遮蔽显示，有眼睛开关：GitHub、OpenAI 和 Anthropic <code translate="no">sk-</code>、AWS <code translate="no">AKIA</code>、Slack、Stripe、Google、Hugging Face、npm、GitLab、JWT、PEM。这里只遮蔽显示。模型服务商收到什么，见<a href="../models/providers.zh.html#redacting-secrets-in-requests">请求脱敏</a></td></tr>
 <tr><th scope="row">引用</th><td>选中文字点 <strong>加入当前聊天</strong>：进入该窗格的草稿</td></tr>
 <tr><th scope="row">隐去文字</th><td>选中文字点 <strong>对服务商隐去</strong>：从下一个请求起，服务商收到的是<a href="../models/providers.zh.html#hide-something-of-your-own">占位符</a></td></tr>
 <tr><th scope="row"><strong>编辑消息</strong></th><td>文字、URL、附件、<code translate="no">@</code> 提及。Cmd/Ctrl+回车保存，Escape 取消；失败时保留修改。</td></tr>
@@ -333,12 +333,12 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">项目</th><th scope="col">需要或效果</th></tr></thead>
 <tbody>
-<tr><th scope="row">git 部分</th><td>文件夹位于 Git 检出中时：分支，以及这个文件夹的行数。拥挤时缩短名称、隐藏分支，再显示半彩圆点。</td></tr>
+<tr><th scope="row">git 部分</th><td>文件夹位于 Git 检出中时：分支，以及这个文件夹的行数。拥挤时缩短名称、隐藏分支，再显示半彩圆点。<strong>Git 已拒绝</strong>：仓库属于另一个用户，Git 不打开它，网络共享上常见。菜单显示 Git 给出的原因和允许它的命令；OpenProgram 不会运行该命令。</td></tr>
 <tr><th scope="row">菜单</th><td>打开这个文件夹的 Review，说明文件夹之外改了几个文件，切换或创建分支，移到 worktree；已开始的聊天则作为附加文件夹加入</td></tr>
 <tr><th scope="row"><strong>创建 PR</strong></th><td>打开新建拉取请求的表单；需要非默认分支和 <code translate="no">origin</code> 远端</td></tr>
-<tr><th scope="row"><strong>让 agent 提交并创建 PR</strong></th><td>有未提交改动时；填入输入框，不发送</td></tr>
+<tr><th scope="row"><strong>让 agent 提交并创建 PR</strong></th><td>有未提交改动时；把指令加在输入框已有文字的下面，不发送</td></tr>
 <tr><th scope="row"><strong>查看 PR</strong></th><td>在窗口中打开当前分支的那一个；下面显示 CI 失败、运行中、通过的数量（打开时读取），以及自动修复的状态</td></tr>
-<tr><th scope="row"><strong>让 agent 修复未通过的检查</strong></th><td>填入输入框，不发送</td></tr>
+<tr><th scope="row"><strong>让 agent 修复未通过的检查</strong></th><td>以同样的方式把指令加进输入框</td></tr>
 <tr><th scope="row"><strong>所有 PR</strong></th><td>打开下面的窗口。需要 <code translate="no">origin</code> 远端。</td></tr>
 </tbody>
 </table>
@@ -426,6 +426,7 @@
 <tr><th scope="row">命令改过的文件</th><td>列在对话框里，不勾选就保持原样。被删除的文件连同所在文件夹一起恢复。勾选被移动文件的新路径，会删除那里的文件并把它恢复到原来的路径。</td></tr>
 <tr><th scope="row"><strong>回退到这里</strong>的可用性</th><td>每条已发送的用户消息都有；所在分支运行中或上传文件时不可用，提示里写明原因。消息和附件放回输入框，排在草稿之前。</td></tr>
 <tr><th scope="row">回退恢复什么</th><td>恢复编辑工具的改动。Shell 命令或外部智能体（例如 Claude Code）运行期间发生变化的文件可能是你自己改的，对话框会列出它们，不勾选就保持原样。在项目里，10 MB 以内的这类文件都可以恢复，Git 跟踪的文件不限大小；在其他位置只有小文件可以恢复。提交保留。之后被另一段对话改过的文件不动，并会列出。命令或外部智能体在<a href="../capabilities/environments.zh.html#limits">另一台机器</a>上改过的文件不会恢复，对话框会说明。</td></tr>
+<tr><th scope="row">对话框对项目的说明</th><td>项目为什么没有<a href="../server/backup.zh.html#project-snapshots">快照</a>、因而只能恢复小文件：项目太大、没有找到 Git、快照已关闭，或聊天没有项目。同一时间还有哪段对话在这个文件夹里工作，因为其中一些改动可能是它做的。<strong>审阅改动</strong>对一轮的改动也会说明这两项。哪个链接或文件占用了文件夹的位置：移走它或给它改名，然后重新回退。</td></tr>
 <tr><th scope="row"><strong>已回退到这里</strong>、<strong>撤销回退</strong>、<strong>重做回退</strong></th><td>回退的轮次保留，这一行标出位置。再次发送在旁边新增版本。撤销和重做只移动对话。</td></tr>
 <tr><th scope="row"><strong>从这里分叉</strong></th><td>新对话，含到这条消息及其回复为止的历史；这段对话不变。新对话顶部的<strong>分支自</strong>横幅引用这条消息，<strong>回到原会话</strong>回到它所在的位置。它和回退也在右键菜单里。</td></tr>
 <tr><th scope="row">‹ N / M ›</th><td>切换版本；不删除</td></tr>
@@ -458,8 +459,8 @@
 <tr><th scope="row"><strong>撤销</strong> 不适用</th><td>项目和加到聊天里的文件夹之外的文件、已暂存范围、另一台电脑上的文件、跨页拆分的块、整个新增或删除的文件</td></tr>
 <tr><th scope="row"><strong>暂存</strong>、<strong>暂存文件</strong></th><td>在未暂存范围：把这个块或文件加入下一次提交。在已暂存范围显示为 <strong>取消暂存</strong>、<strong>取消暂存文件</strong>。项目在 SSH 主机上或 WSL 里时，由那里的 Git 暂存。另一台电脑的 OpenProgram 里的文件没有暂存。轮次运行时等待。</td></tr>
 <tr><th scope="row">行上的评论按钮</th><td>评论留在所在行下面，带 <strong>编辑</strong> 和 <strong>删除</strong>，在发送前按会话保留。⌘回车保存，Escape 取消。</td></tr>
-<tr><th scope="row">行上的文件按钮，或 <kbd>F</kbd></th><td>显示整个文件当前的内容并定位到这一行；点<strong>返回改动</strong>或按 Escape 回来</td></tr>
-<tr><th scope="row">行上的编辑器按钮，或 <kbd>E</kbd></th><td>在代码编辑器中打开这一行（桌面 App）</td></tr>
+<tr><th scope="row">行上的文件按钮，或 <kbd>F</kbd></th><td>显示整个文件当前的内容并定位到这一行；点<strong>返回改动</strong>或按 Escape 回来，正在写的评论也还在</td></tr>
+<tr><th scope="row">行上的编辑器按钮，或 <kbd>E</kbd></th><td>在代码编辑器中打开这一行（桌面 App）；SSH 主机或 WSL 上的项目除外</td></tr>
 <tr><th scope="row">底部条</th><td><strong>N 条评论</strong>：<strong>发送给 agent</strong> 把它们合成一条消息发出（文件、行号、引用的行、评论）；<strong>丢弃</strong> 全部删掉</td></tr>
 <tr><th scope="row"><strong>让 agent 审阅</strong></th><td>本会话的模型审阅当前范围。审阅意见带严重程度显示在对应行下面：<strong>修复</strong> 请 agent 修这一条，<strong>忽略</strong> 隐藏它。它在顶部右端的 <strong>…</strong> 菜单里，旁边是<strong>文件类型</strong>；左边的范围菜单显示当前范围和增删行数。审阅进行中顶部显示<strong>审阅中</strong>、已用时间和停止按钮。</td></tr>
 </tbody>
@@ -473,9 +474,9 @@
 <tr><th scope="row"><strong>等你处理</strong>，有内容时</th><td>常驻 Agent 的报告和定时任务的结果</td><td>打开对应对话</td></tr>
 <tr><th scope="row"><strong>Sent messages</strong>，有内容时</th><td>发给其他对话、还没有答复的消息</td><td>打开那个对话</td></tr>
 <tr><th scope="row"><strong>Programs and commands</strong></th><td>正在运行的后台程序；结束后不论成败都离开列表，结果留在聊天里。智能体等着结果的命令在聊天里看</td><td>进度、命令、终端输出、<strong>Stop program</strong>，目录和环境在 <strong>Technical details</strong> 里；命令返回后显示输出</td></tr>
-<tr><th scope="row"><strong>Open work</strong>，有内容时</th><td><a href="../capabilities/agents.html#open-work">Agent 还欠你的事</a></td><td>备注、<strong>Mark done</strong> 或 <strong>Reopen</strong>、<strong>Remove</strong></td></tr>
-<tr><th scope="row"><strong>Scheduled tasks</strong></th><td>本对话设置的调度任务、<a href="../capabilities/reminders.html">提醒</a>、<a href="../capabilities/event-triggers.html">事件触发器</a></td><td><strong>在任务中打开</strong>；一行 <strong>Task</strong>，含提示或命令，webhook 另有地址和密钥及 <strong>Copy</strong>；最近 20 次运行</td></tr>
-<tr><th scope="row">工作图</th><td>话题、话题里以任务为标题的消息、步骤、步骤里面，各占一列。从消息列起，竖条的颜色表示 agent。每个 agent 的图标只出现一次，红色计数是等你处理的事；子 Agent 是启动它的那一步。<a href="../capabilities/always-on-agents.html">常驻</a>时，下次唤醒是第一行。第一次运行之前只有一行<strong>主 Agent</strong>。</td><td>点图标打开它的 agent：它的运行，新的在前，每次运行里有它做的事；常驻时有 <strong>Always-on</strong> 一行；分支页有 <strong>Switch to this branch</strong>。子 Agent 的图标打开它的对话。</td></tr>
+<tr><th scope="row"><strong>Open work</strong>，有内容时</th><td><a href="../capabilities/agents.zh.html#未完成事项">Agent 还欠你的事</a></td><td>备注、<strong>Mark done</strong> 或 <strong>Reopen</strong>、<strong>Remove</strong></td></tr>
+<tr><th scope="row"><strong>Scheduled tasks</strong></th><td>本对话设置的调度任务、<a href="../capabilities/reminders.zh.html">提醒</a>、<a href="../capabilities/event-triggers.zh.html">事件触发器</a></td><td><strong>在任务中打开</strong>；一行 <strong>Task</strong>，含提示或命令，webhook 另有地址和密钥及 <strong>Copy</strong>；最近 20 次运行</td></tr>
+<tr><th scope="row">工作图</th><td>话题、话题里以任务为标题的消息、步骤、步骤里面，各占一列。从消息列起，竖条的颜色表示 agent。每个 agent 的图标只出现一次，红色计数是等你处理的事；子 Agent 是启动它的那一步。<a href="../capabilities/always-on-agents.zh.html">常驻</a>时，下次唤醒是第一行。第一次运行之前只有一行<strong>主 Agent</strong>。</td><td>点图标打开它的 agent：它的运行，新的在前，每次运行里有它做的事；常驻时有 <strong>Always-on</strong> 一行；分支页有 <strong>Switch to this branch</strong>。子 Agent 的图标打开它的对话。</td></tr>
 </tbody>
 </table>
 <dl class="pairs">
@@ -563,12 +564,13 @@
 <tr><th scope="row"><strong>文件内容</strong></th><td>同一搜索框的按钮：按文件列出包含该文本的每一行，手机页面也有。点击后在该行打开文件。<strong>区分大小写</strong>和<strong>正则表达式</strong>（ripgrep 语法）可缩小范围。最多 2,000 行、60 秒；因此有遗漏时面板会说明。每输入一个字母，前一次搜索就结束。</td></tr>
 <tr><th scope="row">搜索按键</th><td>焦点在文件列表时，<code translate="no">Ctrl+F</code>（<code translate="no">⌘F</code>）搜索名称，<code translate="no">Ctrl+Shift+F</code>（<code translate="no">⌘⇧F</code>）搜索内容。<code translate="no">↑</code> <code translate="no">↓</code> 在结果间移动，<code translate="no">Enter</code> 打开，<code translate="no">Escape</code> 关闭搜索。</td></tr>
 <tr><th scope="row"><strong>在文件夹中搜索</strong></th><td>在文件夹的右键菜单里：两种搜索都只在该文件夹中进行，点击搜索框里的文件夹名即可取消</td></tr>
-<tr><th scope="row">工具栏</th><td>搜索、新建文件、新建文件夹、刷新、排序与显示（隐藏、Git 忽略、文件夹优先）、简介。设置按项目保存。</td></tr>
+<tr><th scope="row">工具栏</th><td>搜索、新建文件、新建文件夹、添加文件、刷新、排序与显示（隐藏、Git 忽略、文件夹优先）、简介。设置按项目保存。</td></tr>
 <tr><th scope="row">移动</th><td>拖到文件夹或空白处。<strong>移动到…</strong>（⇧⌘M、Ctrl+Shift+M）：输入名称或路径，Tab 进入，<strong>新建“…”并移到这里</strong> 创建。每次有<strong>撤销</strong>；被拒绝时还原。</td></tr>
 <tr><th scope="row">选择</th><td>⌘ 点击、Shift 点击</td></tr>
 <tr><th scope="row">按键</th><td>⌘C ⌘X ⌘V，⌘退格或 Delete 确认后删除，F2 重命名</td></tr>
 <tr><th scope="row">新建、重命名</th><td>行内；回车或点开保留，Escape 或空名取消</td></tr>
-<tr><th scope="row">从系统添加</th><td>拖到树上，每个最大 1 GiB；已有文件不变并计数</td></tr>
+<tr><th scope="row">从系统添加</th><td>把文件和文件夹拖到树上，或用工具栏的<strong>添加文件…</strong>、右键菜单的<strong>添加文件…</strong>和<strong>添加文件夹…</strong>；手机页面也有。每个最大 1 GiB。文件树下方的进度条显示已到达多少，并有<strong>取消</strong>。项目在 SSH 主机上或 WSL 里时，文件复制到那里</td></tr>
+<tr><th scope="row">同名文件</th><td>只问一次：<strong>两者都保留</strong>、<strong>替换</strong>（旧文件移入回收站）或<strong>跳过</strong>。未能添加的文件会列出原因，并可<strong>重试</strong></td></tr>
 <tr><th scope="row">删除</th><td>可恢复：<code translate="no">openprogram trash list</code>、<code translate="no">openprogram trash restore &lt;entry_id&gt;</code>，SSH 机器上的文件夹加 <code translate="no">--machine &lt;id&gt;</code>（<a href="../capabilities/permissions.zh.html#deleted-files">删掉的文件</a>）。恢复绝不覆盖。删除或重命名符号链接只作用于链接，不影响目标。</td></tr>
 <tr><th scope="row">未保存文件</th><td>删除时询问保存、导出或放弃。导出保留草稿；恢复后重新打开。</td></tr>
 <tr><th scope="row">在编辑器中打开</th><td>桌面应用中右键文件或文件夹：<a href="desktop.zh.html#code-editor">代码编辑器</a></td></tr>
@@ -598,6 +600,7 @@
 <tr><th scope="row">Mermaid 与 SVG</th><td>支持缩放、平移、旋转、画布背景切换与导出 PNG。Mermaid 图表支持 <strong>Preview | Split | Edit</strong>；SVG 提供交互矢量画布编辑器、隔离沙箱与 <strong>Source</strong> 源码编辑。</td></tr>
 <tr><th scope="row">HTML</th><td>支持沙箱 <strong>Page preview</strong>（自适应 / 768px / 390px 视口）与实时 <strong>Split</strong> 分屏编辑；在桌面 App 中也可通过 <code translate="no">file://</code> 在浏览器标签页直接打开。</td></tr>
 <tr><th scope="row">PDF</th><td>连续阅读，含缩略图、大纲、适配、搜索、下载。项目文件可加高亮和笔记，保存为标准注释。本地解码，最大 64 MiB。复制默认去掉版面换行。</td></tr>
+<tr><th scope="row">Office 文件</th><td>Word、Excel、PowerPoint 和 OpenDocument：装了 ONLYOFFICE 应用时可编辑，否则只读显示内容，不带版式。<a href="../capabilities/tools.zh.html#document-versions">格式和转换</a></td></tr>
 </tbody>
 </table>
 <table class="stack fixed">

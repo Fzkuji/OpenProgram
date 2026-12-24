@@ -112,3 +112,22 @@ def test_a_failed_operation_leaves_no_transaction_behind(tmp_path, opened):
                 db.execute("INSERT INTO no_such_table VALUES(1)")
         assert not _is_open(opened[-1])
         assert store.get(record["id"])["session_id"] == "conversation"
+
+
+def test_a_removed_record_leaves_no_bytes_of_its_command_and_output(tmp_path):
+    store = ProcessStore(tmp_path / "processes.db")
+    kept, removed = _create(store), store.create(
+        session_id="private", execution_id=None, tool_call_id=None, command="echo unmistakable-word", cwd="/work",
+        backend_id="local")
+    store.update(removed["id"], status="exited", exit_code=0)
+    assert b"unmistakable-word" in _bytes_of(store.path)
+    store.remove(removed["id"])
+    assert b"unmistakable-word" not in _bytes_of(store.path)
+    assert store.get(kept["id"])["command"] == "make"
+
+
+def _bytes_of(path) -> bytes:
+    with sqlite3.connect(path) as db:
+        db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    db.close()
+    return path.read_bytes()

@@ -41,6 +41,9 @@ def quiet(monkeypatch):
     ("example.com/login", "example.com"),
     ("https://evil.test\\@good.test/", "evil.test"),
     ("https://例子.中国/", "xn--fsqu00a.xn--fiqs8s"),
+    ("https:a.test/x", "a.test"), ("HTTPS:/a.test", "a.test"), ("http:///a.test:80/", "a.test"),
+    ("https:\\\\a.test", "a.test"), ("ht\ntps:a.te\tst/", "a.test"), ("https://a%2Etest/", "a.test"),
+    ("https:user@a.test", "a.test"), ("https.test:80", "https.test"),
     ("about:blank", ""), ("file:///C:/a.html", ""), ("data:text/html,x", ""), ("", ""), (None, ""),
 ])
 def test_the_host_is_the_one_a_browser_opens(url, host):
@@ -236,6 +239,19 @@ def test_with_no_rule_there_is_no_gate(monkeypatch):
     gate = site_rules.gates(NAME, "s", None)([Site("https://ok.test/")])
     # No turn: nobody decided about this call, so nothing is admitted.
     assert gate is not None and not gate.admitted and gate.refusal("https://ok.test/")
+
+
+def test_a_site_the_decision_did_not_ask_about_is_not_admitted():
+    """The tab moved between the decision and the call."""
+    rules = PermissionRules(ask=[_rule("ask.test"), _rule("bank.test")])
+    request = SimpleNamespace(permission_rules=rules, session_id="s")
+    here = [Site("https://bank.test/")]
+    with site_rules.decided([("ask.test", _rule("ask.test"))]):
+        build = site_rules.gates(NAME, "s", request)
+        assert "bank.test is set to ask" in build(here).refusal("https://bank.test/")
+        assert build([Site("https://www.ask.test/")]).refusal("https://ask.test/") is None
+    with site_rules.decided([]):  # Allowed without a question, on the page the tab showed then.
+        assert site_rules.gates(NAME, "s", request)(here).refusal("https://bank.test/")
 
 
 # -- editing -----------------------------------------------------------------------

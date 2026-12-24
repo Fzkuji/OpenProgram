@@ -122,6 +122,10 @@
   }
  },
  "unsteady": {},
+ "unmeasured": {
+  "settings_backup": "the most any other settings page needs, and one request; to be measured with a profiling build",
+  "settings_hooks": "the most any other settings page needs, and one request; to be measured with a profiling build"
+ },
  "first_screen": {
   "about": "The most bytes a page may load up to its first screen, every file counted as another computer gets it (scripts/testing/perf/first_screen.py): about 3% above what it loads.",
   "bytes": {
@@ -1403,6 +1407,54 @@
     "ws": 0
    }
   },
+  "settings_backup": {
+   "N": {
+    "api": 1,
+    "commits": 10,
+    "components.CenterTabStrip": 42,
+    "components.Composer": 63,
+    "components.FileTree": 0,
+    "components.MessageList": 0,
+    "components.RightSidebar": 30,
+    "components.Sidebar": 2,
+    "dom_nodes": 3447,
+    "external": 0,
+    "forced_layouts": 5,
+    "forced_styles": 7,
+    "renders.CenterTabStrip": 2,
+    "renders.Composer": 3,
+    "renders.FileTree": 0,
+    "renders.MessageList": 0,
+    "renders.RightSidebar": 2,
+    "renders.Sidebar": 1,
+    "storage_bytes": 8314,
+    "storage_writes": 3,
+    "ws": 0
+   },
+   "10N": {
+    "api": 1,
+    "commits": 10,
+    "components.CenterTabStrip": 42,
+    "components.Composer": 63,
+    "components.FileTree": 0,
+    "components.MessageList": 0,
+    "components.RightSidebar": 30,
+    "components.Sidebar": 2,
+    "dom_nodes": 6822,
+    "external": 0,
+    "forced_layouts": 4,
+    "forced_styles": 6,
+    "renders.CenterTabStrip": 2,
+    "renders.Composer": 3,
+    "renders.FileTree": 0,
+    "renders.MessageList": 0,
+    "renders.RightSidebar": 2,
+    "renders.Sidebar": 1,
+    "storage_bytes": 50254,
+    "storage_writes": 3,
+    "ws": 0
+   }
+  },
   "settings_browser": {
    "N": {
     "api": 1,
@@ -1640,6 +1692,54 @@
     "renders.Sidebar": 1,
     "storage_bytes": 49445,
     "storage_writes": 1,
+    "ws": 0
+   }
+  },
+  "settings_hooks": {
+   "N": {
+    "api": 1,
+    "commits": 10,
+    "components.CenterTabStrip": 42,
+    "components.Composer": 63,
+    "components.FileTree": 0,
+    "components.MessageList": 0,
+    "components.RightSidebar": 30,
+    "components.Sidebar": 2,
+    "dom_nodes": 3447,
+    "external": 0,
+    "forced_layouts": 5,
+    "forced_styles": 7,
+    "renders.CenterTabStrip": 2,
+    "renders.Composer": 3,
+    "renders.FileTree": 0,
+    "renders.MessageList": 0,
+    "renders.RightSidebar": 2,
+    "renders.Sidebar": 1,
+    "storage_bytes": 8314,
+    "storage_writes": 3,
+    "ws": 0
+   },
+   "10N": {
+    "api": 1,
+    "commits": 10,
+    "components.CenterTabStrip": 42,
+    "components.Composer": 63,
+    "components.FileTree": 0,
+    "components.MessageList": 0,
+    "components.RightSidebar": 30,
+    "components.Sidebar": 2,
+    "dom_nodes": 6822,
+    "external": 0,
+    "forced_layouts": 4,
+    "forced_styles": 6,
+    "renders.CenterTabStrip": 2,
+    "renders.Composer": 3,
+    "renders.FileTree": 0,
+    "renders.MessageList": 0,
+    "renders.RightSidebar": 2,
+    "renders.Sidebar": 1,
+    "storage_bytes": 50254,
+    "storage_writes": 3,
     "ws": 0
    }
   },

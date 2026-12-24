@@ -1,0 +1,246 @@
+/**
+ * /rewind: go back to an earlier message of the conversation, with or without
+ * the files, and undo that (openprogram/interfaces/server/routes/chat_branches.py).
+ * Before anything changes the panel says what goes back, what does not and why,
+ * why the project has no snapshots, and which other conversation worked in the
+ * folder. The wording is that of the web dialog (apps/web/lib/chat/rewind).
+ */
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  applyErrorText, blockingText, noCodeLine, observedLabels, pickerLabel, planOutcome, refusalText, requiredPaths, shellGapLine,
+  skippedLine, snapshotLines, statsLine, type RewindMark, type RewindMode, type RewindPlan, type RewindPoint, type RewindResult,
+} from '../../../../../web/lib/chat/rewind/rewind-logic.ts';
+import { extractAttachmentMentions } from '../../../../../web/lib/chat/send/attachment-marker.ts';
+import { Picker, type PickerItem } from '../../../components/Picker.js';
+import { Box, Text } from '../../../runtime/index';
+import { useColors } from '../../../theme/ThemeProvider.js';
+import { MultiSelect } from '../../../ui/MultiSelect.js';
+import { usePanelWidth } from '../../../utils/useTerminalWidth.js';
+import { errorText, plainText, useLoaded, workerJson, WorkerRequestError } from '../../../utils/workerApi.js';
+import { PanelNote, type PanelProps } from './panel.js';
+
+const inEnglish = (en: string) => en;
+/** Comparing or putting back the files of a large project takes minutes. */
+const LONG_MS = 20 * 60_000;
+/** The first look at a file, written for the model alone. */
+const PREVIEW_BLOCK = /<attachment-preview[^>]*>[\s\S]*?<\/attachment-preview>/g;
+const LISTED_FILES = 4;
+
+const post = <T,>(action: string, body: object, signal?: AbortSignal) =>
+  workerJson<T>(`/api/chat/${action}`, { method: 'POST', body, timeoutMs: LONG_MS, signal });
+
+function pointLabel(point: RewindPoint): string {
+  const { mentions, text } = extractAttachmentMentions((point.user_text || point.summary || '').replace(PREVIEW_BLOCK, ''));
+  return plainText(pickerLabel(text, mentions.map((one) => one.filename)), 120);
+}
+
+/** What the plan says before anything changes, a line for each fact. */
+export function planLines(plan: RewindPlan): string[] {
+  const outcome = planOutcome(plan, Infinity, inEnglish);
+  if (outcome.kind !== 'dialog') return [];
+  const { preview } = outcome;
+  if (preview.kind === 'no_code') return [noCodeLine(preview.reason, inEnglish), skippedLine(plan.skipped ?? [], inEnglish)].filter(Boolean);
+  const left = (plan.observed ?? []).filter((row) => row.action === 'skip');
+  const labels = observedLabels(plan.observed ?? [], inEnglish);
+  return [
+    ...(preview.kind === 'files' ? [statsLine(preview, inEnglish), skippedLine(preview.skipped, inEnglish)] : []),
+    ...left.slice(0, LISTED_FILES).map((row) => `Not restored: ${labels.get(row.path)}`),
+    left.length > LISTED_FILES ? `${left.length - LISTED_FILES} more files are not restored.` : '',
+    shellGapLine(plan.shell_gaps ?? [], inEnglish),
+    ...snapshotLines(plan, inEnglish),
+    'Only changes made by edit tools are put back by themselves. Commits stay.',
+  ].filter(Boolean);
+}
+
+/** Whether the panel is still open when an answer comes. */
+function useIsOpen(): React.RefObject<boolean> {
+  const isOpen = useRef(true);
+  useEffect(() => { isOpen.current = true; return () => { isOpen.current = false; }; }, []);
+  return isOpen;
+}
+
+/** What the rewind did, for the transcript. `message` is the one taken back, when the input does not get it. */
+export function rewoundText(mode: RewindMode, result: RewindResult & { restored_paths?: string[] }, message = ''): string {
+  const files = result.restored_paths?.length ?? 0;
+  const put = files ? `${files} ${files === 1 ? 'file was' : 'files were'} put back.` : 'No file was changed.';
+  return [
+    mode === 'code' ? put : `Rewound. ${message ? '' : 'The message is in the input again. '}${mode === 'conversation' ? 'Files stay as they are.' : put}`,
+    skippedLine(result.skipped ?? [], inEnglish),
+    ...(result.errors?.length ? [`Some files were not restored: ${plainText(result.errors[0])}`] : []),
+    mode === 'code' ? '' : '/rewind can undo this and bring the messages back.',
+    message && mode !== 'code' ? `The message was:\n${message}` : '',
+  ].filter(Boolean).join('\n');
+}
+
+function failureText(error: unknown): string {
+  if (!(error instanceof WorkerRequestError)) return errorText(error);
+  const { blocking, status } = error.body as { blocking?: Parameters<typeof blockingText>[0]; status?: string };
+  return error.code === 'branch_running' && blocking
+    ? blockingText(blocking, inEnglish) : applyErrorText(error.status, error.message, inEnglish, status);
+}
+
+interface Props extends PanelProps { sessionId: string; write: (text: string) => void; reload: () => void }
+
+export function RewindPanel({ sessionId, say, close, write, reload }: Props) {
+  const { data, error, loading, reload: again } = useLoaded(async (signal) => {
+    const body = { session_id: sessionId };
+    const [{ points }, { marks }] = await Promise.all([
+      post<{ points: RewindPoint[] }>('rewind_points', body, signal),
+      post<{ marks?: RewindMark[] }>('rewind_marks', body, signal),
+    ]);
+    return { points, marks: marks ?? [] };
+  });
+  const [chosen, setChosen] = useState<RewindPoint | null>(null);
+  const [isSwitching, setSwitching] = useState(false);
+  const isOpen = useIsOpen();
+
+  if (chosen) {
+    return (
+      <OnePoint
+        {...{ sessionId, say, close, write, reload }}
+        point={chosen}
+        back={() => { setChosen(null); again(); }}
+      />
+    );
+  }
+  if (isSwitching) return <PanelNote title="Rewind" lines={['Reading the messages…']} onClose={close} />;
+  if (!data) {
+    return error && !loading
+      ? <PanelNote title="Rewind" tone="error" lines={[`Couldn't read this conversation's messages: ${error}`]} onClose={close} onRetry={again} />
+      : <PanelNote title="Rewind" lines={['Reading the messages…']} onClose={close} />;
+  }
+  // The newest mark: what it says can be switched is what the user did last.
+  const mark = data.marks.filter((one) => one.available !== false).at(-1);
+  const change = (one: RewindMark) => {
+    const action = one.variant === 'forward' ? 'redo' : 'undo';
+    setSwitching(true);
+    post(`rewind_${action}`, { session_id: sessionId, edge_id: one.edge_id }).then(() => {
+      say(action === 'undo' ? 'The rewind was undone. Files stay as they are.' : 'Rewound again. Files stay as they are.');
+      if (isOpen.current) close();
+      reload();
+    }, (failure) => {
+      say(failure instanceof WorkerRequestError && failure.status === 409 && failure.message
+        ? failure.message : refusalText(action, undefined, inEnglish)!);
+      if (isOpen.current) close();
+    });
+  };
+  const items: PickerItem<RewindPoint | RewindMark>[] = [
+    ...data.points.map((point) => ({
+      label: pointLabel(point), description: point.code_available === false ? 'conversation only' : '', value: point,
+    })),
+    ...(mark ? [{
+      label: mark.variant === 'forward' ? 'Redo the rewind' : 'Undo the last rewind',
+      description: mark.variant === 'forward' ? 'files stay as they are' : 'its messages come back, files stay',
+      value: mark, section: 'Earlier rewind',
+    }] : []),
+  ];
+  if (!items.length) return <PanelNote title="Rewind" lines={['Nothing to rewind to yet.']} onClose={close} />;
+  return (
+    <Picker
+      key="points"
+      title="Rewind to before a message"
+      items={items}
+      labelShare={0.6}
+      onSelect={({ value }) => { if ('msg_id' in value) setChosen(value); else change(value); }}
+      onCancel={close}
+    />
+  );
+}
+
+function OnePoint({ sessionId, point, say, close, write, reload, back }: Omit<Props, 'client'> & { point: RewindPoint; back: () => void }) {
+  const [plan, setPlan] = useState<RewindPlan | null>(null);
+  /** The files that commands changed and the user wants back too. */
+  const [asked, setAsked] = useState<string[]>([]);
+  const [isChoosing, setChoosing] = useState(false);
+  const [isRunning, setRunning] = useState(false);
+  const [failed, setFailed] = useState('');
+  const isOpen = useIsOpen();
+  useEffect(() => {
+    const controller = new AbortController();
+    setPlan(null);
+    post<RewindPlan>('rewind_plan', { session_id: sessionId, msg_id: point.msg_id, restore_observed: asked }, controller.signal).then(
+      (read) => { if (!controller.signal.aborted) setPlan(read); },
+      (failure) => { if (!controller.signal.aborted) { setPlan({ status: 'error', transient: true }); setFailed(`The files were not checked: ${errorText(failure)}`); } },
+    );
+    return () => controller.abort();
+  }, [asked, point.msg_id, sessionId]);
+
+  const title = `Rewind to: ${pointLabel(point)}`;
+  if (isRunning) return <PanelNote title={title} lines={['Rewinding. It goes on when you close this.']} onClose={close} />;
+  if (!plan) return <PanelNote title={title} lines={['Checking the files…']} onClose={back} />;
+  if (plan.transient) return <PanelNote title={title} tone="error" lines={[failed]} onClose={back} />;
+  const outcome = planOutcome(plan, Infinity, inEnglish);
+  if (outcome.kind === 'refuse') return <PanelNote title={title} tone="error" lines={[outcome.message]} onClose={back} />;
+
+  const required = requiredPaths(plan);
+  const optional = (plan.observed ?? []).filter((row) => row.action !== 'skip' && !required.has(row.path));
+  const isTaken = (path: string) => (plan.observed ?? []).some((row) => row.path === path && row.selected);
+  if (isChoosing) {
+    const labels = observedLabels(plan.observed ?? [], inEnglish);
+    return (
+      <MultiSelect
+        title="Changed while a command or an outside agent ran, maybe by you: checked files go back"
+        options={optional.map((row) => ({ label: labels.get(row.path)!, value: row.path, initiallyChecked: isTaken(row.path) }))}
+        onSubmit={(paths) => { setChoosing(false); setFailed(''); setAsked(paths); }}
+        onCancel={() => setChoosing(false)}
+      />
+    );
+  }
+  const apply = (mode: RewindMode) => {
+    setRunning(true);
+    post<RewindResult & { restored_paths?: string[] }>('rewind', {
+      session_id: sessionId, msg_id: point.msg_id, plan_hash: plan.plan_hashes?.[mode], idempotency_key: plan.idempotency_key, mode,
+      restore_observed: asked,
+    }).then((result) => {
+      const message = (result.user_text || point.user_text || '').replace(PREVIEW_BLOCK, '').trim();
+      say(rewoundText(mode, result, isOpen.current ? '' : message));
+      if (mode !== 'code') reload();
+      if (!isOpen.current) return;
+      close();
+      if (mode !== 'code') write(message);
+    }, (failure) => {
+      if (!isOpen.current) say(failureText(failure));
+      setRunning(false);
+      setFailed(failureText(failure));
+      // The refused plan is spent, and one whose answer was lost may have changed the conversation.
+      setAsked((paths) => [...paths]);
+      if (failure instanceof WorkerRequestError && failure.status !== 409) reload();
+    });
+  };
+  const hasFiles = outcome.kind === 'dialog' && outcome.preview.kind === 'files' && plan.has_changes;
+  const items: PickerItem<RewindMode | 'choose' | 'back'>[] = [
+    ...(hasFiles ? [{ label: 'Files and conversation', value: 'code_and_conversation' as const }] : []),
+    { label: hasFiles ? 'Conversation only' : 'Rewind the conversation', description: 'files stay as they are', value: 'conversation' },
+    ...(hasFiles ? [{ label: 'Files only', description: 'the messages stay', value: 'code' as const }] : []),
+    ...(optional.length ? [{
+      label: 'Choose files that commands changed', value: 'choose' as const,
+      description: `${optional.filter((row) => isTaken(row.path)).length} of ${optional.length} go back`,
+    }] : []),
+    { label: 'Back', value: 'back' },
+  ];
+  return (
+    <>
+      <Facts title={title} lines={planLines(plan)} failed={failed} />
+      <Picker
+        key={asked.join('\n')}
+        title="What goes back"
+        items={items}
+        labelShare={0.45}
+        onSelect={({ value }) => { if (value === 'back') back(); else if (value === 'choose') setChoosing(true); else apply(value); }}
+        onCancel={back}
+      />
+    </>
+  );
+}
+
+function Facts({ title, lines, failed }: { title: string; lines: string[]; failed: string }) {
+  const colors = useColors();
+  const width = usePanelWidth();
+  return (
+    <Box flexDirection="column" paddingX={2} width={width} flexShrink={0}>
+      <Text bold color={colors.primary} wrap="truncate-end">{title}</Text>
+      {failed ? <Text color={colors.error} wrap="wrap">{failed}</Text> : null}
+      {lines.map((line) => <Text key={line} color={colors.muted} wrap="wrap">{line}</Text>)}
+    </Box>
+  );
+}

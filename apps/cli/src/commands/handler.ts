@@ -945,13 +945,15 @@ export function handleSlash(line: string, ctx: SlashContext): boolean {
         let timeout = 30;
         let enabled = true;
         let token = '';
+        const isAddress = (value = '') => /^https?:\/\//i.test(value);
         for (let i = 2; i < args.length; i++) {
           const value = args[i]!;
           if (value === '--disabled') {
             enabled = false;
           } else if (value === '--timeout' && args[i + 1]) {
             timeout = Number(args[++i]);
-          } else if (value === '--bearer' && args[i + 1]) {
+          } else if (value === '--bearer' && args[i + 1] && (!command.length || isAddress(command[0]))) {
+            // After a command it is one of the command's own arguments.
             token = args[++i]!;
           } else if (value === '--env' && args[i + 1]) {
             const item = args[++i]!;
@@ -969,7 +971,15 @@ export function handleSlash(line: string, ctx: SlashContext): boolean {
           ctx.pushSystem('MCP add requires a command and a positive --timeout.');
           return true;
         }
-        const isRemote = command.length === 1 && /^https?:\/\//i.test(command[0]!);
+        const isRemote = isAddress(command[0]);
+        if (isRemote && command.length > 1) {
+          ctx.pushSystem(`Not added: nothing but options follows an address, and here ${command.slice(1).join(' ')} does.`);
+          return true;
+        }
+        if (token && !isRemote) {
+          ctx.pushSystem('Not added: --bearer is for an address. Write an option of the command after the command.');
+          return true;
+        }
         void connectServer(name, {
           path: '/api/mcp/servers', method: 'POST',
           body: isRemote

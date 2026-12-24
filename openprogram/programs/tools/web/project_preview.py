@@ -3,7 +3,8 @@
 The App's Preview chip and this tool share ``openprogram.host.web_preview``:
 what a person started there the Agent can check, and the other way round. The
 command that serves the project runs under the rules of ``bash``: a start is
-decided as the ``bash`` call it makes (``ToolProfile.named_call``).
+decided as the ``bash`` call it makes (``ToolProfile.named_call``). The
+owner's rules per website hold for the page as they do for ``computer_use``.
 """
 from __future__ import annotations
 
@@ -189,26 +190,56 @@ def _look(state: dict[str, Any], path: str, session: str, *, reload: bool) -> To
 
     from openprogram.host import runtime_facts
     from openprogram.programs._host import services
-    from openprogram.programs.tools.computer_use.computer_use.providers.browser.built_in import render
+    from openprogram.programs.tools.computer_use.computer_use.errors import PermissionMissing
 
     browser = services.lookup("browser")
     allowed = runtime_facts.allowed_tool_names()
     if browser is None or (allowed is not None and "computer_use" not in allowed):
         return ToolReturn(text=f"The server answers at {state['url']}. This turn has no browser to look at it with.")
     url = urljoin(state["url"], path) if path else state["url"]
-    origin = urlsplit(url).netloc
-    if origin != urlsplit(state["url"]).netloc:
+    if urlsplit(url).netloc != urlsplit(state["url"]).netloc:
         return _failed("path names a page of the previewed server, not another address.")
-    driver = browser.tabs.driver()
-    tabs = driver.run("list_tabs", {"all": True}, session).get("tabs") or []
+    try:
+        return _seen(browser.tabs.driver(), state, url, session, navigate=bool(path), reload=reload)
+    except PermissionMissing as exc:
+        return ToolReturn(text=f"The server answers at {url}, but its page is not shown: {exc}", is_error=True)
+
+
+def _seen(driver: Any, state: dict[str, Any], url: str, session: str, *, navigate: bool, reload: bool) -> ToolReturn:
+    """The page at ``url`` as a tab of the App shows it. Raises ``PermissionMissing`` when the owner's rules per
+    website keep the page from the agent, as when the server sends the visitor on to a blocked site."""
+    from dataclasses import replace
+    from urllib.parse import urlsplit
+
+    from openprogram.programs.tools.computer_use.computer_use import site_access
+    from openprogram.programs.tools.computer_use.computer_use.providers.browser.built_in import render
+    from openprogram.runtime.agent.turns.request import get_turn_request
+    from openprogram.runtime.permissions import site_rules
+
+    # The previewed server itself was started for the conversation: opening its pages asks nothing more.
+    gate = site_rules.gates("computer_use", session, get_turn_request())((site_rules.Site(state["url"]),))
+    if gate is not None:
+        gate = replace(gate, can_ask=False)  # This tool has no question about a website.
+
+    def run(action: str, args: dict[str, Any]) -> dict[str, Any]:
+        if gate is not None:
+            site_access.before(gate, action, args,
+                               lambda forms: driver.address(args.get("tab"), session, forms=forms))
+        result = driver.run(action, args, session)
+        if gate is not None:
+            site_access.after(gate, action, result.get("url"))
+        return result
+
+    origin = urlsplit(url).netloc
+    tabs = run("list_tabs", {"all": True}).get("tabs") or []
     ours = [row for row in tabs if urlsplit(str(row.get("url") or "")).netloc == origin]
     tab = next((row for row in ours if row.get("current")), ours[0] if ours else None)
     if tab is None:
-        opened = driver.run("create_tab", {"url": url}, session)
-    elif path and str(tab.get("url")) != url:
-        opened = driver.run("navigate", {"tab": tab["tab"], "url": url, "clear_logs": True}, session)
+        opened = run("create_tab", {"url": url})
+    elif navigate and str(tab.get("url")) != url:
+        opened = run("navigate", {"tab": tab["tab"], "url": url, "clear_logs": True})
     elif reload:
-        opened = driver.run("reload", {"tab": tab["tab"], "clear_logs": True}, session)
+        opened = run("reload", {"tab": tab["tab"], "clear_logs": True})
     else:
         opened = {"ok": True, "tab": tab["tab"]}
     if opened.get("ok") is False:
@@ -216,11 +247,11 @@ def _look(state: dict[str, Any], path: str, session: str, *, reload: bool) -> To
                           is_error=True)
     name = opened.get("tab") or (tab or {}).get("tab")
     # Scripts report their first errors after the document has loaded.
-    driver.run("wait", {"tab": name, "seconds": 1}, session)
-    seen = driver.run("get_state", {"tab": name, "include": "all", "full": True}, session)
+    run("wait", {"tab": name, "seconds": 1})
+    seen = run("get_state", {"tab": name, "include": "all", "full": True})
     images = seen.pop("_images", [])
-    errors = driver.run("read_console_messages", {"tab": name, "only_errors": True, "limit": 30}, session)
-    failed = driver.run("read_network_requests", {"tab": name, "only_errors": True, "limit": 20}, session)
+    errors = run("read_console_messages", {"tab": name, "only_errors": True, "limit": 30})
+    failed = run("read_network_requests", {"tab": name, "only_errors": True, "limit": 20})
     console = errors.get("console") or []
     requests = [f"{row['method']} {row['url']} -> {row.get('error') or row['status']}"
                 for row in failed.get("network") or []]

@@ -272,7 +272,7 @@ def _answer(machine: Machine, route: str, response) -> ToolReturn:
         status.note(machine, True, route)
         raise errors.PermissionMissing(
             f"{machine.name} does not let paired devices operate it; nothing was sent. Its owner turns it on there: "
-            "Settings → Devices → This computer → Let paired devices operate this computer.")
+            "Settings → Permissions → Let paired devices operate this computer.")
     if response.status_code == 401:
         status.note(machine, False, "the other computer revoked this one; pair again")
         raise errors.MachineUnreachable(f"{machine.name} revoked this computer; pair it again in Settings → "

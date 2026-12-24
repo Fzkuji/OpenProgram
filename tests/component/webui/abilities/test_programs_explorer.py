@@ -937,4 +937,4 @@ def test_locations_are_shortened() -> None:
     checkout = Path(programs_routes.openprogram.__file__).resolve().parent.parent
     assert programs_routes._short_location(checkout / "examples" / "applications" / "pdf_editor") == "examples/applications/pdf_editor"
     assert programs_routes._short_location(Path.home() / ".openprogram" / "programs" / "x") == "~/.openprogram/programs/x"
-    assert programs_routes._short_location(Path("/opt/apps/x")) == "/opt/apps/x"
+    assert programs_routes._short_location(Path("/opt/apps/x")) == str(Path("/opt/apps/x"))

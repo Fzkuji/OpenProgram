@@ -85,6 +85,8 @@ def read_codex(machine: Any = None) -> dict:
         _log.info("Codex could not be read: %s", exc)
         entry["error"] = "not_started"
         return entry
+    from openprogram.runtime.harnesses.codex.rate_limits import watch
+    watch(server)  # beside the reads below, which it does not hold up
     try:
         try:
             account = (server.request("account/read", {}, timeout=15) or {}).get("account")

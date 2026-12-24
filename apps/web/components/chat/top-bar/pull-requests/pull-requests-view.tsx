@@ -42,7 +42,7 @@ const THREADS = 100;
 /** The list, the form of a new pull request, or the one with this number. */
 export type PullRequestPlace = "list" | "new" | number;
 
-type Reply<T> = (T & { ok?: boolean; error?: string; code?: string; detail?: string; verification?: Verification }) | null;
+type Reply<T> = (T & { ok?: boolean; error?: string; code?: string; detail?: string; command?: string; verification?: Verification }) | null;
 interface Verification { failures?: { checker?: string; issues?: string[] }[] }
 
 export interface PullRequestsProps {
@@ -103,7 +103,7 @@ export function PullRequestsView({
     if (!reply) return { done: null, refusal: { error: text("No reply from the worker.", "后端没有响应。") } };
     const failures = reply.verification?.failures?.map((row) => [row.checker, ...(row.issues ?? [])].filter(Boolean).join(": ")).join("\n");
     return { done: null, refusal: {
-      error: reply.error || text("The request failed.", "请求失败。"), code: reply.code, detail: failures || reply.detail,
+      error: reply.error || text("The request failed.", "请求失败。"), code: reply.code, detail: failures || reply.detail, command: reply.command,
       ...(machineId ? { machine: machineName } : {}),
     } };
   }, [path, machineId, machineName, text]);
@@ -265,6 +265,7 @@ export function PullRequestsView({
           <PullRequestForm
             key={draft.branch}
             path={path}
+            machineId={machineId}
             draft={draft}
             reading={reading}
             onBase={(base) => void read({ base })}

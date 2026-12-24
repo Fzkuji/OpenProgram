@@ -276,6 +276,12 @@ def reload() -> None:
     _loaded = True
 
 
+def builtin_names() -> set[str]:
+    """The names and aliases of the built-ins registered so far, in lower case; nothing is loaded for it."""
+    with _lock:
+        return {name.casefold() for name in (*_buckets["builtin"], *_aliases["builtin"], *_shared_builtins)}
+
+
 def register_shared_builtins() -> None:
     """Package-owned builtins with CALLABLE handlers, usable by every
     host (web chat handler, invoke API). Idempotent. A host that

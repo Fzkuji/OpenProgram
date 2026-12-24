@@ -76,8 +76,8 @@ const NOTHING = { runs: [], place: null };
 /** `directory` null keeps nothing: every terminal starts empty. `cipher`
  * (terminal-text-cipher.js) encrypts what is written. */
 function createTerminalHistory({ directory = null, fileSystem = fs, now = Date.now, cipher = null } = {}) {
-  // What earlier runs of the App left, read once: this run's own saves are
-  // the text of terminals that are still open, not history.
+  // What programs that have ended left, read once: a save while the program
+  // of a terminal runs is its text until now, not history.
   const earlier = new Map();
   const written = new Set();
   let pruned = false;
@@ -150,11 +150,9 @@ function createTerminalHistory({ directory = null, fileSystem = fs, now = Date.n
         return true;
       } catch { return false; /* a full disk must not stop the terminal */ }
     },
-    /** A closed window's terminals have ended: what they saved is history
-     *  when the window opens again in the same run of the App. */
-    settle(prefix) {
-      for (const id of [...earlier.keys()]) if (id.startsWith(prefix)) earlier.delete(id);
-    },
+    /** The terminal's program has ended and writes nothing more: what it
+     *  saved is history for the next one in the same run of the App. */
+    settle(id) { earlier.delete(id); },
     forget(id) {
       if (!keeping) return;
       // The web side repeats this for closed tabs whenever a tab changes.

@@ -32,7 +32,7 @@ const {
   ownerAuthTokenFromStartUrl,
 } = require("./main/worker/worker-start-url");
 const webPort = require("./main/worker/web-port");
-const { SILENT_NOTICE_MS, hasServedWorkerPid, liveWorkerPid, probeLocalHealth, startupProbePlan, workerMayStillAnswer } = require("./main/worker/startup-probe");
+const { SILENT_NOTICE_MS, hasServedWorkerPid, liveWorkerPid, probeLocalHealth, restoreRunning, startupProbePlan, workerMayStillAnswer } = require("./main/worker/startup-probe");
 const { createSelfUpdateReopen, registerReopenIpc } = require("./main/self-update/self-update-reopen");
 const { registerUiVerificationIpc } = require("./main/self-update/self-update-ui");
 const { createUiVerificationGuard } = require("./main/self-update/self-update-ui-guard");
@@ -1490,6 +1490,7 @@ async function runWindowRecoveryProbe(ctx) {
     const reachable = healthy && !heldByOther;
     const installing = !reachable && appInstallInProgress();
     const workerPid = reachable ? null : liveWorkerPid(stateDirForEnv());
+    const restoring = !installing && restoreRunning(stateDirForEnv(), workerPid, Date.now());
     const action = finishRecoveryProbe(
       state,
       recoveryCoordinator,
@@ -1497,19 +1498,19 @@ async function runWindowRecoveryProbe(ctx) {
       !!authenticated,
       Date.now(),
       RECOVERY_INTERVAL_MS,
-      installing,
+      installing || restoring,
       workerPid,
     );
     // Replacing a hung worker gives the new one a fresh outage: no recovery
     // page appears while the old process stops.
-    watchManagedRecovery(reachable || (action === "restart" && workerPid !== null), installing, workerPid);
-    if (action === "installing") {
+    watchManagedRecovery(reachable || (action === "restart" && workerPid !== null), installing || restoring, workerPid);
+    if (installing && action === "installing") {
       showWaitPage(ctx, "updating");
     } else if (!reachable && !ctx.win.isDestroyed() && isErrorPageUrl(ctx.win.webContents.getURL?.())) {
       // The installer is done (or was never there): back to the plain wait,
       // or to the page that offers a restart once a live worker stays silent.
       const silent = recoveryCoordinator.silentMs >= SILENT_NOTICE_MS && workerRestartSettled() && !workerVersionRestart;
-      showWaitPage(ctx, silent ? "silent" : "waiting");
+      showWaitPage(ctx, restoring ? "restoring" : silent ? "silent" : "waiting");
     }
     if (action === "spawn" || action === "restart") {
       spawnWorker(action === "restart" ? "restart" : "start");

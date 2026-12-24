@@ -40,7 +40,7 @@ from openprogram.runtime.events.hook_protocol import (
 from openprogram.runtime.events.tool_gate import decide_tool_gate_detail_async
 from openprogram.runtime.permissions import refusal, tool_profiles
 from openprogram.runtime.permissions.execution import ToolExecution, current_execution, mark_started
-from openprogram.runtime.tool_calls import identity, limits, resources
+from openprogram.runtime.tool_calls import identity, limits, resources, unreported
 from openprogram.runtime.tool_calls.screening import text_of
 from openprogram.runtime.tool_calls.threads import run_in_thread
 from openprogram.state.store.snapshot import read_tracking
@@ -378,9 +378,13 @@ class GuardedToolCall:
                         self._named_in_call.tool_call.id, self.checked, cancel_event, on_update or _no_update,
                     )
 
-                if off_loop and getattr(self.tool, "_holds_loop", False):
-                    return await run_in_thread(lambda: asyncio.run(operation()))
-                return await operation()
+                async with contextlib.nullcontext(unreported.Call()) if managed else (
+                        unreported.recorded(self.tool, self.checked)) as files:
+                    if off_loop and getattr(self.tool, "_holds_loop", False):
+                        files.result = await run_in_thread(lambda: asyncio.run(operation()))
+                    else:
+                        files.result = await operation()
+                    return files.result
 
         try:
             with self._running(), read_tracking.held_back(self._has_read) if self._early else contextlib.nullcontext():

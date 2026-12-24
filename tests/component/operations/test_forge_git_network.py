@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import base64
+import os
+import subprocess
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import threading
 
@@ -48,3 +50,25 @@ def test_the_repair_runners_git_connects(remote, tmp_path) -> None:
     url, asked = remote
     done = DefaultForgeRepairRunner._git(tmp_path, "-c", "protocol.http.allow=always", "ls-remote", url)
     assert done.returncode != 0 and asked, done.stderr
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Git for Windows writes a checkout with CRLF lines")
+def test_a_commit_in_a_checkout_with_crlf_lines_holds_what_changed_and_nothing_else(tmp_path, monkeypatch) -> None:
+    (tmp_path / "gitconfig").write_text("[core]\n\tautocrlf = true\n[user]\n\tname = t\n\temail = t@example.invalid\n")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(tmp_path / "gitconfig"))
+    repo = tmp_path / "repo"
+
+    def git(*arguments: str) -> bytes:
+        return subprocess.run(["git", "-C", str(repo), *arguments], check=True, capture_output=True).stdout
+
+    repo.mkdir()
+    git("init", "-q")
+    for name in ("changed.txt", "same.txt"):
+        (repo / name).write_bytes(b"one\r\ntwo\r\n")
+    git("add", ".")
+    git("commit", "-q", "-m", "first")
+    (repo / "changed.txt").write_bytes(b"one\r\nthree\r\n")
+    os.utime(repo / "same.txt", (1, 1))  # so git compares its content
+    done = git_ops.commit_workspace_changes(repo, message="second")
+    assert done["changed_files"] == ["changed.txt"]
+    assert git("show", "HEAD:changed.txt") == b"one\nthree\n"

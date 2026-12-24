@@ -114,6 +114,26 @@ def test_sealed_reasoning_gets_its_value_back_after_a_restart(profile) -> None:
     assert hidden.kept(placeholder) is None
 
 
+def test_a_kept_value_is_given_only_to_whom_it_was_hidden_for(profile) -> None:
+    (placeholder,), (other,) = _found(), _found("other-Value9k2")
+    hidden.note("chat", _found(), keep=True)
+    hidden.note(f"{hidden.AGENT}codex", _found("other-Value9k2"), keep=True)
+    hidden.flush()
+    assert hidden.kept(placeholder) == VALUE and hidden.kept(placeholder, "codex") is None
+    assert hidden.kept(other, "codex") == "other-Value9k2"
+    assert hidden.kept(other) is None and hidden.kept(other, "pi") is None
+
+
+def test_the_requests_of_every_conversation_are_counted(profile) -> None:
+    for session, times in (("a", 5), ("b", 3)):
+        for _ in range(times):
+            hidden.note(session, _found())
+    hidden.flush()
+    (row,) = hidden.recent()
+    assert (row["requests"], row["sessions"], row["name"]) == (8, 2, "DB_PASSWORD")
+    assert row.keys() == hidden.session_rows("a")[0].keys() | {"sessions"}
+
+
 def test_two_conversations_keep_the_same_value_each_for_itself(profile) -> None:
     (placeholder,) = _found()
     for session in ("one", "two"):

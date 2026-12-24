@@ -2,7 +2,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { KEYS } from '../keyHarness.js';
 import { checksText } from '../../src/screens/repl/panels/PullRequestsPanel.js';
-import { outcomeText } from '../../src/screens/repl/panels/ImportPanel.js';
+import { importOptions, outcomeText } from '../../src/screens/repl/panels/ImportPanel.js';
 import { restoreText, sizeText } from '../../src/screens/repl/panels/BackupPanel.js';
 import { workerRoutes } from '../workerRoutes.js';
 import { interactive, output, screen, temporaryState } from './interactiveClient.js';
@@ -86,6 +86,23 @@ it('/preview starts a command and says when its server answers, also after the p
   } finally { view.unmount(); }
 });
 
+it('/import says why the other apps were not read and tries again', async () => {
+  let failing = true;
+  workerRoutes({ 'GET /api/app-import': () => {
+    return failing ? { status: 500, error: 'PermissionError: config.toml' } : { items: [], unreadable: [] };
+  } });
+  const { view, sendText } = interactive();
+  try {
+    await sendText('/import');
+    await view.settle();
+    expect(screen(view)).toMatch(/Not read: .*PermissionError: config\.toml.*enter try again · esc close/);
+    failing = false;
+    await view.type(KEYS.enter);
+    await view.settle();
+    expect(screen(view)).toContain('None of these apps has anything to bring over');
+  } finally { view.unmount(); }
+});
+
 it('/import ticks what is new and copies secrets only when told to', async () => {
   const item = (id: string, fields: object) => ({
     id, app: 'codex', app_label: 'Codex', kind: 'mcp', name: id, source: '', detail: '', secrets: [], missing: [], notes: [],
@@ -117,6 +134,37 @@ it('/import ticks what is new and copies secrets only when told to', async () =>
   } finally { view.unmount(); }
 });
 
+it('/import that ends after its panel was closed leaves the panel opened since', async () => {
+  let ended!: () => void;
+  const late = new Promise<void>((resolve) => { ended = resolve; });
+  workerRoutes({
+    'GET /api/app-import': { items: [{ id: 'docs', app: 'codex', app_label: 'Codex', kind: 'skill', name: 'docs', source: '', detail: '',
+      secrets: [], missing: [], notes: [], state: 'new', target: 'docs', same_as: '', suggested: true }], unreadable: [] },
+    'POST /api/app-import': { results: [], servers: [] },
+    'GET /api/backups': { backups: [], directory: '/b', automatic: 'daily', last_restore: null, running: null, last_backup: null },
+  });
+  const quick = fetch;
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (init?.method === 'POST') await late;
+    return quick(url, init);
+  });
+  const { view, sendText } = interactive(null);
+  try {
+    await sendText('/import');
+    await view.settle();
+    await view.type(KEYS.enter);
+    expect(screen(view)).toContain('It goes on when you close this');
+    await view.type(KEYS.escape);
+    await sendText('/backup');
+    await view.settle();
+    expect(screen(view)).toContain('automatic: daily');
+    ended();
+    await view.settle();
+    expect(output(view)).toContain('Imported 0.');
+    expect(screen(view)).toContain('automatic: daily');
+  } finally { view.unmount(); }
+});
+
 it('/backup asks before a restore and says how it ended', async () => {
   let last: object | null = null;
   const worker = workerRoutes({
@@ -136,6 +184,31 @@ it('/backup asks before a restore and says how it ended', async () => {
     for (const key of [KEYS.enter, KEYS.down, KEYS.enter]) await view.type(key);
     expect(worker.of('POST /api/backups/a.zip/restore')).toHaveLength(1);
     await vi.waitFor(() => expect(output(view)).toMatch(/Restored a\.zip/), 4000);
+  } finally { view.unmount(); }
+});
+
+it('/backup shows how far one is, cancels it, and says why the last one failed', async () => {
+  const page = (over: object) => ({ backups: [], directory: '/b', automatic: 'daily', last_restore: null, running: null, last_backup: null, ...over });
+  let now = page({ running: { kind: 'auto', started_at: 1, phase: 'writing', done: 3, total: 4 } });
+  const worker = workerRoutes({
+    'GET /api/backups': () => now,
+    'POST /api/backups/cancel': () => {
+      now = page({ last_backup: { kind: 'auto', started_at: 1, finished_at: 2, ok: false, code: 'disk_full', error: 'The disk is full: /b' } });
+      return { cancelled: true };
+    },
+  });
+  const { view, sendText } = interactive(null);
+  try {
+    await sendText('/backup');
+    await view.settle();
+    expect(screen(view)).toContain('The automatic backup is being made: writing, 75%.');
+    for (const key of [KEYS.down, KEYS.enter]) await view.type(key);
+    expect(worker.of('POST /api/backups/cancel')).toHaveLength(1);
+    await view.settle();
+    expect(screen(view)).toMatch(/The last backup was not made.*automatic: The disk is full/);
+    for (const key of [KEYS.down, KEYS.down, KEYS.enter]) await view.type(key);
+    expect(screen(view)).toContain('esc close');
+    expect(screen(view)).toContain('The disk is full: /b');
   } finally { view.unmount(); }
 });
 
@@ -237,4 +310,13 @@ it('words of the outcomes', () => {
   expect(restoreText({ id: 'x', ok: false, previous_state: false, safety: 's.zip' }, 'a')).toContain('s.zip');
   expect(outcomeText({ results: [{ id: 'a', status: 'failed', target: '', error: 'no folder', kind: 'skill' }], servers: [] } as never, [], false))
     .toBe('Imported 0.\nNot imported: a: no folder');
+  const review = { id: 'c', status: 'added', target: 'review-codex.md', renamed: [{ from: '/review', to: '/review-codex' }] };
+  expect(outcomeText({ results: [review], servers: [] } as never, [], false)).toBe('Imported 1.\n/review is /review-codex here.');
+  const offered = { app_label: 'Codex', kind: 'command', name: 'review', detail: '', secrets: [], missing: [], state: 'new', same_as: '', suggested: true };
+  expect(importOptions([
+    { ...offered, id: 'c', notes: [{ code: 'own_name', name: '/review-codex' }], renamed: review.renamed },
+    { ...offered, id: 'p', kind: 'plugin', notes: [], renamed: [{ from: '/btw', to: '/kit:btw' }] },
+  ]).map((option) => option.description)).toEqual([
+    'added as /review-codex, OpenProgram uses the name itself', '/btw is /kit:btw here',
+  ]);
 });

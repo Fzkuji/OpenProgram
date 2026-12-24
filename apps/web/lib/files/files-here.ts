@@ -17,9 +17,18 @@ import {
 import { peekSessionProjects, subscribeSessionProjects } from "@/lib/projects/list-projects";
 import { useSessionStore } from "@/lib/session-store";
 
+interface FolderOwner { is_default?: boolean; machine_id?: string | null }
+
 interface Listing {
   session_id?: string | null;
-  projects?: { id: string; is_default?: boolean; machine_id?: string | null }[] | null;
+  projects?: ({ id: string } & FolderOwner)[] | null;
+}
+
+/** Whether the folder of this project is on this computer's disk. */
+export function useFolderHere(project: FolderOwner | null | undefined): boolean {
+  const elsewhere = projectMachineId(project) !== LOCAL_ID;
+  useEffect(() => { if (elsewhere) void ensureMachines(); }, [elsewhere]);
+  return useMachines((s) => !project || projectFolderHere(project, s.items));
 }
 
 /** Whether the project's folder is on this computer's disk. True for a
@@ -28,10 +37,7 @@ export function useProjectFolderHere(projectId: string): boolean {
   const sessionId = useSessionStore((s) => s.currentSessionId);
   const subscribe = useCallback((notify: () => void) => subscribeSessionProjects(sessionId, notify), [sessionId]);
   const listing = useSyncExternalStore(subscribe, () => peekSessionProjects<Listing>(sessionId), () => null);
-  const project = listing?.projects?.find((each) => each.id === projectId);
-  const elsewhere = projectMachineId(project) !== LOCAL_ID;
-  useEffect(() => { if (elsewhere) void ensureMachines(); }, [elsewhere]);
-  return useMachines((s) => !project || projectFolderHere(project, s.items));
+  return useFolderHere(listing?.projects?.find((each) => each.id === projectId));
 }
 
 /** The files a chat names are here unless another computer's OpenProgram

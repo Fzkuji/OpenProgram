@@ -30,9 +30,10 @@
 <table class="stack">
 <thead><tr><th scope="col">界面</th><th scope="col">打开方式</th><th scope="col">适合</th></tr></thead>
 <tbody>
-<tr><th scope="row"><a href="desktop.zh.html">macOS 桌面</a></th><td><code translate="no">/Applications/OpenProgram.app</code></td><td>多面板聊天、Files、内置浏览器、终端、Agent 控制可见的内部网页</td></tr>
+<tr><th scope="row"><a href="desktop.zh.html">桌面 App</a></th><td>macOS 在“应用程序”里，Windows 在开始菜单里，Linux 在应用列表里打开 OpenProgram</td><td>多面板聊天、Files、内置浏览器、终端、Agent 控制可见的内部网页，在任意程序里快速输入和听写</td></tr>
 <tr><th scope="row"><a href="web.zh.html">Web UI</a></th><td><code translate="no">openprogram web</code>，然后 <code translate="no">http://localhost:18100</code></td><td>聊天、DAG 分支视图、函数/技能/MCP/记忆管理、设置</td></tr>
-<tr><th scope="row"><a href="tui.zh.html">终端 TUI</a></th><td><code translate="no">openprogram tui</code>；只输入 <code translate="no">openprogram</code> 会先问终端还是网页</td><td>在终端聊天：斜杠命令、权限配置、可滚动历史</td></tr>
+<tr><th scope="row"><a href="tui.zh.html">终端 TUI</a></th><td><code translate="no">openprogram tui</code>；只输入 <code translate="no">openprogram</code> 会先问终端还是网页</td><td>在终端聊天：斜杠命令、权限配置、拉取请求、可滚动历史</td></tr>
+<tr><th scope="row"><a href="other-devices.zh.html">手机或平板</a></th><td>设置 → 设备 → <strong>添加设备</strong>，然后扫码</td><td>离开电脑时继续同样的对话：查看、回答、审批、新建</td></tr>
 <tr><th scope="row"><a href="cli.zh.html">CLI 单次调用</a></th><td><code translate="no">openprogram --print "..."</code></td><td>脚本、被其他程序调用、快速提问</td></tr>
 <tr><th scope="row"><a href="sdk.zh.html">Python SDK</a></th><td><code translate="no">from openprogram.interfaces.sdk import OpenProgram</code></td><td>需要流式读取回复、回答审批、停止一轮或运行 Program 的程序</td></tr>
 </tbody></table>
@@ -41,7 +42,7 @@
 <thead class="sr"><tr><th scope="col">从</th><th scope="col">方式</th></tr></thead>
 <tbody>
 <tr><th scope="row">终端到 Web</th><td>在侧栏里，点击即可</td></tr>
-<tr><th scope="row">Web 到终端</th><td>TUI 里 <code translate="no">/resume</code>，或 <code translate="no">openprogram --resume &lt;session-id&gt; --print "..."</code></td></tr>
+<tr><th scope="row">Web 到终端</th><td>TUI 里 <code translate="no">/resume</code>，或 <code translate="no">openprogram --resume &lt;session-id&gt;</code>；加 <code translate="no">--print "..."</code> 只得到一条回复，不打开 TUI</td></tr>
 <tr><th scope="row">单次调用</th><td>也会保存，任何界面都能打开</td></tr>
 </tbody></table>
 <h2 id="worker">Worker</h2>

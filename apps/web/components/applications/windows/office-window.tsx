@@ -32,8 +32,9 @@ export function OfficeWindow() {
   const project = useCurrentProject();
   const { builtin } = useApplicationList();
   const enabled = builtin.find(item => item.id === "office_editor")?.enabled !== false;
-  const [documents, setDocuments] = useState<string[] | null>(() => (project ? documentsRead.get(project.id)?.paths ?? null : null));
-  const [problem, setProblem] = useState(() => (project ? documentsRead.get(project.id)?.problem ?? null : null));
+  const [list, setList] = useState<OfficeDocumentList | null>(() => (project ? documentsRead.get(project.id) ?? null : null));
+  const documents = list?.paths ?? null;
+  const problem = list?.problem ?? null;
   const [listRetry, setListRetry] = useState(0);
   const [busy, setBusy] = useState<OfficeKind | null>(null);
   const [error, setError] = useState("");
@@ -42,12 +43,13 @@ export function OfficeWindow() {
     if (!project) return;
     let live = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const held = documentsRead.get(project.id);
-    if (listRetry === 0) { setDocuments(held?.paths ?? null); setProblem(held?.problem ?? null); }
+    if (listRetry === 0) setList(documentsRead.get(project.id) ?? null);
     listOfficeDocuments(project.id)
-      .then(read => {
+      .then(answer => {
+        // A list read before stays when it cannot be read again, with the reason.
+        const read = answer.problem ? { ...(documentsRead.get(project.id) ?? answer), problem: answer.problem } : answer;
         documentsRead.set(project.id, read);
-        if (live) { setDocuments(read.paths); setProblem(read.problem); }
+        if (live) setList(read);
       })
       .catch((reason: unknown) => {
         // The list on screen stays; the read is asked again, quietly.
@@ -65,7 +67,7 @@ export function OfficeWindow() {
     setError("");
     try {
       const path = await createOfficeDocument(project.id, kind);
-      setDocuments(list => [path, ...(list ?? []).filter(item => item !== path)]);
+      setList(before => ({ problem: null, ...before, total: (before?.total ?? 0) + 1, paths: [path, ...(before?.paths ?? [])] }));
       open(path);
     } catch (reason) {
       setError(String((reason as Error)?.message ?? reason));
@@ -112,7 +114,12 @@ export function OfficeWindow() {
             <ManageEmptyState compact icon={<FileText size={20} />} title={problem.code === "LIMIT_EXCEEDED" ? text("This project is too large to list", "这个项目太大，无法列出文档") : text("The documents could not be listed", "无法列出文档")} description={problem.code !== "LIMIT_EXCEEDED" ? searchProblemText(text, problem) : text("Open documents from Files, or work in a smaller project to see them here. New documents still work.", "请从文件里打开文档，或在较小的项目里使用，即可在这里看到。新建文档不受影响。")} />
           ) : documents!.length === 0 ? (
             <ManageEmptyState compact icon={<FileText size={20} />} title={text("No Office documents yet", "还没有 Office 文档")} description={text("Start one above; it is saved at the top of the project.", "在上方新建一个，它会保存在项目根目录。")} />
-          ) : (
+          ) : (<>
+            {problem ? <p role="status" className={styles.notice}>{text("Other documents may be missing.", "可能还有其他文档未列出。")} {searchProblemText(text, problem)}</p>
+              : list!.total > documents!.length ? <p className={styles.notice}>{text(
+                `The ${documents!.length} last changed of ${list!.total} documents. Open the others from Files.`,
+                `共 ${list!.total} 个文档，这里是最近修改的 ${documents!.length} 个。其他文档请从文件里打开。`,
+              )}</p> : null}
             <ul className={styles.list}>
               {documents!.map(path => {
                 const Icon = ICONS[KIND_OF[fileExtension(path)] ?? "docx"];
@@ -126,7 +133,7 @@ export function OfficeWindow() {
                 </li>;
               })}
             </ul>
-          )}
+          </>)}
         </section>
       </div>
     </div>

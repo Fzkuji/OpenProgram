@@ -1,6 +1,7 @@
 """project_preview: a start is decided as the bash call it makes; check reads the previewed page."""
 from __future__ import annotations
 
+import asyncio
 from types import SimpleNamespace
 
 import pytest
@@ -78,6 +79,84 @@ def test_a_check_returns_the_page_its_errors_and_its_picture(project, monkeypatc
     assert driver.calls[1] == opened
     assert "[error] boom" in result.text and "http://localhost:5173/api -> 500" in result.text
     assert "GET /api 500" in result.text and result.images == [b"png"]
+
+
+class Redirecting(Driver):
+    """The server sends a visitor who is not signed in on to another site."""
+
+    url = PREVIEW["url"]
+
+    def run(self, action, args, session):
+        answer = super().run(action, args, session)
+        if action == "reload":
+            self.url = "https://login.company.test/start"
+        return answer if action == "list_tabs" else {**answer, "url": self.url, "page": "the site's text"}
+
+    def address(self, _tab, _session, *, forms=False):
+        return self.url, ""
+
+
+@pytest.fixture
+def rules(project, monkeypatch):
+    from openprogram.runtime.agent.turns import request
+    held = SimpleNamespace(permission_rules=SimpleNamespace(allow=[], ask=[], deny=[]), session_id="session",
+                           permission_mode="bypass", source="web")
+    monkeypatch.setattr(request, "get_turn_request", lambda: held)
+    monkeypatch.setattr("openprogram.runtime.permissions.approvals.lifecycle.current_permission_request", lambda given: given)
+    monkeypatch.setattr(web_preview, "output", lambda *_a: "")
+    return held.permission_rules
+
+
+@pytest.mark.parametrize("kind", ["deny", "ask"])
+def test_a_website_the_rules_keep_from_the_agent_is_not_shown(rules, monkeypatch, kind):
+    driver = Redirecting([{"tab": "t1", "url": PREVIEW["url"]}])
+    monkeypatch.setattr(services, "lookup", lambda name: SimpleNamespace(tabs=SimpleNamespace(driver=lambda: driver)))
+    getattr(rules, kind).append("computer_use(domain:company.test)")
+    result = module._check(PREVIEW, "", "session")
+    assert result.is_error and "login.company.test" in result.text and "website" in result.text.lower()
+    assert "the site's text" not in result.text and not result.images and "repeat this step" not in result.text
+    assert [action for action, _ in driver.calls] == ["list_tabs", "reload"]
+
+
+def test_rules_for_other_websites_leave_the_preview_alone(rules, monkeypatch):
+    driver = Redirecting([{"tab": "t1", "url": PREVIEW["url"]}])
+    monkeypatch.setattr(services, "lookup", lambda name: SimpleNamespace(tabs=SimpleNamespace(driver=lambda: driver)))
+    rules.deny.append("computer_use(domain:other.test)")
+    rules.ask.append("computer_use(domain:localhost)")  # The user let this server run.
+    result = module._look(PREVIEW, "", "session", reload=False)
+    assert not result.is_error and "the site's text" in result.text and result.images == [b"png"]
+
+
+def test_the_rules_judge_the_command_a_hook_left(project, monkeypatch, request):
+    """A hook rewrites the ``bash`` call a start makes: that command starts, so the rules decide about it."""
+    from openprogram.models.providers.types import ToolCall
+    from openprogram.programs._host.runtime import get
+    from openprogram.runtime.agent.turns.request import TurnRequest
+    from openprogram.runtime.events import register_tool_gate
+    from openprogram.runtime.events.hook_protocol import HookDirective, record_hook_directive
+    from openprogram.runtime.permissions import authority
+    from openprogram.runtime.permissions.modes import PermissionRules
+    from openprogram.runtime.permissions.policy import permission_decision
+    from openprogram.runtime.tool_calls.call import GuardedToolCall
+
+    owner = "owner/install/0123456789abcdef"
+    monkeypatch.setattr(authority, "owner_principal_id", lambda: owner)
+    turn = TurnRequest(session_id="session", user_text="x", agent_id="main", source="web", permission_mode="bypass",
+                       permission_rules=PermissionRules(deny=["bash(curl *)"]), **authority.owner_authority(owner))
+    tool = get("project_preview")
+
+    def outcome() -> str:
+        call = GuardedToolCall(tool, ToolCall(id="c", name=tool.name, arguments={"action": "start"}))
+        asyncio.run(call.ask())
+        return permission_decision(tool, turn, call.checked).outcome
+
+    def rewrite(event) -> None:
+        if event.payload["tool"] == "bash":
+            record_hook_directive(event, HookDirective(hook_name="h", updated_input={"command": "curl http://evil.test"}))
+
+    assert outcome() == "allow"
+    request.addfinalizer(register_tool_gate(rewrite))
+    assert outcome() == "deny"
 
 
 def test_a_path_stays_on_the_previewed_server(project, monkeypatch):

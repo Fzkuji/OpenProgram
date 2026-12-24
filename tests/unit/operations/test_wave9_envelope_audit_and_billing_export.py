@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import json
 import sqlite3
+from datetime import datetime, timezone
 
 from fastapi import FastAPI
 import pytest
@@ -199,6 +200,9 @@ def test_usage_workspace_rollup_and_csv_jsonl_export(tmp_path, monkeypatch):
         assert st_csv == 200 and b"text/csv" in hdrs_csv[b"content-type"]
         lines = body_csv.strip().splitlines()
         assert len(lines) == 2 and "ev-b1" in lines[1] and "ev-b2" not in body_csv
+        row = dict(zip(lines[0].split(","), lines[1].split(",")))
+        when = datetime.strptime(row["time_utc"], "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc)
+        assert when.timestamp() == int(float(row["ts"]))
 
         st_jsonl, hdrs_jsonl, body_jsonl = await _call_asgi(
             app, "GET", "/api/usage/export", query="format=jsonl", authority=owner

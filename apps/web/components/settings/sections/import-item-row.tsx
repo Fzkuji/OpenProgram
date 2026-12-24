@@ -11,10 +11,10 @@ import { DelayedLoading } from "@/components/ui/delayed-skeleton";
 import { MorphLabel, MotionDrawer } from "@/components/ui/disclosure-motion";
 import { useTranslation } from "@/lib/i18n";
 import { jsonFetch } from "@/lib/net/fetch-client";
-import { offersSecrets, type ImportItem, type ImportPreview } from "@/lib/settings/app-import";
+import { offersSecrets, renamedOf, type ImportItem, type ImportPreview } from "@/lib/settings/app-import";
 import { APP_IMPORT_PREVIEW_URL } from "@/lib/settings/settings-urls";
 import { cn } from "@/lib/utils";
-import { itemDetail, itemTitle, noteText } from "./import-words";
+import { itemDetail, itemTitle, noteText, renamedText } from "./import-words";
 
 export function ItemRow({
   item, chosen, onPick, withSecrets, onSecrets, error, busy,
@@ -33,8 +33,11 @@ export function ItemRow({
   const drawer = useId();
   const present = item.state === "present";
   const names = item.secrets.join(", ");
-  const lines = present ? [] : [
+  // A plugin's parts have no note each, and what is here already has none.
+  const renamed = present || item.kind === "plugin" ? renamedOf(item).map((name) => renamedText(name, text)) : [];
+  const lines = present ? renamed : [
     ...item.notes.map((note) => noteText(note, text)),
+    ...renamed,
     ...(item.same_as ? [text(`The same as in ${item.same_as}.`, `与 ${item.same_as} 中的相同。`)] : []),
     ...(item.missing.length
       ? [text(

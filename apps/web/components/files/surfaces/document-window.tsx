@@ -466,6 +466,17 @@ export function DocumentWindow({ projectId, path, sessionId, readOnly = false, s
     });
   }
 
+  /** The picture's path for the chat, whose tools read it from disk; what
+   *  went wrong stands in the window, and there is then no path. */
+  async function savedImagePath(): Promise<string | null> {
+    let saved: string | null = null;
+    await perform(async () => {
+      saved = await savedDiskPath();
+      if (!saved) throw new Error(text("The path of this file could not be read.", "无法读取这个文件的路径。"));
+    });
+    return saved;
+  }
+
   async function perform(action: () => Promise<unknown>) {
     try { await action(); setError(null); }
     catch (failure) { setError(failure instanceof Error ? failure.message : String(failure)); }
@@ -820,7 +831,7 @@ export function DocumentWindow({ projectId, path, sessionId, readOnly = false, s
           } : undefined}
           inDocumentWindow
           svgSource={isSvg ? content : undefined}
-          snapshot={snapshot} sourceBlob={isMedia ? undefined : currentBytes} /> : null}
+          snapshot={snapshot} sourceBlob={isMedia ? undefined : currentBytes} savedPath={savedImagePath} /> : null}
       </div>
       </div>}
     </div>

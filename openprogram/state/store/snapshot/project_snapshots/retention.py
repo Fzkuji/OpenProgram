@@ -4,6 +4,8 @@ A change goes :data:`MAX_AGE_DAYS` after it was made, and later while a rewind
 of an existing conversation reads it. All projects together may use
 :data:`MAX_TOTAL_BYTES`; above that the oldest changes of the largest store go
 first, so that one project does not remove the history of the others.
+
+What names a private conversation that ended goes at once (:func:`forget`).
 """
 from __future__ import annotations
 
@@ -12,13 +14,13 @@ import logging
 import os
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from pathlib import Path
 
-from openprogram.host._platform.filesystem import read_json_or_none, remove_tree, replace_file
+from openprogram.host._platform.filesystem import read_json_or_none, replace_file
 
 from .repository import GitFailed
-from .store import NoSnapshot, ProjectSnapshots, _write_json, stores_folder
+from .store import LOCK_SECONDS_AFTER, NoSnapshot, ProjectSnapshots, _write_json, stores_folder
 
 _log = logging.getLogger(__name__)
 
@@ -28,6 +30,8 @@ INTERVAL_SECONDS = 24 * 3600.0
 #: After so many bytes of new and changed files the stores are gone over before the day is over.
 GROWTH_BYTES = 512 * 1024 ** 2
 STAMP = ".expired"
+#: A snapshot nothing names yet may be the one another conversation is about to name.
+_NAMED_SOON_SECONDS = 600.0
 #: An object no snapshot names stays this long: another process may be about to name it.
 _UNNAMED = "2.hours.ago"
 _GC_SECONDS = 3600.0
@@ -112,30 +116,92 @@ def expire(
 
         kept = [row for row in changes[drop:] if stays(row)]
         taken = store.taken()
-        named = {row.get(side) for row in kept for side in ("before", "after")}
-        named |= {row.get("before") for row in read_running(store.folder)}
-        named.add(max(taken, key=taken.get, default=None))
+        named = {*_named(store, kept), max(taken, key=taken.get, default=None)}
         gone = {id for id, moment in taken.items() if id not in named and (moment < now - 86400 or drop)}
         if len(kept) == len(changes) and not gone:
             return False
         _write_lines(store.folder / "changes.jsonl", kept)
-        refs = [line.split() for line in store.stored.run(
-            "for-each-ref", "--format=%(objectname) %(refname)", "refs/snapshots").stdout.decode("ascii").splitlines()]
-        store.stored.run("update-ref", "--stdin", "-z", input="".join(
-            f"delete {ref}\0{id}\0" for id, ref in refs if id in gone).encode("ascii"))
-        _write_json(store.folder / "snapshots.json", {id: moment for id, moment in taken.items() if id not in gone})
+        _drop(store, taken, gone)
         if drop:
-            # The size decides what goes next, so it has to be real; nothing is written meanwhile.
-            # What is packed is only copied, so that the store is not held for long.
-            store.cleaning = True
-            try:
-                store.stored.run(
-                    "-c", "pack.window=0", "gc", "--quiet", "--prune=now", seconds=_GC_SECONDS, background=True)
-            finally:
-                store.cleaning = False
+            # The size decides what goes next, so it has to be real.
+            _remove_unnamed(store)
             return True
     _pack(store)
     return True
+
+
+def _named(store: ProjectSnapshots, changes: list[dict]) -> set:
+    """The snapshots that ``changes`` and what runs now need."""
+    return {row.get(side) for row in changes for side in ("before", "after")} | {
+        row.get("before") for row in read_running(store.folder)}
+
+
+def _drop(store: ProjectSnapshots, taken: dict[str, float], gone: set[str]) -> None:
+    """Drop the names of the snapshots ``gone``; their contents stay until Git removes what nothing names."""
+    refs = [line.split() for line in store.stored.run(
+        "for-each-ref", "--format=%(objectname) %(refname)", "refs/snapshots").stdout.decode("ascii").splitlines()]
+    store.stored.run("update-ref", "--stdin", "-z", input="".join(
+        f"delete {ref}\0{id}\0" for id, ref in refs if id in gone).encode("ascii"))
+    _write_json(store.folder / "snapshots.json", {id: moment for id, moment in taken.items() if id not in gone})
+
+
+def _remove_unnamed(store: ProjectSnapshots) -> None:
+    """Remove the contents that no snapshot names now. The caller holds the store, so nothing is written meanwhile.
+
+    What is packed is only copied, so that the store is not held for long.
+    """
+    store.cleaning = True
+    try:
+        store.stored.run("-c", "pack.window=0", "gc", "--quiet", "--prune=now", seconds=_GC_SECONDS, background=True)
+    finally:
+        store.cleaning = False
+
+
+def is_named(store: ProjectSnapshots, session: str) -> bool:
+    """Whether something in the store names the conversation."""
+    return any(row.get("session") == session or session in (row.get("beside") or ())
+               for row in (*read_changes(store.folder), *read_running(store.folder)))
+
+
+def to_forget(store: ProjectSnapshots, session: str) -> None:
+    """Note that :func:`forget` is due, so that it is made up for when it fails or the process ends."""
+    folder = store.folder / "forget"
+    folder.mkdir(exist_ok=True)
+    (folder / session).touch()
+
+
+def forget(store: ProjectSnapshots, session: str, own: Collection[str] = ()) -> None:
+    """Remove what names a conversation, and the contents that only its snapshots hold.
+
+    ``own`` are snapshots it took that no change names. What another
+    conversation recorded stays, with the files as they were in the folder then.
+    """
+    try:
+        # The index and the newest snapshot, from which the next one starts, are the folder as it is now.
+        store.take(after=True)
+        present = True
+    except NoSnapshot as reason:
+        _log.info("%s is not looked at while a conversation is forgotten: %s", store.root, reason)
+        present = False
+    with store.locked(LOCK_SECONDS_AFTER):
+        changes = read_changes(store.folder)
+        kept = [row for row in changes if row.get("session") != session]
+        own = {*own, *(row.get(side) for row in changes if row.get("session") == session for side in ("before", "after"))}
+        for mark in (store.folder / "running").glob("*.json"):
+            row = read_json_or_none(mark)
+            if isinstance(row, dict) and row.get("session") == session:
+                own.add(row.get("before"))
+                mark.unlink(missing_ok=True)
+        _write_lines(store.folder / "changes.jsonl", [
+            {**row, "beside": [name for name in row.get("beside") or () if name != session]} for row in kept])
+        if not present:
+            store.forget_index()
+        taken = store.taken()
+        named = _named(store, kept) | ({max(taken, key=taken.get, default=None)} if present else set())
+        soon = time.time() - _NAMED_SOON_SECONDS
+        _drop(store, taken, {id for id, moment in taken.items() if id not in named and (id in own or moment < soon)})
+        _remove_unnamed(store)
+        (store.folder / "forget" / session).unlink(missing_ok=True)
 
 
 def _pack(store: ProjectSnapshots) -> None:
@@ -150,7 +216,7 @@ def _write_lines(path: Path, rows: list[dict]) -> None:
 
 
 def stores(base: Path) -> list[ProjectSnapshots]:
-    """Every store below ``base`` whose first copy is complete."""
+    """Every store below ``base``, also one whose first copy goes on or was cut off."""
     from .store import _stores, _stores_lock
 
     found = []
@@ -170,7 +236,7 @@ def stores(base: Path) -> list[ProjectSnapshots]:
 def bound_total(base: Path, max_bytes: int | None = None) -> None:
     """Drop the oldest changes of the largest store until all together are small enough."""
     limit = MAX_TOTAL_BYTES if max_bytes is None else max_bytes
-    sizes = {store: store.stored.size() for store in stores(base)}
+    sizes = {store: store.stored.size() for store in stores(base) if store.complete()}
     packed: set[ProjectSnapshots] = set()
     while sizes and sum(sizes.values()) > limit:
         largest = max(sizes, key=sizes.get)
@@ -191,21 +257,49 @@ def bound_total(base: Path, max_bytes: int | None = None) -> None:
         sizes[largest] = largest.stored.size()
 
 
-def _remove(store: ProjectSnapshots) -> bool:
+def _remove(store: ProjectSnapshots, *, running: Callable[[Path], bool] = lambda folder: bool(read_running(folder))) -> bool:
+    """Remove what a store holds. ``False`` when something ``running`` needs it, or a file of it stays."""
     with store.locked():
-        if read_running(store.folder):
+        if running(store.folder):
             return False
-        (store.folder / "folder.json").unlink(missing_ok=True)
-        (store.folder / "snapshots.json").unlink(missing_ok=True)
-        remove_tree(store.folder / "repository", ignore_errors=True)
-        store._last = store._index_state = None
+        store.discard()
     return not (store.folder / "repository").exists()
+
+
+def _remove_cut_off(store: ProjectSnapshots) -> None:
+    """Remove a part of a first copy, whose process ended; not one that is being made."""
+    try:
+        with store.locked(0):
+            if store.was_cut_off():
+                store.discard()
+    except NoSnapshot:
+        pass  # The copy goes on.
+
+
+def delete(store: ProjectSnapshots, is_live: Callable[[dict], bool]) -> bool:
+    """Remove a store with its history because the user asked. ``False`` while something it is for still runs.
+
+    ``is_live`` says it of a row of :func:`read_running`. The conversations
+    keep their records, and those say that no saved copy exists.
+    """
+    if not _remove(store, running=lambda folder: any(map(is_live, read_running(folder)))):
+        return False
+    with store.locked():
+        (store.folder / "changes.jsonl").unlink(missing_ok=True)
+        for mark in (store.folder / "running").glob("*.json"):
+            mark.unlink(missing_ok=True)
+    return True
 
 
 def expire_all(base: Path) -> None:
     """Go over every store below ``base`` once."""
     for store in stores(base):
         try:
+            if store.was_cut_off():
+                _remove_cut_off(store)
+                continue
+            for due in (store.folder / "forget").glob("*"):
+                forget(store, due.name)
             if not expire(store) and _has_many_loose_objects(store):
                 _pack(store)
             if not read_changes(store.folder) and max(store.taken().values(), default=0) < time.time() - MAX_AGE_DAYS * 86400:
@@ -257,4 +351,7 @@ def _expire_and_release(base: Path) -> None:
         _running.release()
 
 
-__all__ = ["MAX_AGE_DAYS", "MAX_TOTAL_BYTES", "append_change", "bound_total", "expire", "expire_all", "expire_if_due", "read_changes", "read_running"]
+__all__ = [
+    "MAX_AGE_DAYS", "MAX_TOTAL_BYTES", "append_change", "bound_total", "delete", "expire", "expire_all", "expire_if_due",
+    "forget", "is_named", "read_changes", "read_running", "stores", "to_forget",
+]

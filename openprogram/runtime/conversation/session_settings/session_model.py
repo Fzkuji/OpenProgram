@@ -123,17 +123,22 @@ def _auto_model(session_id: Optional[str]) -> tuple[Optional[str], Optional[str]
     return picked.provider, picked.id
 
 
+def follows_auto(session_id: Optional[str], agent_id: Optional[str] = None) -> bool:
+    """Whether the conversation runs on Auto: its own pick, or without one its Agent's or the last."""
+    provider, _model = read_session_chat_model(session_id)
+    if not provider:
+        provider, _model = new_session_chat_model(agent_id)
+    return is_auto_provider(provider)
+
+
 def models_beside(session_id: str, agent_id: Optional[str] = None) -> list[tuple[Optional[str], Optional[str]]]:
     """``(provider, model)`` for a request beside the conversation, in the
     order they are asked: its own model, or on Auto the one chosen and those
     that answer when it fails."""
-    provider, model = read_session_chat_model(session_id)
-    if not provider:
-        provider, model = new_session_chat_model(agent_id)
-    if not is_auto_provider(provider):
+    if not follows_auto(session_id, agent_id):
         return [ensure_session_chat_model(session_id, agent_id)]
     from openprogram.models.listing.auto_model import choice_for
-    choice = choice_for(session_id=session_id, record=False)
+    choice = choice_for(session_id=session_id, context_tokens=_last_prompt_tokens(session_id, None), record=False)
     return [(picked.provider, picked.id) for picked in (choice.model, *choice.backups)]
 
 
@@ -162,11 +167,11 @@ def settle_auto_model(req, override: Optional[str], *, saved_model=None) -> Opti
         if model is not None:
             _keep_choice(req, choice_of(model, images=images))
         return req.model_override
-    session_id = getattr(req, "session_id", None)
+    session_id, branch_id = getattr(req, "session_id", None), getattr(req, "branch_id", None)
     choice = choice_for(
-        getattr(req, "user_text", None) or "", session_id=session_id, attachments=len(attachments),
-        images=images,
-        context_tokens=_last_prompt_tokens(session_id, getattr(req, "branch_id", None)),
+        getattr(req, "user_text", None) or "", session_id=session_id, branch_id=branch_id,
+        attachments=len(attachments), images=images,
+        context_tokens=_last_prompt_tokens(session_id, branch_id),
     )
     req.model_override = f"{choice.model.provider}/{choice.model.id}"
     _keep_choice(req, choice)

@@ -29,10 +29,10 @@ def hide(body: Any, *, note: str = "", agent: str = "", place: str = "request", 
     restored with: ``None`` when the body holds none and no answer can name
     one. ``note``: the protocol whose instructions tell the model how to use a
     placeholder (:func:`with_note`). ``agent``: the gateway's agent the
-    request is counted for."""
+    request is counted for, and whose values its answer may name."""
     if not redaction.redaction_enabled():
         return body, None
-    vault = redaction.new_vault()
+    vault = redaction.new_vault(agent=agent)
     redaction.collect_secrets(body, vault, place)
     if redaction.nothing_to_restore(vault, body):
         return body, None
@@ -68,21 +68,6 @@ def mapped(value: Any, fn: Any, name: str = "") -> Any:
     if isinstance(value, list):
         return [mapped(item, fn, name) for item in value]
     return value
-
-
-def protocol_of(path: str) -> str:
-    """The protocol of a turn at a provider's own ``path``; ``""`` for
-    another call (an embedding, an upload), which takes no instructions."""
-    path = path.split("?", 1)[0].rstrip("/")
-    if path.endswith("/responses"):
-        return "responses"
-    if path.endswith("/chat/completions"):
-        return "chat"
-    if path.endswith("/messages"):
-        return "anthropic"
-    if path.endswith((":generateContent", ":streamGenerateContent")):
-        return "gemini"
-    return ""
 
 
 def with_note(body: Any, protocol: str) -> Any:

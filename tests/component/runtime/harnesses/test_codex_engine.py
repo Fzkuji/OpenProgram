@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import sys
 import threading
 import time
 from pathlib import Path
@@ -335,6 +336,30 @@ def test_a_failed_turn_says_why(codex):
     assert raised.value.failure["cause"] == "quota_exhausted"
 
 
+def test_a_turn_reads_and_follows_the_plan_limits_codex_reports(codex, monkeypatch):
+    from openprogram.models.usage import harnesses as usage
+    from openprogram.models.usage.harnesses.store import Store
+
+    monkeypatch.setattr(usage, "_store", Store(codex.tmp / "harnesses.db"))
+    window = {"usedPercent": 10, "windowDurationMins": 300, "resetsAt": int(time.time()) + 3600}
+    monkeypatch.setenv("FAKE_CODEX_LIMITS", json.dumps({"primary": window, "planType": "plus"}))
+    # The answer to the read is in before the update of the same turn.
+    codex.script([[{"run": [sys.executable, "-c", "import time; time.sleep(1)"]},
+                   {"send": {"method": "account/rateLimits/updated",
+                             "params": {"rateLimits": {"primary": {**window, "usedPercent": 35}}}}}], []])
+    _run(_request())
+    _run(_request(msg="m2"))
+    assert len(codex.log("in", "account/rateLimits/read")) == 1  # one process, one read
+
+    def shown():
+        return [(q["plan"], [w["used_percent"] for w in q["windows"]])
+                for q in usage.report(since=0, until=time.time() + 10**10)["quota"]]
+    deadline = time.monotonic() + 10
+    while shown() != [("plus", [35.0])] and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert shown() == [("plus", [35.0])]
+
+
 def test_a_spent_plan_names_its_window_and_reset(monkeypatch):
     from openprogram.runtime.harnesses.codex import rate_limits
 
@@ -353,7 +378,9 @@ def test_a_spent_plan_names_its_window_and_reset(monkeypatch):
 def test_steering_goes_to_the_running_turn(codex, monkeypatch):
     from openprogram.runtime.conversation.turn_runtime import loop_runner
 
-    queue = [{"command_id": "cmd1", "payload": {"message": "also check tests"}}]
+    from openprogram.state.messages.attachment_markers import format_marker
+    said = f"also check {format_marker('tests.txt', '/work/tests.txt', 4)}"
+    queue = [{"command_id": "cmd1", "payload": {"message": said}}]
     hook = SimpleNamespace(take_open_steers=lambda: None)
 
     def source(req, **_kwargs):
@@ -371,7 +398,7 @@ def test_steering_goes_to_the_running_turn(codex, monkeypatch):
     (_text, _usage, _calls), frames, blocks = _run(
         _request(), context={"safe_point_hook": hook, "steer_inputs": queue, "canonical_execution": True})
     steer = codex.log("in", "turn/steer")[0]["params"]
-    assert steer["expectedTurnId"] == "turn-0" and steer["input"] == [{"type": "text", "text": "also check tests"}]
+    assert steer["expectedTurnId"] == "turn-0" and steer["input"] == [{"type": "text", "text": "also check /work/tests.txt"}]
     assert any(f["data"].get("type") == "user_message" for f in frames)
     assert blocks[0]["type"] == "steering"
 

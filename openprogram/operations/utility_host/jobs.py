@@ -38,6 +38,8 @@ PROCESSES = {
     "bulk": Limits(resident=300 * _MB, hard=2048 * _MB, idle=60.0),
     # Lives for one documentation build of a source checkout.
     "docs": Limits(resident=300 * _MB, hard=2048 * _MB, idle=60.0),
+    # Lives for one backup.
+    "backup": Limits(resident=300 * _MB, hard=2048 * _MB, idle=60.0),
 }
 
 
@@ -46,7 +48,7 @@ class Job:
     target: str
     """``module:function``."""
     limit: float
-    """Seconds one call may take before the child is ended."""
+    """Seconds one call may take before the child is ended; with ``reports``, from one report to the next."""
     process: str = "bulk"
     reads_files: bool = False
     """The function takes ``starting``: it calls ``starting(path)`` before it
@@ -59,6 +61,10 @@ class Job:
     child_only: bool = False
     """It is never done in the Worker instead: while the child cannot be started it waits, and
     where there is none it fails as ``unavailable``."""
+    reports: bool = False
+    """The function takes ``report``: it calls ``report(value)`` with how far it is, a plain JSON
+    value the Worker reads with ``UtilityHost.progress``. In the Worker the call raises once the
+    host stops, which ends the run."""
     told: str = ""
     """``module:function`` for what the Worker says to the child in the middle of a run."""
 
@@ -105,6 +111,9 @@ JOBS: dict[str, Job] = {
     # The documentation site of a source checkout whose pages changed. In a process of
     # its own: in ``bulk`` the search index and the import list waited 15 s behind it.
     "docs.build": Job("openprogram.interfaces.server.routes.docs:build_site", 300, process="docs"),
+    # One archive of the whole profile, made and read back. In a process of its own: it takes minutes.
+    # The limit leaves room for one database or file of many gigabytes, which is one step.
+    "backup.make": Job("openprogram.operations.backup_requests:make", 3600, process="backup", reports=True),
     # Where the project markers under the registered projects' parents are.
     "project.markers": Job("openprogram.state.store.project.discovery:walk_markers", 30),
 }

@@ -45,3 +45,17 @@ def recorded_command(folder: Path, name: str, monkeypatch) -> Started:
     path.write_text(f'@"{sys.executable}" -I "%~dp0{script.name}" {name} %*\r\n', encoding="utf-8", newline="")
     notes = Path(f"{script}.jsonl")
     return lambda: [(argv, env) for argv, env in map(json.loads, notes.read_text("utf-8").splitlines())]
+
+
+def python_command(folder: Path, name: str, source: str) -> Path:
+    """A command ``name`` in ``folder`` that runs the Python ``source``, started as this system starts one."""
+    folder.mkdir(parents=True, exist_ok=True)
+    if os.name != "nt":
+        path = folder / name
+        path.write_text(f"#!{sys.executable}\n{source}", encoding="utf-8")
+        path.chmod(0o755)
+        return path
+    path = folder / f"{name}.cmd"
+    (folder / f"{name}.py").write_text(source, encoding="utf-8")
+    path.write_text(f'@"{sys.executable}" "%~dp0{name}.py" %*\r\n', encoding="utf-8", newline="")
+    return path

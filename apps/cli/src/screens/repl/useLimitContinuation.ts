@@ -4,7 +4,7 @@
  * the continuation under the failed reply; `/continue` asks for it and
  * `/continue cancel` takes it back.
  */
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { workerJson } from '../../utils/workerApi.js';
 import type { BackendClient } from '../../ws/client.js';
 
@@ -58,6 +58,8 @@ export function useLimitContinuation(client: BackendClient, sessionId: string | 
   const [view, setView] = useState<LimitContinuation | null>(null);
   const [now, setNow] = useState(() => Date.now() / 1000);
   const url = sessionId ? `/api/sessions/${encodeURIComponent(sessionId)}/limit-continuation` : '';
+  const shown = useRef('');
+  shown.current = `${url}#${replyId}`;
   useEffect(() => {
     setView(null);
     if (!url || !replyId) return;
@@ -82,11 +84,12 @@ export function useLimitContinuation(client: BackendClient, sessionId: string | 
   }, [client, url, sessionId, replyId]);
 
   const change = async (action: 'cancel' | 'continue'): Promise<LimitContinuation | null> => {
+    const asked = shown.current;
     const { continuation } = await workerJson<{ continuation: LimitContinuation | null }>(url, {
       method: 'POST', body: { reply_id: replyId, action },
     });
-    setView(continuation);
-    setNow(Date.now() / 1000);
+    // The answer can come after another conversation was opened.
+    if (shown.current === asked) { setView(continuation); setNow(Date.now() / 1000); }
     return continuation;
   };
   return { view, line: view ? limitText(view, now) : '', change };

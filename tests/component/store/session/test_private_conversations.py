@@ -62,6 +62,7 @@ def test_a_backup_leaves_it_out(store, tmp_path, monkeypatch):
 
 def test_a_backup_leaves_out_what_the_index_of_outside_sessions_says_of_it(store, tmp_path, monkeypatch):
     """The agent keeps the session while the chat is open, or a minute longer: the archive would keep its first message."""
+    from openprogram.interfaces.server.server_runtime import private_chats
     from openprogram.models.usage.harnesses.store import Store
     from openprogram.operations import backup
     from openprogram.state.store.session.external_import import followed
@@ -71,8 +72,8 @@ def test_a_backup_leaves_out_what_the_index_of_outside_sessions_says_of_it(store
     for id, thread in (("local_hidden", "open-one"), ("local_open", "listed")):
         with followed.runs_in(store, id, "claude-code-harness", thread):
             pass
-    (state / "private-chats.json").write_text('{"sessions": [["claude", "ended-one"]]}'.replace(
-        "claude", CLAUDE_CODE), encoding="utf-8")
+    # Written by the module itself: a row it has is read here as it is.
+    private_chats._write_waiting([(CLAUDE_CODE, "ended-one", "/work", "")])
     with Store(state / "harnesses.db").connection() as conn:
         with conn:
             for id, said in (("open-one", "giraffe"), ("ended-one", "okapi"), ("listed", "zebra")):

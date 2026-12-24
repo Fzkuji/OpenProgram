@@ -90,11 +90,11 @@ def _request(model, text="hello", *, msg="m1", **values):
         "thinking_effort": None, "attachments": None, "branch_id": None, "agent_id": "main", "source": "web", **values})
 
 
-def _run(engine, req, *, history=None, cancel=None, on_event=None):
+def _run(engine, req, *, history=None, cancel=None, on_event=None, context=None):
     frames, blocks = [], []
     result = engine.run_turn(
         req=req, history=history or [], on_event=on_event or frames.append, cancel_event=cancel or threading.Event(),
-        assistant_msg_id=f"{req.user_msg_id}_reply", ordered_blocks_out=blocks, execution_context=None)
+        assistant_msg_id=f"{req.user_msg_id}_reply", ordered_blocks_out=blocks, execution_context=context)
     return result, blocks
 
 
@@ -148,7 +148,7 @@ def test_a_missing_agent_names_the_command_that_installs_it(there):
         _run(CodexEngine(), _request("codex-harness/default"))
     # Installed in a terminal since: the next message finds it.
     engine, _log = _claude(there, [_says("here now")])
-    time.sleep(0.01)
+    time.sleep(0.05)  # Windows' monotonic clock moves in steps of 16 ms
     machine_agents.MISSING_SECONDS, kept = 0.0, machine_agents.MISSING_SECONDS
     try:
         assert _run(engine, _request("claude-code-harness/default"))[0][0] == "here now"
@@ -302,6 +302,90 @@ def test_an_attached_file_is_named_by_its_path_there(there):
         assert said.endswith(f"/.cache/openprogram/attachments/{copy.parent.name}/my notes.txt")
     elif os.name == "nt":
         assert said.startswith("read /mnt/")
+
+
+def test_a_copy_nobody_attached_for_a_month_is_removed(there, monkeypatch):
+    monkeypatch.setattr(machine_agents, "_tidied", {})
+    copies = there.home / ".cache" / "openprogram" / "attachments"
+    month = time.time() - 40 * 86400
+
+    def old(folder: str) -> Path:
+        path = copies / folder / "a b.txt"
+        path.parent.mkdir(parents=True)
+        path.write_bytes(b"old")
+        os.utime(path, (month, month))
+        return path
+
+    gone, private = old("0123"), old("private-ab/0123")
+    note = there.tmp / "note.txt"
+    note.write_bytes(b"new")
+    copy = machine_agents.path_there(there.machine(), str(note))
+    if there.method == "wsl":
+        assert gone.exists()  # nothing is copied to a distribution
+        return
+    assert not gone.parent.exists() and private.exists()
+    [kept] = copies.glob("*/note.txt")
+    assert copy.endswith(f"/{kept.parent.name}/note.txt")
+    os.utime(kept, (month, month))
+    assert machine_agents.path_there(there.machine(), str(note)) == copy
+    assert kept.stat().st_mtime > month + 86400, "attached again, it is kept another month"
+
+
+@pytest.mark.parametrize("agent", ["claude", "codex"])
+def test_a_file_sent_while_the_turn_runs_is_copied_too(there, monkeypatch, agent):
+    from openprogram.runtime.conversation.turn_runtime import loop_runner
+    from openprogram.state.messages.attachment_markers import format_marker
+    spec = there.tmp / "spec.pdf"
+    spec.write_bytes(b"pdf")
+    waiting: list[dict] = [{"command_id": "c1"}]
+    context = {"safe_point_hook": SimpleNamespace(take_open_steers=lambda: None), "steer_inputs": waiting}
+
+    def source(_req, **_kwargs):
+        shown = {"type": "user_message", "msg_id": "steer1", "content": f"use {format_marker('spec.pdf', spec, 3)}",
+                 "timestamp": 1.0, "command_id": "c1", "steering": True}
+
+        async def take():
+            waiting.clear()
+            return [SimpleNamespace(recorded_as="steer1")]
+        return take, {"steer1": shown}
+
+    monkeypatch.setattr(loop_runner, "_steering_source", source)
+    if agent == "claude":
+        began = {"send": {"type": "stream_event", "event": {"type": "message_start", "message": {"id": "msg-two"}}}}
+        engine, log = _claude(there, [[{"sleep": 2}, *_says("one")], [began, *_says("two")]])
+        _run(engine, _request("claude-code-harness/default"), context=context)
+        said = [row["in"]["message"]["content"][0]["text"] for row in log() if row.get("in", {}).get("type") == "user"][-1]
+    else:
+        from openprogram.runtime.harnesses.codex.engine import CodexEngine
+        log, scenario = there.tmp / "codex.log", there.tmp / "codex.json"
+        scenario.write_text(json.dumps([[{"wait_for": "turn/steer"}]]), encoding="utf-8")
+        there.install("codex", "fake_codex_app_server.py", FAKE_CODEX_LOG=log, FAKE_CODEX_SCENARIO=scenario,
+                      FAKE_CODEX_STATE=there.tmp / "codex-turns")
+        _run(CodexEngine(), _request("codex-harness/default"), context=context)
+        [steer] = [row for row in _rows(log) if row["dir"] == "in" and row.get("method") == "turn/steer"]
+        said = steer["params"]["input"][0]["text"]
+    assert said.startswith("use /") and "[attachment" not in said
+    if there.method == "ssh":
+        [copy] = (there.home / ".cache" / "openprogram" / "attachments").glob("*/spec.pdf")
+        assert copy.read_bytes() == b"pdf" and said.endswith(f"/{copy.parent.name}/spec.pdf")
+
+
+def test_the_persons_settings_there_are_replaced_whole_or_not_at_all(there):
+    from openprogram.runtime.harnesses.claude_code.engine import ClaudeTurn
+    settings = there.home / ".claude" / "settings.json"
+    settings.parent.mkdir()
+    settings.write_text('{"model": "a", "theme": "dark"}', encoding="utf-8")
+    turn = ClaudeTurn.__new__(ClaudeTurn)
+    turn.machine = there.machine()
+    file = turn._users_settings()
+    assert file["read"]() == {"model": "a", "theme": "dark"}
+    file["write"]('{"model": "b"}')
+    assert settings.read_text(encoding="utf-8") == '{"model": "b"}'
+    assert file["read"]() == {"model": "b"}
+    settings.write_text('{"model": "c"}', encoding="utf-8")  # changed since it was read
+    with pytest.raises(OSError):
+        file["write"]('{"model": "a"}')
+    assert settings.read_text(encoding="utf-8") == '{"model": "c"}'
 
 
 def test_files_copied_for_a_private_chat_go_with_it(there):

@@ -348,17 +348,23 @@ def test_a_search_says_that_the_machine_cannot_be_reached(project_root, monkeypa
 
 
 def test_project_search_lists_office_documents_by_extension(project_root):
-    # The ONLYOFFICE window asks exactly this for each Office extension.
+    # The ONLYOFFICE window asks exactly this, once for all Office extensions.
     (project_root / "reports").mkdir()
-    (project_root / "reports" / "q3.docx").write_bytes(b"PK")
-    (project_root / "notes.docx.txt").write_text("x", encoding="utf-8")
-    (project_root / "docx-folder").mkdir()
-    data = _run(ws_files.handle_project_file_search, {
-        "project_id": "p1", "path": "", "query": ".docx", "mode": "contains",
-        "type": "file", "page_size": 100,
-    })["data"]
+    for changed, name in enumerate(["a.docx", "reports/q3.XLSX", "old.doc", "notes.docx.txt", "docx"]):
+        (project_root / name).write_bytes(b"PK")
+        os.utime(project_root / name, (1000 + changed, 1000 + changed))
+    (project_root / "folder.docx").mkdir()
+    assert _found(".docx", mode="suffix", type="file") == {"a.docx"}  # Windows now lists the new folders with their final time.
+    asked = {"project_id": "p1", "path": "", "query": ".docx .xlsx .doc", "mode": "suffix",
+             "type": "file", "sort": "recent", "page_size": 2}
+    data = _run(ws_files.handle_project_file_search, asked)["data"]
     assert data["error_code"] is None
-    assert {row["path"] for row in data["results"]} == {"reports/q3.docx", "notes.docx.txt"}
+    assert [row["path"] for row in data["results"]] == ["old.doc", "reports/q3.XLSX"], "the last changed first"
+    assert data["total"] == 3
+    rest = _run(ws_files.handle_project_file_search, {**asked, "cursor": data["next_cursor"]})["data"]
+    assert [row["path"] for row in rest["results"]] == ["a.docx"]
+    by_match = _run(ws_files.handle_project_file_search, {**asked, "sort": "rank_path", "cursor": data["next_cursor"]})["data"]
+    assert by_match["error_code"] == "STALE_SNAPSHOT", "a page goes on in the order it began"
 
 
 def test_project_search_cursor_is_stable_and_invalidated(project_root):
@@ -1431,6 +1437,24 @@ def test_upload_never_overwrites(client, project_root):
     assert response.status_code == 409
     assert response.json()["error_code"] == "EXISTS"
     assert (project_root / "apple.txt").read_text() == "aaa"
+
+
+def test_upload_replaces_a_file_only_when_asked_and_keeps_it_in_the_trash(client, project_root, tmp_path, monkeypatch):
+    monkeypatch.setattr("openprogram.state.paths.get_state_dir", lambda: tmp_path / "state")
+    (project_root / "a folder").mkdir()
+    for path, code in (("apple.txt", 200), ("a folder", 409), ("brand new.txt", 200)):
+        response = client.post("/api/files/upload", params={"project_id": "p1", "path": path, "replace": "1"},
+                               content=b"new", headers={"Origin": "http://127.0.0.1:18100"})
+        assert response.status_code == code, (path, response.text)
+    assert (project_root / "apple.txt").read_bytes() == b"new"
+    kept = [path for path in (tmp_path / "state" / "trash").rglob("*apple.txt") if path.is_file()]
+    assert [path.read_text() for path in kept] == ["aaa"]
+
+
+def test_the_names_an_upload_would_find_taken(client, project_root):
+    response = client.post("/api/files/upload/check", headers={"Origin": "http://127.0.0.1:18100"},
+                           json={"project_id": "p1", "paths": ["apple.txt", "none.txt", "../outside", "src"]})
+    assert response.json() == {"taken": [name for name in ("apple.txt", "src") if (project_root / name).exists()]}
 
 
 @pytest.mark.parametrize("path", ["../outside/x.txt", "/etc/x", "sneaky_link/x", "src/"])

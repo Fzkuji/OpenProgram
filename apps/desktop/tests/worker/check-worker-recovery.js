@@ -316,6 +316,7 @@ async function checkMainAuthCacheAndRecovery() {
     watchManagedRecovery: () => {},
     stateDirForEnv: () => "",
     liveWorkerPid: () => null,
+    restoreRunning: () => false,
     SILENT_NOTICE_MS: 20_000,
     showWaitPage: () => {},
     isErrorPageUrl: (url) => String(url || "").startsWith("data:text/html"),
@@ -642,6 +643,31 @@ async function checkSilentWorker() {
     assert.equal(waiting.stops, 1, "a hung worker is replaced after ten minutes");
     assert.equal(waiting.recoveryPages, 0, "replacing it comes before the recovery page");
     assert.equal(waiting.phase(), "waiting");
+
+    // A worker that restores a backup answers nothing for as long as that takes. No restart is
+    // offered or made, and the time does not count once the restore is over.
+    const restoring = open(stateDir);
+    restoring.alive.add(4242);
+    const running = path.join(stateDir, startupProbe.RESTORE_FILE);
+    fs.writeFileSync(running, "{}");
+    fs.utimesSync(running, 0, 0);
+    await restoring.watchUntil(1_000);
+    await restoring.watchUntil(3 * HUNG_WORKER_MS);
+    assert.equal(restoring.phase(), "restoring");
+    assert.equal(restoring.press(), false);
+    assert.deepEqual([restoring.stops, restoring.children.length, restoring.recoveryPages], [0, 0, 0]);
+    fs.rmSync(running);
+    await restoring.watchUntil(3 * HUNG_WORKER_MS + 5_000);
+    assert.equal(restoring.phase(), "waiting");
+    // One whose worker ended is not waited for: a worker starts and says how the restore ended.
+    fs.writeFileSync(running, "{}");
+    fs.utimesSync(running, 0, 0);
+    const ended = open(stateDir);
+    await ended.watchUntil(1_000);
+    assert.equal(ended.children.length, 1);
+    // Nor is one that has not got further for hours.
+    assert.equal(startupProbe.restoreRunning(stateDir, 4242, startupProbe.RESTORE_MAX_MS), false);
+    fs.rmSync(running);
 
     // The button replaces the worker this App started; that worker's exit
     // does not count against the new one.

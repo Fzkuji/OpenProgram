@@ -179,6 +179,7 @@ def register(app) -> None:
     from openprogram.models.gateway.agents import openmausbot
     from openprogram.models.gateway.attribution import with_clone
     from openprogram.models.gateway.conversion import GatewayError, level_in
+    from openprogram.models.gateway.masking import decoded, masked
     from openprogram.models.gateway.stream import UpstreamCall
 
     # the Claude plan's windows started as they reset, where a row asks (claude_plan_warm.py)
@@ -200,7 +201,6 @@ def register(app) -> None:
         try:
             moved = compact_to(agent, request.headers, context, model)
             # masked before it is routed, with request redaction on (masking.py)
-            from openprogram.models.gateway.masking import masked
             context, vault = await masked(context, agent)
             # each request's way kept in the routing trace (trace.py)
             call = await gateway_trace.open_traced(request.headers, agent, moved, options, lambda: UpstreamCall.open(
@@ -407,7 +407,6 @@ def register(app) -> None:
         return await _watched(request, "openai-responses", lambda: serve_beside(rest, request))
 
     async def serve_beside(rest: str, request: Request):
-        from openprogram.models.gateway.masking import decoded
         rest = "/" + rest.strip("/")
         sign = codex_beside.signin() or codex_beside.sent_signin(request.headers)
         try:
@@ -773,7 +772,6 @@ def register(app) -> None:
                 return JSONResponse(loaded)
             model, context, options = parsed
             agent = _agent(request, "ollama")
-            from openprogram.models.gateway.masking import masked
             context, vault = await masked(context, agent)
             call = await gateway_trace.open_traced(request.headers, agent, model, options, lambda: UpstreamCall.open(
                 model, context, options, harness=agent, vault=vault))

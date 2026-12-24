@@ -32,7 +32,11 @@ def home(tmp_path, monkeypatch) -> Path:
     from openprogram.state import paths
     state = tmp_path / "state"
     state.mkdir()
-    monkeypatch.setattr(paths, "get_state_dir", lambda: state)
+    from openprogram.state.safeguards import extension_supply_chain
+
+    # This module took the function by name when it was first imported.
+    for module in (paths, extension_supply_chain):
+        monkeypatch.setattr(module, "get_state_dir", lambda: state)
     return root
 
 

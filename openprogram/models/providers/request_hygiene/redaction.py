@@ -37,12 +37,15 @@ import threading
 import time
 import weakref
 from collections import OrderedDict
-from typing import Any, AsyncIterator, Callable, Iterator
+from typing import Any, AsyncIterator, Callable, Iterable, Iterator, NamedTuple
 
 from pydantic import BaseModel
 
 from openprogram.state.secrets import choices, hidden
 from openprogram.state.secrets.shapes import Secret, field_secret, find_secrets
+
+from ..shared.message_history import history
+from ..types import Context
 
 _EMAIL = re.compile(r"(?<![\w.+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}\b")
 _PLACEHOLDER = re.compile(r"\[\[(?:SECRET|EMAIL)_[0-9a-f]{8}\]\]")
@@ -72,17 +75,18 @@ _SKIP_FIELDS = frozenset({
 # Names of strings a provider sealed, in a request's own JSON: never words.
 _SEALED_NAMES = frozenset({"encrypted_content", "signature", "thoughtSignature", "thought_signature", "b64_json"})
 
-# Every value replaced so far in this process, by its placeholder: a reply may
-# name one from sealed reasoning whose source has left the conversation.
+# Every value replaced so far in this process, by its placeholder, and whose
+# requests held it (Vault): a reply may name one from sealed reasoning whose
+# source has left the conversation.
 _SEEN_MOST = 4096
-_seen: "OrderedDict[str, str]" = OrderedDict()
+_seen: "OrderedDict[str, tuple[str, frozenset[str]]]" = OrderedDict()
 # What find_secrets found in a long text, by its length and hash: a
 # conversation's texts are read again for every request.
 _FOUND_MOST = 8192
 _found: "OrderedDict[tuple[int, int], tuple[Secret, ...]]" = OrderedDict()
 # Messages already replaced, by the id of the original (_replaced).
 _MESSAGES_MOST = 2048
-_messages: "OrderedDict[int, tuple[weakref.ref[Any], frozenset[str], Any]]" = OrderedDict()
+_messages: "OrderedDict[int, tuple[weakref.ref[Any], frozenset[tuple[str, str]], Any]]" = OrderedDict()
 # Placeholders a reply named that stand for no known value, and those that are
 # text of a request themselves (a page about redaction): only the first are
 # errors in a tool call (misnamed_placeholder).
@@ -199,10 +203,74 @@ def _string_before(text: str) -> str:
     return ""
 
 
-class Vault:
-    """The real values one provider call replaced, by their placeholders."""
+class _Found(NamedTuple):
+    """What a message, or another part of a request, holds."""
 
-    def __init__(self, *, emails: bool = False, allowed: frozenset[str] = frozenset()) -> None:
+    secrets: tuple[Secret, ...]
+    #: Placeholders that are text of the part itself.
+    placeholders: tuple[str, ...]
+    #: What the part is, of a message; empty for others.
+    place: str = ""
+
+
+class _Finder(NamedTuple):
+    """Looks for secrets in one part of a request. Two finders are equal when
+    they find the same, so a conversation keeps what was found in its messages
+    until the settings change (``shared/list_values.py``)."""
+
+    #: ``choices.own_entries``.
+    own: tuple[Any, ...]
+    emails: bool
+
+    def __call__(self, part: Any) -> _Found | None:
+        """The secrets of ``part``, in the order they stand; ``None`` when it
+        holds none."""
+        secrets: list[Secret] = []
+        placeholders: list[str] = []
+        for field, text in _model_texts(part):
+            if "[[" in text:
+                placeholders += _PLACEHOLDER.findall(text)
+            if self.own:
+                secrets += [Secret(value, "own", name) for value, name in choices.own_values(text, self.own)]
+            secrets += _secrets_in(text)
+            if self.emails and "@" in text:
+                secrets += [Secret(match.group(0), "email") for match in _EMAIL.finditer(text)]
+            named = field_secret(field, text) if field else ""
+            if named:
+                secrets.append(Secret(named, "named", field))
+        if not secrets and not placeholders:
+            return None
+        role = getattr(part, "role", None)
+        return _Found(tuple(secrets), tuple(placeholders), _PLACES.get(role, "request") if role else "")
+
+
+_PLACES = {"user": "message", "assistant": "reply", "toolResult": "tool_result"}
+
+
+class _Replacer(NamedTuple):
+    """Puts placeholders into a message, also where nothing around a value says
+    that it is a secret. Equal for the same values, as :class:`_Finder`."""
+
+    #: Each value with its placeholder.
+    hidden: frozenset[tuple[str, str]]
+
+    def __call__(self, message: Any) -> Any:
+        """``message`` with placeholders; ``None`` when it holds no value."""
+        texts = list(_strings(message))
+        held = frozenset([pair for pair in self.hidden for text in texts if pair[0] in text])
+        return _replaced(message, held) if held else None
+
+
+class Vault:
+    """The real values one provider call replaced, by their placeholders.
+
+    ``agent`` is the outside agent of the model gateway the call is made for,
+    empty for a call of OpenProgram's own. A reply gets back a value of the
+    call itself or of an earlier one for the same agent, never one that another
+    agent's requests or OpenProgram's own conversations held."""
+
+    def __init__(self, *, emails: bool = False, allowed: frozenset[str] = frozenset(), agent: str = "") -> None:
+        self._agent = agent
         self._emails = emails
         self._allowed = allowed
         self._shown: set[str] = set()  # values the user lets the model see
@@ -217,6 +285,10 @@ class Vault:
 
     def values(self) -> frozenset[str]:
         return frozenset(self._by_value)
+
+    def replacer(self) -> _Replacer:
+        """What puts the vault's placeholders into messages."""
+        return _Replacer(frozenset(self._by_value.items()))
 
     def add(self, value: str, kind: str = "named", *, name: str = "", place: str = "") -> None:
         """Replace ``value`` from now on, wherever it stands."""
@@ -235,23 +307,25 @@ class Vault:
         self._by_placeholder[placeholder] = value
         self.found[placeholder] = {"value": value, "digest": mac, "kind": kind, "name": name, "place": place}
         self._pattern = None
-        with _lock:
-            _seen[placeholder] = value
-            _seen.move_to_end(placeholder)
-            while len(_seen) > _SEEN_MOST:
-                _seen.popitem(last=False)
+        _keep_seen(placeholder, value, self._agent)
+
+    def finder(self) -> _Finder:
+        """What looks for secrets as the settings are now."""
+        return _Finder(choices.own_entries(), self._emails)
+
+    def take(self, found: _Found | None, place: str = "") -> None:
+        """Take what a :class:`_Finder` found into the vault."""
+        if found is None:
+            return
+        place = place or found.place
+        if place != "reply" and found.placeholders:
+            _remember(_literal, found.placeholders)
+        for secret in found.secrets:
+            self.add(secret.value, secret.kind, name=secret.name, place=place)
 
     def collect(self, text: str, place: str = "") -> None:
         """Take every secret in ``text`` into the vault."""
-        if place != "reply" and "[[" in text:
-            _remember(_literal, _PLACEHOLDER.findall(text))
-        for value, name in choices.own_values(text):
-            self.add(value, "own", name=name, place=place)
-        for secret in _secrets_in(text):
-            self.add(secret.value, secret.kind, name=secret.name, place=place)
-        if self._emails and "@" in text:
-            for match in _EMAIL.finditer(text):
-                self.add(match.group(0), "email", place=place)
+        self.take(self.finder()(text), place)
 
     def hide(self, text: str) -> str:
         """``text`` with every value of the vault as its placeholder, also
@@ -259,8 +333,7 @@ class Vault:
         if not text or not self._by_value:
             return text
         if self._pattern is None:
-            longest_first = sorted(self._by_value, key=len, reverse=True)
-            self._pattern = re.compile("|".join(map(re.escape, longest_first)))
+            self._pattern = _any_of(self._by_value)
         if not any(value in text for value in self._by_value):
             return text
         return self._pattern.sub(lambda m: self._by_value[m.group(0)], text)
@@ -273,14 +346,15 @@ class Vault:
         value = self._by_placeholder.get(placeholder)
         if value is None:
             with _lock:
-                value = _seen.get(placeholder)
+                seen, agents = _seen.get(placeholder, ("", frozenset()))
+            if self._agent in agents:
+                value = seen
         if value is None:
-            value = hidden.kept(placeholder)
+            value = hidden.kept(placeholder, self._agent)
             if value is None:
                 _remember(_unknown, [placeholder])
                 return placeholder
-            with _lock:
-                _seen[placeholder] = value
+            _keep_seen(placeholder, value, self._agent)
         return value
 
     def restore(self, text: str, before: str = "") -> str:
@@ -313,6 +387,22 @@ class Vault:
                 return real
             return fitted_command(real, command[:match.start()], powershell=bool(resolve_shell().is_powershell))
         return _PLACEHOLDER.sub(value, command)
+
+
+def _keep_seen(placeholder: str, value: str, agent: str) -> None:
+    """Remember that a request of ``agent`` held ``value``."""
+    with _lock:
+        known, agents = _seen.get(placeholder, (value, frozenset()))
+        # Two values with one placeholder: the later one, for those that have it.
+        _seen[placeholder] = value, (agents if known == value else frozenset()) | {agent}
+        _seen.move_to_end(placeholder)
+        while len(_seen) > _SEEN_MOST:
+            _seen.popitem(last=False)
+
+
+def _any_of(values: Iterable[str]) -> re.Pattern[str]:
+    """Matches each of ``values``, a longer one before a shorter one it holds."""
+    return re.compile("|".join(map(re.escape, sorted(values, key=len, reverse=True))))
 
 
 def _remember(held: "OrderedDict[str, None]", placeholders: list[str]) -> None:
@@ -377,6 +467,22 @@ def map_strings(value: Any, fn: Callable[[str], str]) -> Any:
         out = [map_strings(v, fn) for v in value]
         return out if any(a is not b for a, b in zip(out, value)) else value
     return value
+
+
+def _strings(value: Any) -> Iterator[str]:
+    """Every string :func:`map_strings` applies its function to."""
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, BaseModel):
+        for name in type(value).model_fields:
+            if name not in _SKIP_FIELDS:
+                yield from _strings(getattr(value, name))
+    elif isinstance(value, dict):
+        for item in value.values():
+            yield from _strings(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from _strings(item)
 
 
 def _model_texts(value: Any, field: str = "") -> Iterator[tuple[str, str]]:
@@ -470,21 +576,16 @@ def _without_unfinished_tail(message: Any, index: int) -> Any:
 
 def collect_secrets(value: Any, vault: Vault, place: str = "") -> None:
     """Take every secret in ``value`` (a context, a JSON body) into ``vault``."""
-    for name, text in _model_texts(value):
-        vault.collect(text, place)
-        secret = field_secret(name, text) if name else ""
-        if secret:
-            vault.add(secret, "named", name=name, place=place)
+    vault.take(vault.finder()(value), place)
 
 
 def _collect_context(context: Any, vault: Vault) -> None:
     """:func:`collect_secrets` of each part, noting which part it was. The
     conversation comes first: a value it shares with a tool's description is
-    the conversation's."""
-    for message in context.messages:
-        role = getattr(message, "role", "")
-        place = {"user": "message", "assistant": "reply", "toolResult": "tool_result"}.get(role, "request")
-        collect_secrets(message, vault, place)
+    the conversation's. A message is searched once, by the first request that
+    holds it (``shared/message_history.py``)."""
+    for found in dict.fromkeys(history(context.messages).where(vault.finder())[1]):
+        vault.take(found)
     collect_secrets(context.system_prompt or "", vault, "instructions")
     collect_secrets(context.tools, vault, "tools")
 
@@ -496,29 +597,33 @@ def redact_context(context: Any, vault: Vault) -> Any:
     if not vault:
         return context
     system = vault.hide(context.system_prompt or "")
+    messages = list(context.messages)
+    for at, message in zip(*history(context.messages).where(vault.replacer())):
+        messages[at] = message
     return context.model_copy(update={
         "system_prompt": f"{system}\n\n{NOTE}" if system else NOTE,
-        "messages": [_replaced(message, vault) for message in context.messages],
+        "messages": messages,
         "tools": map_strings(context.tools, vault.hide),
     })
 
 
-def _replaced(message: Any, vault: Vault) -> Any:
-    """``message`` with the vault's values replaced: the same object for the
-    same message and values, because what readers work out for a message is
-    kept with the object (``shared/message_history.py``)."""
-    values = vault.values()
+def _replaced(message: Any, held: frozenset[tuple[str, str]]) -> Any:
+    """``message`` with a placeholder for each value of ``held``, those that
+    stand in it. The same object for the same message and values, also after
+    another secret joined the conversation, because what readers work out for a
+    message is kept with the object (``shared/message_history.py``)."""
     with _lock:
         kept = _messages.get(id(message))
-        if kept is not None and kept[0]() is message and kept[1] == values:
+        if kept is not None and kept[0]() is message and kept[1] == held:
             _messages.move_to_end(id(message))
             return kept[2]
-    out = map_strings(message, vault.hide)
-    if out is not message:
-        with _lock:
-            _messages[id(message)] = (weakref.ref(message), values, out)
-            while len(_messages) > _MESSAGES_MOST:
-                _messages.popitem(last=False)
+    placeholders = dict(held)
+    pattern = _any_of(placeholders)
+    out = map_strings(message, lambda text: pattern.sub(lambda match: placeholders[match.group(0)], text))
+    with _lock:
+        _messages[id(message)] = (weakref.ref(message), held, out)
+        while len(_messages) > _MESSAGES_MOST:
+            _messages.popitem(last=False)
     return out
 
 
@@ -541,6 +646,15 @@ def _sealed(value: Any) -> bool:
     return False
 
 
+def _request_sealed(request: Any) -> bool:
+    """:func:`_sealed` of a request. Of a conversation, each message is looked
+    at once, and nothing else: instructions and tool definitions are written
+    here, not by a provider."""
+    if isinstance(request, Context):
+        return bool(history(request.messages).where(_sealed)[0])
+    return _sealed(request)
+
+
 # Conversations whose kept values this process has read, and the day it did.
 _recalled: dict[str, str] = {}
 
@@ -556,14 +670,13 @@ def _recall(session: str) -> None:
     if kept:
         hidden.still_used(session)
     for placeholder, value in kept.items():
-        with _lock:
-            _seen.setdefault(placeholder, value)
+        _keep_seen(placeholder, value, "")
 
 
 def nothing_to_restore(vault: Vault, request: Any = None) -> bool:
     """No reply can hold a placeholder: the request has none, this process
     has made none, and nothing in it is sealed."""
-    return not vault and not _seen and not _sealed(request)
+    return not vault and not _seen and not _request_sealed(request)
 
 
 def note_hidden(vault: Vault, request: Any, *, agent: str = "", keep: bool = False) -> None:
@@ -573,7 +686,7 @@ def note_hidden(vault: Vault, request: Any, *, agent: str = "", keep: bool = Fal
         return
     session = f"{hidden.AGENT}{agent}" if agent else _session()
     private = bool(session) and not agent and _is_private(session)
-    hidden.note(session, vault.found, private=private, keep=keep or _sealed(request))
+    hidden.note(session, vault.found, private=private, keep=keep or _request_sealed(request))
 
 
 def prepared(context: Any) -> tuple[Any, Vault | None]:
@@ -582,9 +695,9 @@ def prepared(context: Any) -> tuple[Any, Vault | None]:
     disk and long texts, so a caller on an event loop runs it on a thread."""
     if not redaction_enabled():
         return context, None
-    vault = new_vault()
+    vault = new_vault(agent=_gateway_agent())
     sent = redact_context(context, vault)
-    if _sealed(context):
+    if _request_sealed(context):
         _recall(_session())
     if nothing_to_restore(vault, context):
         return context, None
@@ -596,6 +709,14 @@ def _session() -> str:
     from ..usage_port import request_context
 
     return getattr(request_context(), "session_id", None) or ""
+
+
+def _gateway_agent() -> str:
+    """The outside agent whose turn the model gateway makes this call for, or empty."""
+    from ..usage_port import request_context
+
+    here = request_context()
+    return str(getattr(here, "call_label", None) or "") if getattr(here, "call_kind", None) == "harness" else ""
 
 
 def _session_field(session: str, name: str) -> Any:
@@ -735,8 +856,9 @@ def _project() -> str:
         return ""
 
 
-def new_vault() -> Vault:
-    """An empty vault that follows the settings and what the user allows here."""
+def new_vault(*, agent: str = "") -> Vault:
+    """An empty vault that follows the settings and what the user allows here;
+    ``agent`` as :class:`Vault` has it."""
     from ..usage_port import request_context
 
     allowed = choices.allowed_digests(_project)
@@ -744,7 +866,7 @@ def new_vault() -> Vault:
     session, execution = getattr(here, "session_id", None), getattr(here, "execution_id", None)
     if session and execution:
         allowed |= hidden.once_digests(session, execution)
-    return Vault(emails=_setting("redact_emails", False), allowed=allowed)
+    return Vault(emails=_setting("redact_emails", False), allowed=allowed, agent=agent)
 
 
 __all__ = [

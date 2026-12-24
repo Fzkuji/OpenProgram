@@ -35,6 +35,7 @@ from typing import Any, Callable, Optional
 
 from openprogram.host._platform.asyncio import worker_loop
 
+from .client import unreachable
 from .progress import ProgressUpdates, progress_line
 
 _log = logging.getLogger(__name__)
@@ -149,8 +150,6 @@ class _Call:
 
     async def _follow_to_end(self, first: Any) -> Any:
         """The task's result, through whichever connection its server has."""
-        from .client import unreachable
-
         if not self.client.config.is_remote:  # the task ends with its process
             return await self.client.follow_task(self.task_id, first=first, on_status=self._status)
         self._answered_at = time.monotonic()
@@ -313,6 +312,7 @@ class _Supervisor:
         follow.add_done_callback(self._follows.discard)
 
     async def _until_its_end(self, record_id: str, running: _Call) -> None:
+        # blocking-ok: the registry loads the adapter, and this module with it
         from .adapter import convert_call_result
 
         # A call no turn waits for leaves its place to the server's other calls.
@@ -522,6 +522,13 @@ def _left_behind() -> list[dict]:
             if record.get("kind") == RECORD_KIND and record["status"] in ACTIVE and not supervisor_runs(record)]
 
 
+def _ended_with_openprogram(record_id: str) -> None:
+    from openprogram.host.processes import ProcessStore
+
+    end_record(ProcessStore(), record_id, "exited", 1,
+               "OpenProgram ended while this call ran. Whether the server finished it is not known.")
+
+
 async def resume(get_client: Any) -> None:
     """Follow the tasks a former process left on remote servers; its other calls ended with it.
     A server that is not connected yet, as before a sign-in, is waited for."""
@@ -537,11 +544,8 @@ async def resume(get_client: Any) -> None:
             except KeyError:  # its conversation was deleted meanwhile
                 running.give_up()
             continue
-        from openprogram.host.processes import ProcessStore
         with contextlib.suppress(KeyError):
-            await asyncio.to_thread(
-                end_record, ProcessStore(), record["id"], "exited", 1,
-                "OpenProgram ended while this call ran. Whether the server finished it is not known.")
+            await asyncio.to_thread(_ended_with_openprogram, record["id"])
 
 
 __all__ = ["CALL_WAIT_SECONDS", "Moved", "RECORD_KIND", "ServerGone", "TASK_WAIT_SECONDS", "call", "end_calls",

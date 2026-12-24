@@ -312,7 +312,7 @@ def test_the_websocket_reads_git_on_the_machine(distribution):
 
 
 def test_the_file_viewer_and_a_drop_use_the_folder_there(distribution, monkeypatch):
-    """What the Files panel opens, saves and refuses for a folder that is not on this computer."""
+    """What the Files panel opens, saves and takes in for a folder that is not on this computer."""
     import hashlib
 
     from fastapi import FastAPI
@@ -350,15 +350,16 @@ def test_the_file_viewer_and_a_drop_use_the_folder_there(distribution, monkeypat
     for path, status in (("missing.md", 404), ("src", 400), ("../x", 400)):
         assert client.get("/api/documents/content", params={**asked, "path": path}).status_code == status
 
-    raw = remote.raw_response(remote.target(project.id), "README.md")
-    assert raw.body == b"changed\r\n" and raw.headers["content-security-policy"] == "sandbox"
+    app.get("/files/raw")(lambda path: remote.raw_response(remote.target(project.id), path))
+    raw = client.get("/files/raw", params={"path": "README.md"})
+    assert raw.content == b"changed\r\n" and raw.headers["content-security-policy"] == "sandbox"
     # An @ mention names the file by its path there.
     assert client.get("/api/file-resolve", params=asked).json()["path"] == f"{project.path}/README.md"
     # Nothing takes a path of the distribution for one of this computer.
     target, error = _resolve(project.id, "README.md")
     assert target is None and "another machine" in error
     dropped = client.post("/api/files/upload", params={**asked, "path": "new/dropped.txt"}, content=b"x")
-    assert dropped.status_code == 409 and not (distribution.home / "app" / "new").exists()
+    assert dropped.status_code == 200 and (distribution.home / "app" / "new" / "dropped.txt").read_bytes() == b"x"
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows spellings of a Linux path")

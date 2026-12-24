@@ -358,6 +358,18 @@ def test_the_letters_typed_while_a_folder_is_read_do_not_read_it_again(client, m
     assert client.get("/api/file-search", params={"q": "zz"}).json()["matches"] == [{"path": "zz.txt", "is_dir": False}]
 
 
+def test_a_listing_leaves_the_memory_when_its_time_is_over(client, monkeypatch):
+    from openprogram.interfaces.server.routes.files import file_search
+    monkeypatch.setattr(file_search, "_LISTING_KEPT_SECONDS", 0.05)
+    monkeypatch.setattr(file_search, "_listings", {})
+    monkeypatch.setattr(file_search, "_listing_locks", {})
+    assert client.get("/api/file-search", params={"q": "hel"}).json()["matches"]
+    until = time.monotonic() + 10
+    while (file_search._listings or file_search._listing_locks) and time.monotonic() < until:
+        time.sleep(0.02)
+    assert file_search._listings == {} and file_search._listing_locks == {}
+
+
 @pytest.mark.parametrize("program", ["rg", None])
 def test_a_folder_that_is_not_listed_whole_says_so(client, project, monkeypatch, program):
     from openprogram.host._platform import ripgrep

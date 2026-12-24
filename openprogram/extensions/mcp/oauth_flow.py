@@ -22,7 +22,7 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import html
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
 import logging
 import os
 import socket
@@ -194,7 +194,14 @@ def _can_open_browser() -> bool:
     return can_open_browser()
 
 
-class _CallbackServer(HTTPServer):
+#: A connection that sends no request in this time is closed.
+_REQUEST_SECONDS = 30.0
+
+
+class _CallbackServer(ThreadingHTTPServer):
+    # Each connection has its own thread: a browser opens one it sends nothing
+    # on, and that one must not hold up the redirect or the end of the listener.
+
     # On Windows the option lets a second listener take a port another sign-in
     # waits on, and the redirect reaches either of the two. Without it the bind
     # fails there as on the other systems.
@@ -206,6 +213,7 @@ class _Listener:
 
     def __init__(self, host: str, port: int) -> None:
         self.waiting: list[LocalhostCallback] = []
+        self._taking = threading.Lock()  # one answer at a time
         self.server = _CallbackServer((host, port), _handler_of(self))
         self.address = (host, self.server.server_address[1])
         self.thread = threading.Thread(
@@ -214,6 +222,10 @@ class _Listener:
 
     def take(self, query: str) -> Optional[str]:
         """Give the answer in ``query`` to the sign-in it belongs to; why there is none, or None."""
+        with self._taking:
+            return self._give(query)
+
+    def _give(self, query: str) -> Optional[str]:
         state, waiting = _state_of(query), list(self.waiting)
         asked = next((one for one in waiting if state is not None and one.expected_state == state), None)
         if asked is None and len(waiting) == 1:
@@ -374,6 +386,8 @@ class LocalhostCallback:
 
 def _handler_of(listener: _Listener) -> type[BaseHTTPRequestHandler]:
     class _Handler(BaseHTTPRequestHandler):
+        timeout = _REQUEST_SECONDS
+
         # Silence the default stderr access-log spam.
         def log_message(self, fmt, *args):  # noqa: N802 — stdlib signature
             return

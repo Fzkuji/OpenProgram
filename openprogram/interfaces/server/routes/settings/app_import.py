@@ -16,6 +16,7 @@ The names of secrets are in the answer, their values never. The work is in
 from __future__ import annotations
 
 import asyncio
+import importlib
 import logging
 from typing import Any
 
@@ -37,10 +38,11 @@ async def _start_servers(names: list[str]) -> None:
     """Load the servers whose configuration an import or its undo changed, one
     after another, and stop those that are gone; the MCP page shows each one's state."""
     from openprogram.extensions.mcp.config import load_configs
-    from openprogram.extensions.mcp.oauth_flow import unattended
     from openprogram.interfaces.server.routes.catalog.mcp import _clear_tokens, _forget_tools, _loaded_registry
 
     registry = await _loaded_registry()
+    # blocking-ok: the registry has loaded it
+    from openprogram.extensions.mcp.oauth_flow import unattended
     configs = {c.name: c for c in await asyncio.to_thread(load_configs, include_disabled=True)}
     unattended.set(True)  # This task's alone. A sign-in starts with a button.
     for name in names:
@@ -135,18 +137,17 @@ def _tell(send: Any) -> None:
 
 async def _delete_conversations(ids: list[str]) -> int:
     """Delete the conversations an undone import had brought; how many are gone."""
-    from openprogram.interfaces.server.websocket_actions.session import broadcast_sessions_changed
-    from openprogram.interfaces.server.websocket_actions.session.lifecycle import delete_session_now
+    sessions = await asyncio.to_thread(importlib.import_module, "openprogram.interfaces.server.websocket_actions.session")
 
     deleted = []
     for ident in ids:
         try:
-            await delete_session_now(ident)
+            await sessions.lifecycle.delete_session_now(ident)
             deleted.append(ident)
         except Exception:  # noqa: BLE001 - it stays listed, and is counted as kept
             _log.warning("the imported conversation %s was not deleted", ident, exc_info=True)
     if deleted:
-        broadcast_sessions_changed(deleted)
+        sessions.broadcast_sessions_changed(deleted)
     return len(deleted)
 
 
@@ -158,12 +159,20 @@ def register(app):
     def answer(content: Any, status: int = 200) -> JSONResponse:
         return JSONResponse(content, status_code=status, headers={"Cache-Control": "no-store"})
 
+    async def read(what: Any) -> JSONResponse:
+        """Its answer, or why there is none, which the page shows beside Try again."""
+        try:
+            return answer(await asyncio.to_thread(what))
+        except Exception as exc:  # noqa: BLE001 - said to the person
+            _log.warning("the setup of other apps was not read", exc_info=True)
+            return answer({"error": f"{type(exc).__name__}: {exc}"}, 500)
+
     @app.get("/api/app-import")
     async def api_app_import_scan(request: Request):
         _, refused = require_owner_route(request, "system:read")
         if refused is not None:
             return refused
-        return answer(await asyncio.to_thread(_scan))
+        return await read(_scan)
 
     @app.post("/api/app-import")
     async def api_app_import(request: Request, body: Any = Body(default=None)):
@@ -197,7 +206,7 @@ def register(app):
         _, refused = require_owner_route(request, "system:read")
         if refused is not None:
             return refused
-        return answer(await asyncio.to_thread(_history))
+        return await read(_history)
 
     @app.post("/api/app-import/undo")
     async def api_app_import_undo(request: Request, body: Any = Body(default=None)):

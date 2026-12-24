@@ -206,7 +206,7 @@ def test_remote_and_mesh_edit_include_closest_match_and_ambiguous_lines():
         def read_bytes(self, _path: str) -> bytes:
             return self.data
 
-        def write_bytes(self, _path: str, payload: bytes) -> None:
+        def write_bytes(self, _path: str, payload: bytes, **_checked) -> None:
             self.data = payload
 
     content = (

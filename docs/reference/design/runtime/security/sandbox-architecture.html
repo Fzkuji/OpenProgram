@@ -117,7 +117,7 @@
 <p>These cases stay open:</p>
 <ul>
 <li>On Linux and Windows, Git outside the sandbox reads such a new file while the command that made it is running. This matters most for a background command.</li>
-<li>What the user makes in one of these places while a command runs goes to the trash as well.</li>
+<li>What the user makes in one of these places while a command runs goes to the trash as well. The message names where it is kept; <code translate="no">openprogram trash restore</code> does not write to these places, so it is moved back by hand. A background command or a language server watches them for as long as it runs.</li>
 <li>The hooks of a repository the command makes itself run when the user works in it. <code translate="no">git status</code> in the outer repository also reads its configuration once the command has added it with <code translate="no">git add</code>.</li>
 <li><code translate="no">exec</code> lines of a rebase the command did not finish run at <code translate="no">git rebase --continue</code>.</li>
 <li>Files in the project that the user's Git configuration names, such as a <code translate="no">core.hooksPath</code> in the work tree, are writable.</li>

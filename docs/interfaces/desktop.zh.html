@@ -6,11 +6,11 @@
 <thead><tr><th scope="col">平台</th><th scope="col">安装</th><th scope="col">Terminal 窗格</th></tr></thead>
 <tbody>
 <tr><th scope="row">macOS</th><td>架构匹配的 DMG，把 <code translate="no">OpenProgram.app</code> 拷到 <code translate="no">/Applications</code>。Developer ID 签名并公证。</td><td>登录 shell</td></tr>
-<tr><th scope="row">Windows</th><td>v1.2.0 起：<a href="https://github.com/Fzkuji/OpenProgram/releases">GitHub Release</a> 上的每用户 <code translate="no">win-x64.exe</code>（<a href="../install/install.zh.html#windows">步骤</a>）。在此之前用源码 checkout 和浏览器 UI。</td><td>经 ConPTY 的 PowerShell</td></tr>
+<tr><th scope="row">Windows</th><td>v1.2.0 起：<a href="https://github.com/Fzkuji/OpenProgram/releases">GitHub Release</a> 上的每用户 <code translate="no">win-x64.exe</code>（<a href="../install/install.zh.html#windows">步骤</a>）。在此之前用源码 checkout 和浏览器 UI。</td><td>经 ConPTY 的 PowerShell，或<a href="#terminal-tabs">其他已安装的 shell</a></td></tr>
 <tr><th scope="row">Linux</th><td><a href="../install/install.zh.html#linux">deb 或 AppImage</a>，v1.1.0 起。</td><td>绝对路径的 <code translate="no">SHELL</code>，然后 <code translate="no">/bin/bash</code>、<code translate="no">/bin/sh</code>。没有 shell 时在启动前报告。</td></tr>
 </tbody>
 </table>
-<p class="note"><a href="../install/install.html">完整安装步骤</a>。打包的 App 从内嵌 Python 启动 Worker，不依赖系统 Python 或 Node.js。</p>
+<p class="note"><a href="../install/install.zh.html">完整安装步骤</a>。打包的 App 从内嵌 Python 启动 Worker，不依赖系统 Python 或 Node.js。</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">启动提示</th><th scope="col">含义</th></tr></thead>
 <tbody>
@@ -99,7 +99,7 @@
 <tr><th scope="row">⌘F</th><td>页内查找</td></tr>
 <tr><th scope="row">⌘+ ⌘− ⌘0</th><td>缩放</td></tr>
 <tr><th scope="row">⌘P</th><td>打印</td></tr>
-<tr><th scope="row">⌘K</th><td>App 的<a href="web.html#command-palette">命令面板</a>，网页聚焦时也可用</td></tr>
+<tr><th scope="row">⌘K</th><td>App 的<a href="web.zh.html#command-palette">命令面板</a>，网页聚焦时也可用</td></tr>
 </tbody>
 </table>
 <table class="stack fixed">
@@ -155,7 +155,7 @@
 <p class="note">绝不导入：密码、支付或地址自动填充、下载、缓存、localStorage、Service Worker、扩展及其存储。不修改源资料。</p>
 <h3>扩展</h3>
 <p>不支持；见 <a href="../start/faq.zh.html#browser-extensions">常见问题</a>。</p>
-<p class="next">设计：<a href="../reference/design/ui/browser/built-in-browser.html">内置浏览器</a>、<a href="../reference/design/integrations/browser/application.html">浏览器应用</a></p>
+<p class="next">设计：<a href="../reference/design/ui/browser/built-in-browser.zh.html">内置浏览器</a>、<a href="../reference/design/integrations/browser/application.zh.html">浏览器应用</a></p>
 <h2>Agent 与 Browser 窗格</h2>
 <p>同一窗口里可见的内置 Browser 窗格，会在第一次模型响应前把该标签页的有界描述附到本轮：标题、来源、可见文本、ARIA 地标和浏览器控制工具。在左侧、右侧或画中画都可用，不需要系统焦点。</p>
 <table class="stack fixed">
@@ -196,12 +196,12 @@
 <thead class="sr"><tr><th scope="col">方面</th><th scope="col">行为</th></tr></thead>
 <tbody>
 <tr><th scope="row">找到的命令</th><td>先是 <code translate="no">.claude/launch.json</code>（Claude Code 也读这个文件）里的配置，然后是项目、它的子文件夹以及 <code translate="no">apps</code>、<code translate="no">packages</code> 下各 <code translate="no">package.json</code> 的 <code translate="no">dev</code>、<code translate="no">develop</code>、<code translate="no">start</code> 或 <code translate="no">serve</code> 脚本，再是 Django、Flask、FastAPI、Streamlit、Gradio、Rails、Laravel、Hugo、Jekyll 和普通的 <code translate="no">index.html</code> 页面</td></tr>
-<tr><th scope="row">地址</th><td>从服务器的输出读取，没有输出就用该命令的端口。端口被占用时，用 <code translate="no">PORT</code> 传入一个空闲端口。</td></tr>
+<tr><th scope="row">地址</th><td>从服务器的输出读取，没有输出就用该命令的端口。端口被占用时，用 <code translate="no">PORT</code> 传入一个空闲端口；Django、Flask、FastAPI、Jekyll 等从命令里读取端口的服务器，端口写在命令里。</td></tr>
 <tr><th scope="row">缺少依赖</th><td>先询问，再安装依赖并启动服务器；也可以不安装直接启动。<code translate="no">package.json</code>：用项目的包管理器。<code translate="no">uv.lock</code> 和 <code translate="no">requirements.txt</code>：装进项目自己的环境 <code translate="no">.venv</code>，没有时会创建。<code translate="no">composer.json</code>：用 Composer。Ruby gem 和其他清单需要自己安装。</td></tr>
 <tr><th scope="row">运行期间</th><td>可以再次显示页面或停止服务器。它也列在<strong>运行记录</strong>里，带输出，可以在那里显示页面或停止。</td></tr>
 <tr><th scope="row">新对话</th><td>选定项目后，发送第一条消息之前就能使用。发送后服务器继续运行；没有发送就关闭该对话时停止。</td></tr>
 <tr><th scope="row">自行退出时</th><td>显示它输出的最后一行；依赖没有安装时，一并给出安装命令</td></tr>
-<tr><th scope="row">何时停止</th><td>你停止它时、会话被删除或归档时、启动它的 App 关闭一分钟后，以及 OpenProgram 的后台服务停止时</td></tr>
+<tr><th scope="row">何时停止</th><td>你停止它时、会话被删除或归档时（包括它的子智能体启动的预览）、启动它的 App 关闭一分钟后，以及 OpenProgram 的后台服务停止时</td></tr>
 <tr><th scope="row">Agent</th><td>你要求时，用 <code translate="no">project_preview</code> 启动同一个预览，按 <code translate="no">bash</code> 的权限规则执行。预览运行期间会提示它检查：重新加载页面，读取截图、控制台错误和失败的请求。</td></tr>
 </tbody>
 </table>
@@ -294,9 +294,9 @@
 <h3 id="terminal-tabs">Terminal 标签页</h3>
 <p>点 Terminal 标签页顶部的 shell 名称，可以用另一个 shell 打开新标签页，或为新终端选择<strong>默认 shell</strong>。Claude Code 标签页有同样的菜单，用来选择启动它的 shell；<strong>自动</strong>表示使用系统的 shell。</p>
 <p>Windows 上列出已安装的 PowerShell 7、Windows PowerShell、命令提示符、Git Bash 和每个 WSL 发行版；macOS 和 Linux 上列出已安装的 shell。</p>
-<p>App 重启后，输入过内容的终端会显示之前的文本和一行说明原程序已结束的提示，然后在原 shell 最后所在的文件夹启动新的 shell。Windows 上向上滚动即可看到文本。</p>
+<p>App 重启后，或回到 shell 已结束、窗口曾被关闭的终端时，输入过内容的终端会显示之前的文本和一行说明原程序已结束的提示，然后在原 shell 最后所在的文件夹启动新的 shell。Windows 上向上滚动即可看到文本。</p>
 <p>该文件夹已不存在，或 shell 没有报告文件夹时，新 shell 在项目文件夹启动。关闭标签页、<strong>清屏</strong>和<strong>重启进程</strong>会删除这些文本。</p>
-<p>Windows 上文本按你的 Windows 用户加密；macOS 和 Linux 上只有你的用户能读取这些文件。不想保留时，关闭<strong>设置 → 通用 → 终端 → 重启后保留终端文本</strong>，已保留的文本也会删除。</p>
+<p>Windows 上文本按你的 Windows 用户加密；macOS 和 Linux 上只有你的用户能读取这些文件。不想保留时，关闭<strong>设置 → 通用 → 终端 → 重启后保留终端文本</strong>，已保留的文本也会删除。重新打开该设置之前终端显示的文本，之后也不会保留。</p>
 <h3>共享 Terminal</h3>
 <p>选 Terminal 资源附加其视图。Agent 和用户共享 shell、目录、环境和输出；隐藏视图不终止 shell。</p>
 <table class="stack fixed">

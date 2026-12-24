@@ -15,6 +15,7 @@ from __future__ import annotations
 
 from collections import deque
 import contextlib
+import hashlib
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
 import inspect
@@ -33,6 +34,7 @@ from openprogram.host.backend.mesh import (
     parse_mesh_uri,
 )
 from openprogram.host.machines.remote import (
+    ABSENT,
     FRESH,
     RemoteFS,
     check_fresh,
@@ -186,12 +188,16 @@ def write(fs: RemoteFS, file_path: str, content: str) -> str:
     return f"Wrote {len(payload)} bytes to {fs.label}:{path}{encoding_note}"
 
 
-def kept_here(path: str) -> str | None:
-    """The place on this computer of a file attached to this conversation, which works on another machine."""
+def kept_here(path: str | None) -> str | None:
+    """The place on this computer of what ``path`` names when it was attached to this conversation, which works on
+    another machine: a file the conversation keeps, or a file or folder attached by its place here."""
     from openprogram.runtime.execution.run_control import get_current_session_id
-    from openprogram.state.attachments import kept_file
+    from openprogram.state.attachments import attached_here, kept_file
 
-    found = kept_file(path, get_current_session_id()) if path and "\x00" not in path else None
+    if not path or "\x00" in path:
+        return None
+    session = get_current_session_id()
+    found = kept_file(path, session) or attached_here(path, session)
     return str(found) if found is not None else None
 
 
@@ -228,7 +234,10 @@ def publish(fs: RemoteFS, file_path: str, source_path: str) -> str:
 
 
 def _change(fs: RemoteFS, path: str, before: bytes | None, after: bytes | None) -> None:
-    """Write (or with None delete) a file on the machine, recorded for the undo of the turn."""
+    """Write (or with None delete) a file on the machine, recorded for the undo of the turn.
+
+    ``before`` is what the caller read. The machine refuses the change when the file has other content by then.
+    """
     from openprogram.state.store.snapshot.checkpoint.helpers import (
         checkpoint_after_mesh_edit, checkpoint_before_mesh_edit,
     )
@@ -238,11 +247,15 @@ def _change(fs: RemoteFS, path: str, before: bytes | None, after: bytes | None) 
     if after is None:
         # Brought back, it gets this mode; a file that stays keeps its own.
         mode = fs.mode(path) if recorded else ""
-        fs.delete(path)
+        fs.delete(path, expected=_sum(before))
     else:
-        fs.write_bytes(path, after)
+        fs.write_bytes(path, after, expected=_sum(before))
     if recorded:
         checkpoint_after_mesh_edit(uri, before_bytes=before, after_bytes=after, mode=mode)
+
+
+def _sum(content: bytes | None) -> str:
+    return ABSENT if content is None else hashlib.sha256(content).hexdigest()
 
 
 def _as_bytes(text: str | bytes) -> bytes:
@@ -356,6 +369,9 @@ def apply_patch(fs: RemoteFS, sections: list[tuple[str, str, list[str]]]) -> str
             elif op == "delete":
                 if drafts[path] is None:
                     errors.append(f"Error: Delete File target not found: {path}")
+                elif originals[path] is not None and (
+                        state := check_fresh(fs.machine, path, originals[path])) != FRESH:
+                    errors.append(stale_message(f"{fs.label}:{path}", state))
                 else:
                     drafts[path] = None
                     undecodable.pop(path, None)
@@ -423,7 +439,7 @@ def glob(fs: RemoteFS, pattern: str, path: str | None, *, include_ignored: bool 
 
 def _name_globs(glob_filter: str | None, file_type: str | None) -> list[str]:
     """Globs for file names that cover at least what ``glob_filter`` and ``file_type`` ask for."""
-    from .grep import file_type_endings
+    from openprogram.state.files.search_scope import file_type_endings
 
     if file_type:
         return [f"*{ending}" for ending in file_type_endings(file_type)]

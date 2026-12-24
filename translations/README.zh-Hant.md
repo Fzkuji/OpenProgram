@@ -103,6 +103,7 @@ openprogram web    # 開啟工作區，網址 http://localhost:18100
 <tr><td><b>是圖，不是對話記錄</b></td><td>每輪對話、模型呼叫和函式呼叫都是節點，可以檢視、分支和重播。子 Agent 在自己的分支上工作，只交回結果。</td></tr>
 <tr><td><b>受檢查的決策</b></td><td>模型從固定選項中挑選，程式碼先驗證再執行。</td></tr>
 <tr><td><b>一個工作區</b></td><td>聊天、檔案、終端機和內建瀏覽器並排呈現，可在桌面 App、網頁介面、終端介面或 CLI 中使用。</td></tr>
+<tr><td><b>也能用你的其他 Agent</b></td><td>Claude Code、Codex、Gemini CLI、OpenCode、Goose 等在同樣的聊天裡回答，可以在這台電腦、SSH 主機或 WSL 裡執行。匯入會帶來它們的設定和對話。</td></tr>
 <tr><td><b>操作你的電腦</b></td><td>在背景操作桌面應用程式、瀏覽器頁面和遠端虛擬機，不佔用你的螢幕。</td></tr>
 <tr><td><b>常駐執行</b></td><td>排程任務、重新啟動後繼續的目標，以及在 Telegram、Discord、Slack 和微信裡對話。</td></tr>
 <tr><td><b>任何模型</b></td><td>300 多個服務商與本機模型；每個服務商可放多組金鑰，到達限額時自動切換。</td></tr>

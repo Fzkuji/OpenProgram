@@ -10,13 +10,13 @@ from openprogram.state.user import output_style
 
 from .found import (
     APPS, COMMAND, HOOK, INSTRUCTIONS, MCP, MEMORY, PLUGIN, PRESENT, RULE_FILE, SETTING, SKILL, TAKEN, UPDATE, Found,
-    NotImported,
+    NotImported, PartlyImported,
 )
 from .journal import Journal, Run
 from .sources import READERS, Unreadable, fingerprint
 from .writers import (
-    GONE, KEPT, UNDONE, Copies, Hooks, Instructions, Memories, Models, PermissionRules, Plugins, RuleFiles, Servers, Skills,
-    Styles, Texts, Values,
+    GONE, KEPT, UNDONE, Commands, Copies, Hooks, Instructions, Memories, Models, PermissionRules, Plugins, RuleFiles,
+    Servers, Skills, Styles, Values, promise,
 )
 
 _log = logging.getLogger(__name__)
@@ -25,7 +25,7 @@ _bringing = threading.Lock()
 #: Written in this order: a setting may name a style, a memory belong to a project.
 _ORDER = (MCP, SKILL, COMMAND, PLUGIN, HOOK, INSTRUCTIONS, RULE_FILE, SETTING, MEMORY)
 _WRITERS: dict[str, type] = {
-    MCP: Servers, SKILL: Skills, COMMAND: Texts, PLUGIN: Plugins, HOOK: Hooks, INSTRUCTIONS: Instructions,
+    MCP: Servers, SKILL: Skills, COMMAND: Commands, PLUGIN: Plugins, HOOK: Hooks, INSTRUCTIONS: Instructions,
     RULE_FILE: RuleFiles, MEMORY: Memories,
     "style": Styles, "rules": PermissionRules, "model": Models, "value": Values,
 }
@@ -74,6 +74,8 @@ def bring(ids: Iterable[str], with_secrets: Iterable[str] = (), conversations: I
         items, _unreadable = found_items()
         run = Run(Journal())
         run.journal.listed = frozenset(item.id for item in items)
+        for item in items:
+            promise(item, run.journal)
         run.conversations = _sessions(conversations)
         chosen = sorted((i for i in items if i.id in wanted), key=lambda i: _ORDER.index(i.kind))
         for item in chosen:
@@ -89,11 +91,14 @@ def bring(ids: Iterable[str], with_secrets: Iterable[str] = (), conversations: I
                 row.update(status="failed", error=str(exc) or type(exc).__name__)
                 if isinstance(exc, NotImported):
                     row.update(code=exc.code, values=exc.values)
+                if isinstance(exc, PartlyImported):
+                    run.add({**row, "status": "added", "target": item.target, "form": form, "folder": item.folder,
+                             "before": before, "undo": {"target": item.target, **exc.undo}})
             else:
                 if undo is None:
                     row["status"] = "present"
                 else:
-                    row.update(status="updated" if updates else "added", target=item.target)
+                    row.update(status="updated" if updates else "added", target=item.target, renamed=item.renamed)
                     run.add({**row, "form": form, "folder": item.folder, "before": before,
                              "undo": {"target": item.target, **undo}})
             results.append(row)
@@ -113,7 +118,8 @@ def _adopt(items: list[Found], journal: Journal) -> None:
     writers = _Writers()
     for item in items:
         writer = writers[_writer(item)]
-        if item.state == PRESENT and item.id not in journal.items and isinstance(writer, Copies):
+        if (item.state == PRESENT and item.id not in journal.items and isinstance(writer, Copies)
+                and writer.own(item.target, item) is not None):
             journal.items[item.id] = {"source": fingerprint(writer.source(item)), "target": item.target,
                                       "written": writer.digest(item.target, item)}
         elif item.state == PRESENT and item.id not in journal.items and isinstance(writer, Hooks):
@@ -150,26 +156,32 @@ def found_items() -> tuple[list[Found], Unreadable]:
             writers[_writer(item)].place(item, journal)
         except ValueError:
             item.state = TAKEN  # Copying it says which name is not free.
-        content = (item.kind, fingerprint(_content(item)))
+        promise(item, journal)
+        contents = [(item.kind, fingerprint(content)) for content in _contents(item)]
         if item.state != PRESENT:
-            item.same_as = first.get(content, "")
-            first.setdefault(content, APPS[item.app])
+            item.same_as = next((first[content] for content in contents if content in first), "")
+            for content in contents:
+                first.setdefault(content, APPS[item.app])
         listed.append(item)
     return listed, unreadable
 
 
-def _content(item: Found) -> Any:
-    """What makes two items the same thing."""
+def _contents(item: Found) -> list[Any]:
+    """What makes two items the same thing: one of these is equal."""
     if item.folder:
-        return item.id  # The same server for two projects is two items.
+        return [item.id]  # The same server for two projects is two items.
     if item.kind == MCP:
+        # One command under two names is two servers when its account or database differs. Under one
+        # name it is one server here, whatever the other app sets for it (``writers.Servers.here``).
         entry = item.payload.entry
-        return entry.get("command") or entry.get("url")
+        started = entry.get("command") or entry.get("url")
+        return [("named", item.name, started),
+                ("set", started, item.payload.cwd, entry.get("env") or {}, entry.get("headers") or {})]
     if item.kind in (SKILL, COMMAND, INSTRUCTIONS):
-        return item.payload[0]
+        return [item.payload[0]]
     if item.kind == HOOK:
-        return (item.payload["event"], item.payload["entry"])
-    return item.id
+        return [(item.payload["event"], item.payload["entry"])]
+    return [item.id]
 
 
 # --- the imports that were made ---------------------------------------------------
@@ -191,7 +203,7 @@ def history() -> list[dict[str, Any]]:
     return [{"id": run["id"], "at": run["at"], "undone_at": run.get("undone_at"),
              "conversations": len(run.get("conversations") or ()),
              "items": [{**{key: row.get(key, "") for key in ("id", "app", "kind", "name", "status", "target", "folder")},
-                        "app_label": APPS.get(row["app"], row["app"]), "undo": row.get("undo_status", "")}
+                        "app_label": APPS.get(row["app"], row["app"]), "renamed": row.get("renamed") or [], "undo": row.get("undo_status", "")}
                        for row in run["results"]]}
             for run in reversed(Journal().runs)]
 

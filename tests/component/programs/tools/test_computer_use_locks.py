@@ -249,7 +249,7 @@ def test_a_later_exclusive_request_of_another_process_waits_behind_an_earlier_sh
                 try:
                     child.stdin.write("\n")
                     child.stdin.flush()
-                except (BrokenPipeError, ValueError):
+                except (OSError, ValueError):  # it ended; Windows says EINVAL
                     pass
                 child.wait(10)
     assert order == ["reader"]
@@ -279,7 +279,7 @@ def _let_go(child: subprocess.Popen) -> None:
     try:
         child.stdin.write("\n")
         child.stdin.flush()
-    except (BrokenPipeError, ValueError):
+    except (OSError, ValueError):  # it ended; Windows says EINVAL
         pass
 
 
