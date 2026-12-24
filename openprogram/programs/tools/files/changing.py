@@ -14,7 +14,7 @@ import stat
 from collections.abc import Callable, Collection
 from dataclasses import dataclass
 
-from openprogram.host._platform.filesystem import filesystem_path, replace_file
+from openprogram.host._platform.filesystem import filesystem_path, replace_file, resolved_path
 from openprogram.host.machines.remote import version
 from openprogram.runtime.permissions.approvals.file_state import PartlyWritten, write_checked
 from openprogram.state.files.text_encoding import for_powershell
@@ -24,6 +24,7 @@ from openprogram.state.store.snapshot.checkpoint.helpers import (
     checkpoint_after_edit,
     checkpoint_before_edit,
 )
+from openprogram.state.store.snapshot.checkpoint.paths import file_key
 
 _log = logging.getLogger(__name__)
 
@@ -41,9 +42,15 @@ class Change:
     after: bytes | None
     op: str
     text: str | None = None     # Of ``after``, for the syntax check.
-    mode: int | None = None     # The access rights a new file is given.
+    mode: int | None = None     # The access rights the file is given, when they are not to stay as they are.
     respelled: str = ""         # The name the file has now, when ``path`` is that name in other letter case.
     publish: Callable[[], None] | None = None  # Writes ``after`` in another way than in place.
+
+
+def file_named(path: str) -> str:
+    """What every path of one file has in common. A link in place of the file is a file of its own."""
+    folder, name = os.path.split(path)
+    return file_key(os.path.join(resolved_path(folder), name))
 
 
 def read_seen(path: str) -> bytes | None:
@@ -85,35 +92,36 @@ def carry_out(changes: list[Change]) -> str:
     cannot be written, those before it are put back. ``Refused`` says why, and
     which files could not be put back.
     """
-    prepared = prepare([change.path for change in changes])
-    written: list[Change] = []
+    prepared = _prepare([change.path for change in changes])
+    undo: list[Change] = []
     try:
         for change in changes:
+            back = _reverse(change)
             _write(change)
-            written.append(change)
+            undo.append(back)
     except Exception as exc:
-        failed = changes[len(written)]
-        left = _put_back(written)
-        take_back(prepared, str(exc), [*left, failed.path] if isinstance(exc, PartlyWritten) else left)
+        failed = changes[len(undo)]
+        left = _put_back(changes, undo)
+        _take_back(prepared, str(exc), [*left, failed.path] if isinstance(exc, PartlyWritten) else left)
         rest = "".join(f"\n{path} was changed and could not be put back." for path in left)
         raise Refused(f"Error writing {failed.path}: {type(exc).__name__}: {exc}{rest}") from exc
     return _record(changes)
 
 
-def prepare(paths: list[str]) -> dict[str, tuple | None]:
-    """Prepare the undo of each file, or of none; what :func:`take_back` takes back."""
+def _prepare(paths: list[str]) -> dict[str, tuple | None]:
+    """Prepare the undo of each file, or of none; what :func:`_take_back` takes back."""
     prepared: dict[str, tuple | None] = {}
     for path in paths:
         try:
             prepared[path] = checkpoint_before_edit(path)
         except Exception as exc:
-            take_back(prepared, str(exc))
+            _take_back(prepared, str(exc))
             raise Refused(f"Error: mutation journal preparation failed for {path}: {exc}") from exc
     return prepared
 
 
-def take_back(prepared: dict[str, tuple | None], error: str, changed: Collection[str] = ()) -> None:
-    """Leave the undo of these files as it was before :func:`prepare`; those in ``changed`` stay marked as unfinished."""
+def _take_back(prepared: dict[str, tuple | None], error: str, changed: Collection[str] = ()) -> None:
+    """Leave the undo of these files as it was before :func:`_prepare`; those in ``changed`` stay marked as unfinished."""
     for path, attempt in reversed(prepared.items()):
         checkpoint_abort_edit(path, error, unwritten=None if path in changed else attempt)
 
@@ -134,14 +142,21 @@ def _write(change: Change) -> None:
         raise PartlyWritten(str(exc)) from exc
 
 
-def _put_back(written: list[Change]) -> list[str]:
-    """Give the files their earlier content again; the paths where that failed, or that somebody changed since."""
+def _reverse(change: Change) -> Change:
+    """The change that gives the file, as it is now, what it holds and its access rights again."""
+    path = change.respelled or change.path
+    mode = None
+    if change.before is not None and (change.after is None or change.mode is not None):
+        mode = stat.S_IMODE(os.stat(filesystem_path(path)).st_mode)
+    return Change(path, change.after, change.before, change.op, mode=mode, respelled=change.respelled and change.path)
+
+
+def _put_back(changes: list[Change], undo: list[Change]) -> list[str]:
+    """Take back the changes made so far; the paths where that failed, or that somebody changed since."""
     left = []
-    for change in reversed(written):
+    for change, back in reversed(list(zip(changes, undo))):
         try:
-            write_checked(change.path, change.before, version(change.after))
-            if change.respelled:
-                replace_file(change.path, change.respelled)
+            _write(back)
         except (OSError, ValueError):
             _log.warning("%s could not be put back", change.path, exc_info=True)
             left.append(change.path)

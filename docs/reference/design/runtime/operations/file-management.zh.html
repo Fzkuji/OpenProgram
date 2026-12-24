@@ -161,8 +161,9 @@
 <thead class="sr"><tr><th scope="col">步骤</th><th scope="col">规则</th></tr></thead>
 <tbody>
 <tr><th scope="row">读取</th><td>工具读到并将要修改的内容，必须正是 agent 读过的内容；否则工具要求重新读取</td></tr>
+<tr><th scope="row">计划</th><td><code translate="no">apply_patch</code> 在内存中把每一节应用到前面各节的结果上，每个文件得到一次修改。同一路径的两种写法是同一个文件。有一节不适用时，工具列出所有错误，什么都不写入</td></tr>
 <tr><th scope="row">准备</th><td>先为这次修改的每个文件建立回执。有一个无法建立时，什么都不写入</td></tr>
-<tr><th scope="row">写入</th><td><code translate="no">file_state.write_checked</code> 比较文件与所读内容的 SHA-256，或要求该文件不存在，然后用同一个句柄原位写入。文件在此期间变化时保持不变，已写入的其他文件恢复原内容，工具说明这一点</td></tr>
+<tr><th scope="row">写入</th><td><code translate="no">file_state.write_checked</code> 比较文件与所读内容的 SHA-256，或要求该文件不存在，然后用同一个句柄原位写入。文件在此期间变化时保持不变，已写入的其他文件恢复原内容和访问权限，工具列出无法恢复的文件</td></tr>
 <tr><th scope="row">记录</th><td>修改日志、读取基线和批准所固定的文件状态都采用写入的字节，而不是磁盘随后的内容。因此写入之后紧接着的保存是一次后续修改：Undo 被拒绝，下一次写入要求重新读取</td></tr>
 <tr><th scope="row">限制</th><td>比较和原位写入是两次操作：在两者之间的几毫秒内保存的程序可能丢失它的修改</td></tr>
 </tbody>

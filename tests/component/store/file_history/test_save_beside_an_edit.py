@@ -133,3 +133,55 @@ def test_a_file_can_change_the_letter_case_of_its_name(turn, notes):
     assert "Moved" in _patch(f"*** Update File: {notes}\n*** Move to: {target}\n@@\n-a = 1\n+a = 2")
     assert "NOTES.txt" in os.listdir(notes.parent) and "notes.txt" not in os.listdir(notes.parent)
     assert target.read_bytes() == b"a = 2\nb = 1\n"
+
+
+LAST = {
+    "update": lambda path: f"*** Update File: {path}\n@@\n-x\n+y",
+    "delete": lambda path: f"*** Delete File: {path}",
+    "move": lambda path: f"*** Update File: {path}\n*** Move to: {path.parent / 'moved.txt'}\n@@\n-x\n+y",
+}
+
+
+@pytest.mark.parametrize("last", LAST)
+def test_a_patch_changes_all_of_its_files_or_none(turn, notes, tmp_path, monkeypatch, last):
+    other, gone = tmp_path / "other.txt", tmp_path / "gone.txt"
+    for path in (other, gone):
+        path.write_bytes(b"x\n")
+        _call(read, file_path=str(path))
+    write_checked = changing.write_checked
+
+    def beside(path, *arguments):
+        if path == str(notes):
+            other.write_bytes(b"x\nby the user\n")
+        return write_checked(path, *arguments)
+
+    monkeypatch.setattr(changing, "write_checked", beside)
+    answer = _patch(f"*** Delete File: {gone}\n*** Add File: {tmp_path / 'new.txt'}\n+new\n"
+                    f"*** Update File: {notes}\n@@\n-a = 1\n+a = 2\n{LAST[last](other)}")
+    assert answer.startswith("Error writing") and "could not be put back" not in answer, answer
+    assert {path.name: path.read_bytes() for path in tmp_path.glob("*.txt")} == {
+        "notes.txt": b"a = 1\nb = 1\n", "other.txt": b"x\nby the user\n", "gone.txt": b"x\n"}
+    assert turn.list_file_history(TURN) == []
+
+
+def test_a_file_the_journal_refuses_stops_a_patch_before_its_first_write(turn, notes, tmp_path, monkeypatch):
+    linked = tmp_path / "linked.txt"
+    linked.write_bytes(b"x\n")
+    _call(read, file_path=str(linked))
+    os.link(linked, tmp_path / "second name")
+    monkeypatch.setattr(changing, "write_checked", lambda *_arguments: pytest.fail("a file was written"))
+    answer = _patch(f"*** Update File: {notes}\n@@\n-a = 1\n+a = 2\n{LAST['update'](linked)}")
+    assert answer.startswith("Error: mutation journal preparation failed for"), answer
+    assert turn.list_file_history(TURN) == []
+
+
+def test_a_section_goes_on_from_what_the_ones_before_it_leave(turn, notes, tmp_path):
+    second = str(notes).upper().replace("\\", "/") if os.name == "nt" else str(notes)
+    moved, back = tmp_path / "moved.txt", tmp_path / "back.txt"
+    answer = _patch(f"*** Update File: {notes}\n@@\n-a = 1\n+a = 2\n*** Update File: {second}\n@@\n-a = 2\n+a = 3\n"
+                    f"*** Update File: {notes}\n*** Move to: {moved}\n*** Update File: {moved}\n@@\n-b = 1\n+b = 3\n"
+                    f"*** Add File: {notes}\n+new\n*** Add File: {back}\n+short\n*** Delete File: {back}")
+    assert [line.split()[0] for line in answer.splitlines()] == [
+        "Updated", "Updated", "Moved", "Updated", "Added", "Added", "Deleted"], answer
+    assert (notes.read_bytes(), moved.read_bytes(), back.exists()) == (b"new\n", b"a = 3\nb = 3\n", False)
+    assert sorted(os.path.basename(row["path"]) for row in turn.list_mutations(TURN)) == ["moved.txt", "notes.txt"]

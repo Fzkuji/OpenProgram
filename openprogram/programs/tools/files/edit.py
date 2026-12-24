@@ -96,8 +96,9 @@ def edit(file_path: str,
 
     from ._edit_match import format_line_list, format_not_found_diagnostic, plan_edit, split_lines
 
-    replaced = 1
-    match_note = ""
+    prefix, body, suffix = "", text, ""
+    first_line = 1
+    where, symbol_note = f"in {file_path}", ""
     if target_symbol:
         from openprogram.state.code_index import find_symbol_span, list_file_symbol_names, source_lines
 
@@ -109,59 +110,41 @@ def edit(file_path: str,
             known = list_file_symbol_names(file_path, content=text, limit=15)
             hint = f" Known symbols: {', '.join(known)}" if known else ""
             return f"Error: symbol {target_symbol!r} not found in {file_path}.{hint}"
-        s_line, e_line, qualname = span
+        first_line, e_line, qualname = span
         lines = source_lines(file_path, text)
-        prefix = "".join(lines[: s_line - 1])
-        body = "".join(lines[s_line - 1 : e_line])
+        prefix = "".join(lines[: first_line - 1])
+        body = "".join(lines[first_line - 1 : e_line])
         suffix = "".join(lines[e_line:])
-        if not old_string:
-            if not new_string and not body:
-                return f"Error: replacement for symbol {qualname!r} is empty and nothing would change"
-            ends = [end for _line, end in split_lines(body)] or [""]
-            eol = ends[0] or "\n"
-            repl = new_string.replace("\r\n", "\n").replace("\n", eol)
-            if ends[-1] and repl and not repl.endswith(eol):
-                repl += ends[-1]
-            if repl == body:
-                return f"Error: symbol {qualname!r} already matches new_string — nothing to change"
-            new_text = prefix + repl + suffix
-            match_note = f" (AST symbol {qualname} lines {s_line}-{e_line})"
-        else:
-            match = plan_edit(body, old_string, new_string, replace_all)
-            if match.status == "not_found":
-                diag = format_not_found_diagnostic(body, old_string)
-                base_err = f"Error: old_string not found inside symbol {qualname!r} (lines {s_line}-{e_line}) of {file_path}"
-                return f"{base_err}\n{diag}" if diag else base_err
-            if match.status == "ambiguous":
-                where = (f" after normalizing {' and '.join(match.normalizations)}"
-                         if match.normalizations else "")
-                at_lines = format_line_list([s_line + ln - 1 for ln in match.line_numbers], match.count)
-                return (
-                    f"Error: old_string occurs {match.count} times inside {qualname!r} of {file_path}{at_lines}{where}. "
-                    "Add surrounding context or set replace_all=true."
-                )
-            assert match.new_text is not None
-            new_text = prefix + match.new_text + suffix
-            replaced = match.count
-            match_note = f"{match.note()} in AST symbol {qualname}"
+        where = f"inside symbol {qualname!r} (lines {first_line}-{e_line}) of {file_path}"
+        symbol_note = f" in AST symbol {qualname}"
+    if target_symbol and not old_string:
+        if not new_string and not body:
+            return f"Error: replacement for symbol {qualname!r} is empty and nothing would change"
+        ends = [end for _line, end in split_lines(body)] or [""]
+        eol = ends[0] or "\n"
+        repl = new_string.replace("\r\n", "\n").replace("\n", eol)
+        if ends[-1] and repl and not repl.endswith(eol):
+            repl += ends[-1]
+        if repl == body:
+            return f"Error: symbol {qualname!r} already matches new_string — nothing to change"
+        replaced, match_note = 1, f" (AST symbol {qualname} lines {first_line}-{e_line})"
     else:
-        match = plan_edit(text, old_string, new_string, replace_all)
+        match = plan_edit(body, old_string, new_string, replace_all)
         if match.status == "not_found":
-            diag = format_not_found_diagnostic(text, old_string)
-            base_err = f"Error: old_string not found in {file_path}"
+            diag = format_not_found_diagnostic(body, old_string)
+            base_err = f"Error: old_string not found {where}"
             return f"{base_err}\n{diag}" if diag else base_err
         if match.status == "ambiguous":
-            where = (f" after normalizing {' and '.join(match.normalizations)}"
+            after = (f" after normalizing {' and '.join(match.normalizations)}"
                      if match.normalizations else "")
-            at_lines = format_line_list(match.line_numbers, match.count)
+            at_lines = format_line_list([first_line + ln - 1 for ln in match.line_numbers], match.count)
             return (
-                f"Error: old_string occurs {match.count} times in {file_path}{at_lines}{where}. "
+                f"Error: old_string occurs {match.count} times {where}{at_lines}{after}. "
                 "Add surrounding context to make it unique, or set replace_all=true."
             )
-        new_text = match.new_text
-        assert new_text is not None
-        replaced = match.count
-        match_note = match.note()
+        assert match.new_text is not None
+        repl, replaced, match_note = match.new_text, match.count, match.note() + symbol_note
+    new_text = prefix + repl + suffix
     try:
         diag_note = carry_out([Change(file_path, data, as_bytes(file_path, before.encoded(new_text)), "edit", new_text)])
     except UnwritableText as exc:

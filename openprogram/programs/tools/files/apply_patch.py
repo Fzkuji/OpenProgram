@@ -156,31 +156,6 @@ def _read_patch(patch: str) -> list[tuple[str, str, str | None, list[str]]]:
     return parsed
 
 
-def _apply_add(path: str, body: list[str]) -> str:
-    from .changing import Change, as_bytes, carry_out
-
-    content = _add_content(body)
-    diag_note = carry_out([Change(path, None, as_bytes(path, content), "add", content)])
-    msg = f"Added {path} ({len(body)} lines)"
-    return f"{msg}\n{diag_note}" if diag_note else msg
-
-
-def _held(path: str, op: str) -> bytes:
-    from .changing import Refused, read_seen
-
-    data = read_seen(path)
-    if data is None:
-        raise Refused(f"Error: {op} File target not found: {path}")
-    return data
-
-
-def _apply_delete(path: str) -> str:
-    from .changing import Change, carry_out
-
-    carry_out([Change(path, _held(path, "Delete"), None, "delete")])
-    return f"Deleted {path}"
-
-
 def _replace_line_span(
     text: str, before_lines: list[str], after_lines: list[str],
     context_of: list[int | None],
@@ -321,41 +296,98 @@ def _patched(before: FileText, body: list[str], path: str) -> tuple[str | None, 
     return text.removeprefix(mark) if text else text, err, applied, used
 
 
-def _one_file(path: str, other: str) -> bool:
-    try:
-        return os.path.samefile(filesystem_path(path), filesystem_path(other))
-    except OSError:
-        return False
-
-
-def _apply_update(path: str, body: list[str], *, move_to: str | None = None) -> str:
-    from .changing import Change, Refused, as_bytes, carry_out
-
-    data = _held(path, "Update")
-    after, text, detail = data, None, ""
-    if move_to is None or any(ln.strip() for ln in body):
-        before = file_text(data)
-        text, err, applied, used = _patched(before, body, path)
-        if text is None:
-            raise Refused(err)
-        after = as_bytes(move_to or path, before.encoded(text))
-        note = f"; matched after normalizing {' and '.join(used)}" if used else ""
-        detail = f" ({applied} hunk{'s' if applied != 1 else ''}{note}{before.written_note(text)})"
-    if move_to is None or move_to == path:
-        changes = [Change(path, data, after, "update", text)]
-    elif _one_file(path, move_to):
-        changes = [Change(move_to, data, after, "add", text, respelled=path)]
-    else:
-        mode = stat.S_IMODE(os.stat(filesystem_path(path)).st_mode)
-        changes = [Change(move_to, None, after, "add", text, mode=mode), Change(path, data, None, "delete")]
-    diag_note = carry_out(changes)
-    msg = f"Moved {path} -> {move_to}{detail}" if move_to and move_to != path else f"Updated {path}{detail}"
-    return f"{msg}\n{diag_note}" if diag_note else msg
-
-
 def _add_content(body: list[str]) -> str:
     content = "\n".join(l[1:] if l.startswith("+") else l for l in body)
     return content + ("" if content.endswith("\n") else "\n")
+
+
+def _plan(sections: list[tuple[str, str, str | None, list[str]]]) -> tuple[list, list[str]]:
+    """The changes a patch makes, one for each file, and what the result says of each section.
+
+    A section is applied to what those before it leave. Nothing is written;
+    ``Refused`` names everything that is wrong with the patch.
+    """
+    from .changing import Change, Refused, as_bytes, file_named, read_seen
+
+    files: dict[str, Change] = {}  # By the file, in the order of the last section of each.
+    texts: dict[str, FileText | None] = {}
+    said: list[str] = []
+    errors: list[str] = []
+
+    def held(op: str, key: str, path: str) -> Change:
+        if key not in files:
+            data = read_seen(path)
+            files[key] = Change(path, data, data, "")
+        if files[key].after is None:
+            raise Refused(f"Error: {op} File target not found: {path}")
+        return files[key]
+
+    def vacant(op: str, key: str, path: str) -> None:
+        if files[key].after is not None if key in files else os.path.lexists(filesystem_path(path)):
+            raise Refused(f"Error: {op} target already exists: {path}")
+
+    def leave(key: str, path: str, after: bytes | None, text: FileText | None = None, mode: int | None = None) -> None:
+        was = files.pop(key, None) or Change(path, None, None, "")
+        there = "" if was.before is None else was.respelled or was.path  # The name it has on the disk.
+        if after is None:
+            path = there or path
+        respelled = there if there != path else ""
+        op = "delete" if after is None else "add" if respelled or was.before is None else "update"
+        files[key] = Change(path, was.before, after, op, text and text.text, mode, respelled)
+        texts[key] = text
+
+    for op, path, move_to, body in sections:
+        try:
+            if not os.path.isabs(path):
+                raise Refused(f"Error: path must be absolute: {path}")
+            if move_to is not None and not os.path.isabs(move_to):
+                raise Refused(f"Error: Move to path must be absolute: {move_to}")
+            created = path if op == "add" else move_to
+            if created and (renamed := renamed_by_windows(created)):
+                raise Refused(f"Error: {renamed}")
+            key = file_named(path)
+            has_body = any(ln.strip() for ln in body)
+            if op == "add":
+                vacant("Add File", key, path)
+                content = _add_content(body)
+                leave(key, path, as_bytes(path, content), FileText(b"", content))
+                said.append(f"Added {path} ({len(body)} lines)")
+            elif op == "delete":
+                if has_body:
+                    raise Refused(f"Error: Delete File section for {path} must not contain body lines")
+                held("Delete", key, path)
+                leave(key, path, None)
+                said.append(f"Deleted {path}")
+            else:
+                file = held("Update", key, path)
+                target = file_named(move_to) if move_to else key
+                if target != key:
+                    vacant("Move to", target, move_to)
+                after, text, mode, detail = file.after, texts.get(key), file.mode, ""
+                if has_body or move_to in (None, path):
+                    before = text or file_text(after)
+                    new_text, err, applied, used = _patched(before, body, path)
+                    if new_text is None:
+                        raise Refused(err)
+                    after = as_bytes(move_to or path, before.encoded(new_text))
+                    text = replace(before, text=new_text)
+                    note = f"; matched after normalizing {' and '.join(used)}" if used else ""
+                    detail = f" ({applied} hunk{'s' if applied != 1 else ''}{note}{before.written_note(new_text)})"
+                if target != key and mode is None and file.before is not None:
+                    mode = stat.S_IMODE(os.stat(filesystem_path(file.respelled or file.path)).st_mode)
+                leave(target, move_to or file.path, after, text, mode)
+                if target != key:
+                    leave(key, path, None)
+                said.append((f"Updated {path}" if move_to in (None, path) else f"Moved {path} -> {move_to}") + detail)
+        except Refused as exc:
+            errors.append(str(exc))
+        except (UndecodableText, UnwritableText) as exc:
+            errors.append(f"Error: {path} {exc}")
+        except (OSError, ValueError) as exc:
+            errors.append(f"Error applying {op} to {path}: {type(exc).__name__}: {exc}")
+    if errors:
+        raise Refused("\n".join(errors))
+    return [file for file in files.values() if file.after != file.before or file.respelled], said
 
 
 def execute(patch: str, **_: Any) -> str:
@@ -418,151 +450,14 @@ def execute(patch: str, **_: Any) -> str:
                     from openprogram.runtime.permissions import refusal
                     raise refusal.sandbox("apply_patch", violation)
 
-    from .changing import Refused, prepare, read_seen, take_back
+    from .changing import Refused, carry_out
 
-    # Apply every section in memory first so a later failure does not
-    # leave an earlier file already written. Track existence separately from
-    # decoded text so deleting binary files or checking Add File collisions
-    # never attempts to decode it.
-    exists_state: dict[str, bool] = {}
-    drafts: dict[str, str] = {}
-    files: dict[str, FileText] = {}  # As on disk, for the encoding a draft is written in.
-    moved_sources: dict[str, str] = {}
-    fresh_ok: set[str] = set()
-    errors: list[str] = []
-
-    def _exists(p: str) -> bool:
-        if p not in exists_state:
-            exists_state[p] = os.path.lexists(filesystem_path(p))
-        return exists_state[p]
-
-    def _draft(p: str) -> FileText:
-        if p not in drafts:
-            files[p] = file_text(_held(moved_sources.get(p, p), "Update"))
-            drafts[p] = files[p].text
-        return replace(files[p], text=drafts[p]) if p in files else FileText(b"", drafts[p])
-
-    for op, path, move_to, body in resolved_ops:
-        if not path or not os.path.isabs(path):
-            errors.append(f"Error: path must be absolute: {path}")
-            continue
-        if move_to is not None and (not move_to or not os.path.isabs(move_to)):
-            errors.append(f"Error: Move to path must be absolute: {move_to}")
-            continue
-        try:
-            if op == "add":
-                renamed = renamed_by_windows(path)
-                if renamed:
-                    errors.append(f"Error: {renamed}")
-                elif _exists(path):
-                    errors.append(f"Error: Add File target already exists: {path}")
-                else:
-                    exists_state[path] = True
-                    drafts[path] = _add_content(body)
-                    files.pop(path, None)
-                    moved_sources.pop(path, None)
-                    fresh_ok.add(path)
-            elif op == "update":
-                renamed = renamed_by_windows(move_to) if move_to else None
-                if renamed:
-                    errors.append(f"Error: {renamed}")
-                    continue
-                if not _exists(path):
-                    errors.append(f"Error: Update File target not found: {path}")
-                    continue
-                if path not in fresh_ok:
-                    read_seen(path)
-                dest = move_to if (move_to and move_to != path) else None
-                if dest is not None and _exists(dest):
-                    if {path, dest} & (drafts.keys() | moved_sources.keys()) or not _one_file(path, dest):
-                        errors.append(f"Error: Move to target already exists: {dest}")
-                        continue
-                has_hunks = any(ln.strip() for ln in body)
-                if dest is not None and not has_hunks:
-                    if path in drafts:
-                        drafts[dest] = drafts.pop(path)
-                        files.pop(dest, None)
-                        if path in files:
-                            files[dest] = files.pop(path)
-                        moved_sources.pop(dest, None)
-                    else:
-                        moved_sources[dest] = moved_sources.pop(path, path)
-                    exists_state[path] = False
-                    fresh_ok.discard(path)
-                    exists_state[dest] = True
-                    fresh_ok.add(dest)
-                    continue
-                try:
-                    before = _draft(path)
-                    new_text, err, _applied, _used = _patched(before, body, path)
-                    if new_text is not None:
-                        before.encoded(new_text)
-                except (UndecodableText, UnwritableText) as exc:
-                    errors.append(f"Error: {path} {exc}")
-                    continue
-                if err:
-                    errors.append(err)
-                else:
-                    assert new_text is not None
-                    if dest is not None:
-                        exists_state[path] = False
-                        drafts.pop(path, None)
-                        moved_sources.pop(path, None)
-                        fresh_ok.discard(path)
-                        exists_state[dest] = True
-                        drafts[dest] = new_text
-                        files.pop(dest, None)
-                        if path in files:
-                            files[dest] = files.pop(path)
-                        moved_sources.pop(dest, None)
-                        fresh_ok.add(dest)
-                    else:
-                        drafts[path] = new_text
-                        moved_sources.pop(path, None)
-                        fresh_ok.add(path)
-            elif op == "delete":
-                if any(ln.strip() for ln in body):
-                    errors.append(f"Error: Delete File section for {path} must not contain body lines")
-                    continue
-                if not _exists(path):
-                    errors.append(f"Error: Delete File target not found: {path}")
-                    continue
-                if path not in fresh_ok:
-                    read_seen(path)
-                exists_state[path] = False
-                drafts.pop(path, None)
-                moved_sources.pop(path, None)
-                fresh_ok.discard(path)
-            else:
-                errors.append(f"Error: unknown op {op!r} for {path}")
-        except Refused as exc:
-            errors.append(str(exc))
-        except Exception as e:
-            errors.append(f"Error applying {op} to {path}: {type(e).__name__}: {e}")
-    if errors:
-        return "\n".join(errors)
-
-    results: list[str] = []
     try:
-        # Files that cannot be recorded stop the patch before its first write.
-        prepared = prepare(list(dict.fromkeys(
-            target for _op, path, move_to, _body in resolved_ops for target in (path, move_to) if target)))
+        changes, said = _plan(resolved_ops)
+        diag_note = carry_out(changes)
     except Refused as exc:
         return str(exc)
-    try:
-        for op, path, move_to, body in resolved_ops:
-            if op == "add":
-                results.append(_apply_add(path, body))
-            elif op == "update":
-                results.append(_apply_update(path, body, move_to=move_to))
-            else:
-                results.append(_apply_delete(path))
-    except Exception as exc:
-        take_back(prepared, str(exc))
-        if not isinstance(exc, Refused):
-            raise
-        results.insert(0, str(exc))
-    return "\n".join(outside + results)
+    return "\n".join([*outside, *said, *([diag_note] if diag_note else [])])
 
 
 def _file_changes(args: Mapping[str, Any]) -> list[tool_profiles.FileChange]:

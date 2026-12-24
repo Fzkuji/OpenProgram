@@ -161,8 +161,9 @@
 <thead class="sr"><tr><th scope="col">Step</th><th scope="col">Rule</th></tr></thead>
 <tbody>
 <tr><th scope="row">Read</th><td>The agent must have read the very content the tool has read and is about to change. Otherwise the tool asks for a new read</td></tr>
+<tr><th scope="row">Plan</th><td><code translate="no">apply_patch</code> applies each section to what those before it leave, in memory, and gets one change for each file. Two spellings of one path are one file. When a section does not fit, the tool names every error and nothing is written</td></tr>
 <tr><th scope="row">Prepare</th><td>Every file of the change gets its receipt first. When one cannot, nothing is written</td></tr>
-<tr><th scope="row">Write</th><td><code translate="no">file_state.write_checked</code> compares the SHA-256 of the file with that of the content read, or requires that no file is there, and writes in place through the same handle. When the file changed meanwhile it stays as it is, the files written before it are put back, and the tool says so</td></tr>
+<tr><th scope="row">Write</th><td><code translate="no">file_state.write_checked</code> compares the SHA-256 of the file with that of the content read, or requires that no file is there, and writes in place through the same handle. When the file changed meanwhile it stays as it is, the files written before it get their content and access rights back, and the tool names one that could not be put back</td></tr>
 <tr><th scope="row">Record</th><td>The journal, the read baseline and the state an approval pins take the bytes that were written, not what the disk holds afterwards. A save right after the write is therefore a later change: Undo is refused, and the next write asks for a new read</td></tr>
 <tr><th scope="row">Limit</th><td>Comparing and writing in place are two operations: a program that saves in the milliseconds between them can lose its change</td></tr>
 </tbody>
