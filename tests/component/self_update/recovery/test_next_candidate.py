@@ -237,7 +237,7 @@ def test_a_retry_in_an_asking_mode_goes_through_the_card(diagnosis_environment, 
     launched = []
     monkeypatch.setattr("openprogram.operations.self_update.delivery.launcher.launch_supervisor", lambda uid, **kw: launched.append(uid))
     persisted = []
-    monkeypatch.setattr(_approval, "_persist_always_allow_rule", lambda *a: persisted.append(a))
+    monkeypatch.setattr(_approval, "save_allow_rules", lambda *a: persisted.append(a))
     approvals = []
     async def approve(**kwargs):
         approvals.append(kwargs["args"])

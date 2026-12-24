@@ -22,7 +22,7 @@
 <tr><th scope="row">7. Owner 的 allow 规则</th><td>allow：<code translate="no">RULE_ALLOW</code></td></tr>
 <tr><th scope="row">8. Bypass permissions</th><td>allow：<code translate="no">MODE_UNRESTRICTED</code></td></tr>
 <tr><th scope="row">9. Plan，工具是 <code translate="no">exit_plan_mode</code></th><td>ask：<code translate="no">PLAN_EXIT</code></td></tr>
-<tr><th scope="row">10. 无需判定的调用</th><td>allow：<code translate="no">SURFACE_GRANT</code>、<code translate="no">SESSION_POLL</code>、<code translate="no">APP_GRANT_FREE</code>、<code translate="no">SCHEDULED_MEMORY</code>、<code translate="no">SAFE_TOOL</code>（读取、计划，以及回复本轮自己的对话；<code translate="no">send_file</code> 属于这一类，在这里附上文件就是回复，所以 Auto 不送它去审查；见<a href="../../ui/chat/chat-attachments.zh.html#approval">聊天附件</a>）</td></tr>
+<tr><th scope="row">10. 无需判定的调用</th><td>allow：<code translate="no">SURFACE_GRANT</code>、<code translate="no">SESSION_POLL</code>、<code translate="no">APP_GRANT_FREE</code>、<code translate="no">SCHEDULED_MEMORY</code>、<code translate="no">SAFE_TOOL</code>（读取、只读取的命令、计划，以及回复本轮自己的对话；<code translate="no">send_file</code> 属于这一类，在这里附上文件就是回复，所以 Auto 不送它去审查；见<a href="../../ui/chat/chat-attachments.zh.html#approval">聊天附件</a>）</td></tr>
 <tr><th scope="row">11. Accept edits，文件工具，写入的每个文件都安全（<a href="#written-files">见下</a>）</th><td>allow：<code translate="no">SAFE_EDIT</code></td></tr>
 <tr><th scope="row">12. Auto</th><td>之前的审查已覆盖同一屏幕时 allow：<code translate="no">AUTO_APP_GRANT</code>；否则模型审查：<code translate="no">AUTO_CLASSIFY</code></td></tr>
 <tr><th scope="row">13. 其余</th><td>ask：<code translate="no">MODE_APPROVAL</code></td></tr>
@@ -31,7 +31,8 @@
 <p>会话分支共享当前文件。切换分支不增加工作区对齐权限关卡；只有显式 Rewind 请求恢复文件。</p>
 <p class="note">规则默认为空，合并全局、项目和执行所属分支（<code translate="no">permissions/rule.py</code>）；<code translate="no">deny</code> 优先于 <code translate="no">ask</code> 优先于 <code translate="no">allow</code>，来源顺序只影响同一行为内部。</p>
 <ul>
-<li><strong>Shell 与包装剥离：</strong>对 <code translate="no">deny</code> 和 <code translate="no">ask</code> 规则，复合终端命令会按分隔符、子 shell 和命令替换拆段，剥离透明包装（<code translate="no">env</code>、<code translate="no">command</code>、<code translate="no">exec</code>、<code translate="no">nohup</code>、<code translate="no">time</code>、<code translate="no">nice</code>、<code translate="no">timeout</code>、<code translate="no">sudo</code>、<code translate="no">xargs</code>）与可执行文件目录前缀，同时对 <code translate="no">allow</code> 保持严格。</li>
+<li><strong>命令与 allow 规则：</strong>见<a href="#commands">下文</a>。</li>
+<li><strong>Shell 与包装剥离：</strong>对 <code translate="no">deny</code> 和 <code translate="no">ask</code> 规则，复合终端命令会按分隔符、子 shell 和命令替换拆段，剥离透明包装（<code translate="no">env</code>、<code translate="no">command</code>、<code translate="no">exec</code>、<code translate="no">nohup</code>、<code translate="no">time</code>、<code translate="no">nice</code>、<code translate="no">timeout</code>、<code translate="no">sudo</code>、<code translate="no">xargs</code>）与可执行文件目录前缀。</li>
 <li><strong>Windows 程序：</strong><code translate="no">deny</code> 和 <code translate="no">ask</code> 规则还会去掉命令和规则里程序名的 <code translate="no">.exe</code>、<code translate="no">.cmd</code>、<code translate="no">.bat</code>、<code translate="no">.com</code> 或 <code translate="no">.ps1</code> 后缀，剥离 <code translate="no">start</code>（带或不带窗口标题）、<code translate="no">call</code> 和 <code translate="no">winpty</code>，并读取 <code translate="no">cmd /c</code> 与 <code translate="no">powershell -Command</code> 里的命令。标题后面的词也按命令读取，因为此时标明标题的引号已经去掉。<code translate="no">Start-Process</code> 不会剥离。</li>
 <li><strong>无法读取的 PowerShell：</strong>脚本无法读取、又可能删除、移动或复制文件时，写给 <code translate="no">rm</code>、<code translate="no">mv</code> 或 <code translate="no">cp</code> 的 <code translate="no">deny</code> 或 <code translate="no">ask</code> 规则会触发询问。</li>
 <li><strong>通配符与域名规则：</strong>工具名支持通配符（如 <code translate="no">mcp__server__*</code>），<code translate="no">web_fetch</code> 支持 <code translate="no">domain:&lt;host&gt;</code> 与 URL 模式。</li>
@@ -46,6 +47,18 @@
 <li><strong>哪些文件</strong>（<code translate="no">file_safety.written_targets</code>）：<code translate="no">edit</code> 和 <code translate="no">write</code> 的路径参数，<code translate="no">apply_patch</code> 和 <code translate="no">translate_document</code> 的工具 profile 列出的文件，包括被删除的文件和移动的两端。</li>
 <li><strong>安全</strong>（<code translate="no">identity.path_is_safe</code>）：每个文件都在某个工作目录内，既不是受保护文件，也不在该目录之下的受保护文件夹里。Auto、Accept edits 和别人发起的工作的范围限制都用这一个结果。</li>
 <li><strong>污点防火墙：</strong>读取同样的文件，但保留一份更短的列表（<code translate="no">.git</code>、<code translate="no">.ssh</code>、shell 启动文件、<code translate="no">/etc</code>），因为它直接拒绝而不询问。如果把 <code translate="no">.env</code> 列进去，读过 <code translate="no">.env</code> 的对话就再也不能编辑它。</li>
+</ul>
+<p id="commands">判断 allow 规则、“只读取”和同意保存为什么规则时，按命令文本确定会运行的内容读取：</p>
+<ul>
+<li><strong>语法</strong>（<code translate="no">command_text.py</code>）：只有整段文本都由单词、带引号的字符串、<code translate="no">$NAME</code>、分隔符 <code translate="no">&amp;&amp; || ; | &amp;</code> 与行尾、输出重定向组成时才拆开，并按实际运行它的 shell 读取。</li>
+<li><strong>读不懂的文本</strong>：语法列出的是能读懂的内容。含有其他内容的文本只能由写着完整原文的规则放行。读取前不做任何规范化。</li>
+<li><strong>读取类程序</strong>（<code translate="no">command_acts.py</code>）：没有任何选项会写文件或启动程序的程序。<code translate="no">git</code> 和 <code translate="no">rg</code> 在表里写明接受哪些选项。</li>
+<li><strong>不算读取的</strong>：<code translate="no">cd</code> 只在工作目录内算读取，因为别处的仓库可以指定由 <code translate="no">git status</code> 启动的程序。网络路径不算读取，因为打开它会登录。这个答案不是档案里的 <code translate="no">reads_only</code>：工具循环会让带有它的调用并行运行。</li>
+<li><strong>放行</strong>（<code translate="no">rule.allowed_by</code>）：每条命令要么只读取，要么匹配一条 allow 规则。写入文件的重定向只由精确规则覆盖。从管道读取的命令，只有写着整条管道原文的精确规则才覆盖它。</li>
+<li><strong>同意保存为什么规则</strong>（<code translate="no">policy.kept_rules</code>）：仍会询问的每条命令一条规则。全是字面量的命令按单词保存，其他的按原文保存，从管道读取的按整条管道保存，少数程序（<code translate="no">mkdir</code>、<code translate="no">git commit</code>、<code translate="no">npm test</code> 等）按名称保存。通配字符写成 <code translate="no">[*]</code>，所以保存的规则只匹配这一段文本。</li>
+<li><strong>卡片</strong>写明这些规则，等待记录保存它们，最后写入的正是它们。</li>
+<li><strong>只能允许一次</strong>：评为 critical 的调用、替用户发送的消息，以及在 allow 规则之前就要求询问的调用（ask 规则、策略、防火墙），因为保存的规则回答不了它们。</li>
+<li><strong>命令读取的文件</strong>：<code translate="no">read</code> 的 <code translate="no">deny</code> 或 <code translate="no">ask</code> 规则写到了读取命令打开的文件时，以 <code translate="no">RULE_ASK</code> 询问。</li>
 </ul>
 <p>所有 ask 都经过 <code translate="no">_ask_or_nobody</code>：<code translate="no">can_approve(req)</code> 为假时结果是 <code translate="no">deny</code>，代码 <code translate="no">NO_ONE_TO_APPROVE</code>；由其他 Agent 启动的助手则是 <code translate="no">HELPER_CANNOT_ASK</code>。不会为执行时必被拒绝的轮次发布卡片；<code translate="no">APPROVAL_LOCAL_OWNER_REQUIRED</code> 仍是恢复时的防御性断言。</p>
 <p>对询问的回答就是持久等待的状态：resolved 是同意，declined 是拒绝。无论由哪个客户端提交，<code translate="no">execution/waits.py</code> 只接受明确的同意（<code translate="no">APPROVAL_ANSWERS</code>）和卡片提供的范围。等待的 <code translate="no">expires_at</code> 是唯一的截止时间，零表示没有。<code translate="no">approvals/escalation.py</code> 提醒还没有人回答的审批，不会结束它。</p>

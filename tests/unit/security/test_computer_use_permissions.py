@@ -309,8 +309,10 @@ def test_an_allowing_auto_review_of_a_screen_is_kept_and_a_refusal_is_not(decide
 
 def test_the_approval_card_offers_the_conversation_scope():
     from openprogram.runtime.execution.waits import _APPROVAL_SCOPES
-    from openprogram.runtime.permissions.approvals import approval
-    assert NAME in approval._SESSION_SCOPE_TOOLS
+    from openprogram.runtime.permissions.policy import kept_rules, kept_text
+    kept = kept_rules(NAME, CLICK_CALCULATOR)
+    assert kept == [f"{NAME}(window calculator)"]
+    assert kept_text(NAME, kept) == "", "the card names the application itself"
     assert "session" in _APPROVAL_SCOPES
 
 

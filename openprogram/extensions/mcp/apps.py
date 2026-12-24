@@ -307,18 +307,16 @@ def _ask_approval(session_id: str, server: str, namespaced: str, args: dict) -> 
     asks a live approval on it (``permissions.approvals.live``): the same
     ``question.asked`` card, answered through ``execution.wait.answer``. The
     execution ends with the answer. Returns ``allow``, ``deny`` or
-    ``cancelled`` (timeout). "This conversation" and "always" are written as
-    the same exact rules a turn's card writes.
+    ``cancelled`` (timeout). "This conversation" and "always" are kept as
+    the rules the card names, as a turn's card does it.
     """
     from openprogram.runtime.events import emit_ws_frame
     from openprogram.runtime.execution import default_store
     from openprogram.runtime.execution.attempts import AttemptStore
     from openprogram.runtime.execution.model import ExecutionStatus
-    from openprogram.runtime.permissions.approvals.approval import (
-        _persist_always_allow_rule, _persist_session_allow_rule,
-    )
+    from openprogram.runtime.permissions.approvals.approval import save_allow_rules
     from openprogram.runtime.permissions.approvals.live import LiveOwner, ask_live_approval
-    from openprogram.runtime.permissions.rule import exact_rule_for_call
+    from openprogram.runtime.permissions.policy import kept_rules, kept_text
 
     store = default_store()
     revision = store.create_revision(manifest={"entrypoint": "mcp_app_call", "tool": namespaced})
@@ -330,7 +328,7 @@ def _ask_approval(session_id: str, server: str, namespaced: str, args: dict) -> 
                                           expected_execution_version=reserved.status_version)
     outcome = "cancelled"
     try:
-        exact = exact_rule_for_call(namespaced, args) is not None
+        kept = kept_rules(namespaced, args)
         decision = ask_live_approval(
             LiveOwner(session_id=session_id, execution_id=execution.execution_id,
                       attempt_id=attempt.attempt_id, generation=int(attempt.generation),
@@ -338,15 +336,14 @@ def _ask_approval(session_id: str, server: str, namespaced: str, args: dict) -> 
             tool=namespaced, arguments=args,
             prompt=f"允许执行 {namespaced}？",
             detail=json.dumps(args, ensure_ascii=False, indent=2, default=str)[:4000],
-            reason=f"The {server} view in this conversation asks to run it.",
-            allowed_scopes=("once", "session", "always") if exact else ("once",),
+            reason="\n\n".join(filter(None, (f"The {server} view in this conversation asks to run it.",
+                                            kept_text(namespaced, kept)))),
+            allowed_scopes=("once", "session", "always") if kept else ("once",),
             publish=emit_ws_frame, timeout=APPROVAL_TIMEOUT_SECONDS,
         )
         outcome = decision.outcome
-        if decision.allowed and decision.scope == "session":
-            _persist_session_allow_rule(session_id, namespaced, args)
-        elif decision.allowed and decision.scope == "always":
-            _persist_always_allow_rule(session_id, namespaced, args)
+        if decision.allowed:
+            save_allow_rules([session_id], kept, decision.scope)
     finally:
         current = store.get_execution(execution.execution_id)
         try:

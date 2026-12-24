@@ -22,9 +22,9 @@ export function PlainApproval({ tool, args, outsideSandbox, allowedScopes }: {
   const holds = [
     text("“Allow once” is for this one request.", "“同意”只对这一次请求有效。"),
     scopes.includes("session")
-      ? text("After “Allow this conversation” the same request is not asked about again here.", "选择“允许此对话”后，本对话里同样的请求不再询问。") : "",
+      ? text("“Allow this conversation” also covers later requests here: what the rules below name, or without such rules only the same request.", "“允许此对话”对本对话里以后的请求也有效：下面列出规则时以规则为准，没有列出时只限同样的请求。") : "",
     scopes.includes("always")
-      ? text("“Always allow” is kept for this same request in this project; you can remove it in Settings > Permissions.", "“始终允许”会为本项目保留这条规则，同样的请求不再询问；可以在“设置 > 权限”里删除。") : "",
+      ? text("“Always allow” keeps these rules for this project; you can remove them in Settings > Permissions.", "“始终允许”会为本项目保留这些规则；可以在“设置 > 权限”里删除。") : "",
   ].filter(Boolean).join(text(" ", ""));
   return (
     <div className="flex flex-col gap-2 text-fs-sm text-text-secondary" data-plain-approval="">

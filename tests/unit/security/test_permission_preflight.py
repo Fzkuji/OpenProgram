@@ -23,7 +23,7 @@ def test_review_precedes_dispatch_and_controls_bash(monkeypatch, blocked):
 
     async def classify(name, args, **kwargs):
         order.append("review")
-        assert name == "bash" and args == {"command": "git status"}
+        assert name == "bash" and args == {"command": "make build"}
         assert kwargs["context"]["user_request"] == "inspect changes"
         return blocked, "review result"
 
@@ -40,7 +40,7 @@ def test_review_precedes_dispatch_and_controls_bash(monkeypatch, blocked):
         source="web", permission_mode="auto", **owner_authority("owner/install/0123456789abcdef"))
     tool = wrap_with_approval(AgentTool(name="bash", label="bash", description="shell",
         parameters={}, execute=execute), request, lambda _: None)
-    message = AssistantMessage(content=[ToolCall(id="c", name="bash", arguments={"command": "git status"})],
+    message = AssistantMessage(content=[ToolCall(id="c", name="bash", arguments={"command": "make build"})],
         api="openai-completions", provider="test", model="test", stop_reason="toolUse", timestamp=0)
     result = asyncio.run(_execute_tool_calls([tool], message, None, EventStream(), None, {}, safe_point_hook=checkpoint))
     assert order[:2] == ["review", "tool.before"]
@@ -71,9 +71,9 @@ def test_rule_revoked_during_review_never_executes(monkeypatch, use_safe_point):
 
     async def run():
         if use_safe_point:
-            await tool._permission_preflight("c", {"command": "git status"})
-            tool._interaction_manifest("c", {"command": "git status"})
-        return await tool.execute("c", {"command": "git status"}, None, None)
+            await tool._permission_preflight("c", {"command": "make build"})
+            tool._interaction_manifest("c", {"command": "make build"})
+        return await tool.execute("c", {"command": "make build"}, None, None)
 
     result = asyncio.run(run())
     assert result.is_error
@@ -83,12 +83,12 @@ def test_rule_revoked_during_review_never_executes(monkeypatch, use_safe_point):
 
 @pytest.mark.parametrize("with_manifest", [False, True])
 def test_argument_mutation_during_review_never_executes(monkeypatch, with_manifest):
-    args = {"command": "git status"}
+    args = {"command": "make build"}
     called = []
     monkeypatch.setattr("openprogram.runtime.permissions.rule.load_merged_rules", lambda _: None)
 
     async def classify(name, reviewed, **kwargs):
-        assert reviewed == {"command": "git status"}
+        assert reviewed == {"command": "make build"}
         args["command"] = "rm -rf important-files"
         return False, "safe"
 

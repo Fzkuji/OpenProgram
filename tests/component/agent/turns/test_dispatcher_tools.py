@@ -871,7 +871,7 @@ def test_self_update_prepare_forces_one_shot_approval_in_bypass(
     )
     persisted: list[tuple] = []
     monkeypatch.setattr(
-        _approval, "_persist_always_allow_rule",
+        _approval, "save_allow_rules",
         lambda *args: persisted.append(args) or True,
     )
 

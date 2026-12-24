@@ -20,11 +20,12 @@ import re
 import shlex
 import unicodedata
 import urllib.parse
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from typing import Optional
 
 from openprogram.host._platform.filesystem import drive_path
-from openprogram.runtime.permissions import powershell_words, tool_profiles
+from openprogram.runtime.permissions import command_acts, command_text, powershell_words, tool_profiles
 from openprogram.runtime.permissions.heredocs import without_heredocs
 
 _log = logging.getLogger(__name__)
@@ -38,20 +39,10 @@ class PermissionRuleValue:
 
 _SHELL_TOOLS = {"bash", "exec", "shell"}
 _COMPLEX_SHELL_PREFIX = "\x1fcomplex-shell:"
-# A command for PowerShell that uses syntax the POSIX reading below does not
-# see (``{}`` script blocks and hash tables, ``,`` arrays, typographic quotes
-# and dashes). The value keeps the command's own text: deny and ask rules read
-# it as usual, and an allow rule matches it only when the rule is that exact
-# text ("Always allow"). ``cmd.exe`` has its own such characters: the escape
-# ``^`` and the variable ``%``.
-_POWERSHELL_UNREAD_PREFIX = "\x1fpowershell-unread:"
-_POWERSHELL_UNREAD_CHARS = frozenset("{},") | frozenset(map(chr, powershell_words.ASCII_PUNCTUATION))
-_CMD_UNREAD_CHARS = _POWERSHELL_UNREAD_CHARS | frozenset("^%")
 # On Windows the value also carries other readings of the command, each after
 # this separator: the program by the name a rule knows it by (``git`` for
 # ``C:\Git\cmd\git.exe``) and, where commands run in PowerShell, the command
-# lowered to POSIX words (``powershell_words``). Deny and ask rules read every
-# reading; allow rules read only the command as written.
+# lowered to POSIX words (``powershell_words``).
 _POWERSHELL_READING = "\x1d"
 # The reading of a command ``powershell_words`` cannot read that may still
 # delete, move or copy files: a deny rule for those reads it as ask.
@@ -81,6 +72,9 @@ _PATH_TOOLS = frozenset({
 _URL_TOOLS = frozenset({"web_fetch"})
 _PATCH_HEADERS = ("*** Add File:", "*** Update File:", "*** Delete File:", "*** Move to:")
 _PATH_SEP = "\x1e"
+_WILDCARD = re.compile(r"[*?\[]")
+# One of them written so that it stands for itself.
+_LITERAL_WILDCARD = re.compile(r"\[([*?\[])\]")
 
 
 def _normalize_text(value: object) -> str:
@@ -150,21 +144,22 @@ def _shell_tokens(command: str, *, quotes: str = "'\"", escape: str = "\\") -> t
     return tokens, complex_syntax
 
 
-def _runs_in_powershell() -> bool:
-    """Whether a command may run in PowerShell: the shell commands run in
-    now, or the host shell an approved command leaves the sandbox for."""
+def _own_shells() -> tuple[str, ...]:
+    """The shells a command may run in: the one commands run in now, and
+    the host shell an approved command leaves the sandbox for."""
     try:
         from openprogram.host._platform import command_shell
         from openprogram.host.machines import current_environment
         profile = command_shell.resolve_shell(current_environment())
-    except Exception:  # noqa: BLE001 - unknown is read as the riskier shell
+    except Exception:  # noqa: BLE001 - unknown is read as each shell it can be
         import sys
-        return sys.platform == "win32"
-    return profile.is_powershell or (profile.host is not None and profile.host.is_powershell)
+        return ("posix", "powershell") if sys.platform == "win32" else ("posix",)
+    return tuple(dict.fromkeys("powershell" if item.is_powershell else "posix"
+                               for item in (profile, profile.host) if item is not None))
 
 
 def _canonical_shell(command: object, shell: str | None = None) -> str:
-    """The value rules compare for ``command``.
+    """The value deny and ask rules compare for ``command``.
 
     ``shell`` is ``"powershell"`` or ``"cmd"`` for a command another program
     runs in that shell. Without it the command runs where OpenProgram's own
@@ -172,17 +167,14 @@ def _canonical_shell(command: object, shell: str | None = None) -> str:
     """
     normalized = _normalize_text(command).strip()
     tokens, complex_syntax = _shell_tokens(normalized)
-    powershell = shell is not None or _runs_in_powershell()
+    powershell = shell is not None or "powershell" in _own_shells()
     if powershell and not complex_syntax:
         # A backslash quotes nothing in these shells: ``echo C:\\x\\; rm x`` is two commands.
         complex_syntax = _shell_tokens(normalized, escape="")[1]
     if shell == "cmd" and not complex_syntax:
         complex_syntax = _shell_tokens(normalized, quotes='"', escape="")[1]
-    unread_chars = _CMD_UNREAD_CHARS if shell == "cmd" else _POWERSHELL_UNREAD_CHARS
     if complex_syntax or not tokens:
         base = _COMPLEX_SHELL_PREFIX + normalized
-    elif any(char in unread_chars for char in normalized) and powershell:
-        base = _POWERSHELL_UNREAD_PREFIX + normalized
     else:
         base = shlex.join(tokens)
     if not normalized:
@@ -266,32 +258,18 @@ def _assignment_name(token: str) -> str | None:
     return None
 
 
-def _effective_shell_command(value: str, *, allow: bool = False) -> str | None:
-    """Remove transparent assignments and ``env`` wrapping for prefix rules.
-
-    When ``allow`` is true, stripped assignments that change executable
-    resolution (PATH, LD_PRELOAD, DYLD_INSERT_LIBRARIES, ...) yield no
-    match. Deny matching keeps ``allow`` false so those commands still hit
-    deny rules.
-    """
+def _effective_shell_command(value: str) -> str | None:
+    """Remove transparent assignments and ``env`` wrapping for prefix rules."""
     if value.startswith(_COMPLEX_SHELL_PREFIX):
         return None
     try:
         tokens = shlex.split(value, posix=True)
     except ValueError:
         return None
-    touched_resolution = False
-    while tokens:
-        name = _assignment_name(tokens[0])
-        if name is None:
-            break
-        if name in _RESOLUTION_ENV:
-            touched_resolution = True
+    while tokens and _assignment_name(tokens[0]) is not None:
         tokens.pop(0)
     if not tokens or tokens[0] != "env":
-        if not tokens or (allow and touched_resolution):
-            return None
-        return shlex.join(tokens)
+        return shlex.join(tokens) if tokens else None
 
     tokens.pop(0)
     while tokens:
@@ -299,13 +277,10 @@ def _effective_shell_command(value: str, *, allow: bool = False) -> str | None:
         if token == "--":
             tokens.pop(0)
             break
-        name = _assignment_name(token)
-        if name is not None or token in _ENV_NO_ARG \
+        if _assignment_name(token) is not None or token in _ENV_NO_ARG \
                 or token.startswith("--unset=") \
                 or token.startswith("--chdir=") \
                 or token.startswith("--argv0="):
-            if name in _RESOLUTION_ENV:
-                touched_resolution = True
             tokens.pop(0)
             continue
         if token in _ENV_WITH_ARG:
@@ -318,9 +293,7 @@ def _effective_shell_command(value: str, *, allow: bool = False) -> str | None:
         if token.startswith("-"):
             return None
         break
-    if not tokens or (allow and touched_resolution):
-        return None
-    return shlex.join(tokens)
+    return shlex.join(tokens) if tokens else None
 
 
 def _normalize_json(value):
@@ -546,6 +519,11 @@ def _rule_keyed(tool_name: str):
     return found if found is not None and found.rule_key is not None else None
 
 
+def is_command(tool_name: str, args: dict, shell: str | None = None) -> bool:
+    """Whether a call runs the command text it holds."""
+    return tool_name.lower() in _SHELL_TOOLS or bool(shell and args.get("command") is not None)
+
+
 def parse_command(tool_name: str, args: dict, *, shell: str | None = None) -> Optional[str]:
     """把工具参数归约成一个可比字符串（per-pattern 匹配用）。
     - bash / exec / shell → normalized args["command"]
@@ -557,7 +535,7 @@ def parse_command(tool_name: str, args: dict, *, shell: str | None = None) -> Op
     if not isinstance(args, dict):
         return None
     low = tool_name.lower()
-    if low in _SHELL_TOOLS or (shell and args.get("command") is not None):
+    if is_command(tool_name, args, shell):
         cmd = args.get("command")
         return _canonical_shell(cmd, shell) if cmd is not None else None
     if low == "apply_patch":
@@ -597,20 +575,116 @@ def rule_aliases(tool_name: str, args: dict) -> tuple[str, ...]:
     return keyed.rule_aliases(args)
 
 
+def _literal(text: str) -> str:
+    """``text`` as a pattern that matches it alone."""
+    return _WILDCARD.sub(lambda mark: f"[{mark[0]}]", text)
+
+
+def _names(pattern: str, text: str) -> bool:
+    """Whether ``pattern`` is ``text``, written as it is or by :func:`_literal`."""
+    return text in (pattern, _LITERAL_WILDCARD.sub(r"\1", pattern))
+
+
 def exact_rule_for_call(tool_name: str, args: dict) -> PermissionRuleValue | None:
-    """Build the narrow persistent rule for one transparent operation."""
+    """The narrow persistent rule for one operation of a tool that runs no command text."""
+    if tool_name.lower() in _SHELL_TOOLS:
+        return None
     value = parse_command(tool_name, args)
     if value is None:
         return None
-    value = _split_readings(value)[0]
-    if _rule_keyed(tool_name.lower()) is not None and (any(ch in value for ch in "*?[") or value.endswith(":*")):
+    if _rule_keyed(tool_name.lower()) is not None and (_WILDCARD.search(value) or value.endswith(":*")):
         # The matcher would read the name as a wildcard covering other screens; it is allowed once only.
         return None
-    if tool_name.lower() in _SHELL_TOOLS and value.startswith(_COMPLEX_SHELL_PREFIX):
-        return None
-    if value.startswith(_POWERSHELL_UNREAD_PREFIX):
-        value = value[len(_POWERSHELL_UNREAD_PREFIX):]
-    return PermissionRuleValue(tool_name=tool_name, pattern=value)
+    return PermissionRuleValue(tool_name=tool_name, pattern=_literal(value))
+
+
+# -- commands and allow rules ----------------------------------------------------
+
+def _commands(args: dict, shell: str | None = None) -> list[command_text.Command] | None:
+    """What a call's command text runs for certain, in every shell it may run in; ``None`` when that is not known."""
+    text = str(args.get("command") or "")
+    read = [command_text.commands(text, name) for name in ((shell,) if shell else _own_shells())]
+    return None if None in read else [command for commands in read for command in commands]
+
+
+def _covers(pattern: str, command: command_text.Command) -> bool:
+    """Whether the allow rule ``pattern`` covers one command of a text."""
+    # What a command reads from a pipe can decide what it does, so an exact rule names the whole pipeline.
+    if _names(pattern, command.pipeline) or (not command.fed and _names(pattern, command.text)):
+        return True
+    if command.writes:
+        return False
+    if not pattern.endswith(":*"):
+        return bool(_WILDCARD.search(_LITERAL_WILDCARD.sub("", pattern))) and fnmatch.fnmatchcase(command.text, pattern)
+    named = command_text.commands(pattern[:-2], command.shell)
+    if not named or len(named) > 1 or named[0].writes or not all(named[0].literal):
+        return False
+    first = 0 if named[0].start else command.start
+    if any(re.match(r"\w+", word)[0] in _RESOLUTION_ENV for word in command.argv[:first]):
+        return False
+    end = first + len(named[0].argv)
+    return command.argv[first:end] == named[0].argv and all(command.literal[first:end])
+
+
+def _reads(args: dict):
+    """The test whether a command of the call only reads. Nothing counts as reading in a folder outside the working directory."""
+    folder = args.get("workdir")
+    inside = not folder or command_acts.stays_inside(str(folder))
+    return lambda command: inside and command_acts.only_reads(command)
+
+
+def command_only_reads(args: dict) -> bool:
+    """Whether every command of a call's text only reads."""
+    commands = _commands(args)
+    return bool(commands) and all(map(_reads(args), commands))
+
+
+def files_read(args: dict) -> Iterator[str]:
+    """The files the reading commands of a call's text name."""
+    return command_acts.files_read(_commands(args) or (), str(args.get("workdir") or ""))
+
+
+def allowed_by(allow: Iterable[str], args: dict, shell: str | None = None) -> list[str]:
+    """The allow rules under which a command call runs: every command of its text
+    only reads or is covered by one. Empty when a command still asks."""
+    patterns = {raw: parse_rule(raw).pattern for raw in allow}
+    text = str(args.get("command") or "").strip()
+    whole = next((raw for raw, pattern in patterns.items() if pattern in (None, "*") or _names(pattern, text)), None)
+    if whole is not None:
+        return [whole]
+    used: dict[str, None] = {}
+    commands = _commands(args, shell) if patterns else None
+    reads = _reads(args)
+    for command in commands or ():
+        covering = next((raw for raw, pattern in patterns.items() if _covers(pattern, command)), None)
+        if covering is not None:
+            used[covering] = None
+        elif not reads(command):
+            return []
+    return list(used)
+
+
+def rules_for_yes(tool_name: str, args: dict, allow: Iterable[str] = ()) -> list[str]:
+    """The allow rules a yes to this call is kept as, beside those in ``allow``: for a
+    command text one for each command that still asks, else the rule of the one operation."""
+    if tool_name.lower() not in _SHELL_TOOLS:
+        value = exact_rule_for_call(tool_name, args)
+        return [rule_to_string(value)] if value is not None else []
+    commands = _commands(args)
+    if commands is None:
+        patterns = [_literal(str(args.get("command") or "").strip())]
+    else:
+        reads = _reads(args)
+        held = [pattern for raw in allow if (pattern := parse_rule(raw).pattern) is not None]
+        asking = [command for command in commands
+                  if not reads(command) and not any(_covers(pattern, command) for pattern in held)]
+        fed = {command.pipeline for command in asking if command.fed}
+        patterns = [
+            _literal(command.pipeline) if command.pipeline in fed
+            else f"{name}:*" if (name := command_acts.name_kept(command)) else _literal(command.text)
+            for command in asking
+        ]
+    return [rule_to_string(PermissionRuleValue(tool_name, pattern)) for pattern in dict.fromkeys(patterns)]
 
 
 def load_merged_rules(session_id: str, *, branch_id: str | None = None):
@@ -1249,16 +1323,16 @@ def _match_one(pattern: str, value: str, *, allow: bool) -> bool:
 
     if pattern.endswith(":*"):
         prefix = pattern[:-2]
+        if allow:
+            return value == prefix or value.startswith(prefix + " ")
         attached = prefix.endswith(("/", "=", "~"))
-        candidate = _effective_shell_command(value, allow=allow)
+        candidate = _effective_shell_command(value)
         if candidate is not None and (
             candidate == prefix
             or candidate.startswith(prefix + " ")
-            or (not allow and attached and candidate.startswith(prefix))
+            or (attached and candidate.startswith(prefix))
         ):
             return True
-        if allow:
-            return False
         wanted = prefix.casefold()
         named = _windows_rule_command(prefix).casefold() if os.name == "nt" else wanted
         for seg in _shell_deny_candidates(value):
@@ -1334,8 +1408,11 @@ def pattern_matches(pattern: str, value: str, *, allow: bool = False) -> bool:
     - ``prefix:*`` → 前缀匹配（``git:*`` 匹配 "git status"、不匹配 "github"）。
     - 含 glob 元字符（``*?[``）→ fnmatch（``/etc/**`` 匹配 "/etc/passwd"）。
     - 否则 → 精确相等。
-    deny 对路径做 realpath + casefold（宽松命中）；allow 保持原样匹配。"""
+    deny 对路径做 realpath + casefold（宽松命中）；allow 保持原样匹配。
+    命令文本的 allow 规则由 ``allowed_by`` 逐条命令判断，不经过这里。"""
     pattern = _normalize_text(pattern)
+    if allow and _names(pattern, value):
+        return True
     value, readings = _split_readings(value)
     if not allow and readings:
         # Only a command has readings, so the rule names a program first.
@@ -1345,11 +1422,6 @@ def pattern_matches(pattern: str, value: str, *, allow: bool = False) -> bool:
             for reading in readings if reading != _POWERSHELL_UNKNOWN for spelled in named
         ):
             return True
-    if value.startswith(_POWERSHELL_UNREAD_PREFIX):
-        text = value[len(_POWERSHELL_UNREAD_PREFIX):]
-        if allow:
-            return pattern == text
-        value = shlex.join(_shell_tokens(text)[0])
     if os.name == "nt":
         # The extended-length prefix names the same file; its ``?`` is not
         # a wildcard.

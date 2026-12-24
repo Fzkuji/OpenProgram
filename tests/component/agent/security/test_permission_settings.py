@@ -44,14 +44,14 @@ def test_call_snapshot_and_next_call_refresh(permissions):
         permission_mode="ask", **actor)
     tool = wrap_with_approval(AgentTool(name="bash", label="bash", description="test",
         parameters={"type":"object"}, execute=execute), request, lambda event: None)
-    assert tool._interaction_manifest("ask", {"command":"echo test"}) is not None
+    assert tool._interaction_manifest("ask", {"command":"make test"}) is not None
     update_permission("one", "bypass", 0, actor)
-    assert tool._interaction_manifest("allowed", {"command":"echo test"}) is None
+    assert tool._interaction_manifest("allowed", {"command":"make test"}) is None
     update_permission("one", "ask", 1, actor)
-    result = asyncio.run(tool.execute("allowed", {"command":"echo test"}, None, None))
+    result = asyncio.run(tool.execute("allowed", {"command":"make test"}, None, None))
     assert result.details["reason_code"] == "PERMISSION_REVIEW_STALE"
     assert calls == []
-    assert tool._interaction_manifest("next", {"command":"echo test"}) is not None
+    assert tool._interaction_manifest("next", {"command":"make test"}) is not None
     assert request.permission_mode == "ask"
 
 @pytest.mark.parametrize("isolation, warned", [("host", True), ("os_sandbox", False)])

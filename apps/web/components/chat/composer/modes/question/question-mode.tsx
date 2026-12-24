@@ -497,7 +497,7 @@ function StepBody({
       <>
         {simple && step.args.action === "input"
           ? <PlainApproval tool="terminal_use" args={step.args} outsideSandbox={false} allowedScopes={step.allowedScopes} /> : null}
-        <TerminalApproval args={step.args} />
+        <TerminalApproval args={step.args} reason={step.reason} />
       </>
     );
   }
@@ -513,7 +513,7 @@ function StepBody({
         <div className={styles.prompt}>{prompt}</div>
         {simple ? <PlainApproval tool={tool} args={step.args} outsideSandbox={!!esc} allowedScopes={step.allowedScopes} /> : null}
         {command ? <OperationCode value={command} language="bash" /> : null}
-        {/* An outside agent says why it asks, and what else allowing it opens, above what it asks for. */}
+        {/* Why it is asked, the rules a longer yes keeps, and what else allowing it opens, above what it asks for. */}
         {summary && (esc || tool === "permissions") ? <pre className={approvalStyles.summary}>{summary}</pre> : null}
         {!esc && tool !== "permissions" && step.args && Object.keys(step.args).length > 0 && (step.reason || step.writeRoot) ? (
           <pre className={approvalStyles.summary}>{[

@@ -11,7 +11,7 @@
 <tr><th scope="row">Manual</th><td class="run">执行</td><td class="ask">询问你</td><td class="ask">询问你</td></tr>
 <tr><th scope="row">Plan</th><td class="run">执行</td><td class="ask">询问你</td><td class="deny">拒绝</td></tr>
 </tbody></table>
-<p class="note">不需要判定：安全的读取工具，以及少数只查看状态的调用。</p>
+<p class="note">不需要判定：安全的读取工具、少数只查看状态的调用，以及只读取的命令，例如 <code translate="no">ls</code>、<code translate="no">grep</code> 或 <code translate="no">git status</code>。</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">项目</th><th scope="col">说明</th></tr></thead>
 <tbody>
@@ -56,8 +56,8 @@
 <tr><th scope="row">提问卡片</th><td>每个问题在控件上方。多问题和表单字段一起用<strong>提交回答</strong>提交，答案继续对应问题显示。跳过会告诉模型该问题没有回答。</td></tr>
 <tr><th scope="row">先讨论</th><td>写的话代替回答交给模型，模型在同一轮回应，卡片保留你写的内容。</td></tr>
 <tr><th scope="row">主输入框</th><td>仍用于普通消息。</td></tr>
-<tr><th scope="row"><strong>允许此对话</strong></th><td>规则只保存到当前会话。目前 <a href="computer-use.zh.html#approval"><code translate="no">computer_use</code></a> 提供；规则按应用、整个屏幕或你的 Chrome、Edge 命名，覆盖在里面做的一切，包括页面脚本。应用名含 <code translate="no">*</code>、<code translate="no">?</code> 或 <code translate="no">[</code>，或以 <code translate="no">:*</code> 结尾时，只能允许一次。你设置的机器直接操作，不询问；判定调用时找不到的目标改按模式处理。</td></tr>
-<tr><th scope="row"><strong>始终允许</strong></th><td>提供时，把支持的确切操作规则保存到当前项目。只允许单次的请求不提供持久授权。</td></tr>
+<tr><th scope="row"><strong>允许此对话</strong></th><td>卡片写明的规则只保存到当前会话。对 <a href="computer-use.zh.html#approval"><code translate="no">computer_use</code></a>，规则按应用、整个屏幕或你的 Chrome、Edge 命名，覆盖在里面做的一切，包括页面脚本。应用名含 <code translate="no">*</code>、<code translate="no">?</code> 或 <code translate="no">[</code>，或以 <code translate="no">:*</code> 结尾时，只能允许一次。你设置的机器直接操作，不询问；判定调用时找不到的目标改按模式处理。</td></tr>
+<tr><th scope="row"><strong>始终允许</strong></th><td>把卡片写明的规则保存到当前项目。命令里仍会询问的每一部分各保存一条规则：<code translate="no">mkdir a &amp;&amp; echo x &gt; a/b &amp;&amp; ls a</code> 保存 <code translate="no">bash(mkdir:*)</code> 和 <code translate="no">bash(echo x &gt; a/b)</code>。<code translate="no">rm -rf ~</code> 这类破坏性命令、替你发送的消息，以及询问规则点名的调用，只能允许一次。</td></tr>
 </tbody></table>
 <details>
 <summary>投递、等待和文件新鲜度</summary>
@@ -109,7 +109,10 @@
 <li>删除规则影响后续授权，不改变已执行的操作。</li>
 <li>Windows 路径用正斜杠可避免转义歧义，如 <code translate="no">read(C:/Users/me/project/**)</code>。盘符路径里的普通反斜杠会保留。规则语法用 <code translate="no">\\</code>、<code translate="no">\(</code>、<code translate="no">\)</code> 转义自身字符。JSON 配置还要遵守 JSON 的反斜杠转义。</li>
 <li>同一个文件不管怎么写，路径规则都能匹配：正反斜杠、短文件名、指向该文件夹的链接。拒绝和询问规则不分大小写，也能匹配从工作目录出发的相对路径；允许规则按完整路径和磁盘上保存的大小写比较。网络共享写成 <code translate="no">//server/share/**</code>，或者粘贴时全程用反斜杠。</li>
-<li>命令在 PowerShell 里运行时，含 <code translate="no">{</code>、<code translate="no">}</code> 或 <code translate="no">,</code> 的命令只按原文精确匹配允许规则，也就是<strong>始终允许</strong>保存的那条。拒绝和询问规则照常读取。</li>
+<li>命令的允许规则按一行里的每条命令分别检查：<code translate="no">npm test &amp;&amp; git push</code> 的两条命令都有规则覆盖时才直接运行。只读取的命令不需要规则。<code translate="no">bash(git:*)</code> 这样的规则不覆盖把输出写入文件的命令。</li>
+<li>含有命令替换、here-document、循环或其他不会拆开的语法的一行，以及 PowerShell 里含 <code translate="no">{</code>、<code translate="no">}</code> 或 <code translate="no">,</code> 的一行，只按原文精确匹配允许规则，也就是<strong>始终允许</strong>保存的那条。拒绝和询问规则照常读取。</li>
+<li>保存的规则里，<code translate="no">[*]</code>、<code translate="no">[?]</code> 和 <code translate="no">[[]</code> 表示字符 <code translate="no">*</code>、<code translate="no">?</code> 和 <code translate="no">[</code> 本身。</li>
+<li><code translate="no">read</code> 的拒绝或询问规则写到了读取命令的某个文件时，该命令会询问：拒绝 <code translate="no">read(**/.env)</code> 时，<code translate="no">cat .env</code> 在任何模式下都询问。</li>
 <li>其他 Agent 的 <code translate="no">PowerShell</code> 或 <code translate="no">cmd</code> 工具发出的命令按该 shell 的语法读取，OpenProgram 自己的命令在 Git Bash 里运行时也一样。拒绝规则 <code translate="no">bash(rm -rf *)</code> 因此也适用于 <code translate="no">Remove-Item -Recurse -Force</code> 和 <code translate="no">rd /s /q</code>，前面有 <code translate="no">if exist x</code>、<code translate="no">call</code> 或 <code translate="no">for … do</code> 时也一样。</li>
 <li>存在针对 <code translate="no">rm</code>、<code translate="no">mv</code> 或 <code translate="no">cp</code> 的拒绝或询问规则时，用变量给出程序名的 <code translate="no">cmd</code> 命令（如 <code translate="no">%x% /s y</code>）会先询问。</li>
 <li>在 Windows 上，写给 <code translate="no">git</code> 的拒绝或询问规则也适用于 <code translate="no">git.exe</code>、<code translate="no">git.cmd</code>、该程序的完整路径，以及 <code translate="no">cmd /c</code> 或 <code translate="no">powershell -Command</code> 里的命令。允许规则只匹配命令原文。</li>

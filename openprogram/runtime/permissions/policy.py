@@ -52,6 +52,30 @@ def one_shot_approval(name: str, args: dict | None) -> bool:
     return sends_on_behalf(name)
 
 
+def kept_rules(name: str, args: dict, rules=None) -> list[str]:
+    """The allow rules a yes to this call can be kept as, for the conversation or the
+    project, beside those ``rules`` hold. Empty when a yes covers this call only: a
+    call rated critical, a message sent for the user, a call no rule can name."""
+    from openprogram.runtime.permissions.auto_mode.risk_tier import assess_tool_risk
+    from openprogram.runtime.permissions.rule import rules_for_yes
+    if not isinstance(args, dict) or one_shot_approval(name, args) or assess_tool_risk(name, args).tier == "critical":
+        return []
+    return rules_for_yes(name, args, [raw for behavior, raw in rules_for_tool(rules, name) if behavior == "allow"])
+
+
+def kept_text(name: str, rules: list[str]) -> str:
+    """What an approval card says about ``rules``: that a yes beyond this call keeps them."""
+    if not rules or _screen_profile(name) is not None:
+        # The card of a screen names the application, the screen or the browser itself.
+        return ""
+    shown = [raw.replace("\x1e", ", ") for raw in rules]
+    return "\n".join((
+        "Allowed for this conversation or always, this is what is no longer asked about:",
+        "选择“允许此对话”或“始终允许”后，不再询问的是：",
+        *(raw if len(raw) <= 300 else f"{raw[:300]}…" for raw in shown),
+    ))
+
+
 # A screen is granted whole, once: what the target's provider asks about
 # (an application, the whole screen, the user's own browser), with everything
 # done in it (clicks, typing, page scripts). In the modes that ask, the first
@@ -113,6 +137,8 @@ def match_rule(rules, tool_name: str, args: dict, *, shell: str | None = None,
     """The owner's rule that decides this call, as (verdict, rule text), or (None, None).
 
     deny > ask > allow; within each, rules run in the order they were merged.
+    A command text is allowed when each of its commands only reads or is covered
+    by an allow rule (``rule.allowed_by``).
     ``shell`` is ``"powershell"`` or ``"cmd"`` when an outside agent runs the
     command there, whatever shell OpenProgram's own commands run in.
     ``session_id`` is the conversation whose own allow rule for a website
@@ -121,7 +147,7 @@ def match_rule(rules, tool_name: str, args: dict, *, shell: str | None = None,
     if rules is None:
         return None, None
     from openprogram.runtime.permissions.rule import (
-        parse_command, parse_rule, pattern_matches, rule_aliases, unread_powershell_targets,
+        allowed_by, is_command, parse_command, parse_rule, pattern_matches, rule_aliases, unread_powershell_targets,
     )
     cmd = None  # 惰性求值：只在遇到 per-pattern 规则时解析命令
     aliases: tuple[str, ...] = ()
@@ -132,6 +158,10 @@ def match_rule(rules, tool_name: str, args: dict, *, shell: str | None = None,
     for behavior, ruleset in (("deny", rules.deny), ("ask", rules.ask), ("allow", rules.allow)):
         if behavior == "ask" and unread is not None:
             return "ask", unread
+        if behavior == "allow" and isinstance(args, dict) and is_command(tool_name, args, shell):
+            mine = [raw for raw in ruleset if _tool_name_matches(parse_rule(raw).tool_name, tool_name)]
+            covering = allowed_by(mine, args, shell)
+            return ("allow", covering[0]) if covering else (None, None)
         for raw in ruleset:
             rv = parse_rule(raw)
             if not _tool_name_matches(rv.tool_name, tool_name):
@@ -166,9 +196,14 @@ def match_rule(rules, tool_name: str, args: dict, *, shell: str | None = None,
 def explain_rules(rules, tool_name: str, args: dict) -> dict:
     """Dry-run rule evaluation: return matching rules and the winning decision."""
     from openprogram.runtime.permissions.modes import PermissionRules
+    from openprogram.runtime.permissions.rule import allowed_by, is_command
 
     matches = []
     for decision in ("deny", "ask", "allow"):
+        if decision == "allow" and is_command(tool_name, args):
+            mine = [raw for _, raw in rules_for_tool(PermissionRules(allow=rules.allow), tool_name)]
+            matches += [{"decision": decision, "rule": raw} for raw in allowed_by(mine, args)]
+            continue
         for raw in getattr(rules, decision):
             single = PermissionRules(**{decision: [raw]})
             if match_rule(single, tool_name, args)[0] == decision:
@@ -180,6 +215,19 @@ def explain_rules(rules, tool_name: str, args: dict) -> dict:
         "decision": winning or "unmatched",
         "matches": matches,
     }
+
+
+def _rule_on_a_file_read(rules, name: str, args: dict, session_id: str | None) -> str | None:
+    """The deny or ask rule for ``read`` that names a file a reading command opens."""
+    from openprogram.runtime.permissions.rule import files_read, is_command
+    if not isinstance(args, dict) or not is_command(name, args) \
+            or all(behavior == "allow" for behavior, _raw in rules_for_tool(rules, "read")):
+        return None
+    for path in files_read(args):
+        verdict, raw = match_rule(rules, "read", {"file_path": path}, session_id=session_id)
+        if verdict in ("deny", "ask"):
+            return raw
+    return None
 
 
 def _files_are_remote() -> bool:
@@ -659,6 +707,8 @@ def _decide(agent_tool, req, args: dict, *, allowed_by: str | None = None) -> De
         _its_verdict, _its_rule = match_rule(_rules, *_later, session_id=_req_sid)
         if _its_verdict == "deny" or _its_verdict == "ask" and verdict != "ask":
             verdict, rule = _its_verdict, _its_rule
+    if verdict not in ("deny", "ask") and (_read_rule := _rule_on_a_file_read(_rules, name, args, _req_sid)):
+        verdict, rule = "ask", _read_rule
     if verdict == "deny":
         return _deny(refusal.rule_deny(name, args, rule, rule_origin(req.session_id, rule, "deny")), rule=rule)
     # Plan's read-only promise outranks the owner's ask and allow rules. The

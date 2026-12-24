@@ -31,9 +31,13 @@ SAFE_AUTO_ALLOWLIST = frozenset({
 
 
 def safe_call(name: str, args) -> bool:
-    """A call that only reads: an allowlisted tool, or a single entry's read action."""
+    """A call that only reads: an allowlisted tool, a command that only reads, or a single entry's read action."""
     if name in SAFE_AUTO_ALLOWLIST:
         return True
+    if name == "bash" and isinstance(args, dict):
+        # Not the profile's ``reads_only``: calls that have it run side by side, and ``cd`` must not.
+        from openprogram.runtime.permissions.rule import command_only_reads
+        return command_only_reads(args)
     # A tool whose arguments decide whether it only reads says so in its
     # profile (``self_update`` reads in its status and versions actions).
     from openprogram.runtime.permissions import tool_profiles
