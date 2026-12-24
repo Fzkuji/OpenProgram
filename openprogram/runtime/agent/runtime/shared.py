@@ -252,14 +252,6 @@ def _build_llm_error(
         had_image as _had_image,
     )
 
-    # Try to pull HTTP status from the cause if the provider attached
-    # it (HTTP providers stash it on the exc via ProviderStreamError).
-    http_status = getattr(cause, "http_status", None) or getattr(
-        cause, "status_code", None
-    )
-    retry_after_s = getattr(cause, "retry_after_s", None)
-    error_text = getattr(cause, "error_text", "") or ""
-
     if override_reason is not None:
         reason = override_reason
         # An overridden reason (currently only TIMEOUT) is always
@@ -268,11 +260,7 @@ def _build_llm_error(
         # deadline, not because the kind was permanent.
         retryable = False
     else:
-        reason, kind_retryable = classify_error(
-            cause,
-            http_status=http_status,
-            error_text=error_text,
-        )
+        reason, kind_retryable = classify_error(cause)
         # Even if the underlying kind was retryable, when we gave up
         # because the budget was exhausted, retryable stays True
         # (caller may decide to retry the whole turn with a fresh
@@ -288,8 +276,9 @@ def _build_llm_error(
         message=message,
         reason=reason,
         retryable=retryable,
-        http_status=http_status,
-        retry_after_s=retry_after_s,
+        # HTTP providers stash it on the exception (ProviderStreamError).
+        http_status=getattr(cause, "http_status", None) or getattr(cause, "status_code", None),
+        retry_after_s=getattr(cause, "retry_after_s", None),
         attempts=attempts,
         elapsed_s=elapsed_s,
         had_image=_had_image(content),
@@ -326,18 +315,10 @@ def _fire_on_retry(
         classify_error,
     )
 
-    http_status = getattr(cause, "http_status", None) or getattr(
-        cause, "status_code", None
-    )
-    reason, _ = classify_error(
-        cause,
-        http_status=http_status,
-        error_text=getattr(cause, "error_text", "") or "",
-    )
     info = RetryInfo(
         attempt=attempt,
         max_attempts=max_attempts,
-        reason=reason,
+        reason=classify_error(cause)[0],
         sleep_s=sleep_s,
         elapsed_s=elapsed_s,
         retry_after_s=retry_after_s,

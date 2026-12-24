@@ -36,6 +36,7 @@
 
 <h2 id="new-failure">新增一种失败</h2>
 <p>抛出时用英文写消息，并在旁边写 <code translate="no">zh</code>：<code translate="no">LLMError(message=…, zh=…, reason=…)</code>。<code translate="no">failure_cause</code> 沿原因链取第一个 <code translate="no">zh</code> 和第一条 <code translate="no">failure</code> 记录，因此包装它的错误不会丢掉这两者。外部 Agent 的说明集中在 <code translate="no">runtime/harnesses/failure.py</code>；<code translate="no">signed_out</code> 从 <code translate="no">harnesses/machine.py</code> 取得每个 Agent 在每台机器上的登录命令。</p>
+<p>供应商的一种新说法，是 <code translate="no">failures/errors.py</code> 的 <code translate="no">_RULES</code> 里的一条规则和 <code translate="no">test_read_failure.py</code> 里的一行。其他代码不比对它。见<a href="error-and-timeout-mechanism.zh.html#classification">分类</a>。</p>
 
 <h2 id="event-shape">事件</h2>
 <pre translate="no"><code>{"type": "error", "content": "&lt;text&gt;", "error_detail": "&lt;text&gt;", "reason": "&lt;reason&gt;",
@@ -46,7 +47,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">位置</th><th scope="col">作用</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">models/providers/failures/errors.py</code></th><td><code translate="no">ErrorReason</code>、<code translate="no">LLMError</code>、<code translate="no">classify_error</code>、<code translate="no">taxonomy_fields</code>；<code translate="no">stream_retry</code> 据此退避。<code translate="no">error_kind</code> 沿被包装的原因找出更细的稳定名称（<code translate="no">stream_idle</code>、<code translate="no">stream_total</code>、<code translate="no">model_unavailable</code>、<code translate="no">auth</code>…）</td></tr>
+<tr><th scope="row"><code translate="no">models/providers/failures/errors.py</code></th><td><code translate="no">ErrorReason</code>、<code translate="no">LLMError</code>、<code translate="no">read_failure</code>，以及读取其条目的 <code translate="no">classify_error</code>、<code translate="no">taxonomy_fields</code>、<code translate="no">failure_cause</code>；<code translate="no">stream_retry</code> 据此退避。<code translate="no">error_kind</code> 沿被包装的原因找出更细的稳定名称（<code translate="no">stream_idle</code>、<code translate="no">stream_total</code>、<code translate="no">model_unavailable</code>、<code translate="no">auth</code>…）</td></tr>
 <tr><th scope="row"><code translate="no">runtime/agent/loop/driver.py</code></th><td>Agent 边界；在消息上设 <code translate="no">error_reason</code>、<code translate="no">error_retryable</code>、<code translate="no">error_retry_after_s</code>。供应商明确说出的拒绝（没有余额或额度、登录被拒或过期、套餐或地区不提供）只记一行 warning 日志，写明供应商和原因；其他失败照旧把 traceback 打到 stderr</td></tr>
 <tr><th scope="row"><code translate="no">runtime/conversation/turn_runtime/error_path.py</code></th><td>对话轮；分类、保存 <code translate="no">error_metadata</code>、填 <code translate="no">TurnResult</code></td></tr>
 <tr><th scope="row"><code translate="no">interfaces/server/transcript/rows.py</code></th><td>从存储的消息投影出这些字段，并加上 <code translate="no">errorHeadline</code> 和 <code translate="no">errorHeadlineZh</code></td></tr>

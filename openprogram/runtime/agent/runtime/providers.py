@@ -736,6 +736,7 @@ class ProvidersOperations:
         if final is None:
             raise RuntimeError("Agent session produced no assistant message")
         if final.stop_reason == "error":
+            from openprogram.models.providers.failures.errors import ENTRIES, LLMError
             message = (final.error_message
                 or f"Agent session ended with stop_reason='error' but no "
                 f"error_message (model={final.model!r})")
@@ -746,19 +747,11 @@ class ProvidersOperations:
                 and not final.error_transport_exhausted
             )
             if not inferred_unknown and (final.error_retryable is not None or final.error_reason is not None):
-                from openprogram.models.providers.failures.errors import ErrorReason, LLMError
-
-                error = LLMError(
-                    message=message,
-                    reason=ErrorReason(final.error_reason or "unknown"),
-                    retryable=bool(final.error_retryable),
-                    retry_after_s=final.error_retry_after_s,
-                    provider=final.provider,
-                    model=final.model,
-                    failure=final.error_cause,
-                )
+                error = LLMError.of_reply(final, message)
             else:
                 error = RuntimeError(message)
+                if inferred_unknown:
+                    error.read_entry = ENTRIES["unknown"]  # type: ignore[attr-defined]
                 error.failure = final.error_cause  # type: ignore[attr-defined]
             if (model_call_budget is not None and session_max_iterations is not None
                     and self.last_agent_iteration_count >= session_max_iterations):

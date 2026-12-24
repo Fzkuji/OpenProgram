@@ -24,13 +24,19 @@ strategy — RuntimeError + message regex loses that information.
 from __future__ import annotations
 
 import enum
+import errno
 import html
 import re
+import time
 from dataclasses import dataclass
-from typing import Any, Optional
+from typing import Any, Callable, NamedTuple, Optional
 
 from openprogram.host.cancellation import Cancelled, check_cancelled
 from openprogram.host.errors import OpenProgramError
+from openprogram.models.providers.failures.limit_reset import (
+    SHORT_WAIT_S, is_plan_limit, limit_name, reset_from_text,
+)
+from openprogram.models.providers.failures.overflow import is_overflow_text
 
 
 class ExecInterrupt(BaseException):
@@ -166,6 +172,20 @@ class LLMError(OpenProgramError):
         # str(exc) without our __str__ override still reads cleanly.
         super().__init__(self.message)
 
+    @classmethod
+    def of_reply(cls, reply: Any, message: str) -> "LLMError":
+        """The failure a reply (``AssistantMessage``) ended with, raised again as it was read."""
+        known = reply.error_reason in {reason.value for reason in ErrorReason}
+        error = cls(
+            message=message,
+            reason=ErrorReason(reply.error_reason) if known else ErrorReason.UNKNOWN,
+            retryable=bool(reply.error_retryable), retry_after_s=reply.error_retry_after_s,
+            provider=reply.provider, model=reply.model, failure=reply.error_cause,
+        )
+        if known:
+            error.read_entry = Entry("", error.reason, error.retryable)  # type: ignore[attr-defined]
+        return error
+
     @property
     def code(self) -> str:
         return self.reason.value if isinstance(self.reason, ErrorReason) else str(self.reason)
@@ -192,35 +212,6 @@ class LLMError(OpenProgramError):
         return " ".join(parts)
 
 
-# Tokens that mark the exception text as a permanent error even when
-# no HTTP status is available (CLI provider errors, ValueError from
-# auth resolution, etc). Kept as substrings so we can match the
-# noisy multi-line strings provider SDKs hand us.
-_PERMANENT_MARKERS_AUTH = (
-    "unauthorized",
-    "invalid api key",
-    "invalid_api_key",
-    "login expired",
-    "login failed",
-    "re-auth",
-    "no api key",
-)
-_PERMANENT_MARKERS_INVALID = (
-    "not a valid image",
-    "invalid image",
-    "image data is not",
-)
-_PERMANENT_MARKERS_CONTEXT = (
-    "context length",
-    "context window",
-    "maximum context",
-    "context_length_exceeded",
-)
-_PERMANENT_MARKERS_POLICY = (
-    "content policy",
-    "content_policy",
-    "safety system",
-)
 # An account out of money. Providers send it as 402, as 429 (OpenAI's
 # ``insufficient_quota``) and also as 401 or 403 (OpenCode Zen answers a
 # zero balance with 401 ``CreditsError`` "Insufficient balance"), so the body
@@ -307,31 +298,6 @@ def is_quota_spent(text: str) -> bool:
     return _daily_quota(low) or (any(m in low for m in _PERMANENT_MARKERS_QUOTA) and not _short_limit(low))
 
 
-# Provider-internal generation failures that arrive WITHOUT an HTTP
-# status (e.g. xAI's mid-stream ``APIError: Internal error during token
-# generation``). Same recovery as a 5xx: retryable provider_internal.
-_TRANSIENT_MARKERS_INTERNAL = (
-    "internal error",
-    "internal_error",
-    "internal server error",
-)
-# Transport / transient keywords for the fallback path when we don't
-# have a status code and the exception type is something opaque
-# (CLI subprocess error string, third-party SDK wrapper, etc).
-_TRANSIENT_KEYWORDS = (
-    "rate limit",
-    "overloaded",
-    "service unavailable",
-    "service_unavailable",
-    "upstream connect",
-    "connection refused",
-    "connection reset",
-    "connection aborted",
-    "broken pipe",
-    "temporarily",
-    "timeout",
-    "timed out",
-)
 # Exception class names that always mean "network layer hiccup". Kept
 # as names (not isinstance) so we don't have to import httpx /
 # requests at module load — providers that never use them won't pay
@@ -365,6 +331,11 @@ _TRANSPORT_EXC_NAMES = frozenset({
     # asyncio low-level
     "IncompleteReadError",
 })
+# Those of a host that could not be reached, against a connection that broke.
+_UNREACHABLE_EXC_NAMES = frozenset({
+    "ConnectError", "ConnectTimeout", "APIConnectionError", "ConnectionRefusedError",
+    "gaierror", "SocketUnavailable",
+})
 
 
 _WEB_PAGE_START = re.compile(r"<!doctype\s+html|<html[\s>]", re.IGNORECASE)
@@ -387,126 +358,200 @@ def web_page_text(body: str) -> Optional[str]:
     return text if len(text) <= WEB_PAGE_TEXT_CHARS else text[:WEB_PAGE_TEXT_CHARS - 1] + "\u2026"
 
 
+class Entry(NamedTuple):
+    """What a failure was, and all that follows from it."""
+    name: str
+    reason: ErrorReason
+    retryable: bool = False
+    cause: Optional[str] = None
+
+
+# What stopped a reply, in the terms a person acts on. Beside the reason
+# (which says how to retry), the cause says which limit or refusal it was:
+# a spent quota (and when it resets), a rejected key, a region or plan that
+# is not served, or a host that could not be reached.
+CAUSE_QUOTA = "quota_exhausted"
+CAUSE_INVALID_KEY = "invalid_key"
+CAUSE_NOT_AVAILABLE = "not_available"
+CAUSE_UNREACHABLE = "unreachable"
+
+ENTRIES = {entry.name: entry for entry in (
+    Entry("quota", ErrorReason.AUTHORIZATION, cause=CAUSE_QUOTA),
+    Entry("key", ErrorReason.AUTHENTICATION, cause=CAUSE_INVALID_KEY),
+    Entry("sign_in", ErrorReason.AUTHENTICATION),
+    Entry("model", ErrorReason.AUTHORIZATION, cause=CAUSE_NOT_AVAILABLE),
+    Entry("unknown_model", ErrorReason.INVALID_REQUEST),
+    Entry("access", ErrorReason.AUTHORIZATION, cause=CAUSE_NOT_AVAILABLE),
+    Entry("address", ErrorReason.NETWORK_BLOCK),
+    Entry("too_long", ErrorReason.CONTEXT_LENGTH),
+    Entry("content", ErrorReason.CONTENT_POLICY),
+    Entry("request", ErrorReason.INVALID_REQUEST),
+    Entry("rate", ErrorReason.RATE_LIMIT, True),
+    Entry("overloaded", ErrorReason.PROVIDER_INTERNAL, True),
+    Entry("server", ErrorReason.PROVIDER_INTERNAL, True),
+    Entry("unreachable", ErrorReason.TRANSPORT, True, CAUSE_UNREACHABLE),
+    Entry("connection", ErrorReason.TRANSPORT, True),
+    Entry("unknown", ErrorReason.UNKNOWN),
+)}
+
+
+def _words(pattern: str) -> Callable[[str], Any]:
+    return re.compile(pattern, re.IGNORECASE).search
+
+
+def _allowance_spent(text: str) -> bool:
+    """A spent quota or credit, also in the sentence of an outside agent. A limit
+    that clears within two minutes is a request rate."""
+    if is_quota_spent(text):
+        return True
+    if not is_plan_limit(text):
+        return False
+    now = time.time()
+    reset = reset_from_text(text, now)
+    return reset is None or reset - now > SHORT_WAIT_S
+
+
+#: The words for a region or a plan that is not served.
+not_served = _words(
+    r"unsupported_country|country, region, or territory|not (?:available|supported) in your (?:region|country)"
+    r"|region is not supported|not (?:available on|included in) your plan|upgrade your plan"
+    r"|(?:not|no) (?:have )?access to (?:the )?model")
+
+_ANY = (None, *range(400, 600))
+_SERVER = tuple(range(500, 600))
+#: In order: the entry, the statuses its words count for (None: no status is known), the words. The first match wins.
+_RULES = (
+    ("quota", _ANY, _allowance_spent),
+    ("too_long", (None, 400, 413, 422, 500), is_overflow_text),
+    ("content", (None, 400, 403), _words(r"content[ _]policy|safety system")),
+    ("request", (None, 400), _words(r"not a valid image|invalid image|image data is not|could not process image")),
+    ("key", (None, 400, 401, 403), _words(
+        r"\b(?:invalid|incorrect)[ _](?:x-)?api[ _-]key|api[ _]key(?: is)?[ _](?:not valid|invalid|revoked)"
+        r"|invalid authentication|authentication_error|\bno api key\b|no such key|key is disabled")),
+    # A 403 that names the credential itself; any other is about the model, the region or the plan.
+    ("key", (403,), _words(r"revoked|expired|invalid[ _]token|unauthenticated|permission[ _]denied"
+                           r"|(?:account|key) (?:has been|is) disabled|deactivated")),
+    ("sign_in", (None,), _words(
+        r"\b(?:login|sign-in|token|authentication) (?:has |have )?(?:expired|failed)\b|\bre-auth"
+        r"|\bnot (?:signed|logged) in\b|\bauthentication required\b")),
+    ("key", (None,), _words(r"\bunauthorized\b")),
+    ("unknown_model", (400, 404), _words(r"model[ _]not[ _]found|\bmodel\b[^\n]{0,80}(?:not found|does not exist)")),
+    ("model", (None, 400, 403, 404), _words(
+        r"(?:not|no) (?:have )?access to (?:the )?model|does not exist or you do not have access"
+        r"|model[ _](?:is )?not[ _]available|not allowed to use model|unsupported model|organization must be verified")),
+    ("model", (403, 404), _words(r"model[ _]not[ _]found|not supported for this model")),
+    ("access", (None, 400, 403, 404), not_served),
+    ("access", (None, 400, 404), _words(r"permission_(?:denied|error)")),
+    ("overloaded", (None, 400, *_SERVER), _words(
+        r"overloaded|at capacity|over capacity|high demand|service[ _]unavailable")),
+    ("rate", (None, 400), _words(r"rate[ _-]?limit|too many requests")),
+)
+#: What a status says where no words above decided.
+_STATUSES = {401: "key", 402: "quota", 403: "access", 413: "too_long", 429: "rate", 529: "overloaded"}
+
+_says_unreachable = _words(
+    rf"\b(?:{'|'.join(_UNREACHABLE_EXC_NAMES)})\b|connection (?:refused|error)\b|name or service not known"
+    r"|nodename nor servname|getaddrinfo failed|temporary failure in name resolution|network is unreachable"
+    r"|no route to host|could not resolve host")
+_says_server = _words(r"internal(?: server)?[ _]error")
+_says_broken = _words(
+    rf"\b(?:{'|'.join(_TRANSPORT_EXC_NAMES)})\b|upstream connect|connection (?:reset|aborted)|broken pipe|temporarily"
+    r"|\btime(?:d )?out(?![a-z0-9])")
+
+_SAID_STATUS = re.compile(r"\b(?:error code|api error|http(?: error)?|status(?: code)?)[: ]+([45]\d\d)\b", re.IGNORECASE)
+
+
+def _is_own(exc: BaseException) -> bool:
+    """An error of the program itself, or a refusal it words itself (``zh``): its
+    words name a key, a file or a setting and say nothing about the provider."""
+    return (isinstance(exc, (LookupError, TypeError, AttributeError, ImportError, AssertionError, ArithmeticError))
+            or isinstance(exc, OSError) and (exc.errno == errno.ENOSPC or bool(exc.errno and exc.filename))
+            or type(exc).__name__ == "MemoryPolicyError" or bool(getattr(exc, "zh", "")))
+
+
+def _text_of(chain: list[BaseException]) -> str:
+    return " ".join(f"{e} {getattr(e, 'error_text', '') or ''}" for e in chain if not _is_own(e))
+
+
+def _status_of(chain: list[BaseException], text: str) -> Optional[int]:
+    """The status the provider answered with. An error event of an open stream
+    arrives with that stream's 200, which says nothing about the failure."""
+    found = next((s for e in chain for s in (getattr(e, name, None) for name in ("http_status", "status_code", "code"))
+                  if isinstance(s, int) and 400 <= s < 600), None)
+    said = _SAID_STATUS.search(text) if found is None else None
+    return int(said[1]) if said else found
+
+
+def read_failure(exc: BaseException, *, http_status: Optional[int] = None, error_text: str = "") -> Entry:
+    """What a failure was, as one of :data:`ENTRIES`.
+
+    The only code that compares the words of a provider. The program's own
+    errors are not read by words; then the rules decide, then the status, then
+    the class of the exception, then the words of a connection failure.
+
+    ``http_status`` and ``error_text`` are what a caller knows beside the
+    exception. The exception keeps its entry (``read_entry``), and so does one
+    raised from it, so nothing is read again after it was put in other words.
+    """
+    if not http_status and not error_text:
+        kept = next((e.read_entry for e in _chain(exc, raised_from=True) if hasattr(e, "read_entry")), None)
+        if kept is not None:
+            return kept
+    entry = vars(exc)["read_entry"] = ENTRIES[_entry_name(exc, http_status, error_text)]
+    return entry
+
+
+def _entry_name(exc: BaseException, http_status: Optional[int], error_text: str) -> str:
+    if _is_own(exc):
+        return "unknown"
+    chain = _chain(exc)
+    text = f"{_text_of(chain)} {error_text}"
+    status = http_status if http_status and http_status >= 400 else _status_of(chain, text)
+    # The provider's API answers in JSON. A web page instead comes from the
+    # network edge in front of it, which refused the address the request came
+    # from: nothing about the account.
+    if status == 403 and (any(getattr(e, "web_page", False) for e in chain) or web_page_text(text) is not None):
+        return "address"
+    # A sign-in whose refresh token is spent: only signing in again helps.
+    if status is None and any(cls.__name__ == "AuthNeedsReauthError" for e in chain for cls in type(e).__mro__):
+        return "sign_in"
+    for name, statuses, says in _RULES:
+        if status in statuses and says(text):
+            return name
+    if status is not None:
+        return _STATUSES.get(status) or ("server" if status >= 500 else "request")
+    # SDKs re-raise network failures under their own types ("Connection
+    # error.") with the httpx error as the cause.
+    classes = {type(e).__name__ for e in chain}
+    if classes & _UNREACHABLE_EXC_NAMES or _says_unreachable(text):
+        return "unreachable"
+    if classes & _TRANSPORT_EXC_NAMES:
+        return "connection"
+    return "server" if _says_server(text) else "connection" if _says_broken(text) else "unknown"
+
+
 def classify_error(
     exc: BaseException,
     *,
     http_status: Optional[int] = None,
     error_text: str = "",
 ) -> tuple[ErrorReason, bool]:
-    """Best-effort classification of an arbitrary exception.
-
-    Returns ``(reason, retryable)``. Logic order:
-
-      1. HTTP status (most reliable) — 429 / 5xx retryable, 4xx not
-      2. Exception type name — transport-layer types are retryable
-      3. Message substring fallback — covers CLI providers / SDK
-         wrappers that don't expose a status
-
-    Callers may pass ``error_text`` when the body text isn't already
-    in ``str(exc)`` (e.g. an httpx response body that's separate
-    from the exception).
-    """
+    """``(reason, retryable)``: what an :class:`LLMError` states, else what :func:`read_failure` reads."""
     if isinstance(exc, LLMError):
         return exc.reason, exc.retryable
-    msg = (str(exc) + " " + (error_text or "")).lower()
-
-    if http_status is not None:
-        if http_status == 429:
-            # A spent subscription quota also arrives as 429, but it
-            # resets hours or days out — calling it RATE_LIMIT sends the
-            # caller into a retry it can never win, and tells the user
-            # "too many requests" when the real answer is "your plan is
-            # out until <date>".
-            if is_quota_spent(msg):
-                return ErrorReason.AUTHORIZATION, False
-            return ErrorReason.RATE_LIMIT, True
-        if http_status in (401, 402, 403) and is_billing_exhausted(msg):
-            # No credit left, whatever status the provider chose for it.
-            return ErrorReason.AUTHORIZATION, False
-        if http_status in (500, 502, 503, 504):
-            return ErrorReason.PROVIDER_INTERNAL, True
-        if http_status == 401:
-            return ErrorReason.AUTHENTICATION, False
-        if http_status == 403:
-            # The provider's API answers in JSON. A web page instead comes
-            # from the network edge in front of it, which refused the
-            # address the request came from: nothing about the account.
-            if getattr(exc, "web_page", False) or web_page_text(error_text or str(exc)) is not None:
-                return ErrorReason.NETWORK_BLOCK, False
-            return ErrorReason.AUTHORIZATION, False
-        if http_status == 400:
-            if any(m in msg for m in _PERMANENT_MARKERS_CONTEXT):
-                return ErrorReason.CONTEXT_LENGTH, False
-            if any(m in msg for m in _PERMANENT_MARKERS_POLICY):
-                return ErrorReason.CONTENT_POLICY, False
-            return ErrorReason.INVALID_REQUEST, False
-        # Other 4xx — assume client-side, non-retryable.
-        if 400 <= http_status < 500:
-            return ErrorReason.INVALID_REQUEST, False
-        # Other 5xx beyond the well-known retry set — be conservative
-        # and treat as retryable provider internal.
-        if 500 <= http_status < 600:
-            return ErrorReason.PROVIDER_INTERNAL, True
-
-    exc_type = type(exc).__name__
-    if exc_type in _TRANSPORT_EXC_NAMES:
-        return ErrorReason.TRANSPORT, True
-    # A sign-in whose refresh token is spent: only signing in again helps.
-    if any(cls.__name__ == "AuthNeedsReauthError" for cls in type(exc).__mro__):
-        return ErrorReason.AUTHENTICATION, False
-    # SDKs re-raise network failures under their own types ("Connection
-    # error.") with the httpx error as the cause.
-    cause = exc.__cause__ or exc.__context__
-    for _ in range(3):
-        if cause is None:
-            break
-        if type(cause).__name__ in _TRANSPORT_EXC_NAMES:
-            return ErrorReason.TRANSPORT, True
-        cause = cause.__cause__ or cause.__context__
-
-    if is_billing_exhausted(msg):
-        return ErrorReason.AUTHORIZATION, False
-    if any(m in msg for m in _PERMANENT_MARKERS_AUTH):
-        return ErrorReason.AUTHENTICATION, False
-    if any(m in msg for m in _PERMANENT_MARKERS_INVALID):
-        return ErrorReason.INVALID_REQUEST, False
-    if any(m in msg for m in _PERMANENT_MARKERS_CONTEXT):
-        return ErrorReason.CONTEXT_LENGTH, False
-    if any(m in msg for m in _PERMANENT_MARKERS_POLICY):
-        return ErrorReason.CONTENT_POLICY, False
-    if "rate limit" in msg or "overloaded" in msg:
-        return ErrorReason.RATE_LIMIT, True
-    if any(m in msg for m in _TRANSIENT_MARKERS_INTERNAL):
-        return ErrorReason.PROVIDER_INTERNAL, True
-    if any(k in msg for k in _TRANSIENT_KEYWORDS):
-        return ErrorReason.TRANSPORT, True
-    # Wrapped transport errors: ProviderStreamError("RemoteProtocolError: …")
-    # carries the original exception NAME in its message (not its type), so
-    # the type check above misses it. Scan the message for a known transport
-    # name so a wrapped mid-stream hiccup still reads as retryable transport.
-    if any(t.lower() in msg for t in _TRANSPORT_EXC_NAMES):
-        return ErrorReason.TRANSPORT, True
-
-    return ErrorReason.UNKNOWN, False
+    entry = read_failure(exc, http_status=http_status, error_text=error_text)
+    return entry.reason, entry.retryable
 
 
 def taxonomy_fields(exc: BaseException) -> tuple[str | None, bool | None, float | None]:
     """``(reason_value, retryable, retry_after_s)`` for an exception — exactly
     what ``AssistantMessage.error_reason / error_retryable / error_retry_after_s``
-    carry. An :class:`LLMError` already holds them; anything else is classified.
+    carry. An :class:`LLMError` already holds them; anything else is read.
     See docs/design/providers/reliability/error-taxonomy-propagation.md.
     """
     if isinstance(exc, LLMError):
         return exc.reason.value, exc.retryable, exc.retry_after_s
-    if type(exc).__name__ == "MemoryPolicyError":
-        # Required memory that failed: no retry helps; ``error_kind`` names
-        # it ``memory_unavailable``.
-        return ErrorReason.UNKNOWN.value, False, None
-    reason, retryable = classify_error(
-        exc,
-        http_status=getattr(exc, "http_status", None) or getattr(exc, "status_code", None),
-        error_text=getattr(exc, "error_text", "") or "",
-    )
+    reason, retryable = classify_error(exc)
     declared_retryable = getattr(exc, "retryable", None)
     if isinstance(declared_retryable, bool):
         retryable = declared_retryable
@@ -548,64 +593,14 @@ def error_kind(exc: BaseException) -> str | None:
     return "auth" if reason == ErrorReason.AUTHENTICATION.value else None
 
 
-# What stopped a reply, in the terms a person acts on. Beside the reason
-# (which says how to retry), the cause says which limit or refusal it was:
-# a spent quota (and when it resets), a rejected key, a region or plan that
-# is not served, or a host that could not be reached.
-CAUSE_QUOTA = "quota_exhausted"
-CAUSE_INVALID_KEY = "invalid_key"
-CAUSE_NOT_AVAILABLE = "not_available"
-CAUSE_UNREACHABLE = "unreachable"
-
-_INVALID_KEY_MARKERS = (
-    "invalid api key",
-    "invalid_api_key",
-    "incorrect api key",
-    "invalid x-api-key",
-    "api key not valid",
-    "invalid authentication",
-    "authentication_error",
-)
-_NOT_AVAILABLE_MARKERS = (
-    "unsupported_country",
-    "country, region, or territory",
-    "not available in your region",
-    "not available in your country",
-    "region is not supported",
-    "not supported in your region",
-    "does not have access to model",
-    "not available on your plan",
-    "not included in your plan",
-    "upgrade your plan",
-    "permission_denied",
-    "permission_error",
-)
-_UNREACHABLE_EXC_NAMES = frozenset({
-    "ConnectError", "ConnectTimeout", "APIConnectionError", "ConnectionRefusedError",
-    "gaierror", "SocketUnavailable",
-})
-_UNREACHABLE_MARKERS = (
-    "connection refused",
-    "name or service not known",
-    "nodename nor servname",
-    "getaddrinfo failed",
-    "temporary failure in name resolution",
-    "network is unreachable",
-    "no route to host",
-    "could not resolve host",
-    "connecterror",
-    "connecttimeout",
-    "connection error",
-)
-
-
-def _chain(exc: BaseException) -> list[BaseException]:
+def _chain(exc: BaseException, *, raised_from: bool = False) -> list[BaseException]:
+    """The exception and those behind it; ``raised_from`` leaves out what was merely being handled."""
     seen: list[BaseException] = []
     current: BaseException | None = exc
     while current is not None and all(current is not s for s in seen) and len(seen) < 6:
         seen.append(current)
         current = (getattr(current, "cause", None) if isinstance(current, LLMError) else None) \
-            or current.__cause__ or current.__context__
+            or current.__cause__ or (None if raised_from else current.__context__)
     return seen
 
 
@@ -649,71 +644,49 @@ def failure_cause(exc: BaseException, *, now: Optional[float] = None) -> Optiona
     ``message_zh``. Neither it nor a ``failure`` an error carries is read
     from words.
     """
-    import time as _time
     chain = _chain(exc)
     known = next((e.failure for e in chain if isinstance(getattr(e, "failure", None), dict)), None)
     own = next((e for e in chain if isinstance(getattr(e, "zh", None), str) and e.zh), None)
     if known is not None or own is not None:
         said = {} if own is None else {"message": getattr(own, "message", None) or str(own), "message_zh": own.zh}
         return {**said, **(known or {})}
-    now = _time.time() if now is None else now
-    status = next((s for e in chain for s in (getattr(e, "http_status", None), getattr(e, "status_code", None))
-                   if isinstance(s, int)), None)
-    text = " ".join(str(e) + " " + str(getattr(e, "error_text", "") or "") for e in chain)
-    lowered = text.lower()
+    cause = read_failure(exc).cause
+    if cause is None:
+        return None
+    now = time.time() if now is None else now
+    text = _text_of(chain)
     provider = next((getattr(e, "provider", None) for e in chain if getattr(e, "provider", None)), None)
-
-    def result(cause: str, **extra: Any) -> dict:
-        return {"cause": cause, "http_status": status, "provider": provider,
-                "limit": extra.get("limit"), "resets_at": extra.get("resets_at"),
-                "account": extra.get("account"), "other_limits": extra.get("other_limits") or []}
-
-    from openprogram.models.providers.failures.limit_reset import (
-        SHORT_WAIT_S, is_plan_limit, limit_name, reset_from_text)
-    # An outside agent (Claude Code, Codex, Gemini CLI) says it in a sentence
-    # with no status. One that clears within two minutes is a request rate.
-    said_reset = reset_from_text(text, now) if is_plan_limit(text) else None
-    plan_limit = is_plan_limit(text) and (said_reset is None or said_reset - now > SHORT_WAIT_S)
-    if status == 402 or is_quota_spent(lowered) or plan_limit \
-            or (status == 429 and "insufficient" in lowered):
-        resets_at, _plan = _body_reset(text, now)
-        retry_after = next((getattr(e, "retry_after_s", None) for e in chain
-                            if isinstance(getattr(e, "retry_after_s", None), (int, float))), None)
-        if resets_at is None and retry_after and not _daily_quota(text):
-            resets_at = now + float(retry_after)
-        resets_at = resets_at or said_reset
-        limit = limit_name(text) if plan_limit else None
-        account = None
-        others: list[dict] = []
-        if provider:
-            try:
-                from openprogram.models.providers.usage_port import exhausted_report
-                spent = exhausted_report(provider)
-            except Exception:
-                spent = None
-            if spent is not None:
-                account, limit_record, other_records = spent
-                account = account or None
-                limit = limit_record.label
-                resets_at = resets_at or limit_record.resets_at
-                others = [{"label": o.label, "left_fraction": None if o.used_fraction is None
-                           else round(1 - o.used_fraction, 4), "resets_at": o.resets_at}
-                          for o in other_records if o.used_fraction is not None]
-        return result(CAUSE_QUOTA, limit=limit, resets_at=resets_at, account=account, other_limits=others)
-    if status == 401 or any(m in lowered for m in _INVALID_KEY_MARKERS):
-        return result(CAUSE_INVALID_KEY)
-    if status == 403:
-        if any(getattr(e, "web_page", False) for e in chain):
-            return None  # the network edge refused the address: ``blocked``
-        return result(CAUSE_NOT_AVAILABLE)
-    if any(m in lowered for m in _NOT_AVAILABLE_MARKERS):
-        return result(CAUSE_NOT_AVAILABLE)
-    if status is None and (
-        any(type(e).__name__ in _UNREACHABLE_EXC_NAMES for e in chain)
-        or any(m in lowered for m in _UNREACHABLE_MARKERS)
-    ):
-        return result(CAUSE_UNREACHABLE)
-    return None
+    found = {"cause": cause, "http_status": _status_of(chain, text), "provider": provider,
+             "limit": None, "resets_at": None, "account": None, "other_limits": []}
+    if cause != CAUSE_QUOTA:
+        return found
+    resets_at, _plan = _body_reset(text, now)
+    retry_after = next((getattr(e, "retry_after_s", None) for e in chain
+                        if isinstance(getattr(e, "retry_after_s", None), (int, float))), None)
+    if resets_at is None and retry_after and not _daily_quota(text):
+        resets_at = now + float(retry_after)
+    # An outside agent (Claude Code, Codex, Gemini CLI) says it in a sentence with no status.
+    if is_plan_limit(text):
+        found["limit"] = limit_name(text)
+        resets_at = resets_at or reset_from_text(text, now)
+    spent = None
+    if provider:
+        try:
+            from openprogram.models.providers.usage_port import exhausted_report
+            spent = exhausted_report(provider)
+        except Exception:
+            spent = None
+    if spent is not None:
+        account, limit_record, other_records = spent
+        found["account"] = account or None
+        found["limit"] = limit_record.label
+        resets_at = resets_at or limit_record.resets_at
+        found["other_limits"] = [
+            {"label": o.label, "left_fraction": None if o.used_fraction is None
+             else round(1 - o.used_fraction, 4), "resets_at": o.resets_at}
+            for o in other_records if o.used_fraction is not None]
+    found["resets_at"] = resets_at
+    return found
 
 
 def _retry_after_date_seconds(value: str) -> Optional[float]:
@@ -858,6 +831,8 @@ __all__ = [
     "CAUSE_NOT_AVAILABLE",
     "CAUSE_QUOTA",
     "CAUSE_UNREACHABLE",
+    "ENTRIES",
+    "Entry",
     "ErrorReason",
     "ExecInterrupt",
     "LLMError",
@@ -869,5 +844,6 @@ __all__ = [
     "is_billing_exhausted",
     "is_quota_spent",
     "parse_retry_after",
+    "read_failure",
     "had_image",
 ]

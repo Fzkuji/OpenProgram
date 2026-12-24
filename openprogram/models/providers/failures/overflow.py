@@ -19,19 +19,15 @@ if TYPE_CHECKING:
 OVERFLOW_PATTERNS: list[re.Pattern[str]] = [
     re.compile(r"prompt is too long", re.IGNORECASE),                         # Anthropic
     re.compile(r"input is too long for requested model", re.IGNORECASE),      # Amazon Bedrock
-    re.compile(r"exceeds the context window", re.IGNORECASE),                  # OpenAI (Completions & Responses)
     re.compile(r"input token count.*exceeds the maximum", re.IGNORECASE),     # Google (Gemini)
     re.compile(r"maximum prompt length is \d+", re.IGNORECASE),               # xAI (Grok)
     re.compile(r"reduce the length of the messages", re.IGNORECASE),          # Groq
-    re.compile(r"maximum context length is \d+ tokens", re.IGNORECASE),       # OpenRouter
     re.compile(r"exceeds the limit of \d+", re.IGNORECASE),                   # GitHub Copilot
     re.compile(r"exceeds the available context size", re.IGNORECASE),         # llama.cpp server
-    re.compile(r"greater than the context length", re.IGNORECASE),            # LM Studio
-    re.compile(r"context window exceeds limit", re.IGNORECASE),               # MiniMax
     re.compile(r"exceeded model token limit", re.IGNORECASE),                 # Kimi For Coding
-    re.compile(r"too large for model with \d+ maximum context length", re.IGNORECASE),  # Mistral
-    re.compile(r"model_context_window_exceeded", re.IGNORECASE),              # z.ai
-    re.compile(r"context[_ ]length[_ ]exceeded", re.IGNORECASE),              # Generic fallback
+    # OpenAI, OpenRouter, LM Studio, Mistral
+    re.compile(r"(?:exceed\w*|maximum|too long for|greater than)[^.\n]{0,30}\bcontext[ _](?:length|window)", re.IGNORECASE),
+    re.compile(r"context[ _](?:length|window)[ _](?:is )?(?:exceed\w*|full)", re.IGNORECASE),  # MiniMax, z.ai, OpenAI
     re.compile(r"too many tokens", re.IGNORECASE),                            # Generic fallback
     re.compile(r"token limit exceeded", re.IGNORECASE),                       # Generic fallback
 ]
@@ -45,7 +41,7 @@ _STATUS_CODE_RE = re.compile(
 )
 
 
-def _matches_overflow_text(text: str) -> bool:
+def is_overflow_text(text: str) -> bool:
     """Return whether error text matches a provider context-overflow signal."""
     if any(p.search(text) for p in OVERFLOW_PATTERNS):
         return True
@@ -62,10 +58,11 @@ def is_context_overflow(message: "AssistantMessage", context_window: int | None 
     Returns:
         True if the message indicates a context overflow.
     """
-    # Case 1: Error-based overflow
-    if message.stop_reason == "error" and message.error_message:
-        if _matches_overflow_text(message.error_message):
-            return True
+    # Case 1: Error-based overflow, as the failure was read; its words only where nobody read it
+    if message.stop_reason == "error":
+        if message.error_reason:
+            return message.error_reason == "context"
+        return is_overflow_text(message.error_message or "")
 
     # Case 2: Silent overflow (z.ai style) — successful but usage exceeds context window
     if context_window and message.stop_reason == "stop":
@@ -76,12 +73,10 @@ def is_context_overflow(message: "AssistantMessage", context_window: int | None 
     return False
 
 
-def is_overflow_error(exc: Exception) -> bool:
+def is_overflow_error(exc: BaseException) -> bool:
     """Whether an exception says the request did not fit the context window."""
-    error_text = getattr(exc, "error_text", "")
-    if isinstance(error_text, str) and error_text and _matches_overflow_text(error_text):
-        return True
-    return _matches_overflow_text(str(exc))
+    from openprogram.models.providers.failures.errors import ErrorReason, classify_error
+    return classify_error(exc)[0] is ErrorReason.CONTEXT_LENGTH
 
 
 def get_overflow_patterns() -> list[re.Pattern[str]]:

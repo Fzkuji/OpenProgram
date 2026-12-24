@@ -129,20 +129,25 @@
 </details>
 
 <h2 id="classification">分类</h2>
-<p><code translate="no">failures/errors.py</code> 的 <code translate="no">classify_error</code>：</p>
+<p><code translate="no">failures/errors.py</code> 的 <code translate="no">read_failure</code> 是唯一比对供应商文字的代码。它给每次失败一个条目，条目包含原因、同一请求能否重发，以及具体是哪种限制或拒绝。<code translate="no">classify_error</code>、<code translate="no">taxonomy_fields</code>、<code translate="no">failure_cause</code>、<code translate="no">failover_category</code> 和 <code translate="no">is_overflow_error</code> 都读取这个条目。</p>
 <table class="stack">
-<thead><tr><th scope="col">顺序</th><th scope="col">依据</th><th scope="col">原因</th><th scope="col">可重试</th></tr></thead>
+<thead><tr><th scope="col">条目</th><th scope="col">含义</th><th scope="col">原因</th><th scope="col">可重试</th></tr></thead>
 <tbody>
-<tr><th scope="row">1</th><td>HTTP 429</td><td><code translate="no">RATE_LIMIT</code>；额度用尽时 <code translate="no">AUTHORIZATION</code>。Google 的 429 对两者用同一句话，由 <code translate="no">quotaId</code> 和 <code translate="no">retryDelay</code> 区分每分钟的限制和每天的限制</td><td>是；否</td></tr>
-<tr><th scope="row">1</th><td>HTTP 500、502、503、504</td><td><code translate="no">PROVIDER_INTERNAL</code></td><td>是</td></tr>
-<tr><th scope="row">1</th><td>HTTP 401、402、403</td><td>正文说额度已用完（<code translate="no">BILLING_MARKERS</code>）时为 <code translate="no">AUTHORIZATION</code>；否则 <code translate="no">AUTHENTICATION</code>、<code translate="no">AUTHORIZATION</code></td><td>否</td></tr>
-<tr><th scope="row">1</th><td>HTTP 403 且响应体是网页而不是 API 的 JSON：模型服务前面的网络层拒绝了调用方的地址。报错只保留网页里的文字，不带标记</td><td><code translate="no">NETWORK_BLOCK</code></td><td>否</td></tr>
-<tr><th scope="row">1</th><td>HTTP 400</td><td><code translate="no">INVALID_REQUEST</code>、<code translate="no">CONTEXT_LENGTH</code>、<code translate="no">CONTENT_POLICY</code></td><td>否</td></tr>
-<tr><th scope="row">2</th><td>传输异常类型（<code translate="no">ConnectError</code>、<code translate="no">ReadTimeout</code> 等）；SDK 的 <code translate="no">APIConnectionError</code>、<code translate="no">APITimeoutError</code>；由它们引起的任何异常</td><td><code translate="no">TRANSPORT</code></td><td>是</td></tr>
-<tr><th scope="row">3</th><td>消息子串</td><td>对应原因</td><td>看原因</td></tr>
-<tr><th scope="row"></th><td>无匹配</td><td><code translate="no">UNKNOWN</code></td><td>否</td></tr>
+<tr><th scope="row"><code translate="no">quota</code></th><td>额度、套餐或余额用尽，不论状态码（<code translate="no">BILLING_MARKERS</code>），以及 402。Google 的 429 对请求频率用同一句话，由 <code translate="no">quotaId</code> 和 <code translate="no">retryDelay</code> 区分每分钟的限制和每天的限制</td><td><code translate="no">AUTHORIZATION</code></td><td>否</td></tr>
+<tr><th scope="row"><code translate="no">key</code>、<code translate="no">sign_in</code></th><td>密钥被拒：401，或写明密钥的 403 和 400。登录已失效</td><td><code translate="no">AUTHENTICATION</code></td><td>否</td></tr>
+<tr><th scope="row"><code translate="no">model</code>、<code translate="no">access</code></th><td>不提供的模型、套餐或地区，以及其他 403</td><td><code translate="no">AUTHORIZATION</code></td><td>否</td></tr>
+<tr><th scope="row"><code translate="no">address</code></th><td>403 且响应体是网页而不是 API 的 JSON：模型服务前面的网络层拒绝了调用方的地址。报错只保留网页里的文字，不带标记</td><td><code translate="no">NETWORK_BLOCK</code></td><td>否</td></tr>
+<tr><th scope="row"><code translate="no">too_long</code></th><td>请求超出模型的长度，以及 413</td><td><code translate="no">CONTEXT_LENGTH</code></td><td>否</td></tr>
+<tr><th scope="row"><code translate="no">content</code></th><td>被内容政策拒绝</td><td><code translate="no">CONTENT_POLICY</code></td><td>否</td></tr>
+<tr><th scope="row"><code translate="no">request</code>、<code translate="no">unknown_model</code></th><td>其他 4xx；供应商没有的模型</td><td><code translate="no">INVALID_REQUEST</code></td><td>否</td></tr>
+<tr><th scope="row"><code translate="no">rate</code></th><td>429，以及写明频率限制的 400</td><td><code translate="no">RATE_LIMIT</code></td><td>是</td></tr>
+<tr><th scope="row"><code translate="no">overloaded</code>、<code translate="no">server</code></th><td>5xx，以及写明供应商过载的 400</td><td><code translate="no">PROVIDER_INTERNAL</code></td><td>是</td></tr>
+<tr><th scope="row"><code translate="no">unreachable</code>、<code translate="no">connection</code></th><td>传输异常（<code translate="no">ConnectError</code>、<code translate="no">ReadTimeout</code> 等）、SDK 的 <code translate="no">APIConnectionError</code>、由它们引起的任何异常，或它们的文字</td><td><code translate="no">TRANSPORT</code></td><td>是</td></tr>
+<tr><th scope="row"><code translate="no">unknown</code></th><td>无匹配，以及程序自身的所有错误</td><td><code translate="no">UNKNOWN</code></td><td>否</td></tr>
 </tbody>
 </table>
+<p class="note">顺序：程序自身的错误（<code translate="no">KeyError</code>、<code translate="no">TypeError</code>、带文件名的文件错误、带 <code translate="no">zh</code> 的拒绝）不按文字判断。然后是 <code translate="no">_RULES</code>，其中每个条目写明它的文字适用于哪些状态码；再看状态码；再看异常的类；最后看连接失败的文字。</p>
+<p class="note">异常保留它的条目，由它引发的异常沿用这个条目，因此换了说法的失败不会再判断一次。<code translate="no">LLMError.of_reply</code> 按已判断的结果重新抛出一条回复的失败。</p>
 <p class="note"><code translate="no">LLMError</code> 带 <code translate="no">reason</code>、<code translate="no">retryable</code>、<code translate="no">http_status</code>、<code translate="no">retry_after_s</code>、<code translate="no">attempts</code>、<code translate="no">elapsed_s</code>、<code translate="no">had_image</code>、<code translate="no">provider</code>、<code translate="no">model</code>、<code translate="no">last_error_type</code>、<code translate="no">cause</code>，以及 <code translate="no">zh</code>：OpenProgram 自己拒绝时消息的中文。期限到达是 <code translate="no">TIMEOUT</code>，不可重试。可重试错误用尽预算后仍标可重试：意思是换新预算再试，不是立刻重试。</p>
 <p class="note">没有裁定的异常可能显示为 <code translate="no">UNKNOWN</code>、不可重试；<code translate="no">error_retryable_inferred</code> 标记这种情况，只有这类消息保留 Runtime 的有界兜底。显式裁定、已知原因或用尽的传输预算都以其为准。</p>
 <p class="note"><code translate="no">error_kind</code> 在原因之外给出更细的稳定类别，在异常本身或它包着的异常上找：流卡住和连接被重置都是 <code translate="no">TRANSPORT</code>，只有前者是 <code translate="no">stream_idle</code>。其余是 <code translate="no">stream_total</code>、<code translate="no">memory_unavailable</code>、<code translate="no">model_unavailable</code> 和 <code translate="no">auth</code>。</p>

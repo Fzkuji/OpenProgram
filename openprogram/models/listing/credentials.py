@@ -37,7 +37,7 @@ INVALID_CREDENTIAL = "invalid_credential"
 VALID_NO_BALANCE = "valid_no_balance"
 VALID_MODEL_UNAVAILABLE = "valid_model_unavailable"
 # A 403 that names the region or plan: the key may be fine, but it cannot be
-# used from here or on this plan (``errors._NOT_AVAILABLE_MARKERS``).
+# used from here or on this plan (``errors.not_served``).
 NOT_AVAILABLE = "not_available"
 MISSING = "missing"
 NOT_APPLICABLE = "not_applicable"
@@ -147,12 +147,8 @@ def _is_model_unavailable(status: int, body: str) -> bool:
 
 def _is_not_available(status: int, body: str) -> bool:
     """A 403 whose body says the region or the plan is not served."""
-    if status != 403:
-        return False
-    from openprogram.models.providers.failures.errors import _NOT_AVAILABLE_MARKERS
-    low = (body or "").lower()
-    return any(marker in low for marker in _NOT_AVAILABLE_MARKERS if marker not in (
-        "permission_denied", "permission_error"))
+    from openprogram.models.providers.failures.errors import not_served
+    return status == 403 and bool(not_served(body or ""))
 
 
 _NOT_AVAILABLE_DETAIL = "Not available in your region or plan (HTTP 403)."
