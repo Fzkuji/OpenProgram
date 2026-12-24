@@ -112,8 +112,9 @@ def test_an_approved_change_writes_the_bytes_and_a_changed_file_is_refused(sourc
 
 
 def test_a_file_written_anew_keeps_its_encoding(source):
-    assert "in cp936 (GBK)" in write_file(str(source), "新的内容\n")
-    assert source.read_bytes() == "新的内容\n".encode("cp936")
+    answer = write_file(str(source), "新的内容\n")
+    assert "in cp936 (GBK)" in answer and "with the file's CRLF and LF line ends" in answer
+    assert source.read_bytes() == "新的内容\r\n".encode("cp936")
 
 
 @pytest.mark.parametrize(("content", "encoding"), [
@@ -121,7 +122,7 @@ def test_a_file_written_anew_keeps_its_encoding(source):
 ])
 def test_an_encoding_the_new_text_states_decides(source, content, encoding):
     write_file(str(source), content)
-    assert source.read_bytes() == content.encode(encoding)
+    assert source.read_bytes() == content.replace("\n", "\r\n").encode(encoding)
 
 
 def test_a_file_with_lines_in_two_encodings_is_shown_and_not_changed(tmp_path, code_page):
@@ -212,7 +213,8 @@ def test_without_a_code_page_an_unstated_encoding_stays_unknown(tmp_path, code_p
     assert "states no encoding; \ufffd marks" in read_file(str(path)).splitlines()[0]
     for answer in (_call(edit, file_path=str(path), old_string="total;", new_string="x"), _patch(path, "-return total;", "+x")):
         assert "is not valid UTF-8" in answer
-    assert write_file(str(path), "新\n") == f"Wrote 2 bytes to {path}"
+    assert write_file(str(path), "新\n") == (
+        f"Wrote 2 bytes to {path}; in UTF-8, as the encoding the file had is not known")
     assert path.read_text(encoding="utf-8") == "新\n"
 
 
@@ -223,7 +225,7 @@ def test_a_byte_order_mark_stays(tmp_path, encoding):
     assert "Updated" in _patch(path, "-一", "+甲")
     assert path.read_bytes() == "甲\r\n二\r\n".encode(encoding)
     write_file(str(path), "丙\n")
-    assert path.read_bytes() == "丙\n".encode(encoding)
+    assert path.read_bytes() == "丙\r\n".encode(encoding)
 
 
 def test_a_search_finds_and_shows_text_in_the_code_page(tmp_path, source, search_program):

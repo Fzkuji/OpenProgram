@@ -7,7 +7,7 @@
 <thead class="sr"><tr><th scope="col">工具</th><th scope="col">作用</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">read</code></th><td>读取文件内容。不是 UTF-8 的文本按文件声明的编码读取，在 Windows 上没有声明的按系统代码页（如 GBK）读取；结果写明编码</td></tr>
-<tr><th scope="row"><code translate="no">write</code></th><td>新建文件或整体覆盖</td></tr>
+<tr><th scope="row"><code translate="no">write</code></th><td>新建文件或整体覆盖；覆盖时保留文件的换行符，编码已知时也保留编码</td></tr>
 <tr><th scope="row"><code translate="no">edit</code></th><td>文件内字符串替换，保持文件的编码和换行符</td></tr>
 <tr><th scope="row"><code translate="no">apply_patch</code></th><td>Codex 或 OpenClaw 格式的多文件结构化补丁</td></tr>
 <tr><th scope="row"><code translate="no">list</code></th><td>列出目录内容</td></tr>

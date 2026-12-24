@@ -17,7 +17,7 @@ from typing import Any, Callable
 from openprogram.host._platform.filesystem import filesystem_path, past_max_path
 from openprogram.programs._host.runtime import function
 from openprogram.runtime.permissions import tool_profiles
-from openprogram.state.files.text_encoding import UndecodableText, decoded, file_text, wide_encoding
+from openprogram.state.files.text_encoding import HEAD_BYTES, UndecodableText, decoded, file_text, holds_text, wide_encoding
 from openprogram.state.worktree.path_resolve import resolve_path
 
 _log = logging.getLogger(__name__)
@@ -129,8 +129,7 @@ def _is_binary(file_path: str) -> bool:
         if not stat.S_ISREG(st.st_mode):
             return True
         with open(filesystem_path(file_path), "rb") as stream:
-            sample = stream.read(8192)
-        return b"\0" in sample and wide_encoding(sample) is None
+            return not holds_text(stream.read(HEAD_BYTES))
     except OSError:
         return False
 
@@ -569,7 +568,7 @@ def _read_text_streamed(
 
     try:
         with open(filesystem_path(file_path), "rb") as head:
-            first = head.read(8192)
+            first = head.read(HEAD_BYTES)
         wide = wide_encoding(first)
         # Each of these reads the byte order mark and leaves it out, as edit does.
         encoding = wide[0][:6] if wide else "utf-8-sig" if first.startswith(codecs.BOM_UTF8) else "utf-8"

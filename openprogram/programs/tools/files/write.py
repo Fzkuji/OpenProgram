@@ -26,7 +26,7 @@ _DESCRIPTION = (
     "- Paths MUST be absolute.\n"
     "- Prefer the `edit` tool for modifying existing files — it sends only the diff "
     "and is safer for concurrent edits. Use `write` for new files or full rewrites.\n"
-    "- A new file is UTF-8. A file written anew keeps its byte order mark, and a legacy encoding that the result names."
+    "- A new file is UTF-8. A file written anew keeps its line ends and its byte order mark, and a legacy encoding that the result names."
     "\n- For binary documents, stage the completed ordinary local file and pass `source_path`; "
     "`content` and `source_path` are mutually exclusive. Sources are limited to 64 MiB."
 )

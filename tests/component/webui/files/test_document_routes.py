@@ -487,3 +487,41 @@ def test_instructions_the_owner_saves_take_effect(documents, monkeypatch):
     (root / "CLAUDE.md").write_bytes(b"Strange.")
     assert put(client, "CLAUDE.md", b"Strange.", b"Strange!").status_code == 200
     assert not folder_trust.allows(root / "CLAUDE.md")
+
+
+def test_an_edited_text_keeps_the_encoding_and_the_line_ends_of_its_file(documents):
+    client, root, _, _ = documents
+    text = "编码：gbk\r\n第二行\r\n"
+    pages = {
+        "declared.py": ("# coding: gbk\r\n" + text).encode("gbk"),
+        "marked.csv": b"\xef\xbb\xbf" + text.encode("utf-8"),
+        "wide.txt": b"\xff\xfe" + text.encode("utf-16-le"),
+        "plain.txt": text.encode("utf-8"),
+        "mixed.txt": "一\n二\r\n三\r\n".encode("utf-8"),
+    }
+    for name, raw in pages.items():
+        (root / name).write_bytes(raw)
+        where = {"project_id": "p1", "path": name}
+        assert client.get("/api/documents/content", params=where).content == raw
+        shown = client.get("/api/documents/content", params={**where, "text": "true"})
+        assert shown.headers["X-Document-Revision"] == digest(raw)
+        assert shown.headers["X-Document-Encoding"] == {"declared.py": "gbk", "wide.txt": "utf-16-le"}.get(name, "utf-8")
+        # A text field of a browser gives every line end as "\n".
+        edited = shown.content.decode("utf-8").replace("\r\n", "\n") + "新"
+        saved = client.put("/api/documents/content", params=where, content=edited.encode("utf-8"), headers={
+            "X-Baseline-Revision": digest(raw), "Idempotency-Key": name, "X-Document-Text": "true"})
+        assert saved.status_code == 200, saved.text
+        codec = {"declared.py": "gbk", "wide.txt": "utf-16-le"}.get(name, "utf-8")
+        assert (root / name).read_bytes() == raw + "新".encode(codec)
+        assert saved.json()["revision"] == digest(raw + "新".encode(codec))
+    version = history(client, "declared.py")[0]["version_id"]
+    earlier = client.get("/api/documents/history/content", params={
+        "project_id": "p1", "path": "declared.py", "version": version, "side": "before", "text": "true"})
+    assert earlier.content.decode("utf-8") == "# coding: gbk\r\n" + text
+
+    before = (root / "declared.py").read_bytes()
+    refused = client.put("/api/documents/content", params={"project_id": "p1", "path": "declared.py"},
+                         content="# coding: gbk\n😀".encode("utf-8"), headers={
+        "X-Baseline-Revision": digest(before), "Idempotency-Key": "lacking", "X-Document-Text": "true"})
+    assert refused.status_code == 422 and "😀 (U+1F600)" in refused.json()["message"]
+    assert (root / "declared.py").read_bytes() == before

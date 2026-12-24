@@ -20,6 +20,7 @@ from typing import Any
 from openprogram.host._platform.filesystem import (
     PRIVATE_DIRECTORY_MODE, deep_directory, filesystem_path, renamed_by_windows, resolved_path,
 )
+from openprogram.state.files.text_encoding import UnwritableText, as_the_file
 from openprogram.state.store import reader_floor
 from openprogram.state.store.session.files.session_lock import registry_file_lock
 from openprogram.state.store.snapshot.checkpoint.store import CheckpointStore
@@ -311,13 +312,16 @@ class DocumentHistory:
                 ('%"recovery_required"%',)).fetchall()]
         return sum(self.put_back(project_id, path) for project_id, path in rows)
 
-    def publish(self, project_id: str, relative: str, content: bytes, *, editor_id: str = "manual",
+    def publish(self, project_id: str, relative: str, content: bytes | str, *, editor_id: str = "manual",
                 baseline_revision: str | None = None, idempotency_key: str | None = None,
                 expected_mtime: float | None = None, close: bool = False,
                 restored_from: dict | None = None) -> dict:
+        """Replace the file with ``content``: a finished file, or as ``str`` a whole new text, which gets the
+        form of the text it replaces."""
         _owner(project_id)
         relative = _relative(relative)
-        if not isinstance(content, bytes) or len(content) > MAX_BYTES:
+        sent = content.encode("utf-8") if isinstance(content, str) else content
+        if not isinstance(sent, bytes) or len(sent) > MAX_BYTES:
             raise DocumentHistoryError("content exceeds 64 MiB", "PAYLOAD_TOO_LARGE")
         if not isinstance(editor_id, str) or not editor_id or len(editor_id) > 128:
             raise DocumentHistoryError("invalid editor id", "INVALID_REQUEST")
@@ -325,7 +329,7 @@ class DocumentHistory:
             raise DocumentHistoryError("invalid idempotency key", "INVALID_REQUEST")
         key = idempotency_key or str(uuid.uuid4())
         fingerprint = _digest(json.dumps({"revision": baseline_revision, "mtime": expected_mtime,
-                            "digest": _digest(content), "editor": editor_id, "close": close, "restored_from": restored_from},
+                            "digest": _digest(sent), "editor": editor_id, "close": close, "restored_from": restored_from},
                             sort_keys=True).encode())
         with self._database() as db:
             existing = db.execute("SELECT * FROM operations WHERE project_id=? AND path=? AND request_key=?",
@@ -348,12 +352,19 @@ class DocumentHistory:
             except DocumentHistoryError as exc:
                 if exc.code != "NOT_FOUND":
                     raise
-                current_revision = "absent"
+                current, current_revision = b"", "absent"
             if baseline_revision is not None and baseline_revision != current_revision:
                 raise DocumentHistoryError("baseline revision does not match", "CONFLICT")
             if expected_mtime is not None and (
                     not os.path.exists(native) or os.stat(native).st_mtime != expected_mtime):
                 raise DocumentHistoryError("document changed on disk", "CONFLICT")
+            if isinstance(content, str):
+                try:
+                    content = as_the_file(content, current)
+                except UnwritableText as exc:
+                    raise DocumentHistoryError(str(exc), "NOT_STORABLE") from exc
+                if len(content) > MAX_BYTES:
+                    raise DocumentHistoryError("content exceeds 64 MiB", "PAYLOAD_TOO_LARGE")
             previous = db.execute("SELECT * FROM groups WHERE project_id=? AND path=? ORDER BY sequence DESC LIMIT 1",
                                   (project_id, relative)).fetchone()
             now = time.time()

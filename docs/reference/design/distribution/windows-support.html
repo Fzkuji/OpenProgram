@@ -78,7 +78,7 @@
 <tr><th scope="row">Runs on a Claude plan</th><td>Claude Code's interactive mode runs in a pseudo console without a window. When it does not come up, or a new run's Claude Code does not take its first message, the reason is logged, <code translate="no">claude -p</code> answers, and that row's runs stay <code translate="no">claude -p</code> for ten minutes, which the plan counts at about twice as much: <a href="../integrations/model-gateway.html#agents">Model gateway</a></td></tr>
 <tr><th scope="row">Program discovery</th><td>Direct metadata lookups, not a full import-to-distribution map per connection</td></tr>
 <tr><th scope="row">Session store shutdown</th><td>A process that ends flushes its conversation records, folds their journals and closes them; the Worker does so while it still holds <code translate="no">worker.lock</code>. A record unused for 30 seconds is closed too; until then Windows does not move its folder. See <a href="../runtime/session/conversation-record.html#processes">Several processes</a></td></tr>
-<tr><th scope="row">LF edits</th><td>Match CRLF files and keep the ending; duplicates rejected; mixed endings need exact text. A patch with LF lines also applies to a CRLF file in the speculative repair, the Forge repair and a session handoff</td></tr>
+<tr><th scope="row">LF edits</th><td>Match files with CRLF or several kinds of line ends, whose lines keep theirs; duplicates rejected. A patch with LF lines also applies to a CRLF file in the speculative repair, the Forge repair and a session handoff</td></tr>
 </tbody>
 </table>
 <details>

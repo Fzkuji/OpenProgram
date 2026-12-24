@@ -208,12 +208,13 @@ def test_a_change_between_the_comparison_and_the_save_is_a_conflict(box, monkeyp
         return write(path, data, *args, **options)
 
     monkeypatch.setattr(there.fs, "write_bytes", late)
-    assert remote.write_file(there, "a.txt", "mine\n", opened) == {"conflict": True, "error_code": "CONFLICT"}
+    assert remote.replace(there, "a.txt", "mine\n", opened)["error_code"] == "CONFLICT"
     file.write_bytes(b"one\n")
     assert remote.replace(there, "a.txt", b"mine\n", opened)["status"] == "conflict"
     assert file.read_bytes() == b"theirs\n"
     # The same save sent again, whose first answer was lost, is no conflict.
-    assert remote.replace(there, "a.txt", b"theirs\n", opened)["status"] == "committed"
+    for content in (b"theirs\n", "theirs\n"):
+        assert remote.replace(there, "a.txt", content, opened)["status"] == "committed"
 
 
 def test_the_edit_of_the_agent_is_held_to_what_it_read(box, monkeypatch):

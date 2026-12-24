@@ -78,7 +78,7 @@
 <tr><th scope="row">Claude 套餐的运行</th><td>Claude Code 的交互模式在没有窗口的伪控制台里运行。它没能启动，或新运行的 Claude Code 没有接收第一条消息时，原因写入日志，由 <code translate="no">claude -p</code> 回答，这一行的运行在之后十分钟内都用 <code translate="no">claude -p</code>，套餐对它的计量约为两倍：<a href="../integrations/model-gateway.zh.html#agents">模型网关</a></td></tr>
 <tr><th scope="row">Program 发现</th><td>直接查元数据，不为每次连接重建完整的导入到发行包映射</td></tr>
 <tr><th scope="row">会话存储关闭</th><td>进程结束时刷新它的对话记录、合并日志并关闭文件；Worker 在仍持有 <code translate="no">worker.lock</code> 时完成这一步。30 秒没有使用的记录也会关闭；在此之前 Windows 不移动它的文件夹。见<a href="../runtime/session/conversation-record.zh.html#processes">多个进程</a></td></tr>
-<tr><th scope="row">LF 编辑</th><td>可匹配 CRLF 文件并保留行尾；重复匹配拒绝；混合行尾需要精确文本。推测修复、Forge 修复和会话移交里，使用 LF 换行的补丁也能应用到 CRLF 文件</td></tr>
+<tr><th scope="row">LF 编辑</th><td>可匹配使用 CRLF 或几种行尾的文件，各行保留自己的行尾；重复匹配拒绝。推测修复、Forge 修复和会话移交里，使用 LF 换行的补丁也能应用到 CRLF 文件</td></tr>
 </tbody>
 </table>
 <details>

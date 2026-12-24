@@ -46,7 +46,7 @@ from openprogram.host.machines.remote import (
 )
 from openprogram.state.files.search_scope import SKIPPED_FOLDERS, VERSION_CONTROL, matcher, normalized_glob
 from openprogram.state.files.text_encoding import (
-    FileText, UndecodableText, UnwritableText, file_text, rewritten, wide_encoding,
+    HEAD_BYTES, FileText, UndecodableText, UnwritableText, file_text, holds_text, rewritten, wide_encoding,
 )
 
 
@@ -123,8 +123,7 @@ def read(fs: RemoteFS, file_path: str, offset: int, limit: int, region: list[int
         return _office.read_office(data, len(data), offset, limit, cells, shown=f"{host}:{path}", path=path)
     if cells:
         return _office.NO_CELLS.format(f"{host}:{path}")
-    if (posixpath.splitext(path)[1].lower() in local._BINARY_EXTENSIONS
-            or b"\0" in data[:8192] and wide_encoding(data[:8192]) is None):
+    if posixpath.splitext(path)[1].lower() in local._BINARY_EXTENSIONS or not holds_text(data):
         import mimetypes
         media = mimetypes.guess_type(path)[0] or "application/octet-stream"
         return f"# {host}:{path} (binary, {len(data)} bytes, {media})"
@@ -136,7 +135,7 @@ def _shown_text(data: bytes) -> tuple[str, str | None]:
     """The text to show of a file's bytes, and what the model is told about its encoding, as for a local file."""
     from . import read as local
 
-    wide = wide_encoding(data[:8192])
+    wide = wide_encoding(data[:HEAD_BYTES])
     if wide is not None:
         return data[len(wide[1]):].decode(wide[0], "replace"), None
     try:

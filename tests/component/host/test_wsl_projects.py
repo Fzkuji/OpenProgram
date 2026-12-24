@@ -140,7 +140,7 @@ def test_a_project_in_the_distribution(distribution):
     target = remote.target(project.id)
     assert remote.read_file(target, "README.md")["content"] == "hello 世界\n"
     revision = remote.read_file(target, "README.md")["revision"]
-    assert remote.write_file(target, "README.md", "line\n", revision)["ok"]
+    assert remote.replace(target, "README.md", "line\n", revision)["ok"]
     assert (distribution.home / "app" / "README.md").read_bytes() == b"line\n"
     rows, _ = remote.search(target, "", 100)
     assert sorted(row[3] for row in rows) == ["README.md", "src", "src/main.py"]
@@ -172,6 +172,7 @@ def test_a_file_there_keeps_its_encoding(distribution):
     from openprogram.host.machines.remote import RemoteFS
     from openprogram.interfaces.server.websocket_actions.files import remote
     from openprogram.programs.tools.files import _remote
+    from openprogram.state.store.document_history import DocumentHistoryError
     from openprogram.state.worktree.context import reset_worktree, set_worktree
 
     fs = RemoteFS(machines.get_machine("ubuntu"))
@@ -205,13 +206,15 @@ def test_a_file_there_keeps_its_encoding(distribution):
     there = remote.target(project.id)
     opened = remote.read_file(there, "log.txt")
     assert opened["content"] == "第一\r\n第二\r\n" and "binary" not in opened
-    assert remote.write_file(there, "log.txt", "三\n", opened["revision"])["ok"]
-    assert wide.read_bytes() == codecs.BOM_UTF16_LE + "三\n".encode("utf-16-le")
-    assert remote.write_file(there, "log.txt", "x", opened["revision"])["conflict"]
+    assert remote.replace(there, "log.txt", "三\n", opened["revision"])["ok"]
+    assert wide.read_bytes() == codecs.BOM_UTF16_LE + "三\r\n".encode("utf-16-le")
+    assert remote.replace(there, "log.txt", "x", opened["revision"])["conflict"]
     opened = remote.read_file(there, "old.py")
     assert opened["content"].endswith("name = 'éé'\n")
     assert opened["revision"] == hashlib.sha256(declared.read_bytes()).hexdigest()
-    assert "cannot be encoded" in remote.write_file(there, "old.py", "# coding: latin-1\n世", opened["revision"])["error"]
+    with pytest.raises(DocumentHistoryError, match="世") as refused:
+        remote.replace(there, "old.py", "# coding: latin-1\n世", opened["revision"])
+    assert refused.value.code == "NOT_STORABLE"
 
 
 def _git(folder: Path, *args: str) -> None:

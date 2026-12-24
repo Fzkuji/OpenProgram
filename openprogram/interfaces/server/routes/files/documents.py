@@ -14,6 +14,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse, Response
 
 from openprogram.host._platform.filesystem import filesystem_path
+from openprogram.state.files.text_encoding import holds_text, shown_text
 from openprogram.state.store.document_history import (
     DocumentHistory, DocumentHistoryError, MAX_BYTES, resolve_document,
 )
@@ -24,7 +25,7 @@ MAX_SELECTION_BYTES = 4 * 1024 * 1024
 
 def _error(exc: DocumentHistoryError) -> JSONResponse:
     status = {"CONFLICT": 409, "PAYLOAD_TOO_LARGE": 413, "NOT_FOUND": 404,
-              "INVALID_REQUEST": 400, "HISTORY_CORRUPT": 503,
+              "INVALID_REQUEST": 400, "NOT_STORABLE": 422, "HISTORY_CORRUPT": 503,
               "PROJECT_LOCATION_UNAVAILABLE": 409, "RECOVERY_REQUIRED": 503}.get(exc.code, 500)
     return JSONResponse({"error": exc.code, "message": str(exc)}, status_code=status)
 
@@ -43,12 +44,12 @@ def _is_scoped(request: Request) -> bool:
     return isinstance(authority, dict) and authority.get("speaker_kind") in SCOPED_SPEAKER_KINDS
 
 
-def _publish_for_person(project_id: str, path: str, raw: bytes, **how: Any) -> dict:
+def _publish_for_person(project_id: str, path: str, content: bytes | str, **how: Any) -> dict:
     """Save what the owner wrote in the editor. A file that instructs the agent stays agreed to with it."""
     from openprogram.state.store.project import folder_trust
 
     with folder_trust.edited_by_person(resolve_document(project_id, path)[0]):
-        return DocumentHistory().publish(project_id, path, raw, **how)
+        return DocumentHistory().publish(project_id, path, content, **how)
 
 
 def _files_write_refusal(request: Request) -> JSONResponse | None:
@@ -106,65 +107,67 @@ def _document(project_id: str, path: str) -> tuple[Path, str]:
 
 def _on_its_machine(project_id: str, call: Callable[[Any], Any]) -> Any:
     """``call`` with the project whose folder is on another machine, or None when the folder is on this computer."""
-    from openprogram.host.machines.remote import TooLarge
     from openprogram.interfaces.server.websocket_actions.files import remote
 
     project = remote.target(project_id)
     if project is None:
         return None
-    try:
+    with remote.document_errors():
         return call(project)
-    except FileNotFoundError as exc:
-        raise DocumentHistoryError("document not found", "NOT_FOUND") from exc
-    except TooLarge as exc:
-        raise DocumentHistoryError(str(exc), "PAYLOAD_TOO_LARGE") from exc
-    except ConnectionError as exc:
-        raise DocumentHistoryError(str(exc), "PROJECT_LOCATION_UNAVAILABLE") from exc
-    except OSError as exc:
-        raise DocumentHistoryError(str(exc), "INVALID_REQUEST") from exc
 
 
-def _remote_content(remote, path: str) -> Response:
+def shown(raw: bytes, text: bool) -> tuple[bytes, dict[str, str]]:
+    """The body of an answer and its headers. With ``text`` a file that holds text comes in UTF-8, and
+    ``X-Document-Encoding`` names the encoding it has."""
+    if not text or not holds_text(raw):
+        return raw, {}
+    content, encoding = shown_text(raw)
+    return content.encode("utf-8", "replace"), {"X-Document-Encoding": encoding}
+
+
+def _remote_content(remote, path: str, text: bool) -> Response:
     from openprogram.interfaces.server.websocket_actions.files.remote import content
 
     raw, version = content(remote, path)
-    return _bytes_response(raw, path, version)
+    return _bytes_response(raw, path, version, text=text)
 
 
-def _remote_save(project_id: str, path: str, raw: bytes, baseline: str) -> dict | None:
+def _remote_save(project_id: str, path: str, content: bytes | str, baseline: str) -> dict | None:
     from openprogram.interfaces.server.websocket_actions.files.remote import replace
 
-    return _on_its_machine(project_id, lambda remote: replace(remote, path, raw, baseline))
+    return _on_its_machine(project_id, lambda remote: replace(remote, path, content, baseline))
 
 
-def _bytes_response(raw: bytes, relative: str, version: str, **headers: str) -> Response:
-    return Response(raw, media_type="application/octet-stream", headers={
+def _bytes_response(raw: bytes, relative: str, version: str, *, text: bool = False, **headers: str) -> Response:
+    body, encoding = shown(raw, text)
+    return Response(body, media_type="application/octet-stream", headers={
         "X-Document-Path": quote(relative, safe="/"), "X-Document-Version": version,
-        "X-Document-Revision": hashlib.sha256(raw).hexdigest(), **headers,
+        "X-Document-Revision": hashlib.sha256(raw).hexdigest(), **headers, **encoding,
         "Content-Disposition": "inline; filename*=UTF-8''" + quote(relative.rsplit("/", 1)[-1], safe=""),
         "X-Content-Type-Options": "nosniff", "Content-Security-Policy": "sandbox",
         "Cache-Control": "no-store",
     })
 
 
-def _current_content(project_id: str, path: str) -> Response:
-    there = _on_its_machine(project_id, lambda remote: _remote_content(remote, path))
+def _current_content(project_id: str, path: str, text: bool) -> Response:
+    there = _on_its_machine(project_id, lambda remote: _remote_content(remote, path, text))
     if there is not None:
         return there
     target, relative = _document(project_id, path)
     before = disk_version(target)
     raw, mode = DocumentHistory._read_bounded(target)
     version = before if before == disk_version(target) else ""
-    return _bytes_response(raw, relative, version, **{"X-Document-Mode": str(mode)})
+    return _bytes_response(raw, relative, version, text=text, **{"X-Document-Mode": str(mode)})
 
 
 def register(app):
     router = APIRouter()
 
     @router.get("/api/documents/content")
-    async def get_content(project_id: str, path: str):
+    async def get_content(project_id: str, path: str, text: bool = False):
+        """The bytes of the file, or with ``text`` its text (:func:`shown`). The revision is always that of the file."""
         try:
-            return await asyncio.to_thread(_current_content, project_id, path)
+            return await asyncio.to_thread(_current_content, project_id, path, text)
         except DocumentHistoryError as exc:
             return _error(exc)
         except FileNotFoundError:
@@ -208,12 +211,18 @@ def register(app):
         try:
             baseline = _baseline(request.headers.get("x-baseline-revision"))
             key = _key(request.headers.get("idempotency-key"))
-            raw = await _raw_body(request)
-            there = await asyncio.to_thread(_remote_save, project_id, path, raw, baseline)
+            content: bytes | str = await _raw_body(request)
+            if request.headers.get("x-document-text") == "true":
+                # A whole new text from an editor of the page: the file keeps its own form.
+                try:
+                    content = content.decode("utf-8")
+                except UnicodeDecodeError as exc:
+                    raise DocumentHistoryError("the text is not UTF-8", "INVALID_REQUEST") from exc
+            there = await asyncio.to_thread(_remote_save, project_id, path, content, baseline)
             if there is not None:
                 return _result(there)
             publish = DocumentHistory().publish if _is_scoped(request) else _publish_for_person
-            result = await asyncio.to_thread(publish, project_id, path, raw,
+            result = await asyncio.to_thread(publish, project_id, path, content,
                 editor_id=request.headers.get("x-editor-id", "manual"),
                 baseline_revision=baseline, idempotency_key=key,
                 close=request.headers.get("x-history-close") == "true")
@@ -234,12 +243,13 @@ def register(app):
             return _error(exc)
 
     @router.get("/api/documents/history/content")
-    async def get_history_content(project_id: str, path: str, version: str, side: str = "after"):
+    async def get_history_content(project_id: str, path: str, version: str, side: str = "after", text: bool = False):
         try:
             raw = await asyncio.to_thread(DocumentHistory().content, project_id, path, version, side)
-            return Response(raw, media_type="application/octet-stream", headers={
+            body, encoding = await asyncio.to_thread(shown, raw, text)
+            return Response(body, media_type="application/octet-stream", headers={
                 "X-Content-Type-Options": "nosniff", "Content-Security-Policy": "sandbox",
-                "Cache-Control": "no-store", "X-Document-Revision": hashlib.sha256(raw).hexdigest()})
+                "Cache-Control": "no-store", "X-Document-Revision": hashlib.sha256(raw).hexdigest(), **encoding})
         except DocumentHistoryError as exc:
             return _error(exc)
 

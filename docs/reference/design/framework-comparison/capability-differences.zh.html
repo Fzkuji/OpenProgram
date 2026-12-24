@@ -118,7 +118,7 @@
 <tbody>
 <tr><th scope="row">机制</th><td>Hermes Agent 的 <code translate="no">patch</code> 依次尝试九种匹配策略；Maka 和 Alma 从精确匹配退到去首尾空白、归一化空白；ZCode 保留引号风格和换行符，并去掉粘贴进来的行号。Oh My Pi 默认用哈希锚定的行，对 Kimi、DeepSeek、GLM Flash 改用 <code translate="no">str_replace</code>。Antigravity CLI 把失败的编辑连同整个文件发给一次修复调用</td></tr>
 <tr><th scope="row">来源</th><td>Hermes Agent <code translate="no">tools/file_tools.py</code>；ZCode <code translate="no">CLI/core/src/tool/edit-matchers.ts</code>；Oh My Pi <code translate="no">utils/edit-mode.ts</code></td></tr>
-<tr><th scope="row">OpenProgram</th><td>先精确匹配，再依次试：换行符（按文件的 CRLF 或 LF 写回）、<code translate="no">read</code> 的行号前缀、每行末尾空白、弯引号（按文件的引号风格写回）。每一步仍要求只有一处目标，结果写明用了哪种归一化，<code translate="no">apply_patch</code> 的 hunk 用同一串规则。<code translate="no">programs/tools/files/_edit_match.py</code></td></tr>
+<tr><th scope="row">OpenProgram</th><td>先精确匹配，再依次试：换行符（文件的各行保留自己的）、<code translate="no">read</code> 的行号前缀、每行末尾空白、弯引号（按文件的引号风格写回）。每一步仍要求只有一处目标，结果写明用了哪种归一化，<code translate="no">apply_patch</code> 的 hunk 用同一串规则。<code translate="no">programs/tools/files/_edit_match.py</code></td></tr>
 <tr><th scope="row">判断</th><td>已做：只取 ZCode 里确定性的几步。不做模糊匹配，也不做修复调用，它们拿正确性或 token 去换</td></tr>
 </tbody>
 </table>

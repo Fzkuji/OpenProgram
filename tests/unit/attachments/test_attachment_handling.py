@@ -30,7 +30,8 @@ def test_cap_constants():
     (b"plain ascii text", "a.txt", "text"),
     ("héllo utf8".encode("utf-8"), "a.txt", "text"),
     (b"has a \x00 null byte", "a.bin", "binary"),
-    (b"\xff\xfe\xff\xfe", "a.bin", "binary"),     # invalid utf-8, no null
+    (b"a" + "é".encode("utf-8") * 5000, "a.txt", "text"),  # a character across the limit of the test
+    ("hi".encode("utf-16"), "a.txt", "text"),
 ])
 def test_decoded_kind(raw, name, kind):
     assert chat._decoded_kind(raw, name) == kind

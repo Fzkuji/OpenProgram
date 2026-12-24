@@ -132,6 +132,28 @@
 </table>
 </details>
 
+<h3 id="text-form">文本的形式</h3>
+<p>形式指文件是不是文本、它的编码、字节顺序标记和换行符。<code translate="no">openprogram/state/files/text_encoding.py</code> 从字节推出它，从不存储。一次修改属于三类之一：</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">类别</th><th scope="col">规则</th></tr></thead>
+<tbody>
+<tr><th scope="row">完整的文件</th><td><code translate="no">bytes</code>，原样写入：来自 Office、PDF 或图片引擎、暂存文件、恢复的版本</td></tr>
+<tr><th scope="row">对文件文本的编辑</th><td>来自 <code translate="no">edit</code>、<code translate="no">apply_patch</code> 和 Review 的撤销。调用方持有带原换行符的文本，换行符也可以改，<code translate="no">FileText.encoded</code> 给出字节</td></tr>
+<tr><th scope="row">整篇新文本</th><td><code translate="no">str</code>，来自页面的文本编辑器和 <code translate="no">write</code> 工具，它们看不到形式。它采用被替换文件的形式：本机的 <code translate="no">DocumentHistory.publish</code> 和其他机器上的 <code translate="no">remote.replace</code> 在比较版本之后转换，<code translate="no">write</code> 通过 <code translate="no">rewritten</code> 转换</td></tr>
+</tbody>
+</table>
+
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">主题</th><th scope="col">规则</th></tr></thead>
+<tbody>
+<tr><th scope="row">是不是文本</th><td>前 8 KiB 中没有 NUL 字符；有 UTF-16 或 UTF-32 标记时先按它解码</td></tr>
+<tr><th scope="row">新文本的换行符</th><td>文件不含 CR 时按给出的文本写入；只有一种换行符时用于全文。有几种时，第一处差异之前和最后一处差异之后的行保留各自的换行符；两者之间，相同的行保留原来的，新的行采用同一位置那一行的。<code translate="no">write</code> 的结果写明保留了哪种换行符</td></tr>
+<tr><th scope="row">编码</th><td>人的保存沿用读到文本时的编码。编码中没有的字符，或编码未知的文件，回答 <code translate="no">NOT_STORABLE</code>。字节符合几种代码页、存储结果又不同时，agent 的编辑也会被拒绝。<code translate="no">write</code> 用 UTF-8 替换编码未知的文件，并写明这一点</td></tr>
+<tr><th scope="row">通过 HTTP 读取</th><td>带 <code translate="no">text=true</code> 时，内容、历史和附件路由以 UTF-8 给出文本，<code translate="no">X-Document-Encoding</code> 写明它的编码，无法按原样存回时为 <code translate="no">unknown</code>。其他文件没有这个响应头。修订始终是文件本身的修订。<code translate="no">X-Document-Text: true</code> 表示保存的是整篇新文本</td></tr>
+<tr><th scope="row">发送两次的保存</th><td>先查幂等键，它覆盖发送的内容，所以第二次的回答与第一次相同。其他机器不保存幂等键：文件已经是这份文本时视为已保存</td></tr>
+</tbody>
+</table>
+
 <h3 id="markdown-document-safety">Markdown 渲染</h3>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">项目</th><th scope="col">规则</th></tr></thead>
@@ -507,7 +529,7 @@
 <li>工作区快照按相对路径固定已暂存、未暂存、未跟踪以及重命名或删除的路径，钉住 HEAD 基线、index 内容、worktree 身份和新旧路径。差异由该内容对渲染，绝不用后来的 <code translate="no">git diff</code>。</li>
 <li>取后续页或差异前，重新读取状态向量、index 树和 no-follow 的 worktree 身份。任何变化都算过期。</li>
 <li>工作树一侧按 Git 的方式比较：当 <code translate="no">text</code>、<code translate="no">eol</code> 或 <code translate="no">core.autocrlf</code> 清理行尾时，先把 CRLF 转为 LF（<code translate="no">auto</code> 时仅当索引 blob 不含 CR），所以 LF blob 的 CRLF 检出只显示编辑过的行。</li>
-<li>按块还原时使用文件自身的行尾。</li>
+<li>为了<a href="#text-form">按块还原</a>，面板按还原时读取的编码显示各行，字节顺序标记显示为第一个字符。</li>
 <li>快照内容共用 Review 配额；缺失或过期报告过期，绝不从 worktree 近似。</li>
 </ul>
 </details>
@@ -519,7 +541,7 @@
 <tr><th scope="row"><code translate="no">request_id</code></th><td>每个浏览、读取、写入、重命名、复制、删除、显示和 Review 请求都带客户端 UUID；每个结果原样返回</td><td>按类型、路径或到达顺序匹配</td></tr>
 <tr><th scope="row">响应校验</th><td>唯一的待处理键，另校验动作、项目、会话、快照、目标。卸载或新查询丢弃旧键。</td><td>全局队列</td></tr>
 <tr><th scope="row"><code translate="no">idempotency_key</code></th><td>副作用操作的单独键，带乐观锁条件</td><td>把新的 <code translate="no">request_id</code> 当作新写入</td></tr>
-<tr><th scope="row">错误</th><td><code translate="no">error_code</code>：<code translate="no">STALE_SNAPSHOT</code>、<code translate="no">NOT_FOUND</code>、<code translate="no">CONFLICT</code>、<code translate="no">INVALID_REQUEST</code>、<code translate="no">IDEMPOTENCY_KEY_CONFLICT</code>、<code translate="no">OUTSIDE_PROJECT</code>、<code translate="no">TOO_LARGE</code>、<code translate="no">RECOVERY_REQUIRED</code></td><td>应用身份不明的帧</td></tr>
+<tr><th scope="row">错误</th><td><code translate="no">error_code</code>：<code translate="no">STALE_SNAPSHOT</code>、<code translate="no">NOT_FOUND</code>、<code translate="no">CONFLICT</code>、<code translate="no">INVALID_REQUEST</code>、<code translate="no">NOT_STORABLE</code>、<code translate="no">IDEMPOTENCY_KEY_CONFLICT</code>、<code translate="no">OUTSIDE_PROJECT</code>、<code translate="no">TOO_LARGE</code>、<code translate="no">RECOVERY_REQUIRED</code></td><td>应用身份不明的帧</td></tr>
 </tbody>
 </table>
 <details>
@@ -643,7 +665,7 @@
 <tr><th scope="row">已实现</th><td>日志、Undo、Revert、代码和对话 Rewind、三种 Review 范围、查询快照、请求身份、持久修改、有界缓存、草稿、统一文件窗口、History、格式适配器、可选 Office 安装、文档发布</td></tr>
 <tr><th scope="row" id="pdf-reading-status">PDF</th><td>阅读器、批注和运行兼容性已实现</td></tr>
 <tr><th scope="row" id="markdown-reading-status">Markdown</th><td>渲染和标题导航已实现；安装版验收待完成</td></tr>
-<tr><th scope="row">未实现</th><td>项目解绑及其草稿清理；远程条件存储</td></tr>
+<tr><th scope="row">未实现</th><td>页面用 <code translate="no">text=true</code> 读取项目文件：在此之前，非 UTF-8 的文本在页面上没有编辑器；项目解绑及其草稿清理；远程条件存储</td></tr>
 </tbody>
 </table>
 <p class="next"><a href="../../ui/chat/chat-turn-visual-spec.zh.html">聊天轮次视觉规范</a></p>

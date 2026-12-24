@@ -102,7 +102,6 @@ def _open(path, *args, **kwargs):
 
 # Hard cap on a single text read — the panel shows sources, not dumps.
 _READ_MAX_BYTES = 1_000_000  # 1 MB
-_BINARY_SNIFF_BYTES = 8192
 # Writes come from the in-browser editor; 5 MB is far past any file a
 # human edits in a textarea.
 _WRITE_MAX_BYTES = 5_000_000  # 5 MB

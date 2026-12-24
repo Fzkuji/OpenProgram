@@ -132,6 +132,28 @@
 </table>
 </details>
 
+<h3 id="text-form">The form of a text</h3>
+<p>The form is whether a file is text, its encoding, its byte order mark and its line ends. <code translate="no">openprogram/state/files/text_encoding.py</code> derives it from the bytes; it is never stored. A change is one of three kinds:</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Kind</th><th scope="col">Rule</th></tr></thead>
+<tbody>
+<tr><th scope="row">A finished file</th><td><code translate="no">bytes</code>, written as it is: from an Office, PDF or image engine, a staged file, a restored version</td></tr>
+<tr><th scope="row">An edit of the file's text</th><td>From <code translate="no">edit</code>, <code translate="no">apply_patch</code> and Revert in Review. The caller has the text with its own line ends, which it can change, and <code translate="no">FileText.encoded</code> gives the bytes</td></tr>
+<tr><th scope="row">A whole new text</th><td><code translate="no">str</code>, from the text editor of the page and the <code translate="no">write</code> tool, which do not see the form. It gets the form of the file it replaces: <code translate="no">DocumentHistory.publish</code> here and <code translate="no">remote.replace</code> on a machine convert it after they compared the version, <code translate="no">write</code> through <code translate="no">rewritten</code></td></tr>
+</tbody>
+</table>
+
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Topic</th><th scope="col">Rule</th></tr></thead>
+<tbody>
+<tr><th scope="row">Is it text</th><td>No NUL character in the first 8 KiB, decoded as UTF-16 or UTF-32 after such a mark</td></tr>
+<tr><th scope="row">Line ends of a new text</th><td>A file without CR takes the text as given; one kind holds for the whole text. Of several kinds the lines before the first and after the last difference keep theirs; between them a line keeps the one the same line had, and a new line gets that of the line at its place. <code translate="no">write</code> names the line ends it kept</td></tr>
+<tr><th scope="row">Encoding</th><td>A person's save keeps the one the text was read in. A character it lacks, or a file whose encoding is not known, answers <code translate="no">NOT_STORABLE</code>. An agent's edit is also refused when the bytes fit several code pages that would store it differently. <code translate="no">write</code> replaces a file of unknown encoding with UTF-8 and says so</td></tr>
+<tr><th scope="row">Reading over HTTP</th><td>With <code translate="no">text=true</code> the content, history and attachment routes give a text in UTF-8, and <code translate="no">X-Document-Encoding</code> names its encoding, <code translate="no">unknown</code> when it cannot be stored again. The header is absent for other files. The revision is always that of the file. <code translate="no">X-Document-Text: true</code> marks a save as a whole new text</td></tr>
+<tr><th scope="row">A save sent twice</th><td>The idempotency key is looked up first and covers what was sent, so the second answer is the first. A machine keeps no keys: a file that already holds the text counts as saved</td></tr>
+</tbody>
+</table>
+
 <h3 id="markdown-document-safety">Markdown rendering</h3>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Item</th><th scope="col">Rule</th></tr></thead>
@@ -507,7 +529,7 @@
 <li>A Workspace snapshot fixes staged, unstaged, untracked and rename or delete paths by relative path, pinning HEAD base, index blob and worktree identity, and old and new paths. Diffs render from that pair, never a later <code translate="no">git diff</code>.</li>
 <li>Before later pages or diffs: status vector, index tree and no-follow worktree identity are reread. Any change is stale.</li>
 <li>The worktree side compares as Git does: when <code translate="no">text</code>, <code translate="no">eol</code> or <code translate="no">core.autocrlf</code> clean line endings, CRLF becomes LF first (for <code translate="no">auto</code>, only when the indexed blob has no CR), so a CRLF checkout of an LF blob shows only edited lines.</li>
-<li>Hunk revert edits the file in its own line endings.</li>
+<li>For <a href="#text-form">Hunk revert</a> the pane shows lines in the encoding the revert reads, a byte order mark as the first character.</li>
 <li>Snapshot blobs share Review quotas; missing or expired blobs report stale, never approximate from the worktree.</li>
 </ul>
 </details>
@@ -519,7 +541,7 @@
 <tr><th scope="row"><code translate="no">request_id</code></th><td>Client UUID on every browse, read, write, rename, copy, delete, reveal and Review request; echoed on every result</td><td>Match by type, path or arrival</td></tr>
 <tr><th scope="row">Response check</th><td>Sole pending key, plus action, project, session, snapshot, target. Unmount or new query forgets old keys.</td><td>A global queue</td></tr>
 <tr><th scope="row"><code translate="no">idempotency_key</code></th><td>Separate key on side effects, with optimistic-lock conditions</td><td>Treat a new <code translate="no">request_id</code> as a new write</td></tr>
-<tr><th scope="row">Errors</th><td><code translate="no">error_code</code>: <code translate="no">STALE_SNAPSHOT</code>, <code translate="no">NOT_FOUND</code>, <code translate="no">CONFLICT</code>, <code translate="no">INVALID_REQUEST</code>, <code translate="no">IDEMPOTENCY_KEY_CONFLICT</code>, <code translate="no">OUTSIDE_PROJECT</code>, <code translate="no">TOO_LARGE</code>, <code translate="no">RECOVERY_REQUIRED</code></td><td>Apply unidentified frames</td></tr>
+<tr><th scope="row">Errors</th><td><code translate="no">error_code</code>: <code translate="no">STALE_SNAPSHOT</code>, <code translate="no">NOT_FOUND</code>, <code translate="no">CONFLICT</code>, <code translate="no">INVALID_REQUEST</code>, <code translate="no">NOT_STORABLE</code>, <code translate="no">IDEMPOTENCY_KEY_CONFLICT</code>, <code translate="no">OUTSIDE_PROJECT</code>, <code translate="no">TOO_LARGE</code>, <code translate="no">RECOVERY_REQUIRED</code></td><td>Apply unidentified frames</td></tr>
 </tbody>
 </table>
 <details>
@@ -643,7 +665,7 @@
 <tr><th scope="row">Built</th><td>Journal, Undo, Revert, code-and-conversation Rewind, three Review scopes, query snapshots, request identity, durable mutations, bounded cache, drafts, unified file window, History, format adapters, optional Office install, document publication</td></tr>
 <tr><th scope="row" id="pdf-reading-status">PDF</th><td>Reader, annotations and runtime compatibility built</td></tr>
 <tr><th scope="row" id="markdown-reading-status">Markdown</th><td>Rendering and heading navigation built; installed-App acceptance pending</td></tr>
-<tr><th scope="row">Not built</th><td>Project unlink and its draft cleanup; remote conditional storage</td></tr>
+<tr><th scope="row">Not built</th><td>The page reads a project file with <code translate="no">text=true</code>: until then text that is not UTF-8 has no editor there; Project unlink and its draft cleanup; remote conditional storage</td></tr>
 </tbody>
 </table>
 <p class="next"><a href="../../ui/chat/chat-turn-visual-spec.html">Chat turn visual specification</a></p>

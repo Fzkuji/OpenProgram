@@ -1481,5 +1481,5 @@ def test_a_file_in_an_unknown_encoding_is_not_overwritten(project_root, monkeypa
     path.write_bytes(raw)
     read = _run(ws_files.handle_project_file_read, {"project_id": "p1", "path": "old.txt"})["data"]
     data = _write({"project_id": "p1", "path": "old.txt", "content": "x\n", "expected_mtime": read["mtime"]})
-    assert "not valid UTF-8" in data["error"]
+    assert data["error_code"] == "NOT_STORABLE" and "encoding of this file is not known" in data["error"]
     assert path.read_bytes() == raw

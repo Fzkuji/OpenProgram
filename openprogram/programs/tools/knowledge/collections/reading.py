@@ -205,18 +205,15 @@ def _reading(title: str, kept: list[Passage], more: bool, lacking: str = "") -> 
 
 
 def _text(native: str, suffix: str, size: int, head: bytes) -> tuple[str, Iterator[Passage]]:
-    from openprogram.state.files.text_encoding import UndecodableText, decoded, file_text, wide_encoding
+    from openprogram.state.files.text_encoding import holds_text, shown_text
 
-    if b"\0" in head and wide_encoding(head) is None:
+    if not holds_text(head):
         raise CannotRead("damaged", "it is not a kind of file whose text can be read")
     if size > MOST_TEXT:
         raise CannotRead("too_large", f"it is a text larger than {MOST_TEXT // 1024 // 1024} MB")
     with open(native, "rb") as stream:
         data = stream.read()
-    try:
-        text = file_text(data).text
-    except UndecodableText:
-        text = decoded(data)
+    text = shown_text(data)[0]
     if suffix in (".html", ".htm", ".xhtml"):
         title, body = html_text(text)
         return title, divided(enumerate(body.split("\n"), 1), markdown=True, place={})

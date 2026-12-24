@@ -8,7 +8,7 @@ import os
 from openprogram.programs._host.runtime import function
 from openprogram.host._platform.filesystem import filesystem_path, past_max_path
 from openprogram.state.files.text_encoding import (
-    BYTE_ORDER_MARKS, FileText, UndecodableText, UnwritableText, file_text,
+    FileText, UndecodableText, UnwritableText, file_text, holds_text,
 )
 from openprogram.state.store.snapshot.checkpoint.helpers import (
     checkpoint_abort_edit,
@@ -27,7 +27,7 @@ def _read_file_text(file_path: str) -> FileText | str:
             raw = bf.read()
     except Exception as e:
         return f"Error reading {file_path}: {type(e).__name__}: {e}"
-    if b"\x00" in raw[:8192] and not raw.startswith(tuple(mark for mark, _encoding in BYTE_ORDER_MARKS)):
+    if not holds_text(raw):
         return f"Error: {file_path} appears to be a binary file (contains NUL bytes) and cannot be edited as text."
     try:
         return file_text(raw)
