@@ -93,3 +93,15 @@ test("private chats the phone has open are listed on Projects, where they can be
   assert.match(rows, /deleteSessionAndRefocus\(id/);
   assert.match(read("components/phone/phone-home.tsx"), /\{q \? null : <PhonePrivateChats \/>\}/);
 });
+
+test("the voice conversation button and the model stand side by side in the phone's field", () => {
+  const css = read("app/styles/base/phone-app.css");
+  const block = (selector) => css.slice(css.indexOf(`${selector} {`)).split("}")[0];
+  const px = (text, name) => Number(text.match(new RegExp(`(?:^|\\s)${name}: (\\d+)px`))[1]);
+  const model = block(".phone-app .phone-conversation .phone-composer-settings");
+  const talk = block(".phone-app .phone-conversation [data-phone-layout] [data-composer-conversation]");
+  assert.ok(px(talk, "right") >= px(model, "right") + px(model, "width"), "they do not lie on each other");
+  const row = css.match(/\[data-phone-layout\]\[data-conversation-shown\] \[data-composer-text-row\] \{ padding-right: (\d+)px/);
+  // The field ends 48px before the box does.
+  assert.ok(Number(row[1]) + 48 >= px(talk, "right") + px(talk, "width"), "the text ends before the button");
+});

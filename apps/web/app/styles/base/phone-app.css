@@ -754,6 +754,19 @@ html[data-phone-keyboard] .phone-conversation [data-composer-input-area] {
 .phone-app .phone-conversation [data-phone-layout][data-phone-danger] [data-composer-text-row] {
   padding-right: 68px !important;
 }
+/* The voice conversation button stands in the field too, before the model. */
+.phone-app .phone-conversation [data-phone-layout] [data-composer-conversation] {
+  position: absolute !important;
+  top: auto !important;
+  left: auto !important;
+  right: 82px !important;
+  bottom: 2px !important;
+  width: 36px !important;
+  height: 36px !important;
+}
+.phone-app .phone-conversation [data-phone-layout][data-conversation-shown] [data-composer-text-row] { padding-right: 78px !important; }
+.phone-app .phone-conversation [data-phone-layout][data-phone-danger] [data-composer-conversation] { right: 106px !important; }
+.phone-app .phone-conversation [data-phone-layout][data-phone-danger][data-conversation-shown] [data-composer-text-row] { padding-right: 102px !important; }
 .phone-app .phone-conversation [data-phone-layout] [data-composer-text] { font-size: 17px; }
 .phone-app .phone-conversation .phone-composer-bar { display: contents; }
 .phone-app .phone-conversation .phone-composer-plus,

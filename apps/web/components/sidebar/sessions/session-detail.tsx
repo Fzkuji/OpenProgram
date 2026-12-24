@@ -208,13 +208,16 @@ function Details({ id, folded, low }: { id: string; folded: boolean; low: boolea
   const running = useSyncExternalStore(subscribeRunningConversations, isRunning, isRunning);
   const state = conv ? activityState(conv, running) : null;
   // What the list knows shows at once; the rest follows, and is kept for the next look.
+  // A page that has just loaded draws the kept list before it is connected: it asks once it is.
+  const connected = useSessionStore((s) => s.wsStatus === "open");
   const { data } = useQuery({
     queryKey: ["session-glance", id, conv?.updated_at, state],
     queryFn: () => wsRequest<Glance>("get_session_glance", { session_id: id }, "session_glance",
       (reply) => reply.session_id === id, 8000, { requestId: true }),
     placeholderData: (previous, query) => query?.queryKey[1] === id ? keepPreviousData(previous) : undefined,
     refetchInterval: running ? REFRESH_MS : false,
-    staleTime: running ? 0 : 60_000,
+    enabled: connected,
+    staleTime: (query) => running || !query.state.data ? 0 : 60_000,
     retry: false,
   });
   const model = useModelName(conv);

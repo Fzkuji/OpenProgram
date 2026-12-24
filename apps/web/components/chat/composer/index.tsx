@@ -888,7 +888,7 @@ export function Composer({ sessionId: boundSessionId, placeholder }: {
           ) : placeholder ?? (touchPhone
             // A phone has no `/` key in reach and no room for the hint.
             ? hasMessages || !newChat ? text("Reply…", "回复…") : text("Ask anything…", "想做什么…")
-            : undefined)}
+            : text("create / run / edit or ask anything... (type / for commands)", "创建、运行、修改，或者直接提问（输入 / 查看命令）"))}
           draftOwner={draftOwner ?? undefined}
           suggestion={nextPrompt.suggestion}
           onKeyDown={onKeyDown}

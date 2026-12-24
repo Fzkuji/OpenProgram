@@ -422,3 +422,28 @@ test('a pinned project application uses one click owner through lookup and selec
   assert.equal(tabs.length, beforeFailure, 'a rejected launch cannot open a tab');
   assert.match(errors.at(-1), /denied/);
 });
+
+test('details of a kept list are asked for once the page is connected, not before', async t => {
+  installDom();
+  window.matchMedia = q => ({ matches: false, addEventListener() {}, removeEventListener() {} });
+  const asked = [];
+  globalThis.sidebarWs = async (action, payload) => {
+    if (action !== 'get_session_glance') return { items: [] };
+    asked.push(payload.session_id);
+    return { session_id: payload.session_id, prompt: 'Why?', reply: 'Because.', turns: 2 };
+  };
+  const { SessionDetail, useSessionStore } = await bundle('sidebar-detail-connect', [
+    "export {SessionDetail} from './components/sidebar/sessions/session-detail';",
+    "export {useSessionStore} from './lib/session-store';",
+  ].join('\n'), offline);
+  const { act, createElement, mount, host } = await view(t);
+  const { QueryClient, QueryClientProvider } = await import('@tanstack/react-query');
+  const client = new QueryClient({ defaultOptions: { queries: { gcTime: Infinity, retry: false } } });
+  t.after(() => client.clear());
+  useSessionStore.setState({ wsStatus: 'connecting', currentSessionId: 'a', conversations: { a: { id: 'a', title: 'First' } } });
+  await mount(createElement(QueryClientProvider, { client }, createElement(SessionDetail, { detailClickRef: { current: null } })));
+  assert.deepEqual(asked, []);
+  await act(async () => { useSessionStore.setState({ wsStatus: 'open' }); await new Promise(resolve => setTimeout(resolve, 20)); });
+  assert.deepEqual(asked, ['a']);
+  assert.match(host.textContent, /Because\./);
+});
