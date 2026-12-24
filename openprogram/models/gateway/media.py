@@ -471,8 +471,19 @@ def key_mark(key: str) -> str:
 async def _send(method: str, url: str, *, headers: dict[str, str], json_body: Any = None,
                 data: Optional[dict[str, str]] = None, files: Optional[list[tuple]] = None,
                 params: Optional[dict[str, str]] = None, timeout: float = RETRIEVE_SECONDS) -> tuple[int, bytes, str]:
-    """One call to a vendor: ``(status, body, content type)``."""
+    """One call to a vendor: ``(status, body, content type)``. The secrets of
+    its JSON body or form fields go out as placeholders (``masking.py``)."""
     import httpx
+
+    from openprogram.models.auth.held_accounts import holder
+    from openprogram.models.providers.request_hygiene.raw_requests import restored_json
+
+    from .masking import masked_json
+    vault = None
+    if json_body is not None:
+        json_body, vault = await masked_json(json_body, holder())
+    elif data:
+        data, vault = await masked_json(data, holder())
 
     from openprogram.host.security.safe_http import configured_safe_async_client
     async with configured_safe_async_client("provider.configured_api", url, **client_options(timeout)) as client:
@@ -483,7 +494,8 @@ async def _send(method: str, url: str, *, headers: dict[str, str], json_body: An
             raise GatewayError(504, "api_error", f"{_host(url)} didn't answer in {int(timeout)} s") from exc
         except httpx.HTTPError as exc:
             raise GatewayError(502, "api_error", f"{_host(url)} could not be reached: {exc}") from exc
-    return reply.status_code, reply.content, reply.headers.get("content-type", "")
+    kind = reply.headers.get("content-type", "")
+    return reply.status_code, restored_json(reply.content, vault if "json" in kind.lower() else None), kind
 
 
 def _said(body: bytes) -> str:

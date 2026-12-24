@@ -33,6 +33,7 @@ const COMMAND_ICONS: Record<string, SolarIconName> = {
   "/memory": "book-2",
   "/task": "users-group-rounded",
   "/btw": "question-circle",
+  "/voice": "microphone-2",
   "/merge": "git-pull-request",
   "/help": "question-circle",
   "/sandbox": "shield-check",
@@ -170,6 +171,11 @@ function slashDescription(c: SlashCommand, text: (en: string, zh: string) => str
       return text(
         "Ask a side question: answered beside the running task and kept out of the conversation",
         "旁支提问：在运行中的任务旁边回答，不写入会话",
+      );
+    case "/voice":
+      return text(
+        "Start or end a voice conversation: what you say is sent when you pause, and replies are read aloud",
+        "开始或结束语音对话：说完停顿即发送，回复会读给你听",
       );
     case "/merge":
       return text(

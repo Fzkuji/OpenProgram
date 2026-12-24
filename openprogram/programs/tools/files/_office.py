@@ -1,28 +1,42 @@
-"""The text of a Word, Excel or PowerPoint file, for the ``read`` tool.
+"""The text of documents, workbooks and presentations, for the ``read`` tool and the file viewer.
 
-The three formats are ZIP archives of XML parts (Office Open XML), so the
-standard library reads them. A part's elements are told apart by their local
-names: a file saved as "Strict Open XML" has other namespaces and the same
-names.
+This module reads Word, Excel and PowerPoint files that are ZIP archives of
+XML parts (Office Open XML) with the standard library. A part's elements are
+told apart by their local names: a file saved as "Strict Open XML" has other
+namespaces and the same names. ``_opendocument`` reads OpenDocument files,
+``_office_binary`` the formats of Office 97 to 2003 and ``_rtf`` Rich Text
+Format; :func:`opened` picks the reader by the file's content.
 
-* Word: Markdown lines (headings, lists, tables, footnotes, comments, text of
-  headers and footers), paged by ``offset`` and ``limit`` like a text file.
-* PowerPoint: one block per slide in presentation order, with its speaker
+* A document: Markdown lines (headings, lists, tables, footnotes, comments,
+  text of headers and footers), paged by ``offset`` and ``limit`` like a text
+  file.
+* A presentation: one block per slide in presentation order, with its speaker
   notes. ``offset`` and ``limit`` count slides.
-* Excel: tab-separated rows with their row numbers and column letters. A cell
-  shows its saved value and its formula. ``cells`` names a sheet, a range or
-  both; ``offset`` and ``limit`` count rows from the start of that range.
+* A workbook: tab-separated rows with their row numbers and column letters. A
+  cell shows its saved value and its formula; merged ranges, comments and
+  charts follow the rows. ``cells`` names a sheet, a range or both; ``offset``
+  and ``limit`` count rows from the start of that range.
 """
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections import OrderedDict
+from collections.abc import Callable, Iterator
+import contextlib
+from dataclasses import dataclass, field
 import datetime
+import hashlib
 import io
+import itertools
 import mimetypes
 import os
+from pathlib import Path
 import posixpath
 import re
-from typing import Any
+import subprocess
+import sys
+import tempfile
+import threading
+from typing import Any, NamedTuple, Protocol
 import xml.etree.ElementTree as ET
 import zipfile
 import zlib
@@ -30,6 +44,13 @@ import zlib
 WORD = frozenset({".docx", ".docm", ".dotx", ".dotm"})
 EXCEL = frozenset({".xlsx", ".xlsm", ".xltx", ".xltm"})
 POWERPOINT = frozenset({".pptx", ".pptm", ".potx", ".potm", ".ppsx", ".ppsm"})
+#: OpenDocument, Office 97 to 2003, WPS Office (the same binary formats) and Rich Text Format.
+DOCUMENTS = WORD | {".odt", ".ott", ".doc", ".dot", ".wps", ".rtf"}
+WORKBOOKS = EXCEL | {".ods", ".ots", ".xls", ".xlt", ".et", ".xlsb"}
+PRESENTATIONS = POWERPOINT | {".odp", ".otp", ".ppt", ".pot", ".pps", ".dps"}
+#: Suffixes other kinds of file have too (a Graphviz ``.dot``, a gettext ``.pot``, a web page saved as ``.xls``).
+_BY_CONTENT = frozenset({".doc", ".dot", ".wps", ".rtf", ".xls", ".xlt", ".et", ".ppt", ".pot", ".pps", ".dps"})
+_COMPOUND, _ZIP, _RTF = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1", b"PK\x03\x04", b"{\\rtf"
 
 #: A part that is parsed whole; its tree takes about ten times this in memory.
 MAX_PART_BYTES = 32 * 1024 * 1024
@@ -39,16 +60,288 @@ MAX_STREAM_BYTES = 512 * 1024 * 1024
 LINE_CHARS = 1500
 CELL_CHARS = 1000
 CHART_POINTS = 40
+#: A chart saved without its values shows those of the cells down to this row.
+MAX_CHART_ROWS = 5000
 
-NO_CELLS = "Error: cells names a part of an Excel workbook, and {} is not one"
+NO_CELLS = "Error: cells names a part of a workbook (.xlsx, .xls, .ods), and {} is not one"
+
+
+PASSWORD = "it is protected by a password; ask for a copy without one"
+_NO_PROGRAM = ("{}. LibreOffice (free, libreoffice.org) or Microsoft Office can convert it, and neither was found on this "
+               "computer: install one of them, or save the file as {} where it was made")
 
 
 class Unreadable(Exception):
-    """Why a file gives no text, worded to follow "its text cannot be read:"."""
+    """Why a file gives no text, worded to follow "its text cannot be read:".
+
+    ``code`` tells the file viewer which of its own sentences to show:
+    ``damaged``, ``password``, ``too_large`` or ``needs_program``.
+    """
+
+    def __init__(self, reason: str, code: str = "damaged"):
+        super().__init__(reason)
+        self.code = code
 
 
-def is_office(path: str) -> bool:
-    return os.path.splitext(path)[1].lower() in WORD | EXCEL | POWERPOINT
+class OlderFormat(Unreadable):
+    """A format only another program reads; ``reason`` names it and ``suffix`` is the one it has."""
+
+    def __init__(self, reason: str, suffix: str):
+        super().__init__(reason, "needs_program")
+        self.suffix = suffix
+
+
+# ---- what every reader gives ----------------------------------------------
+
+
+@dataclass
+class Block:
+    """A paragraph, or a table when ``rows`` is there."""
+
+    text: str = ""
+    heading: int = 0
+    indent: int = 0
+    label: str = ""
+    rows: list[list[str]] | None = None
+
+
+@dataclass
+class Document:
+    """``notes`` are the lines after the text: footnotes, comments, headers and footers."""
+
+    form: str
+    blocks: list[Block]
+    notes: list[str] = field(default_factory=list)
+
+
+@dataclass
+class Slide:
+    blocks: list[Block]
+    notes: str = ""
+    hidden: bool = False
+
+
+class Deck(Protocol):
+    form: str
+    count: int
+
+    def slide(self, number: int) -> Slide: ...
+
+
+class Cell(NamedTuple):
+    value: str
+    formula: str = ""
+    #: Whether the file holds a result; a formula that was never calculated has none.
+    saved: bool = True
+
+    def __str__(self) -> str:
+        text = f"{self.value} (={self.formula})" if self.formula and self.value else self.value or f"={self.formula}"
+        text = one_line(text)
+        return text if len(text) <= CELL_CHARS else text[:CELL_CHARS] + "…[truncated]"
+
+
+class Sheet(NamedTuple):
+    name: str
+    #: What the reader finds the sheet by.
+    key: Any
+    hidden: bool = False
+    #: The sheet is one chart and has no cells.
+    chart: bool = False
+
+
+@dataclass
+class Extras:
+    """What a sheet holds beside its cells; ranges are ``(first row, first column, last row, last column)``."""
+
+    merged: list[tuple[int, int, int, int]] = field(default_factory=list)
+    comments: list[tuple[int, int, str]] = field(default_factory=list)
+    #: Charts, text boxes and pictures: ``(row, column, what it shows)``.
+    charts: list[tuple[int, int, str]] = field(default_factory=list)
+
+
+class Book(Protocol):
+    form: str
+    sheets: list[Sheet]
+    #: What a reader of this format should know, or "".
+    remark: str
+
+    def dimension(self, key: Any) -> str: ...
+
+    def rows(self, key: Any) -> Iterator[tuple[int, dict[int, Cell]]]: ...
+
+    def extras(self, key: Any) -> Extras: ...
+
+
+def one_line(text: str) -> str:
+    return re.sub(r"\s*[\r\n]+\s*", " / ", text).replace("\t", " ").strip()
+
+
+def block_lines(blocks: list[Block]) -> list[str]:
+    """Markdown lines; an empty line stands before a heading and around a table."""
+    out: list[str] = []
+    for block in blocks:
+        if block.rows is not None:
+            out += ["", *_table_lines(block.rows), ""]
+            continue
+        texts = block.text.split("\n")
+        indent = "  " * block.indent
+        if block.heading:
+            out += ["", "#" * min(block.heading, 6) + " " + " ".join([block.label, *texts]).strip()]
+        elif block.label:
+            out += [f"{indent}{block.label} {texts[0]}", *(f"{indent}  {text}" for text in texts[1:])]
+        else:
+            out += [indent + text for text in texts]
+    return out
+
+
+def flat(blocks: list[Block]) -> str:
+    """The blocks in one line: a table's cell, a note, a header."""
+    return " / ".join(line for line in block_lines(blocks) if line)
+
+
+# ---- opening ---------------------------------------------------------------
+
+
+def is_office(path: str, source: str | bytes | None = None) -> bool:
+    """Whether :func:`read_office` takes the file. A suffix that other kinds of file have too needs ``source``."""
+    suffix = os.path.splitext(path)[1].lower()
+    if suffix in _BY_CONTENT:
+        return source is not None and _head(source).startswith((_COMPOUND, _ZIP, _RTF))
+    if not suffix and source is not None:  # a file whose name was lost on its way, as from a chat app
+        return _head(source).startswith((_COMPOUND, _RTF)) or _head(source).startswith(_ZIP) and _is_office_archive(source)
+    return suffix in DOCUMENTS | WORKBOOKS | PRESENTATIONS
+
+
+def _is_office_archive(source: str | bytes) -> bool:
+    try:
+        with zipfile.ZipFile(io.BytesIO(source) if isinstance(source, bytes) else source) as archive:
+            names = set(archive.namelist())
+            return bool(names & {"word/document.xml", "xl/workbook.xml", "ppt/presentation.xml", "encrypted-package"}) or (
+                "content.xml" in names and archive.read("mimetype").startswith(b"application/vnd.oasis.opendocument."))
+    except (OSError, KeyError, RuntimeError, ValueError, zipfile.BadZipFile, zlib.error):
+        return False
+
+
+def _head(source: str | bytes) -> bytes:
+    if isinstance(source, bytes):
+        return source[:8]
+    try:
+        with open(source, "rb") as stream:
+            return stream.read(8)
+    except OSError:
+        return b""
+
+
+@contextlib.contextmanager
+def opened(source: str | bytes, path: str) -> Iterator[Document | Deck | Book]:
+    """The reader of a file (a path of this system, or its bytes). Raises :class:`Unreadable`."""
+    suffix = os.path.splitext(path)[1].lower()
+    head = _head(source)
+    try:
+        if head.startswith(_ZIP) or not head.startswith((_COMPOUND, _RTF)):
+            with zipfile.ZipFile(io.BytesIO(source) if isinstance(source, bytes) else source) as archive:
+                yield _from_archive(archive, suffix)
+                return
+        if head.startswith(_RTF):
+            from ._rtf import rtf_document
+            yield rtf_document(_bytes(source))
+            return
+        from ._office_binary import from_compound
+        reader = from_compound(_bytes(source))
+    except OlderFormat as exc:
+        with opened(*_converted(source, exc.suffix, str(exc))) as reader:
+            yield reader
+        return
+    except zipfile.BadZipFile as exc:
+        raise Unreadable("it is not an Office file, or it is damaged") from exc
+    except ET.ParseError as exc:
+        raise Unreadable(f"its XML is damaged ({exc})") from exc
+    except RuntimeError as exc:  # an encrypted archive member
+        raise Unreadable(PASSWORD if "password" in str(exc) else str(exc),
+                         "password" if "password" in str(exc) else "damaged") from exc
+    except (OSError, ValueError, EOFError, IndexError, NotImplementedError, zlib.error) as exc:
+        raise Unreadable(str(exc) or type(exc).__name__) from exc
+    yield reader
+
+
+def _bytes(source: str | bytes) -> bytes:
+    if isinstance(source, bytes):
+        return source
+    if os.path.getsize(source) > MAX_STREAM_BYTES:
+        raise Unreadable(f"it is larger than {MAX_STREAM_BYTES // 1024 // 1024} MiB", "too_large")
+    return Path(source).read_bytes()
+
+
+def _from_archive(archive: zipfile.ZipFile, suffix: str) -> Document | Deck | Book:
+    names = set(archive.namelist())
+    if "encrypted-package" in names:  # LibreOffice 24.2 and later keep every other part inside it
+        raise Unreadable(PASSWORD, "password")
+    if "content.xml" in names:
+        from ._opendocument import from_opendocument
+        return from_opendocument(archive)
+    package = _Package(archive)
+    if any(name.startswith("xl/") and name.endswith(".bin") and "/worksheets/" in name for name in names):
+        raise OlderFormat("it is a binary workbook (.xlsb)", ".xlsb")
+    # A file with the suffix of another format is read as what it holds.
+    if suffix in WORD or suffix not in EXCEL | POWERPOINT and "word/document.xml" in names:
+        return _Word(package).document()
+    if suffix in EXCEL or suffix not in POWERPOINT and "xl/workbook.xml" in names:
+        return _Workbook(package)
+    if suffix in POWERPOINT or "ppt/presentation.xml" in names:
+        return _Slides(package)
+    raise Unreadable("it is a ZIP archive without a document, workbook or presentation")
+
+
+#: The converter the ``office-files`` skill has; it runs without this package.
+_CONVERTER = Path(__file__).resolve().parents[3] / "extensions" / "skills" / "builtin" / "office-files" / "scripts" / "convert.py"
+#: Longer than Office and then LibreOffice may take in ``convert.py``.
+_CONVERT_TIMEOUT_S = 380
+#: The last files converted, by the digest of the old one: a file is read in several pages.
+_CONVERTED: OrderedDict[str, tuple[bytes, str]] = OrderedDict()
+_CONVERTED_BYTES = 64 * 1024 * 1024
+_CONVERT_LOCK = threading.Lock()
+
+
+def _converted(source: str | bytes, suffix: str, reason: str) -> tuple[bytes, str]:
+    """The file in the present format, made by LibreOffice or Microsoft Office. No window opens."""
+    data = _bytes(source)
+    key = hashlib.sha256(suffix.encode() + b"\0" + data).hexdigest()
+    with _CONVERT_LOCK:  # the viewer and the agent often ask for the same file at once
+        if key in _CONVERTED:
+            _CONVERTED.move_to_end(key)
+        else:
+            _CONVERTED[key] = _convert(data, suffix, reason)
+            while len(_CONVERTED) > 1 and sum(len(held) for held, _path in _CONVERTED.values()) > _CONVERTED_BYTES:
+                _CONVERTED.popitem(last=False)
+        return _CONVERTED[key]
+
+
+def _convert(data: bytes, suffix: str, reason: str) -> tuple[bytes, str]:
+    from openprogram.host._platform.process_ownership import ProcessTreeOwner
+    from openprogram.host.backend.process import run_command
+    from openprogram.host.cancellation import check_cancelled
+
+    new = ".xlsx" if suffix in WORKBOOKS else ".pptx" if suffix in PRESENTATIONS else ".docx"
+    with tempfile.TemporaryDirectory(prefix="openprogram-office-", ignore_cleanup_errors=True) as folder:
+        old_path, new_path = os.path.join(folder, "old" + suffix), os.path.join(folder, "new" + new)
+        Path(old_path).write_bytes(data)
+        try:
+            done = run_command([sys.executable, "-B", str(_CONVERTER), "modern", old_path, new_path],
+                               tree=ProcessTreeOwner(), shell=False, timeout=_CONVERT_TIMEOUT_S)
+        except subprocess.TimeoutExpired as exc:
+            raise Unreadable(f"{reason}, and its conversion took more than {_CONVERT_TIMEOUT_S} seconds",
+                             "needs_program") from exc
+        check_cancelled()  # a stop of the turn ends the program, and nothing is to be said of the file
+        if done.returncode == _NOTHING_FOUND:
+            raise Unreadable(_NO_PROGRAM.format(reason, new), "needs_program")
+        if done.returncode or not os.path.isfile(new_path):
+            said = one_line(done.stderr.strip())[:600]
+            raise Unreadable(f"{reason}, and it could not be converted ({said or 'no file was written'})", "needs_program")
+        return Path(new_path).read_bytes(), new_path
+
+
+#: The exit code of ``convert.py modern`` when the computer has no program for it.
+_NOTHING_FOUND = 3
 
 
 def read_office(source: str | bytes, size: int, offset: int, limit: int, cells: str | None = None,
@@ -57,40 +350,24 @@ def read_office(source: str | bytes, size: int, offset: int, limit: int, cells: 
 
     ``shown`` is the name in the header and ``path`` what a further read takes.
     """
-    suffix = os.path.splitext(path)[1].lower()
-    if cells and suffix not in EXCEL:
-        return NO_CELLS.format(shown)
     lead = f"{warning}\n" if warning else ""
     try:
-        with zipfile.ZipFile(io.BytesIO(source) if isinstance(source, bytes) else source) as archive:
-            package = _Package(archive)
-            if suffix in WORD:
-                return _word_page(package, offset, limit, shown, path, warning)
-            if suffix in POWERPOINT:
-                return lead + _slides_page(package, offset, limit, shown)
-            return lead + _workbook_page(package, offset, limit, cells, shown)
-    except zipfile.BadZipFile:
-        reason = "it is not an Office Open XML file"
-        if _is_compound_file(source):
-            reason = "it is protected by a password, or it is in the older binary format"
+        with opened(source, path) as reader:
+            if cells and not hasattr(reader, "sheets"):
+                return NO_CELLS.format(shown)
+            if isinstance(reader, Document):
+                return _document_page(reader, offset, limit, shown, path, warning)
+            if hasattr(reader, "count"):
+                return lead + _slides_page(reader, offset, limit, shown)
+            return lead + _workbook_page(reader, offset, limit, cells, shown)
+    except Unreadable as exc:
+        reason = str(exc)
     except ET.ParseError as exc:
         reason = f"its XML is damaged ({exc})"
-    except (Unreadable, OSError, RuntimeError, ValueError, EOFError, zlib.error) as exc:
+    except (OSError, RuntimeError, ValueError, EOFError, IndexError, zlib.error) as exc:
         reason = str(exc) or type(exc).__name__
     media = mimetypes.guess_type(path)[0] or "application/octet-stream"
     return f"{lead}# {shown} (binary, {size} bytes, {media})\nIts text cannot be read: {reason}."
-
-
-def _is_compound_file(source: str | bytes) -> bool:
-    try:
-        if isinstance(source, bytes):
-            head = source[:8]
-        else:
-            with open(source, "rb") as stream:
-                head = stream.read(8)
-    except OSError:
-        return False
-    return head == b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
 
 
 # ---- parts of the archive -------------------------------------------------
@@ -152,7 +429,7 @@ class _Package:
         with self.archive.open(info) as stream:
             data = stream.read(MAX_PART_BYTES + 1)
         if len(data) > MAX_PART_BYTES:
-            raise Unreadable(f"its part {part} is larger than {MAX_PART_BYTES // 1024 // 1024} MiB")
+            raise Unreadable(f"its part {part} is larger than {MAX_PART_BYTES // 1024 // 1024} MiB", "too_large")
         return ET.fromstring(data)
 
     def events(self, part: str) -> Iterator[tuple[str, ET.Element]]:
@@ -162,7 +439,7 @@ class _Package:
         except KeyError:
             return
         if info.file_size > MAX_STREAM_BYTES:
-            raise Unreadable(f"its part {part} is larger than {MAX_STREAM_BYTES // 1024 // 1024} MiB")
+            raise Unreadable(f"its part {part} is larger than {MAX_STREAM_BYTES // 1024 // 1024} MiB", "too_large")
         with self.archive.open(info) as stream:
             yield from ET.iterparse(stream, events=("start", "end"))
 
@@ -204,33 +481,51 @@ def _table_lines(rows: list[list[str]]) -> list[str]:
     return lines
 
 
-def _chart(package: _Package, part: str) -> str:
-    """A chart's title and the values it was saved with."""
+def _chart(package: _Package, part: str, cells: Callable[[str], dict[str, str]] | None = None) -> str:
+    """A chart's title and the values it was saved with. ``cells`` looks up a range for a chart that was saved without them."""
     chart = _child(package.tree(part), "chart")
     title = "".join(node.text or "" for node in _all(_child(chart, "title"), "t")).strip()
-    found = [f"chart: {title}" if title else "chart"]
+    named: list[tuple[str, dict[str, str], dict[str, str]]] = []
 
     def points(element: ET.Element | None) -> dict[str, str]:
-        return {_attr(point, "idx"): (value.text or "" if (value := _child(point, "v")) is not None else "")
-                for point in _all(element, "pt")}
+        level = next(_all(element, "lvl"), element)  # of labels in several levels, the one next to the axis
+        found = {_attr(point, "idx"): (value.text or "" if (value := _child(point, "v")) is not None else "")
+                 for point in _all(level, "pt")}
+        ref = next(_all(element, "f"), None)
+        return cells(ref.text or "") if cells and ref is not None and not any(found.values()) else found
 
     for series in _all(chart, "ser"):
         name = "".join(points(_child(series, "tx")).values())
         labels = points(_child(series, "cat")) or points(_child(series, "xVal"))
-        values = points(_child(series, "val")) or points(_child(series, "yVal"))
+        named.append((name, labels, points(_child(series, "val")) or points(_child(series, "yVal"))))
+    return chart_text(title, named)
+
+
+class Chart(str):
+    """A chart in one line, with the title and the series the file viewer makes a table of."""
+
+    title: str
+    series: list[tuple[str, dict[str, str], dict[str, str]]]
+
+
+def chart_text(title: str, series: list[tuple[str, dict[str, str], dict[str, str]]]) -> Chart:
+    """``[chart: title; name: label=value, …]``. A series is its name, its labels and its values, by point."""
+    found = [f"chart: {title}" if title else "chart"]
+    for name, labels, values in series:
         shown = [f"{labels.get(index, index)}={value}" for index, value in list(values.items())[:CHART_POINTS]]
-        more = ", …" if len(values) > CHART_POINTS else ""
-        found.append(f"{name or 'series'}: {', '.join(shown)}{more}")
-    return "[" + "; ".join(found) + "]"
+        found.append(f"{name or 'series'}: {', '.join(shown)}{', …' if len(values) > CHART_POINTS else ''}")
+    chart = Chart("[" + "; ".join(found) + "]")
+    chart.title, chart.series = title, series
+    return chart
 
 
-def _graphic(package: _Package, part: str, element: ET.Element) -> list[str]:
+def _graphic(package: _Package, part: str, element: ET.Element, cells: Callable[[str], dict[str, str]] | None = None) -> list[str]:
     """What a drawing holds besides pictures and text: charts and SmartArt diagrams."""
     found = []
     for data in _all(element, "graphicData"):
         for node in data:
             if _name(node) == "chart" and (target := package.target(part, _attr(node, "id"))):
-                found.append(_chart(package, target))
+                found.append(_chart(package, target, cells))
             elif _name(node) == "relIds" and (target := package.target(part, _attr(node, "dm"))):
                 texts = ["".join(t.text or "" for t in _all(point, "t")) for point in _all(package.tree(target), "pt")]
                 found.append("[diagram: " + "; ".join(text for text in texts if text.strip()) + "]")
@@ -395,7 +690,7 @@ class _Word:
         return "".join(out)
 
     def _drawing(self, element: ET.Element, part: str) -> str:
-        boxes = [" / ".join(self.blocks(box, part)) for box in _all(element, "txbxContent")]
+        boxes = [flat(self.blocks(box, part)) for box in _all(element, "txbxContent")]
         found = [f"[text box: {text}]" for text in boxes if text.strip()] + _graphic(self.package, part, element)
         if not found and (_has(element, "pic") or _has(element, "imagedata")):
             label = next(_all(element, "docPr"), None)
@@ -403,34 +698,25 @@ class _Word:
             found.append(f"[image: {text}]" if text else "[image]")
         return " ".join(found)
 
-    def blocks(self, element: ET.Element, part: str) -> list[str]:
-        """The lines of the paragraphs and tables in ``element``."""
-        out: list[str] = []
+    def blocks(self, element: ET.Element, part: str) -> list[Block]:
+        """The paragraphs and tables in ``element``."""
+        out: list[Block] = []
         for node in element:
             name = _name(node)
             if name == "p":
                 out += self._paragraph(node, part)
             elif name == "tbl":
-                out += ["", *_table_lines(self._rows(node, part)), ""]
+                out.append(Block(rows=self._rows(node, part)))
             elif name not in self._SKIPPED and name not in ("del", "moveFrom"):
                 out += self.blocks(node, part)
         return out
 
-    def _paragraph(self, node: ET.Element, part: str) -> list[str]:
+    def _paragraph(self, node: ET.Element, part: str) -> list[Block]:
         properties = self._properties(node)
         heading = self._heading(node, properties)
         level, label = self._label(properties)
-        texts = [line.rstrip() for line in self.text(node, part).split("\n")]
-        while texts and not texts[-1]:
-            texts.pop()
-        if not texts:
-            return []
-        if heading:
-            return ["", "#" * min(heading, 6) + " " + " ".join([label, *texts]).strip()]
-        if label:
-            indent = "  " * level
-            return [f"{indent}{label} {texts[0]}", *(f"{indent}  {text}" for text in texts[1:])]
-        return texts
+        text = "\n".join(line.rstrip() for line in self.text(node, part).split("\n")).rstrip("\n")
+        return [Block(text, heading, level if label else 0, label)] if text else []
 
     def _rows(self, table: ET.Element, part: str) -> list[list[str]]:
         rows = []
@@ -439,7 +725,7 @@ class _Word:
             for cell in self._inside(row, "tc"):
                 merged = _child(cell, "tcPr", "vMerge")
                 below = merged is not None and _attr(merged, "val", "continue") != "restart"
-                cells.append("" if below else " / ".join(line for line in self.blocks(cell, part) if line))
+                cells.append("" if below else flat(self.blocks(cell, part)))
                 cells += [""] * (_number(_attr(_child(cell, "tcPr", "gridSpan"), "val"), 1) - 1)
             rows.append(cells)
         return rows
@@ -456,14 +742,14 @@ class _Word:
         for part in self.package.of_kind(self.part, kind):
             for node in _all(self.package.tree(part), item):
                 if _attr(node, "type") in ("", "normal"):
-                    yield node, " / ".join(line for line in self.blocks(node, part) if line)
+                    yield node, flat(self.blocks(node, part))
 
-    def lines(self) -> list[str]:
+    def document(self) -> Document:
         root = self.package.tree(self.part)
         body = _child(root, "body")
         if body is None:
             raise Unreadable("it has no document part")
-        lines = self.blocks(body, self.part)
+        blocks = self.blocks(body, self.part)
         notes = [f"[^{_attr(node, 'id')}]: {text}" for node, text in self._notes("footnotes", "footnote")]
         notes += [f"[^e{_attr(node, 'id')}]: {text}" for node, text in self._notes("endnotes", "endnote")]
         notes += [f"[comment {_attr(node, 'id')}] {_attr(node, 'author')}: {text}"
@@ -472,11 +758,11 @@ class _Word:
             texts = []
             for part in self.package.of_kind(self.part, kind):
                 tree = self.package.tree(part)
-                texts.append(" / ".join(line for line in self.blocks(tree, part) if line) if tree is not None else "")
+                texts.append(flat(self.blocks(tree, part)) if tree is not None else "")
             notes += [f"[page {kind}] {text}" for text in dict.fromkeys(texts) if text]
         if self.tracked:
             notes.append("[the document has tracked changes; the text above reads as if all are accepted]")
-        return [*lines, "", *notes] if notes else lines
+        return Document("Word document", blocks, notes)
 
 
 def _wrapped(line: str) -> list[str]:
@@ -488,73 +774,95 @@ def _wrapped(line: str) -> list[str]:
     return [*out, line]
 
 
-def _word_page(package: _Package, offset: int, limit: int, shown: str, path: str, warning: str | None) -> str:
+def _document_page(document: Document, offset: int, limit: int, shown: str, path: str, warning: str | None) -> str:
     from .read import numbered_page
 
     lines: list[str] = []
-    for line in _Word(package).lines():
+    for line in [*block_lines(document.blocks), *(["", *document.notes] if document.notes else [])]:
         if line or (lines and lines[-1]):  # one empty line at most between two blocks
             lines += _wrapped(line)
-    return numbered_page(lines, offset, limit, shown=f"{shown} (Word document as Markdown)", path=path,
+    return numbered_page(lines, offset, limit, shown=f"{shown} ({document.form} as Markdown)", path=path,
                          warning=warning)
 
 
 # ---- PowerPoint -----------------------------------------------------------
 
 
-def _shape_paragraphs(shape: ET.Element) -> list[str]:
+def _shape_blocks(shape: ET.Element) -> list[Block]:
     out = []
     for paragraph in _all(_child(shape, "txBody"), "p"):
         text = "".join(" " if _name(node) == "br" else node.text or "" for node in paragraph.iter()
                        if _name(node) in ("t", "br")).strip()
         if text:
-            out.append("  " * _number(_attr(_child(paragraph, "pPr"), "lvl")) + text)
+            out.append(Block(text, indent=_number(_attr(_child(paragraph, "pPr"), "lvl"))))
     return out
 
 
-def _slide_lines(package: _Package, part: str, tree: ET.Element) -> list[str]:
-    out: list[str] = []
-    for node in tree:
-        name = _name(node)
-        if name == "sp":
-            kind = _attr(_child(node, "nvSpPr", "nvPr", "ph"), "type")
-            if kind in ("sldNum", "dt", "ftr"):
-                continue
-            texts = _shape_paragraphs(node)
-            if kind in ("title", "ctrTitle") and texts:
-                out.append("# " + " ".join(text.strip() for text in texts))
-            else:
-                out += texts
-        elif name == "pic":
-            label = _child(node, "nvPicPr", "cNvPr")
-            out.append(f"[image: {_attr(label, 'descr') or _attr(label, 'name')}]")
-        elif name == "graphicFrame":
-            for table in _all(node, "tbl"):
-                out += _table_lines([[" / ".join(text.strip() for text in _shape_paragraphs(cell))
-                                      for cell in row if _name(cell) == "tc"]
-                                     for row in table if _name(row) == "tr"])
-            out += _graphic(package, part, node)
-        elif name in ("grpSp", "AlternateContent", "Choice"):
-            out += _slide_lines(package, part, node)
-    return out
+class _Slides:
+    """A presentation's slides, in their order."""
+
+    form = "PowerPoint"
+
+    def __init__(self, package: _Package):
+        self.package = package
+        main = package.main("ppt/presentation.xml")
+        root = package.tree(main)
+        if root is None:
+            raise Unreadable("it has no presentation part")
+        self.parts = [package.target(main, _relation(item)) for item in _all(_child(root, "sldIdLst"), "sldId")]
+        self.count = len(self.parts)
+
+    def slide(self, number: int) -> Slide:
+        part = self.parts[number - 1]
+        root = self.package.tree(part)
+        tree = _child(root, "cSld", "spTree")
+        notes = [block for sheet in self.package.of_kind(part, "notesSlide")
+                 for shape in _all(self.package.tree(sheet), "sp")
+                 if _attr(_child(shape, "nvSpPr", "nvPr", "ph"), "type") == "body" for block in _shape_blocks(shape)]
+        blocks = self._blocks(part, tree) if tree is not None else []
+        for sheet in self.package.of_kind(part, "comments"):
+            blocks += [Block(f"[comment] {one_line(text)}") for comment in _all(self.package.tree(sheet), "cm")
+                       if (text := "".join(node.text or "" for node in comment.iter() if _name(node) in ("text", "t")))]
+        return Slide(blocks, "\n".join(block_lines(notes)), _attr(root, "show") in ("0", "false"))
+
+    def _blocks(self, part: str, tree: ET.Element) -> list[Block]:
+        out: list[Block] = []
+        for node in tree:
+            name = _name(node)
+            if name == "sp":
+                kind = _attr(_child(node, "nvSpPr", "nvPr", "ph"), "type")
+                if kind in ("sldNum", "dt", "ftr"):
+                    continue
+                texts = _shape_blocks(node)
+                if kind in ("title", "ctrTitle") and texts:
+                    out.append(Block(" ".join(block.text for block in texts), heading=1))
+                else:
+                    out += texts
+            elif name == "pic":
+                label = _child(node, "nvPicPr", "cNvPr")
+                out.append(Block(f"[image: {_attr(label, 'descr') or _attr(label, 'name')}]"))
+            elif name == "graphicFrame":
+                for table in _all(node, "tbl"):
+                    out.append(Block(rows=[[" / ".join(block.text for block in _shape_blocks(cell))
+                                            for cell in row if _name(cell) == "tc"]
+                                           for row in table if _name(row) == "tr"]))
+                out += [Block(text) for text in _graphic(self.package, part, node)]
+            elif name in ("grpSp", "AlternateContent", "Choice"):
+                out += self._blocks(part, node)
+        return out
 
 
-def _slides_page(package: _Package, offset: int, limit: int, shown: str) -> str:
+def _slides_page(deck: Deck, offset: int, limit: int, shown: str) -> str:
     from .read import _page_quarters
     from openprogram.state.store.session.weight import quarters
 
-    main = package.main("ppt/presentation.xml")
-    root = package.tree(main)
-    if root is None:
-        raise Unreadable("it has no presentation part")
-    slides = [package.target(main, _relation(item)) for item in _all(_child(root, "sldIdLst"), "sldId")]
-    total, first = len(slides), max(1, offset)
+    total, first = deck.count, max(1, offset)
     if first > total:
-        return f"# {shown} (PowerPoint, {total} slides)\n(empty range: offset {offset} is past the last slide)"
+        return f"# {shown} ({deck.form}, {total} slides)\n(empty range: offset {offset} is past the last slide)"
     last = min(total, first - 1 + max(1, limit))
 
     def header(end: int) -> str:
-        return f"# {shown} (PowerPoint, slides {first}-{end} of {total}; offset/limit are slides)"
+        return f"# {shown} ({deck.form}, slides {first}-{end} of {total}; offset/limit are slides)"
 
     def note(end: int) -> str:
         return (f"\n\n…[stops after slide {end}: the rest does not fit one read's length — "
@@ -563,17 +871,11 @@ def _slides_page(package: _Package, offset: int, limit: int, shown: str) -> str:
     budget = _page_quarters() - quarters(header(total) + "\n" + note(total))
     chunks: list[str] = []
     for index in range(first, last + 1):
-        part = slides[index - 1]
-        slide = package.tree(part)
-        hidden = ", hidden" if _attr(slide, "show") in ("0", "false") else ""
-        tree = _child(slide, "cSld", "spTree")
-        lines = _slide_lines(package, part, tree) if tree is not None else []
-        for notes in package.of_kind(part, "notesSlide"):
-            for shape in _all(package.tree(notes), "sp"):
-                if _attr(_child(shape, "nvSpPr", "nvPr", "ph"), "type") == "body":
-                    if texts := _shape_paragraphs(shape):
-                        lines.append("Speaker notes: " + "\n".join(texts))
-        chunk = "\n".join([f"[slide {index}{hidden}]", *(lines or ["(no text on this slide)"])])
+        slide = deck.slide(index)
+        lines = [line for line in block_lines(slide.blocks) if line]
+        if slide.notes:
+            lines.append(f"Speaker notes: {slide.notes}")
+        chunk = "\n".join([f"[slide {index}{', hidden' if slide.hidden else ''}]", *(lines or ["(no text on this slide)"])])
         budget -= quarters(chunk) + 8
         if chunks and budget < 0:
             return header(index - 1) + "\n" + "\n\n".join(chunks) + note(index - 1)
@@ -589,8 +891,9 @@ def _relation(element: ET.Element) -> str:
 # ---- Excel ----------------------------------------------------------------
 
 _LAST_ROW, _LAST_COLUMN = 1_048_576, 16_384
-#: Built-in number formats that show a date or a time.
-_DATE_FORMATS = frozenset({*range(14, 23), *range(27, 37), *range(45, 48), *range(50, 59)})
+#: Built-in number formats that show a date or a time, and those that show an elapsed time.
+_DATE_FORMATS = frozenset({*range(14, 23), *range(27, 37), 45, 47, *range(50, 59)})
+_ELAPSED_FORMATS = frozenset({46})
 _RANGE = re.compile(r"\$?([A-Z]{1,3})?\$?([0-9]{1,7})?(?::\$?([A-Z]{1,3})?\$?([0-9]{1,7})?)?", re.IGNORECASE)
 
 
@@ -621,42 +924,90 @@ def _box(text: str) -> tuple[int, int, int, int] | None:
             int(bottom or _LAST_ROW), _column(right) if right else _LAST_COLUMN)
 
 
+class NumberFormats:
+    """Which cell styles show a date or an elapsed time, and the text of such a number."""
+
+    def __init__(self, base1904: bool = False):
+        self.epoch = datetime.datetime(1904, 1, 1) if base1904 else datetime.datetime(1899, 12, 30)
+        self._dated, self._elapsed = set(_DATE_FORMATS), set(_ELAPSED_FORMATS)
+        #: The number format of each cell style.
+        self.styles: list[int] = []
+
+    def define(self, number: int, code: str) -> None:
+        # Quoted text, escaped characters and [colours] are not part of the pattern.
+        pattern = re.sub(r'"[^"]*"|\\.|_.|\*.', "", code)
+        elapsed = re.search(r"\[(h+|m+|s+)\]", pattern, re.IGNORECASE)
+        pattern = re.sub(r"\[[^\]]*\]", "", pattern)
+        dated = re.search(r"[dmyhs]", pattern.replace("General", ""), re.IGNORECASE)
+        for held, is_in in ((self._elapsed, elapsed), (self._dated, dated and not elapsed)):
+            (held.add if is_in else held.discard)(number)
+
+    def text(self, text: str, style: int) -> str:
+        try:
+            number = float(text)
+        except ValueError:
+            return text
+        form = self.styles[style] if 0 <= style < len(self.styles) else 0
+        if form in self._elapsed:
+            return elapsed_text(number * 86400)
+        if form in self._dated and 0 <= number < 2_958_466:
+            if number < 1:
+                moment = datetime.datetime(1900, 1, 1) + datetime.timedelta(seconds=round(number * 86400))
+                return moment.time().isoformat()
+            # Excel counts a 29 February 1900 that did not exist.
+            early = 1 if number < 60 and self.epoch.year == 1899 else 0
+            moment = self.epoch + datetime.timedelta(days=int(number) + early, seconds=round(number % 1 * 86400))
+            return moment.date().isoformat() if moment.time() == datetime.time() else moment.isoformat(" ")
+        return format(number, ".15g") if "." in text or "e" in text.lower() else text
+
+
+def elapsed_text(seconds: float) -> str:
+    """``36:15:00``: hours may pass 24."""
+    whole = round(abs(seconds))
+    return f"{'-' if seconds < 0 and whole else ''}{whole // 3600}:{whole // 60 % 60:02d}:{whole % 60:02d}"
+
+
+def shifted(formula: str, rows: int, columns: int) -> str:
+    """A formula as it reads that many rows further down and columns further right."""
+
+    def moved(match: re.Match[str]) -> str:
+        if match["text"]:
+            return match[0]
+        column = match["column"] if match["fixed"] else _letters(_column(match["column"]) + columns)
+        row = match["row"] if match["held"] else str(int(match["row"]) + rows)
+        return f"{match['fixed']}{column}{match['held']}{row}"
+
+    return re.sub(r"""(?P<text>"(?:[^"]|"")*"|'(?:[^']|'')*'!?)"""
+                  r"""|(?<![\w.$])(?P<fixed>\$?)(?P<column>[A-Za-z]{1,3})(?P<held>\$?)(?P<row>\d{1,7})(?![\w(!.])""", moved, formula)
+
+
 class _Workbook:
+    form = "Excel"
+    remark = ""
+
     def __init__(self, package: _Package):
         self.package = package
         main = package.main("xl/workbook.xml")
         root = package.tree(main)
         if root is None:
             raise Unreadable("it has no workbook part")
-        base1904 = _attr(_child(root, "workbookPr"), "date1904") in ("1", "true")
-        self.epoch = datetime.datetime(1904, 1, 1) if base1904 else datetime.datetime(1899, 12, 30)
-        #: (name, part, hidden) of every sheet with cells.
-        self.sheets: list[tuple[str, str, bool]] = []
+        self.formats = NumberFormats(_attr(_child(root, "workbookPr"), "date1904") in ("1", "true"))
+        #: Every sheet with cells and every sheet that is a chart; its key is its part.
+        self.sheets: list[Sheet] = []
         for sheet in _all(_child(root, "sheets"), "sheet"):
             kind, part = package.relations(main).get(_relation(sheet), ("", ""))
-            if kind == "worksheet":
-                self.sheets.append((_attr(sheet, "name"), part, _attr(sheet, "state") in ("hidden", "veryHidden")))
+            if kind in ("worksheet", "chartsheet"):
+                self.sheets.append(Sheet(_attr(sheet, "name"), part, _attr(sheet, "state") in ("hidden", "veryHidden"),
+                                         kind == "chartsheet"))
         self._strings: list[str] | None = None
+        #: The first rows of the sheets whose values a chart shows.
+        self._chart_rows: dict[str, dict[int, dict[int, Cell]]] = {}
         self._string_parts = package.of_kind(main, "sharedStrings")
-        self.dates: set[int] = set()
         for part in package.of_kind(main, "styles"):
-            self._read_formats(package.tree(part))
-
-    def _read_formats(self, root: ET.Element | None) -> None:
-        dated = set(_DATE_FORMATS)
-        for item in _all(_child(root, "numFmts"), "numFmt"):
-            # Quoted text, escaped characters and [colours] are not part of the pattern;
-            # an elapsed time ([h]:mm) is a number of days and is shown as one.
-            pattern = re.sub(r'"[^"]*"|\\.|_.|\*.', "", _attr(item, "formatCode"))
-            elapsed = re.search(r"\[(h+|m+|s+)\]", pattern, re.IGNORECASE)
-            pattern = re.sub(r"\[[^\]]*\]", "", pattern)
-            number = _number(_attr(item, "numFmtId"), -1)
-            if not elapsed and re.search(r"[dmyhs]", pattern.replace("General", ""), re.IGNORECASE):
-                dated.add(number)
-            else:
-                dated.discard(number)
-        self.dates = {index for index, item in enumerate(_children(_child(root, "cellXfs")))
-                      if _number(_attr(item, "numFmtId")) in dated}
+            styles = package.tree(part)
+            for item in _all(_child(styles, "numFmts"), "numFmt"):
+                self.formats.define(_number(_attr(item, "numFmtId"), -1), _attr(item, "formatCode"))
+            self.formats.styles = [_number(_attr(item, "numFmtId")) for item in _children(_child(styles, "cellXfs"))]
 
     @staticmethod
     def _rich(element: ET.Element) -> str:
@@ -675,41 +1026,30 @@ class _Workbook:
                         node.clear()
         return self._strings[index] if 0 <= index < len(self._strings) else ""
 
-    def value(self, cell: ET.Element) -> str:
-        kind = _attr(cell, "t", "n")
+    def cell(self, element: ET.Element, row: int, column: int, shared: dict[str, tuple[str, int, int]]) -> Cell:
+        """``shared`` holds the sheet's formulas that several cells use, with the cell each was written for."""
+        kind = _attr(element, "t", "n")
+        held = _child(element, "is" if kind == "inlineStr" else "v")
         if kind == "inlineStr":
-            inline = _child(cell, "is")
-            text = self._rich(inline) if inline is not None else ""
+            text = self._rich(held) if held is not None else ""
         else:
-            node = _child(cell, "v")
-            text = (node.text or "") if node is not None else ""
+            text = (held.text or "") if held is not None else ""
             if kind == "s" and text:
                 text = self.string(_number(text, -1))
             elif kind == "b":
                 text = {"1": "TRUE", "0": "FALSE"}.get(text, text)
             elif kind == "n" and text:
-                text = self._numeric(text, _number(_attr(cell, "s")))
-        formula = _child(cell, "f")
-        if formula is not None and formula.text:
-            text = f"{text} (={formula.text})" if text else f"={formula.text}"
-        text = re.sub(r"\s*[\r\n]+\s*", " / ", text).replace("\t", " ").strip()
-        return text if len(text) <= CELL_CHARS else text[:CELL_CHARS] + "…[truncated]"
-
-    def _numeric(self, text: str, style: int) -> str:
-        try:
-            number = float(text)
-        except ValueError:
-            return text
-        if style in self.dates and 0 <= number < 2_958_466:
-            if number < 1:
-                moment = datetime.datetime(1900, 1, 1) + datetime.timedelta(seconds=round(number * 86400))
-                return moment.time().isoformat()
-            # Excel counts a 29 February 1900 that did not exist.
-            early = 1 if number < 60 and self.epoch.year == 1899 else 0
-            moment = self.epoch + datetime.timedelta(days=int(number) + early,
-                                                     seconds=round(number % 1 * 86400))
-            return moment.date().isoformat() if moment.time() == datetime.time() else moment.isoformat(" ")
-        return format(number, ".15g") if "." in text or "e" in text.lower() else text
+                text = self.formats.text(text, _number(_attr(element, "s")))
+        node = _child(element, "f")
+        formula = (node.text or "") if node is not None else ""
+        if node is not None and _attr(node, "t") == "shared":
+            if formula:
+                shared[_attr(node, "si")] = (formula, row, column)
+            elif _attr(node, "si") in shared:
+                formula, first_row, first_column = shared[_attr(node, "si")]
+                formula = shifted(formula, row - first_row, column - first_column)
+        formula = re.sub(r"_xl(fn|ws|udf)\.", "", formula)  # marks of newer functions, which a program does not show
+        return Cell(text, formula, not formula or held is not None and (bool(held.text) or kind == "str"))
 
     def dimension(self, part: str) -> str:
         """The range the sheet says it uses, or ""."""
@@ -720,10 +1060,11 @@ class _Workbook:
                 break
         return ""
 
-    def rows(self, part: str) -> Iterator[tuple[int, dict[int, str]]]:
-        """``(row number, {column number: text})`` for each row that has a value."""
+    def rows(self, part: str) -> Iterator[tuple[int, dict[int, Cell]]]:
+        """``(row number, {column number: cell})`` for each row that has a value."""
         data = None
         row_number = 0
+        shared: dict[str, tuple[str, int, int]] = {}
         for event, node in self.package.events(part):
             name = _name(node)
             if event == "start":
@@ -734,24 +1075,91 @@ class _Workbook:
             if name != "row":
                 continue
             row_number = _number(_attr(node, "r"), row_number + 1)
-            cells: dict[int, str] = {}
+            cells: dict[int, Cell] = {}
             column = 0
-            for cell in node:
-                if _name(cell) != "c":
+            for element in node:
+                if _name(element) != "c":
                     continue
-                letters = re.match(r"[A-Za-z]+", _attr(cell, "r"))
+                letters = re.match(r"[A-Za-z]+", _attr(element, "r"))
                 column = _column(letters[0]) if letters else column + 1
-                if text := self.value(cell):
-                    cells[column] = text
+                cell = self.cell(element, row_number, column, shared)
+                if cell.value or cell.formula:
+                    cells[column] = cell
             if data is not None:
                 data.clear()
             if cells:
                 yield row_number, cells
 
+    def _shown_in_chart(self, ref: str) -> dict[str, str]:
+        """The values of a range such as ``'Sales 2026'!$B$2:$B$5``, by point; several columns make one label."""
+        name, _, area = ref.rpartition("!")
+        name = name[1:-1].replace("''", "'") if name.startswith("'") else name
+        part = next((sheet.key for sheet in self.sheets if sheet.name.casefold() == name.casefold()), None)
+        box = _box(area)
+        if part is None or box is None or box[2] > MAX_CHART_ROWS:
+            return {}
+        if part not in self._chart_rows:
+            self._chart_rows[part] = dict(itertools.takewhile(lambda row: row[0] <= MAX_CHART_ROWS, self.rows(part)))
+        rows, (top, left, bottom, right) = self._chart_rows[part], box
+        columns = range(left, min(right, left + 100) + 1)
+        if top == bottom:
+            found = [cell.value if (cell := rows.get(top, {}).get(column)) else "" for column in columns]
+        else:
+            found = [" ".join(cell.value for column in columns if (cell := rows.get(row, {}).get(column))) for row in range(top, bottom + 1)]
+        return {str(number): one_line(value) for number, value in enumerate(found) if value}
 
-def _sheet_and_box(workbook: _Workbook, cells: str) -> tuple[int | None, tuple[int, int, int, int] | None]:
+    def extras(self, part: str) -> Extras:
+        found = Extras()
+        # The merged ranges stand behind the cells, which are not parsed again for them.
+        rest = b""
+        with contextlib.suppress(KeyError), self.package.archive.open(part) as stream:
+            while chunk := stream.read(1 << 20):
+                chunk = rest + chunk
+                refs = re.findall(rb"<(?:\w+:)?mergeCell\s[^<>]*?\bref\s*=\s*[\"']([A-Za-z0-9:$]+)[\"'][^<>]*>", chunk)
+                found.merged += [box for ref in refs if (box := _box(ref.decode("ascii"))) is not None]
+                rest = chunk[at:] if (at := chunk.rfind(b"<")) >= 0 and b">" not in chunk[at:] else b""
+        people = {_attr(person, "id"): _attr(person, "displayName")
+                  for held in self.package.of_kind(self.package.main("xl/workbook.xml"), "person")
+                  for person in _all(self.package.tree(held), "person")}
+        threads: dict[str, list[str]] = {}
+        for held in self.package.of_kind(part, "threadedComment"):
+            for comment in _all(self.package.tree(held), "threadedComment"):
+                text = _child(comment, "text")
+                who = people.get(_attr(comment, "personId"), "")
+                threads.setdefault(_attr(comment, "ref"), []).append(
+                    f"{who}: {text.text or ''}" if who and text is not None else (text.text or "") if text is not None else "")
+        for held in self.package.of_kind(part, "comments"):
+            root = self.package.tree(held)
+            authors = [author.text or "" for author in _all(_child(root, "authors"), "author")]
+            for comment in _all(root, "comment"):
+                ref, text = _attr(comment, "ref"), _child(comment, "text")
+                if ref in threads or text is None:
+                    continue
+                who = authors[number] if 0 <= (number := _number(_attr(comment, "authorId"), -1)) < len(authors) else ""
+                said = self._rich(text)
+                threads[ref] = [f"{who}: {said}" if who and not said.startswith(who) else said]
+        for ref, texts in threads.items():
+            if box := _box(ref):
+                found.comments.append((box[0], box[1], one_line(" — ".join(texts))))
+        found.comments.sort()
+        for held in self.package.of_kind(part, "drawing"):
+            for anchor in _children(self.package.tree(held)):
+                start = _child(anchor, "from")
+                row, column = (_number(node.text or "") + 1 if (node := _child(start, name)) is not None else 1
+                               for name in ("row", "col"))
+                found.charts += [(row, column, text) for text in _graphic(self.package, held, anchor, self._shown_in_chart)]
+                for shape in _all(anchor, "sp"):
+                    if said := " / ".join(block.text for block in _shape_blocks(shape)):
+                        found.charts.append((row, column, f"[text box: {said}]"))
+                for picture in _all(anchor, "pic"):
+                    label = _child(picture, "nvPicPr", "cNvPr")
+                    found.charts.append((row, column, f"[image: {_attr(label, 'descr') or _attr(label, 'name')}]"))
+        return found
+
+
+def _sheet_and_box(workbook: Book, cells: str) -> tuple[int | None, tuple[int, int, int, int] | None]:
     """The sheet's index and the range that ``cells`` names; None for a part it leaves out."""
-    names = {name.casefold(): index for index, (name, _part, _hidden) in enumerate(workbook.sheets)}
+    names = {sheet.name.casefold(): index for index, sheet in enumerate(workbook.sheets)}
 
     def known(text: str) -> int | None:
         text = text.strip()
@@ -765,7 +1173,7 @@ def _sheet_and_box(workbook: _Workbook, cells: str) -> tuple[int | None, tuple[i
     index = known(sheet) if separator else None
     area = _box(box)
     if area is None or (separator and index is None):
-        listed = ", ".join(f'"{name}"' for name, _part, _hidden in workbook.sheets)
+        listed = ", ".join(f'"{sheet.name}"' for sheet in workbook.sheets)
         raise _BadCells(f"Error: cells={cells!r} names no sheet or range; write \"Sheet1\", \"A1:F40\" or "
                         f"\"Sheet1!A1:F40\". The sheets are {listed}.")
     return index, area
@@ -775,11 +1183,10 @@ class _BadCells(Exception):
     pass
 
 
-def _workbook_page(package: _Package, offset: int, limit: int, cells: str | None, shown: str) -> str:
+def _workbook_page(workbook: Book, offset: int, limit: int, cells: str | None, shown: str) -> str:
     from .read import _page_quarters
     from openprogram.state.store.session.weight import quarters
 
-    workbook = _Workbook(package)
     if not workbook.sheets:
         raise Unreadable("it has no sheet with cells")
     index, box = None, None
@@ -789,12 +1196,14 @@ def _workbook_page(package: _Package, offset: int, limit: int, cells: str | None
         except _BadCells as exc:
             return str(exc)
         if index is None:
-            index = next((i for i, sheet in enumerate(workbook.sheets) if not sheet[2]), 0)
+            index = next((i for i, sheet in enumerate(workbook.sheets) if not sheet.hidden and not sheet.chart), 0)
     listed = []
-    for name, part, hidden in workbook.sheets:
-        listed.append(" ".join(filter(None, [f'"{name}"', workbook.dimension(part), "(hidden)" if hidden else ""])))
+    for name, part, hidden, chart in workbook.sheets:
+        listed.append(" ".join(filter(None, [f'"{name}"', "(a chart)" if chart else workbook.dimension(part), "(hidden)" if hidden else ""])))
     count = len(listed)
-    head = f"# {shown} (Excel, {count} sheet{'s' if count != 1 else ''}: {', '.join(listed)})"
+    head = f"# {shown} ({workbook.form}, {count} sheet{'s' if count != 1 else ''}: {', '.join(listed)})"
+    if workbook.remark:
+        head += f"\n[{workbook.remark}]"
     top, left, bottom, right = box or (1, 1, _LAST_ROW, _LAST_COLUMN)
     first = top + max(1, offset) - 1
     last = min(bottom, first + max(1, limit) - 1)
@@ -808,8 +1217,9 @@ def _workbook_page(package: _Package, offset: int, limit: int, cells: str | None
     # The longest note, twice: one for the rows and one for the sheets that follow.
     budget = _page_quarters() - quarters(head) - 2 * quarters(note(workbook.sheets[-1][0], _LAST_ROW, _LAST_COLUMN)) - 400
     chosen = range(count) if index is None else [index]
+    uncalculated = False
     for position, sheet in enumerate(chosen):
-        name, part, _hidden = workbook.sheets[sheet]
+        name, part, _hidden, is_chart = workbook.sheets[sheet]
         rows: list[tuple[int, str]] = []
         widest, stopped = left, 0
         for number, values in workbook.rows(part):
@@ -820,7 +1230,7 @@ def _workbook_page(package: _Package, offset: int, limit: int, cells: str | None
                 if number > bottom:
                     break
                 continue
-            line = f"{number}\t" + "\t".join(values.get(column, "") for column in range(left, max(values) + 1))
+            line = f"{number}\t" + "\t".join(str(values.get(column, "")) for column in range(left, max(values) + 1))
             weight = quarters(line) + 1
             if number > last or (weight > budget and (rows or position)):
                 stopped = number
@@ -829,21 +1239,62 @@ def _workbook_page(package: _Package, offset: int, limit: int, cells: str | None
                 line = line[:max(200, budget // 4)] + "…[truncated]"
             budget -= weight
             widest = max(widest, max(values))
+            uncalculated = uncalculated or any(not cell.saved for cell in values.values())
             rows.append((number, line))
         out.append(f'\n[sheet "{name}"]')
         if rows:
             letters = "\t".join(_letters(column) for column in range(left, widest + 1))
             budget -= quarters(letters) + 20
             out += [f"\t{letters}", *(line for _row, line in rows)]
-        elif not stopped:
+        elif not stopped and not is_chart:
             out.append("(no values in this range)")
+        # A sheet that is a chart has it whatever range is asked for.
+        area = (1, 1, _LAST_ROW, _LAST_COLUMN) if is_chart else (first, left, stopped - 1 if stopped else bottom, right)
+        lines, budget = _extra_lines(workbook.extras(part), area, budget)
+        out += lines
         if stopped:
             out.append(note(name, stopped, widest))
             rest = [f'"{workbook.sheets[other][0]}"' for other in list(chosen)[position + 1:]]
             if budget < 4000 and rest:
                 out.append(f"…[not shown: {', '.join(rest)}; name one in cells]")
                 break
+    if uncalculated:
+        out.append("\n" + _UNCALCULATED)
     return "\n".join(out)
 
 
-__all__: list[Any] = ["NO_CELLS", "Unreadable", "is_office", "read_office"]
+_UNCALCULATED = ("[a formula without a value was not calculated yet: its value is in the file after a program "
+                 "such as Excel or LibreOffice opened and saved it]")
+
+
+def _range(box: tuple[int, int, int, int]) -> str:
+    top, left, bottom, right = box
+    return f"{_letters(left)}{top}" + (f":{_letters(right)}{bottom}" if (top, left) != (bottom, right) else "")
+
+
+def _extra_lines(extras: Extras, shown: tuple[int, int, int, int], budget: int) -> tuple[list[str], int]:
+    """The merged ranges, comments and charts that touch the cells shown, and the budget left."""
+    from openprogram.state.store.session.weight import quarters
+
+    top, left, bottom, right = shown
+    merged = [_range(box) for box in extras.merged
+              if box[0] <= bottom and box[2] >= top and box[1] <= right and box[3] >= left]
+    found = [f"[merged cells: {', '.join(merged[start:start + 50])}]" for start in range(0, len(merged), 50)]
+    for kind, items in (("comment ", extras.comments), ("", extras.charts)):
+        for row, column, text in items:
+            if top <= row <= bottom and left <= column <= right:
+                at = _range((row, column, row, column))
+                found.append(f"[{kind}{at}] {text}" if kind else f"{text} at {at}")
+    out: list[str] = []
+    for number, line in enumerate(found):
+        line = line if len(line) <= 2 * CELL_CHARS else line[:2 * CELL_CHARS] + "…[truncated]"
+        budget -= quarters(line) + 1
+        if budget < 400:
+            out.append(f"…[{len(found) - number} more merged ranges, comments, charts and pictures are not shown; name a smaller range in cells]")
+            break
+        out.append(line)
+    return out, budget
+
+
+__all__: list[Any] = ["Block", "Cell", "Document", "Extras", "NO_CELLS", "Slide", "Unreadable", "block_lines", "is_office",
+                       "opened", "read_office"]

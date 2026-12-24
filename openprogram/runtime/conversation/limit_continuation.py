@@ -13,11 +13,18 @@ The person can cancel one, ask for one that is not waiting, and turn all of
 them off (setting ``limits.auto_continue``).
 
 The continuation is a turn of the same branch admitted from the failed
-turn's own request, so it has exactly the model, tools and permissions that
-turn had. A Goal goes on through its own next turn instead (the
-``limit_reset`` turn moment). Before it starts, the continuation is dropped
-when the conversation went on without it: a newer turn on the branch, the
-message sent again, or a rewind past the reply.
+turn's own request, so it has the model, tools and permissions that turn had,
+except for a model, effort, Fast, Sandbox or permission mode the person chose
+for the branch meanwhile (``branch_config.changed_choices``). A Goal goes on
+through its own next turn instead (the ``limit_reset`` turn moment): its
+completion check is a completion check again. Before it starts, the
+continuation is dropped when the conversation went on without it: a newer
+turn on the branch, the message sent again, or a rewind past the reply.
+
+A run of a scheduled task is run again the same way, on the task's branch,
+unless the task was run, switched off or deleted meanwhile. A sub-agent, an
+always-on Agent's check-in and a single run of the command line are not
+continued (:data:`NOT_CONTINUED`): the reply says who goes on instead.
 """
 from __future__ import annotations
 
@@ -30,6 +37,7 @@ from pathlib import Path
 from typing import Any
 
 from openprogram.host._platform import background_passes, changes
+from openprogram.models.providers.failures.limit_reset import reset_time
 
 _log = logging.getLogger(__name__)
 
@@ -54,11 +62,21 @@ TOPIC = "limit_continuations"
 
 WAITING, CANCELLED, OFF, STOPPED, EXPIRED, FAILED = (
     "waiting", "cancelled", "off", "stopped", "expired", "failed")
+#: Something else goes on with it; the record's ``why`` says what: the agent
+#: that started a sub-agent (``helper``), the next check-in (``check_in``), or
+#: whoever ran the command (``one_shot``).
+NOT_CONTINUED = "not_continued"
 
 PROMPT = (
     "The usage limit that ended the previous turn has reset. Continue from where it stopped, using the saved "
     "conversation; if the last request has no answer yet, answer it now. Inspect the actual state before you repeat "
     "an action. This note comes from the runtime, not from the user."
+)
+
+#: Added to a scheduled run's notes: it starts clean, without what the cut-off run did in its conversation.
+TASK_NOTE = (
+    "A usage limit ended an earlier run of this task before it was done. Inspect the actual state before you repeat "
+    "an action it may have made."
 )
 
 _lock = threading.RLock()
@@ -123,19 +141,19 @@ def _own_turn(request: dict) -> bool:
     return not request.get("background") and request.get("source") in FOREGROUND_SOURCES | {"process_exit"}
 
 
-def reset_time(row: dict, now: float) -> tuple[float, dict] | None:
-    """``(reset, cause)`` when a failed reply's row names a limit that resets, else None."""
-    cause = row.get("error_cause") if isinstance(row.get("error_cause"), dict) else {}
-    if cause.get("cause") == "quota_exhausted":
-        reset = cause.get("resets_at")
-    elif not cause and row.get("error_reason") == "rate_limit":
-        after = row.get("error_retry_after_s")
-        reset = now + after if isinstance(after, (int, float)) and not isinstance(after, bool) else None
-    else:
-        return None
-    if not isinstance(reset, (int, float)) or isinstance(reset, bool) or reset <= 0:
-        return None
-    return float(reset), cause
+def _task(request: dict) -> str | None:
+    """The scheduled task this turn is a run of."""
+    task = request.get("scheduled_task")
+    return str(task["id"]) if isinstance(task, dict) and task.get("id") else None
+
+
+def _left_to(request: dict) -> str | None:
+    """Who goes on with a turn that is not continued; None for any other turn."""
+    if request.get("source") == "agent_spawn":
+        return "helper"
+    if request.get("speaker_id") == "runtime/always_on":
+        return "check_in"
+    return "one_shot" if request.get("source") == "cli" else None
 
 
 def _count_so_far(request: dict) -> int:
@@ -149,10 +167,10 @@ def _count_so_far(request: dict) -> int:
     return int(mark.get("count") or 0)
 
 
-def _goal(name: str, session_id: str, execution_id: str) -> Any:
+def _goal(name: str, session_id: str, execution_id: str, *changed: dict) -> Any:
     from openprogram.runtime.conversation import turn_hooks
     provider = turn_hooks.provider("limit_reset")
-    return getattr(provider, name)(session_id, execution_id) if provider is not None else None
+    return getattr(provider, name)(session_id, execution_id, *changed) if provider is not None else None
 
 
 def turn_finished(store: Any, execution: Any) -> None:
@@ -170,20 +188,28 @@ def _record_failure(store: Any, execution: Any) -> None:
     if execution.status is not ExecutionStatus.FAILED:
         return
     payload = store.get_agent_turn_input(execution.execution_id)
-    if not payload or payload.get("kind") != "chat":
-        return
-    request = payload.get("request") or {}
+    if payload:
+        request = (payload.get("request") or {}) if payload.get("kind") == "chat" else {}
+    else:
+        job = getattr(store, "get_job_agent_input", lambda _id: None)(execution.execution_id) or {}
+        request = {**(job.get("turn_request") or {}), "source": "agent_spawn"} if job else {}
     source = store.get_execution_input(execution.execution_id)
     reply_id = getattr(source, "assistant_message_id", None)
-    if not reply_id or not _own_turn(request):
+    left_to, task = _left_to(request), _task(request)
+    if not reply_id or not (_own_turn(request) or left_to or task):
         return
     rows = default_db().get_messages_by_id(execution.session_id, [reply_id]) or []
     now = time.time()
     found = reset_time(rows[0], now) if rows else None
-    if found is None:
+    if found is None or found[0] - now > MAX_WAIT_SECONDS:
+        if _count_so_far(request):
+            _tell_channel(execution.session_id, {"state": "ended"})
         return
     reset, cause = found
-    if reset - now > MAX_WAIT_SECONDS:
+    if left_to:
+        _change(reply_id, lambda before: before or {
+            "session_id": execution.session_id, "execution_id": execution.execution_id,
+            "state": NOT_CONTINUED, "why": left_to, "resets_at": reset, "created_at": now})
         return
     attempts = _goal("attempts", execution.session_id, execution.execution_id)
     if attempts is None and request.get("goal_trigger"):
@@ -194,11 +220,50 @@ def _record_failure(store: Any, execution: Any) -> None:
         "session_id": execution.session_id, "execution_id": execution.execution_id,
         "state": STOPPED if count >= MAX_IN_A_ROW else WAITING,
         "resets_at": reset, "continues_at": due, "count": count,
-        "goal": attempts is not None,
+        "goal": attempts is not None, **({"task": task} if task else {}),
+        "choices": _choices(execution.session_id, reply_id, request, source),
         "limit": cause.get("limit"), "provider": cause.get("provider"), "created_at": now,
     }
     # A repeated notice of the same end changes nothing, a cancel included.
-    _change(reply_id, lambda before: before or record)
+    if _change(reply_id, lambda before: before or record) is record and _count_so_far(request):
+        _tell_channel(execution.session_id, _shown(reply_id, record))
+
+
+def _tell_channel(session_id: str, shown: dict) -> None:
+    """A continued turn failed: the chat channel the conversation is bound to was told that it would go on."""
+    try:
+        from openprogram.runtime import channel_link
+        from openprogram.runtime.conversation import bound_reply
+        target = bound_reply.reply_target(session_id)
+        line = channel_link.limit_line(shown) if target is not None else ""
+        if line:
+            bound_reply.run_for_recipient(
+                target.channel, target.account_id, target.peer_id,
+                lambda: channel_link.post_message(target.channel, target.account_id, target.peer_id, line,
+                                                  thread_id=target.thread_id))
+    except Exception:  # noqa: BLE001 - the App shows the same on the reply
+        _log.warning("chat channel of %s not told about a limit", session_id, exc_info=True)
+
+
+def _branch(session_id: str, request: dict, source: Any) -> str | None:
+    from openprogram.runtime.conversation.process_notices import _branch_of_last_reply
+    return _branch_of_last_reply(session_id, request.get("branch_id"), source)
+
+
+def _choices(session_id: str, reply_id: str, request: dict, source: Any) -> dict | None:
+    """What is chosen for the branch as the turn ends; a later change is taken over."""
+    from openprogram.runtime.conversation.session_settings.branch_config import branch_choices
+    try:
+        return branch_choices(session_id, _branch(session_id, request, source))
+    except Exception:  # noqa: BLE001 - the continuation then keeps the turn's own settings
+        _log.warning("settings of the branch of %s not read", reply_id, exc_info=True)
+        return None
+
+
+def _changed(record: dict, request: dict, source: Any) -> dict:
+    from openprogram.runtime.conversation.session_settings.branch_config import changed_choices
+    session_id = record["session_id"]
+    return changed_choices(session_id, _branch(session_id, request, source), record.get("choices"))
 
 
 # ── what the person sees and does ──────────────────────────────────────
@@ -206,20 +271,40 @@ def _record_failure(store: Any, execution: Any) -> None:
 def view(session_id: str, reply_id: str) -> dict | None:
     """The continuation of one failed reply, as the chat shows it."""
     record = _read().get(reply_id)
-    if record is None or record.get("session_id") != session_id:
-        return None
+    return _shown(reply_id, record) if record and record.get("session_id") == session_id else None
+
+
+def _shown(reply_id: str, record: dict) -> dict:
     state = record["state"]
     if state == WAITING and not record.get("asked") and not enabled():
         state = OFF
     return {"reply_id": reply_id, "state": state, "resets_at": record.get("resets_at"),
             "continues_at": record.get("continues_at"), "count": int(record.get("count") or 0),
-            "max_in_a_row": MAX_IN_A_ROW}
+            "max_in_a_row": MAX_IN_A_ROW, **({"why": record["why"]} if record.get("why") else {})}
+
+
+def of_conversation(session_id: str) -> dict[str, dict]:
+    """What :func:`view` says, by the execution whose reply it is, for one conversation."""
+    return {str(record.get("execution_id")): _shown(reply_id, record) for reply_id, record in _read().items()
+            if record.get("session_id") == session_id}
+
+
+def latest(session_id: str) -> dict | None:
+    """What :func:`view` says of the conversation's newest limited reply; None once the conversation went on
+    without it. For a surface that names no reply (a chat channel's ``/continue``)."""
+    from openprogram.runtime.execution import default_store
+    mine = [(float(record.get("created_at") or 0), reply_id, record) for reply_id, record in _read().items()
+            if record.get("session_id") == session_id]
+    if not mine:
+        return None
+    _at, reply_id, record = max(mine, key=lambda item: item[:2])
+    return None if superseded(default_store(), record, reply_id) else _shown(reply_id, record)
 
 
 def cancel(session_id: str, reply_id: str) -> dict | None:
     """The person does not want this continuation."""
     def change(record):
-        if record and record.get("session_id") == session_id:
+        if record and record.get("session_id") == session_id and record["state"] != NOT_CONTINUED:
             record.update(state=CANCELLED)
             record.pop("asked", None)
         return record
@@ -231,7 +316,7 @@ def ask(session_id: str, reply_id: str) -> dict | None:
     """The person asks for the continuation: at the reset, or now when it has
     passed. It holds with the setting off and starts the count over."""
     def change(record):
-        if record and record.get("session_id") == session_id:
+        if record and record.get("session_id") == session_id and record["state"] != NOT_CONTINUED:
             now = time.time()
             reset = float(record.get("resets_at") or 0)
             record.update(state=WAITING, asked=True, count=0, start_attempts=0, created_at=now,
@@ -254,6 +339,13 @@ def _user_message(store: Any, execution_id: str) -> str | None:
     return getattr(store.get_execution_input(execution_id), "user_message_id", None)
 
 
+def _task_due(task_id: str) -> bool:
+    """Whether the scheduled task is still there and switched on."""
+    from openprogram.runtime import scheduler_link
+    return any(str(task.get("id")) == task_id and task.get("enabled", True) is not False
+               for task in scheduler_link.scheduled_tasks())
+
+
 def superseded(store: Any, record: dict, reply_id: str) -> bool:
     """Whether the conversation went on without this continuation."""
     from openprogram.runtime.context.session_database import default_db
@@ -270,11 +362,16 @@ def superseded(store: Any, record: dict, reply_id: str) -> bool:
     elif not any(row.get("id") == reply_id for row in db.get_branch(session_id) or []):
         return True
     branch_id = (failed.get("request") or {}).get("branch_id")
+    task = _task(failed.get("request") or {})
+    if task and not _task_due(task):
+        return True
     newer = []
     for execution in store.list_for_session(session_id):  # newest first
         if execution.execution_id == failed_id:
             break
         payload = store.get_agent_turn_input(execution.execution_id)
+        if task and payload and _task(payload.get("request") or {}) == task:
+            return True  # the task's next firing came first
         if payload and payload.get("kind") == "chat" and _own_turn(payload.get("request") or {}):
             if (payload.get("request") or {}).get("branch_id") == branch_id:
                 return True
@@ -294,9 +391,9 @@ def _start_turn(store: Any, record: dict, reply_id: str) -> bool:
 
     The turn takes its branch's run slot before it is admitted and holds it
     until it ends, like a message the person types."""
-    from openprogram.runtime.conversation.process_notices import _branch_of_last_reply
     from openprogram.runtime.conversation.production_driver import CanonicalAgentAdapter
     from openprogram.runtime.conversation.run_control import run_slot
+    from openprogram.runtime.conversation.session_settings.branch_config import with_choices
     from openprogram.runtime.events import emit_ws_frame
     from openprogram.runtime.execution.projections.foreground import CHANNEL_SOURCES
     from openprogram.state.store.session.files.session_lock import SessionLockTimeout
@@ -307,10 +404,18 @@ def _start_turn(store: Any, record: dict, reply_id: str) -> bool:
     key = f"limit_reset:{record['execution_id']}"
     message_id = store.admission_execution_id(session_id, key) + "_user"
     request = dict(payload["request"])
+    request = with_choices(request, _changed(record, request, source))
+    if _task(request):
+        # A run starts clean, so it is the whole task again and not "continue".
+        notes = [note for note in (request.get("run_note"), TASK_NOTE) if note]
+        request["run_note"] = "\n\n".join(dict.fromkeys(notes))
+    else:
+        request.update(user_text=PROMPT, history_override=None, attachments=None)
     request.update(
-        user_text=PROMPT, user_msg_id=message_id, user_already_persisted=False, history_override=None,
-        attachments=None, spawn_caller=None, surface_context=None, goal_context=None, goal_trigger=False,
+        user_msg_id=message_id, user_already_persisted=False,
+        spawn_caller=None, surface_context=None, goal_context=None, goal_trigger=False,
         goal_verification=None, goal_previous_execution=None, notice=None, starts_goal=False, restart_resume=False,
+        auto_choice=None, model_switch=None,
         limit_continuation={"message_id": message_id, "count": int(record.get("count") or 0) + 1},
     )
     if request.get("source") in CHANNEL_SOURCES:
@@ -318,7 +423,7 @@ def _start_turn(store: Any, record: dict, reply_id: str) -> bool:
         # channel gets the reply (``bound_reply.delivered_here``).
         request["source"] = "web"
     request.pop("branch_from", None)
-    branch_id = _branch_of_last_reply(session_id, request.get("branch_id"), source)
+    branch_id = _branch(session_id, request, source)
     if branch_id:
         request["branch_id"] = branch_id
     try:
@@ -376,7 +481,9 @@ def _continue(record: dict, reply_id: str, now: float) -> dict | None:
         return later
     if record.get("goal"):
         # A Goal that cannot go on (paused, ended or spent meanwhile) says so itself.
-        _goal("resume", session_id, record["execution_id"])
+        failed = record["execution_id"]
+        request = (store.get_agent_turn_input(failed) or {}).get("request") or {}
+        _goal("resume", session_id, failed, _changed(record, request, store.get_execution_input(failed)))
         return None
     return None if _start_turn(store, record, reply_id) else later
 
@@ -435,5 +542,5 @@ async def run_limit_continuations(stop: asyncio.Event) -> None:
         unsubscribe()
 
 
-__all__ = ["MAX_IN_A_ROW", "PROMPT", "TOPIC", "ask", "cancel", "enabled", "forget", "reset_time", "run_limit_continuations",
-           "superseded", "sweep", "turn_finished", "view"]
+__all__ = ["MAX_IN_A_ROW", "NOT_CONTINUED", "PROMPT", "TOPIC", "ask", "cancel", "enabled", "forget", "latest",
+           "of_conversation", "run_limit_continuations", "superseded", "sweep", "turn_finished", "view"]

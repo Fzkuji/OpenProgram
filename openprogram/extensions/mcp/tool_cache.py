@@ -31,7 +31,7 @@ MAX_AGE_SECONDS = 7 * 24 * 3600.0
 #: An unchanged entry is written again only to stay young.
 _REWRITE_SECONDS = 24 * 3600.0
 #: What decides which tools a command lists.
-_FINGERPRINT_FIELDS = ("command", "env", "sandbox", "network_domains", "writable_roots", "resource_quotas")
+_FINGERPRINT_FIELDS = ("command", "cwd", "env", "sandbox", "network_domains", "writable_roots", "resource_quotas")
 
 #: Per server the content last written by this process and when.
 _written: dict[str, tuple[str, float]] = {}

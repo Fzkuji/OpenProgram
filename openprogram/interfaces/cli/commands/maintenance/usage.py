@@ -134,6 +134,15 @@ def _cmd_summary(*, days: int | None = None, as_json: bool = False) -> int:
                 for r in model_rows
             ],
         ))
+    if kind_rows:
+        from openprogram.models.usage.event import call_kind_name
+
+        print()
+        print(format_table(
+            ["source", "tokens", "events", "list price"],
+            [[call_kind_name(r["kind"]), f"{r['total_tokens']:,}", str(r["events"]), f"${r['cost']:.4f}"]
+             for r in kind_rows],
+        ))
     return 0
 
 

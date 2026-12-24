@@ -61,6 +61,7 @@ import { conversationRows } from "@/lib/session-store/conversation-table";
 import { activityTs } from "@/lib/session-store/conversation-views";
 import { PermissionsSection } from "./permissions-section";
 import { ComputerUseAppsSection } from "./computer-use-apps-section";
+import { RuleFilesSection } from "./rule-files-section";
 import { ProjectConfigSection } from "./project-config-section";
 import { SettingsRow, SettingsSection } from "@/components/settings/settings-ui";
 import {
@@ -887,6 +888,7 @@ export function ProjectsPage({
                 {tab === "settings" && (
                   <div className={TAB_SCROLL}>
                     <ProjectConfigSection projectId={selected.id} />
+                    <RuleFilesSection projectId={selected.id} />
                     <ComputerUseAppsSection projectId={selected.id} />
                     <PermissionsSection projectId={selected.id} />
                   </div>

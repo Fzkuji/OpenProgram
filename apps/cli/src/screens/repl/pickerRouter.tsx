@@ -24,6 +24,7 @@ import { Picker, PickerItem } from '../../components/Picker.js';
 import { ThemePicker } from '../../components/ThemePicker.js';
 import { SettingsPanel, SettingRow } from '../../components/SettingsPanel.js';
 import { allSlashCommands } from '../../commands/registry.js';
+import { ModelPanel, type ModelChoice } from './panels/ModelPanel.js';
 import {
   BackendClient,
   type JobResourceView,
@@ -32,10 +33,12 @@ import {
 import { randomLocalId, tsToDate } from './helpers.js';
 import { conversationItems, type ConversationList } from './conversationList.js';
 import { cancelExecution } from './cancelExecution.js';
-import { applySessionChoice, type SessionPickerContext } from '../../commands/domainCommands.js';
+import { applySessionChoice, signInState, type SessionPickerContext } from '../../commands/domainCommands.js';
+import { askMeaning } from '../../commands/harnessPermissions.js';
 import { buildChannelPicker } from './pickers/channel.js';
 import { buildRegisterPicker } from './pickers/register.js';
 import { buildQuestionPicker } from './pickers/question.js';
+import { sendAnswer, type AnswerCommand } from './questionDecision.js';
 import { buildProviderAccountsPicker, type AccountKind } from './pickers/providerAccounts.js';
 import type { CredentialList, AddStarted } from '../../utils/providerAccounts.js';
 import type { ColorTheme } from '../../theme/themes.js';
@@ -75,11 +78,11 @@ export interface PickerCtx {
   chosenChannel: string | undefined;
   chosenAccount: string | undefined;
   conversationId: string | undefined;
-  modelsList: string[];
+  modelChoice: ModelChoice;
+  pickModel: (provider: string, model: string) => void;
   settingsRows: SettingRow[];
   jobsList: JobRow[];
   selectedJob: JobRow | null;
-  model: string | undefined;
   agentsList: AgentInfo[];
   harnessesList?: HarnessRow[];
   projectsList?: ProjectRow[];
@@ -199,7 +202,7 @@ export function buildPickerNode(ctx: PickerCtx): React.ReactElement | null {
     client, colors, pushSystem,
     pickerKind, pendingAttach,
     chosenChannel, chosenAccount, conversationId,
-    modelsList, settingsRows, jobsList, selectedJob, model, agentsList,
+    modelChoice, pickModel, settingsRows, jobsList, selectedJob, agentsList,
     harnessesList = [], projectsList = [], channelAccounts,
     registerForm, qrAscii, qrStatus, conversations,
     contextSearchQuery, searchResults, searchBaseDraft, thinkingEffort,
@@ -219,7 +222,9 @@ export function buildPickerNode(ctx: PickerCtx): React.ReactElement | null {
       { label: 'openprogram (built-in)', description: 'Native OpenProgram harness', value: 'openprogram' },
       ...harnessesList.map((h) => ({
         label: h.label || h.id,
-        description: `${h.installed ? 'installed' : 'missing'} · ${h.signedIn ? 'signed-in' : 'signed-out'}${h.permissionPreset ? ` · ${h.permissionPreset}` : ''}`,
+        description: h.installed || h.error
+          ? `${h.installed ? 'installed · ' : ''}${signInState(h)}${h.permissionPreset ? ` · ${h.permissionPreset}` : ''}`
+          : `not installed${h.setup ? '; choose it to see how to install it' : ''}`,
         value: h.id,
       })),
     ];
@@ -318,7 +323,14 @@ export function buildPickerNode(ctx: PickerCtx): React.ReactElement | null {
     // resolve, pop it; if the queue empties, release the slot back to
     // PromptInput, else the next decision surfaces. Mirrors the
     // question.replied/rejected handling in useWsEvents.
-    return buildQuestionPicker(client, ctx.pendingDecisions[0], (id) => {
+    const decision = ctx.pendingDecisions[0];
+    const answering = {
+      send: (command: AnswerCommand) => sendAnswer(client, decision!, conversationId, command, (open) => {
+        ctx.setPendingDecisions((arr) => [open, ...arr.filter((p) => p.id !== open.id)]);
+        setPickerKind('question');
+      }, pushSystem),
+    };
+    return buildQuestionPicker(answering, decision, (id) => {
       ctx.setPendingDecisions((arr) => {
         const next = arr.filter((p) => p.id !== id);
         setPickerKind((pk) => (pk === 'question' && next.length === 0 ? null : pk));
@@ -412,26 +424,7 @@ export function buildPickerNode(ctx: PickerCtx): React.ReactElement | null {
   }
 
   if (pickerKind === 'model') {
-    const items: PickerItem<string>[] = modelsList.map((m) => ({
-      label: m,
-      description: m === model ? 'current' : undefined,
-      value: m,
-    }));
-    return (
-      <Picker
-        title="Switch model"
-        items={items}
-        onSelect={(it) => {
-          client.send({
-            action: 'switch_model',
-            model: it.value,
-            session_id: conversationId,
-          });
-          setPickerKind(null);
-        }}
-        onCancel={() => setPickerKind(null)}
-      />
-    );
+    return <ModelPanel now={modelChoice} sessionId={conversationId} choose={pickModel} close={() => setPickerKind(null)} />;
   }
 
   if (pickerKind === 'branch') {
@@ -499,7 +492,8 @@ export function buildPickerNode(ctx: PickerCtx): React.ReactElement | null {
       ? [...PERMISSION_MODES, 'acceptEdits'] : PERMISSION_MODES;
     const items: PickerItem<PermissionMode>[] = shown.map((m, i) => ({
       label: `${i + 1}. ${PERMISSION_LABELS[m]}`,
-      description: m === permissionMode ? 'current' : undefined,
+      description: [m === permissionMode ? 'current' : '', m === 'ask' ? askMeaning(modelChoice.harness) ?? '' : '']
+        .filter(Boolean).join(' · ') || undefined,
       value: m,
     }));
     return (

@@ -218,12 +218,36 @@ def part(path: str | Path, name: str) -> str:
         return archive.read(name).decode("utf-8")
 
 
+#: A cell's formula, followed by its saved result.
+_SAVED_RESULT = re.compile(r"(<(?:\w+:)?f\b(?:[^<>]*/>|[^<>]*>[^<]*</(?:\w+:)?f>))\s*<(?:\w+:)?v>[^<]*</(?:\w+:)?v>")
+
+
+def without_results(sheet: str) -> str:
+    """A worksheet part whose formulas have no saved results."""
+    return _SAVED_RESULT.sub(r"\1", sheet)
+
+
+def calculated_on_opening(workbook: str) -> str:
+    """The workbook part with the mark that makes a program calculate every formula when it opens the file."""
+    if match := re.search(r"<((?:\w+:)?)calcPr\b([^<>]*?)/?>", workbook):
+        held = re.sub(r'\sfullCalcOnLoad="[^"]*"', "", match[2]).rstrip()
+        return workbook[:match.start()] + f'<{match[1]}calcPr{held} fullCalcOnLoad="1"{"/" if match[0].endswith("/>") else ""}>' + workbook[match.end():]
+    # The element has its place behind these.
+    after = max((match.end() for match in re.finditer(r"</(?:\w+:)?(?:sheets|functionGroups|externalReferences|definedNames)>", workbook)), default=0)
+    prefix = match[1] or "" if (match := re.search(r"<((?:\w+:)?)sheets\b", workbook)) else ""
+    return workbook[:after] + f'<{prefix}calcPr fullCalcOnLoad="1"/>' + workbook[after:] if after else workbook
+
+
 def replace(source: str | Path, target: str | Path, changes: dict[str, list[tuple[str, str]]]) -> str:
     """Copies ``source`` to ``target`` with exact replacements in the XML of some parts.
 
     ``changes`` maps a part's name to ``(old, new)`` pairs of XML text. Each
     old text must occur exactly once, so that a change cannot land in another
     place; every other part is copied unchanged. The two paths must differ.
+
+    A change in a workbook's cells makes the saved results of its formulas
+    out of date: they are calculated again (``recalculate``), and a formula
+    that is not calculated here has no result until a program opens the file.
     """
     if Path(source).resolve() == Path(target).resolve():
         raise ValueError("write to a new file; the original is still being read")
@@ -236,6 +260,11 @@ def replace(source: str | Path, target: str | Path, changes: dict[str, list[tupl
                     raise ValueError(f"{name}: the text to replace occurs {count} times: {before[:120]!r}")
                 text = text.replace(before, after)
             new_parts[name] = text.encode("utf-8")
+        if any(name.startswith(("xl/worksheets/", "xl/sharedStrings")) for name in changes):
+            import recalculate
+
+            changed, _done, _count = recalculate.filled({name: new_parts.get(name) or old.read(name) for name in old.namelist()})
+            new_parts.update(changed)
         with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as new:
             for info in old.infolist():
                 new.writestr(info, new_parts.get(info.filename, None) or old.read(info), zipfile.ZIP_DEFLATED)

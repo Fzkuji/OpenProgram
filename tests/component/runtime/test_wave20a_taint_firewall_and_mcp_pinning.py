@@ -13,6 +13,7 @@ from mcp.types import Tool
 import pytest
 
 from openprogram.extensions.mcp import adapter as mcp_adapter
+from openprogram.extensions.mcp import config as mcp_config
 from openprogram.extensions.mcp import registry as mcp_registry
 from openprogram.extensions.mcp.pinning import scan_mcp_tool_metadata
 from openprogram.interfaces.sdk.client import AsyncOpenProgram
@@ -277,7 +278,8 @@ def test_mcp_supply_chain_pinning_poisoning_rug_pull_and_resync(monkeypatch: pyt
     registered: dict[str, AgentTool] = {}
 
     class _FakeHost:
-        def build_and_register_tool(self, *, name, description, parameters, label, execute, toolsets, defer):
+        def build_and_register_tool(self, *, name, description, parameters, label, execute, toolsets, defer,
+                                    check_fn=None):
             t = AgentTool(name=name, description=description, parameters=parameters, label=label, execute=execute)
             registered[name] = t
             return t
@@ -287,7 +289,7 @@ def test_mcp_supply_chain_pinning_poisoning_rug_pull_and_resync(monkeypatch: pyt
 
     monkeypatch.setattr(program_host, "host", lambda: _FakeHost())
 
-    cfg = SimpleNamespace(name="srv_pin", always_load=False)
+    cfg = mcp_config.parse_entry("srv_pin", {"type": "local", "command": ["srv-pin"]})
     fake_client = SimpleNamespace(config=cfg, tools=[], is_ready=True)
     mcp_registry._clients["srv_pin"] = fake_client
 

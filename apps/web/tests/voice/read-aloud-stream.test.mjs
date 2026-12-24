@@ -5,10 +5,11 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 const mocks = {
-  '@/lib/prefs/settings-cache': 'export const cachedFetch = async () => ({ speech: { provider: "none" } });',
+  '@/lib/prefs/settings-cache': 'export const cachedFetch = async () => ({ speech: { provider: globalThis.voices.provider ?? "none" } });',
   '@/lib/net/error-text': 'export const errorDetailText = (d, f) => String(d ?? f);',
   '@/lib/format-utils/toast': 'export const showToast = (m) => globalThis.voices.toasts.push(m);',
   '@/lib/i18n': 'export const translateText = (en) => en;',
+  '@/lib/storage/local-storage': 'export const readLocal = () => null; export const writeLocal = () => true; export const removeLocal = () => {};',
   '@/lib/settings/settings-urls': 'export const VOICE_STATUS_URL = "/api/voice/status";',
 };
 registerHooks({
@@ -29,6 +30,7 @@ globalThis.window = { speechSynthesis: {
   cancel() { const cut = voices.now; voices.now = null; cut?.onerror?.({ error: 'interrupted' }); },
   getVoices: () => [{}],
 } };
+const { reportDictating, reportDictationEnded } = await import('../../lib/voice/microphone-use.ts');
 const { openReading, pauseReading, resumeReading, stopReading, toggleReading, useReadAloud } = await import('../../lib/voice/read-aloud.ts');
 const settle = () => new Promise((resolve) => setTimeout(resolve, 5));
 const finish = async () => { const said = voices.now; voices.now = null; said.onend(); await settle(); };
@@ -94,4 +96,65 @@ test('Read aloud reads a whole reply in pieces and a second press stops it', asy
   await settle();
   await toggleReading('n', 'Hello.');
   assert.equal(useReadAloud.getState().id, null);
+});
+
+test('a dictation holds the voice until it ends, also when the user pauses it meanwhile', async () => {
+  reset();
+  const text = openReading('m');
+  text.say('Alpha beta.');
+  await settle();
+  voices.now.onboundary({ charIndex: 6 });
+  reportDictating();
+  await settle();
+  assert.equal(useReadAloud.getState().sounding, false);
+  pauseReading();
+  reportDictationEnded();
+  await settle();
+  assert.deepEqual(voices.spoken, ['Alpha beta.'], 'the user still speaks');
+  resumeReading();
+  await settle();
+  assert.deepEqual(voices.spoken, ['Alpha beta.', 'beta.']);
+  stopReading();
+  reportDictating();
+  openReading('n').say('Later.');
+  await settle();
+  assert.deepEqual(voices.spoken.slice(2), [], 'a reading that begins during a dictation waits');
+  reportDictationEnded();
+  await settle();
+  assert.deepEqual(voices.spoken.slice(2), ['Later.']);
+  stopReading();
+});
+
+test("a service's pieces play on one element, and a stopped reading does not end the next one", async () => {
+  reset();
+  voices.provider = 'openai';
+  const players = [];
+  globalThis.Audio = class extends EventTarget {
+    constructor() { super(); this.played = []; players.push(this); }
+    async play() { this.played.push(this.src); }
+    pause() {}
+  };
+  const fetched = globalThis.fetch;
+  globalThis.fetch = async () => ({ ok: true, blob: async () => new Blob(['mp3']) });
+  try {
+    void toggleReading('a', 'First.');
+    await settle();
+    assert.equal(useReadAloud.getState().sounding, true);
+    void toggleReading('b', 'Second.');
+    await settle();
+    assert.deepEqual(useReadAloud.getState(), { id: 'b', sounding: true });
+    assert.equal(players.length, 1);
+    assert.equal(new Set(players[0].played).size, 2);
+    stopReading();
+    void toggleReading('c', 'Third.');
+    await settle();
+    players[0].dispatchEvent(new Event('ended'));
+    await settle();
+    assert.equal(useReadAloud.getState().id, null);
+    assert.deepEqual(voices.toasts, []);
+  } finally {
+    globalThis.fetch = fetched;
+    voices.provider = undefined;
+    delete globalThis.Audio;
+  }
 });

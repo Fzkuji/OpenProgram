@@ -764,16 +764,27 @@ def test_check_asks_the_method_and_names_an_unknown_one():
 
 @pytest.mark.parametrize("pattern,path,hit", [
     ("*.py", "a.py", True),
-    ("*.py", "pkg/a.py", False),
+    ("*.py", "pkg/a.py", True),
+    ("./*.py", "pkg/a.py", True),
+    ("pkg/*.py", "pkg/sub/a.py", False),
     ("**/*.py", "pkg/sub/a.py", True),
     ("**/*.py", "a.py", True),
     ("src/[!t]*.ts", "src/app.ts", True),
     ("src/[!t]*.ts", "src/test.ts", False),
     ("file?.txt", "file1.txt", True),
+    ("*.{ts,tsx}", "src/app.tsx", True),
+    ("src/{a,b/**}/*.ts", "src/b/c/d/e.ts", True),
+    ("!*.py", "pkg/a.py", False),
+    ("!*.py", "pkg/a.ts", True),
 ])
-def test_remote_glob_regex(pattern, path, hit):
-    from openprogram.programs.tools.files._remote import _glob_regex
-    assert bool(_glob_regex(pattern).match(path)) is hit
+def test_a_glob_means_the_same_on_every_machine(pattern, path, hit):
+    from openprogram.state.files.search_scope import matcher
+    assert matcher(pattern)(path) is hit
+
+
+def test_a_glob_that_is_not_closed_is_reported():
+    from openprogram.state.files.search_scope import matcher
+    assert matcher("*.{ts") is None and matcher("[a") is None
 
 
 class _FakeFS:
@@ -829,13 +840,19 @@ def test_remote_edit_requires_a_fresh_read(remote):
     assert "changed on its machine" in r.edit(remote, "a.txt", "again", "x", False)
 
 
-def test_a_remote_file_that_is_not_utf8_is_not_rewritten(remote):
-    """Decoding it with replacement characters would change every such byte in it."""
+def test_a_remote_file_that_is_not_utf8_keeps_its_other_bytes(remote):
+    """Where the system names no other encoding the file is refused: decoding it with replacement
+    characters would change every such byte in it."""
     from openprogram.programs.tools.files import _remote as r, apply_patch
+    from openprogram.state.files import text_encoding
     path, content = "/srv/app/latin.txt", b"caf\xe9\nb = 2\n"
     remote.files[path] = content
     r.read(remote, path, 1, 100)
     patch = f"*** Begin Patch\n*** Update File: {path}\n@@\n-b = 2\n+b = 9\n*** End Patch"
+    if text_encoding._FALLBACK != "utf-8":  # the ANSI code page of Windows
+        assert "not valid UTF-8" not in r.edit(remote, path, "b = 2", "b = 9", False)
+        assert remote.files[path] == b"caf\xe9\nb = 9\n"
+        return
     for answer in (r.edit(remote, path, "b = 2", "b = 9", False), apply_patch.execute(patch)):
         assert "not valid UTF-8" in answer
     assert remote.files[path] == content

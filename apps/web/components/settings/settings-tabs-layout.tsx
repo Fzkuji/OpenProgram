@@ -18,6 +18,7 @@ import {
   Search,
   ShieldCheck,
   SlidersHorizontal,
+  Workflow,
 } from "lucide-react";
 import { Fragment, useEffect, useState, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
@@ -35,7 +36,7 @@ import { ManagePageHeader } from "../ui/manage-page";
 import { RailGroupLabel, RailItem, RailSearch, RailSplit, RailToggle, SecondaryRail } from "../ui/secondary-rail";
 import { filterSettingsGroups } from "./settings-nav-search";
 
-export type SettingsTab = "providers" | "usage" | "harnesses" | "search" | "machines" | "channels" | "browser" | "features" | "voice" | "keyboard" | "memory" | "import" | "backup" | "general" | "permissions" | "appearance" | "versions";
+export type SettingsTab = "providers" | "usage" | "harnesses" | "search" | "machines" | "channels" | "browser" | "features" | "voice" | "keyboard" | "memory" | "import" | "backup" | "hooks" | "general" | "permissions" | "appearance" | "versions";
 
 /** Keeps the pre-rail storage key, `settingsNavOpen`. */
 const SETTINGS_RAIL = "settings";
@@ -91,6 +92,7 @@ export function SettingsTabsLayout({
     if (pathname.startsWith("/settings/import")) return "import";
     if (pathname.startsWith("/settings/backup")) return "backup";
     if (pathname.startsWith("/settings/permissions")) return "permissions";
+    if (pathname.startsWith("/settings/hooks")) return "hooks";
     if (pathname.startsWith("/settings/general")) return "general";
     if (pathname.startsWith("/settings/appearance")) return "appearance";
     if (pathname.startsWith("/settings/versions")) return "versions";
@@ -118,6 +120,7 @@ export function SettingsTabsLayout({
         { id: "providers" as const, href: "/settings/providers", label: t("settings.tab.providers"), Icon: Bot },
         { id: "usage" as const, href: "/settings/usage", label: t("settings.tab.usage"), Icon: ChartNoAxesColumn },
         { id: "harnesses" as const, href: "/settings/harnesses", label: t("settings.tab.harnesses"), Icon: Blocks },
+        { id: "hooks" as const, href: "/settings/hooks", label: t("settings.tab.hooks"), Icon: Workflow },
         { id: "memory" as const, href: "/settings/memory", label: t("settings.tab.memory"), Icon: Brain },
         { id: "search" as const, href: "/settings/search", label: t("settings.tab.search"), Icon: Search },
         { id: "voice" as const, href: "/settings/voice", label: t("settings.tab.voice"), Icon: Mic },

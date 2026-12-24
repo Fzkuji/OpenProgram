@@ -10,11 +10,15 @@ import { StatsEnvelope, ConnectionState } from '../ws/client.js';
 import type { ChatCommand, SteerCommand } from '../ws/wire.generated.js';
 import { BottomBar } from '../components/BottomBar.js';
 import { GoalStatus } from '../components/GoalStatus.js';
+import { SideQuestionPanel } from '../components/SideQuestionPanel.js';
+import { StatusLine } from '../components/StatusLine.js';
 import { Messages } from '../components/Messages.js';
 import { Spinner } from '../components/Spinner.js';
 import { TranscriptViewport } from '../components/TranscriptViewport.js';
 import { PromptInput } from '../components/PromptInput/PromptInput.js';
+import { announceHiddenSecrets } from '../commands/redactionCommand.js';
 import { handleSlash } from '../commands/handler.js';
+import { handleWorkSlash } from '../commands/workCommands.js';
 import { handleDomainSlash, isUrgentSlashCommand, type SessionPickerContext } from '../commands/domainCommands.js';
 import {
   loadBackendCommands,
@@ -59,6 +63,16 @@ import { TranscriptRows, type Drawn } from './repl/transcriptRows.js';
 import { buildPickerNode } from './repl/pickerRouter.js';
 import { EMPTY_LIST, type ConversationList } from './repl/conversationList.js';
 import { useWsEvents } from './repl/useWsEvents.js';
+import { PanelHost, type OpenPanel } from './repl/panels/index.js';
+import { namedModel, readModels } from './repl/panels/ModelPanel.js';
+import { useRunningCount } from './repl/panels/RunningPanel.js';
+import { useLimitContinuation } from './repl/useLimitContinuation.js';
+import { useModelChoice } from './repl/useModelChoice.js';
+import { PRIVATE_ELSEWHERE, PRIVATE_LEFT_OVER, PRIVATE_STARTED, usePrivateChat } from './repl/usePrivateChat.js';
+import { useSideQuestions } from './repl/useSideQuestions.js';
+import { isAuto } from '../../../web/lib/models/auto-model.ts';
+import { setExitNotice } from '../utils/exitTasks.js';
+import { errorText } from '../utils/workerApi.js';
 import { makeCredentialsClient } from '../utils/providerAccounts.js';
 import { KeybindingsProvider } from '../keybindings/KeybindingsContext.js';
 import { bindingMatches, keybindingsPath, loadBindings } from '../keybindings/resolve.js';
@@ -96,12 +110,13 @@ export const REPL: React.FC<REPLProps> = ({
   initialConversation,
   altScreen = true,
   screenReader = false,
+  startsPrivate = false,
 }) => {
   const app = useApp();
   const isInline = !altScreen || screenReader;
   // Several frames can arrive before the next render: `transcript` already
   // holds what the last of them made of the rows.
-  const [{ committed, streaming }, setDrawn] = useState<Drawn>({ committed: [], streaming: null });
+  const [{ committed, streaming, limitedReply }, setDrawn] = useState<Drawn>({ committed: [], streaming: null });
   const [transcript] = useState(() => new TranscriptRows(setDrawn));
   const [agent, setAgent] = useState<string | undefined>(initialAgent);
   const [model, setModel] = useState<string | undefined>(undefined);
@@ -146,7 +161,6 @@ export const REPL: React.FC<REPLProps> = ({
     Record<string, ChannelActivity>
   >({});
   const [bellEnabled, setBellEnabled] = useState(true);
-  const [modelsList, setModelsList] = useState<string[]>([]);
   const [settingsRows, setSettingsRows] = useState<SettingRow[]>([]);
   const [jobsList, setJobsList] = useState<JobRow[]>([]);
   const [selectedJob, setSelectedJob] = useState<JobRow | null>(null);
@@ -217,6 +231,15 @@ export const REPL: React.FC<REPLProps> = ({
   // Messages typed while the turn runs; sent one per turn when it ends.
   const queue = useTurnQueue(conversationId);
   const { queued, setQueued } = queue;
+  const privateChat = usePrivateChat(client, conversationId, startsPrivate && !initialConversation);
+  const [panel, setPanel] = useState<OpenPanel | null>(null);
+  const sideQuestions = useSideQuestions(client, (sessionId, row) => {
+    if (panel?.kind === 'side_question' || selectedId.current !== sessionId) return;
+    pushSystem(row.error ? `Side question: ${row.error}` : 'The side question is answered. /btw shows it.');
+  });
+  const limit = useLimitContinuation(client, conversationId, limitedReply);
+  const modelChoice = useModelChoice(client, conversationId);
+  const runningCount = useRunningCount(client, conversationId, !!activity);
   const queuedRef = useRef(queued);
   queuedRef.current = queued;
   // The conversation whose queue waits (`QueueHold`).
@@ -282,7 +305,12 @@ export const REPL: React.FC<REPLProps> = ({
     });
   }, [client, conversationId]);
 
-  const pushSystem = (text: string) => transcript.notice(text);
+  const pushSystem = useCallback((text: string) => transcript.notice(text), [transcript]);
+  useEffect(
+    () => (conversationId ? announceHiddenSecrets(client, conversationId, pushSystem) : undefined),
+    [client, conversationId, pushSystem],
+  );
+  useEffect(() => { if (startsPrivate && !initialConversation) pushSystem(PRIVATE_STARTED); }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   const startTurn = (verb: string) =>
     setActivity({ verb, startedAt: Date.now() });
@@ -292,6 +320,7 @@ export const REPL: React.FC<REPLProps> = ({
     retirePermission();
     viewScope.invalidate();
     setPickerKind(kind => kind === 'branch' || kind === 'project' || kind === 'harness' ? null : kind);
+    setPanel(null);
   };
   const leaveSelection = () => {
     leaveView();
@@ -310,7 +339,12 @@ export const REPL: React.FC<REPLProps> = ({
     }
     reads.retire();
     const left = turn.unanswered;
-    if (left && selectedId.current === unstoredRef.current) {
+    const ended = privateChat.owns(selectedId.current) ? selectedId.current : undefined;
+    if (ended) {
+      // Nothing of it is handed to another conversation, and it ends here.
+      if (left) turn.finish();
+      void privateChat.end(ended).then(outcome => pushSystem(outcome === 'deleted' ? 'The private chat was deleted.' : outcome ? PRIVATE_ELSEWHERE : PRIVATE_LEFT_OVER));
+    } else if (left && selectedId.current === unstoredRef.current) {
       // No list names this conversation unless the Worker has stored it, so
       // its queue may never be seen again.
       turn.finish();
@@ -323,12 +357,17 @@ export const REPL: React.FC<REPLProps> = ({
     if (value) turn.waitForView();
     leaveSelection();
     selectedId.current = value;
+    privateChat.setDraft(false);
     setActivity(null);
     transcript.leave();
     selectConversation(value);
   };
   const newConversation = () => {
-    const unanswered = turn.unanswered && selectedId.current === unstoredRef.current;
+    const unanswered = turn.unanswered && selectedId.current === unstoredRef.current && !privateChat.isPrivate;
+    if (!conversationId && privateChat.isPrivate) {
+      setQueued([]);
+      privateChat.setDraft(false);
+    }
     setConversationId(undefined);
     setConversationTitle(undefined);
     transcript.reset();
@@ -396,7 +435,7 @@ export const REPL: React.FC<REPLProps> = ({
     bellEnabled, conversationId, chosenChannel, chosenAccount,
     setConversationId, setActivity,
     setTokensByConv, setWindowByConv, setTokenStatsByConv,
-    setStats, setModel, setAgent, setAgentsList, setModelsList,
+    setStats, setModel, setAgent, setAgentsList,
     setSettingsRows, setJobsList, setSelectedJob,
     setChannelAccounts, setConversations, listOpen: pickerKind === 'resume',
     setQrAscii, setQrStatus,
@@ -407,6 +446,9 @@ export const REPL: React.FC<REPLProps> = ({
       setConnState(next);
     },
     setThinkingEffort, restorePermission,
+    learnPrivate: id => {
+      if (privateChat.learn(id)) pushSystem('Private chat. It was started elsewhere, so leaving it here does not delete it. /delete does.');
+    },
     setSearchResults, setContextSearchQuery, setSessionLiveByConv,
     setChannelActivityByConv,
     agentSetRef, sessionAliasesPrintRef, sessionAliasesRef,
@@ -456,6 +498,20 @@ export const REPL: React.FC<REPLProps> = ({
   };
 
   const leave = () => {
+    if (privateChat.isPrivate) {
+      typedTextRef.current = '';
+      if (!privateChat.owns(conversationId)) { app.exit(); return; }
+      pushSystem('Deleting the private chat…');
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const limitReached = new Promise<boolean>(resolve => { timer = setTimeout(() => resolve(false), 5000); });
+      void Promise.race([privateChat.endAll(), limitReached]).then(isDeleted => {
+        // A timer that still runs would keep the program alive after it left the screen.
+        clearTimeout(timer);
+        if (!isDeleted) setExitNotice(PRIVATE_LEFT_OVER);
+        app.exit();
+      });
+      return;
+    }
     const send = turn.unanswered;
     const unsent = [...(send?.lost ? [send] : []), ...(queue.returned ?? []), ...queuedRef.current];
     const from = queue.selected;
@@ -539,6 +595,18 @@ export const REPL: React.FC<REPLProps> = ({
     }
   });
 
+  const pickModel = (provider: string, picked: string) => {
+    client.send({ action: 'switch_model', provider, model: picked, session_id: conversationId });
+  };
+  const switchModel = (text: string) => {
+    void readModels(modelChoice.harness, undefined, conversationId).then(rows => {
+      if (selectedId.current !== conversationId) return;
+      const named = namedModel(text, rows, modelChoice);
+      if ('error' in named) pushSystem(named.error);
+      else pickModel(named.provider, named.model);
+    }).catch(error => pushSystem(`The model was not changed: ${errorText(error)}`));
+  };
+
   const onSubmit = (text: string, attachments: PendingAttachment[] = [], queuedRow?: QueuedMessage) => {
     if (!text.trim()) return;
     const expanding = !queuedRow && queuedRef.current.some(row => row.rendering && !row.delivery);
@@ -579,6 +647,7 @@ export const REPL: React.FC<REPLProps> = ({
       const sessionId = conversationId ?? `local_${randomLocalId()}`;
       if (!conversationId) {
         unstoredRef.current = sessionId;
+        if (privateChat.isPrivate) privateChat.assign(sessionId);
         queue.assignSession(sessionId);
         keepChosenPermission(sessionId);
         leaveSelection();
@@ -596,6 +665,7 @@ export const REPL: React.FC<REPLProps> = ({
         attachments: outgoing.attachments.length ? outgoing.attachments : undefined,
         thinking_effort: thinkingEffort,
         permission_mode: permissionForSubmit(sessionId),
+        ...(privateChat.owns(sessionId) ? { private: true } : {}),
       };
       transcript.sent(rowId, requestId, shown);
       const message: SentMessage = {
@@ -628,7 +698,9 @@ export const REPL: React.FC<REPLProps> = ({
     // to up-arrow history. Previously only non-slash-handled inputs
     // landed in history; slash commands like `/channel` would
     // disappear after submit and ↑ wouldn't bring them back.
-    setHistory((h) => {
+    // A token in a command is not written down.
+    if (privateChat.isPrivate || /\s--bearer\s/.test(text)) privateChat.remember(text);
+    else setHistory((h) => {
       if (h[h.length - 1] === text) return h;
       appendHistory(text);
       return [...h, text].slice(-500);
@@ -652,6 +724,22 @@ export const REPL: React.FC<REPLProps> = ({
             setPickerKind('acct_list');
           });
       };
+      if (privateChat.isPrivate && /^\/(rename|export|e)(\s|$)/i.test(text)) {
+        pushSystem(/^\/rename/i.test(text) ? 'A private chat has no title to change.' : 'A private chat is not exported. /copy copies the last reply.');
+        return;
+      }
+      const isWork = handleWorkSlash(text, {
+        client, pushSystem, currentConversation: conversationId,
+        openPanel: next => { if (selectedId.current === conversationId) setPanel(next); },
+        askSideQuestion: question => !!conversationId && sideQuestions.ask(conversationId, question),
+        startPrivateChat: () => {
+          newConversation();
+          privateChat.setDraft(true);
+          pushSystem(PRIVATE_STARTED);
+        },
+        limit,
+      });
+      if (isWork) return;
       const handledDomain = handleDomainSlash(text, {
         ...controls,
         openPicker: kind => {
@@ -675,7 +763,7 @@ export const REPL: React.FC<REPLProps> = ({
           }), pushSystem);
         },
         setConversationTitle,
-        resetConversation: newConversation,
+        resetConversation: () => { privateChat.disown(conversationId); newConversation(); },
         setHarnessesList,
         setProjectsList,
       });
@@ -692,6 +780,7 @@ export const REPL: React.FC<REPLProps> = ({
         currentThinkingEffort: thinkingEffort,
         setThinkingEffort,
         currentPermissionMode: permissionMode,
+        switchModel,
         setPermissionMode,
         toggleBell: () => {
           let next = bellEnabled;
@@ -857,7 +946,7 @@ export const REPL: React.FC<REPLProps> = ({
     client, colors, pushSystem,
     pickerKind, pendingAttach, pendingDecisions,
     chosenChannel, chosenAccount, conversationId,
-    modelsList, model, agentsList, harnessesList, projectsList, channelAccounts, branchesList,
+    modelChoice, pickModel, agentsList, harnessesList, projectsList, channelAccounts, branchesList,
     settingsRows, jobsList, selectedJob,
     registerForm, qrAscii, qrStatus, conversations,
     contextSearchQuery, searchResults, searchBaseDraft,
@@ -877,6 +966,23 @@ export const REPL: React.FC<REPLProps> = ({
     setRecordingAction,
   });
 
+  const closePanel = () => setPanel(null);
+  const panelNode = panel?.kind === 'side_question' ? (
+    <SideQuestionPanel
+      asked={sideQuestions.of(conversationId)}
+      initialDraft={conversationId && sideQuestions.draft(conversationId)}
+      onDraft={text => { if (conversationId) sideQuestions.keepDraft(conversationId, text); }}
+      onClear={() => { if (conversationId) sideQuestions.clear(conversationId); }}
+      onAsk={question => !!conversationId && sideQuestions.ask(conversationId, question)}
+      onStop={() => { if (conversationId) sideQuestions.stop(conversationId); }}
+      onAskAgain={() => { if (conversationId) sideQuestions.askAgain(conversationId); }}
+      onCopy={answer => { void copyToClipboard(answer).then(ok => pushSystem(ok ? 'Copied the answer to the side question.' : 'The clipboard is not available.')); }}
+      onClose={closePanel}
+    />
+  ) : panel ? (
+    <PanelHost panel={panel} client={client} sessionId={conversationId} say={pushSystem} close={closePanel} write={setPromptDraft} />
+  ) : null;
+
   return (
     <KeybindingsProvider bindings={keybindings}>
     <ToolExpansionContext.Provider value={toolsExpanded}>
@@ -890,8 +996,8 @@ export const REPL: React.FC<REPLProps> = ({
         <Messages
           committed={committed}
           streaming={streaming}
-          welcome={pickerNode ? undefined : (stats ?? {})}
-          fillWelcome={committed.length === 0 && !streaming && !pickerNode}
+          welcome={pickerNode || panelNode ? undefined : (stats ?? {})}
+          fillWelcome={committed.length === 0 && !streaming && !pickerNode && !panelNode}
         />
       </TranscriptViewport>
       {activity ? (
@@ -914,9 +1020,8 @@ export const REPL: React.FC<REPLProps> = ({
           they don't get clipped by the bottom-anchored chrome. */}
       <ToastHost />
       <GoalStatus client={client} sessionId={conversationId} />
-      {pickerNode ? (
-        pickerNode
-      ) : (
+      {limit.line ? <StatusLine text={limit.line} /> : null}
+      {pickerNode ?? panelNode ?? (
         <PromptInput
           key={queue.selected}
           onSubmit={onSubmit}
@@ -938,7 +1043,7 @@ export const REPL: React.FC<REPLProps> = ({
           }}
           onRemoveQueued={(index) => setQueued((q) => removeAt(q, index))}
           onAttachError={pushSystem}
-          history={history}
+          history={privateChat.isPrivate ? [...history, ...privateChat.history] : history}
           initialDraft={promptDraft}
           onDraftApplied={() => setPromptDraft(undefined)}
           typedText={typedTextRef}
@@ -946,6 +1051,7 @@ export const REPL: React.FC<REPLProps> = ({
           onReturnedApplied={queue.clearReturned}
           draftKey={queue.selected}
           drafts={queue.drafts}
+          conversationId={conversationId}
           onContextSearch={(draft) => {
             setSearchBaseDraft(draft);
             setContextSearchQuery('');
@@ -962,7 +1068,9 @@ export const REPL: React.FC<REPLProps> = ({
       />
       <BottomBar
           agent={agent}
-          model={model}
+          model={isAuto(modelChoice.provider) ? 'Auto' : model}
+          isPrivate={privateChat.isPrivate}
+          runningCount={runningCount}
           conversationId={conversationId}
           conversationTitle={conversationTitle}
           busy={!!activity}

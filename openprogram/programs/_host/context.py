@@ -274,12 +274,13 @@ class ProgramContext:
         self.commands.append({"name": name, "description": description, "prompt": prompt})
         self._record("commands", name)
 
-    def skills(self, directory: str | Path) -> Callable[[], None]:
-        """Add a directory of ``SKILL.md`` skills."""
+    def skills(self, directory: str | Path, *, number: int = 0) -> Callable[[], None]:
+        """Add a directory of ``SKILL.md`` skills; ``number`` tells one of several apart."""
         from openprogram.extensions.skills.loader import register_plugin_skills, unregister_plugin_skills
-        register_plugin_skills(self.name, self.path(directory))
+        name = f"{self.name}/{number + 1}" if number else self.name
+        register_plugin_skills(name, self.path(directory))
         self._record("skills", str(directory))
-        return self.effect(lambda: unregister_plugin_skills(self.name), "skills")
+        return self.effect(lambda: unregister_plugin_skills(name), "skills")
 
     # MCP, providers
 

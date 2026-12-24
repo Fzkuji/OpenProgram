@@ -159,7 +159,13 @@ export async function convertOfficeDocument(controller: DocumentController, byte
   signal.throwIfAborted();
   const availability = await officeHostAvailability(crypto.randomUUID().replace(/-/g, "").slice(0, 20), fetch, signal);
   signal.throwIfAborted();
-  if (!availability.available) throw new Error("Install Office document support before converting this file.");
+  if (!availability.available) {
+    const disabled = availability.reason === OFFICE_EDITOR_DISABLED;
+    const failure = new Error(disabled ? "Turn on ONLYOFFICE in Applications before converting this file."
+      : "Install Office document support before converting this file.");
+    failure.name = disabled ? "OfficeDisabledError" : "OfficeNotInstalledError";
+    throw failure;
+  }
   const container = document.createElement("div");
   Object.assign(container.style, { position: "fixed", width: "1024px", height: "768px",
     top: "0", left: "0", visibility: "hidden", pointerEvents: "none" });

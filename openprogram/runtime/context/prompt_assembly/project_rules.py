@@ -1,0 +1,193 @@
+"""Rule files other agents keep in a project, used here for that project when the person says so.
+
+Claude Code reads ``.claude/rules/*.md``, ``.claude/CLAUDE.md`` and
+``CLAUDE.local.md``; Cursor ``.cursor/rules/*.mdc`` and ``.cursorrules``;
+GitHub Copilot, Windsurf and Gemini CLI have files of their own
+(:data:`PLACES`). :func:`available` lists what a folder has. The ones chosen
+are named in the project's settings (:data:`SETTING`) by their path in the
+folder and read where they are, so a change in them applies on the next turn
+and nothing is written into the repository.
+
+A rule applies as its front matter says: always; to the files its
+``paths``, ``globs`` or ``applyTo`` match, attached when a file tool first
+touches one; or when its ``description`` fits, for which the prompt names the
+file to read (``agents_md`` puts all three in place).
+"""
+from __future__ import annotations
+
+import logging
+import re
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Iterable, Optional
+
+from openprogram.host._platform.filesystem import walk
+from openprogram.state.files.frontmatter import parse_frontmatter
+from openprogram.state.files.text_encoding import text_or_none
+
+_log = logging.getLogger(__name__)
+
+SETTING = "rule_files"
+#: Whose file it is, and where it is: a file, or a folder with the suffix of its rules.
+PLACES: tuple[tuple[str, str, str], ...] = (
+    ("claude-code", "CLAUDE.md", ""),
+    ("claude-code", ".claude/CLAUDE.md", ""),
+    ("claude-code", "CLAUDE.local.md", ""),
+    ("claude-code", ".claude/rules", ".md"),
+    ("cursor", ".cursorrules", ""),
+    ("cursor", ".cursor/rules", ".mdc"),
+    ("copilot", ".github/copilot-instructions.md", ""),
+    ("copilot", ".github/instructions", ".instructions.md"),
+    ("windsurf", ".windsurfrules", ""),
+    ("windsurf", ".windsurf/rules", ".md"),
+    ("gemini", "GEMINI.md", ""),
+)
+OWNERS = {"claude-code": "Claude Code", "cursor": "Cursor", "copilot": "GitHub Copilot",
+          "windsurf": "Windsurf", "gemini": "Gemini CLI"}
+MAX_FILES = 100
+MAX_RULE_BYTES = 256 * 1024
+#: A file that only points at AGENTS.md, which is read already.
+_POINTS_AT_AGENTS_MD = re.compile(r"\s*(?:#[^\n]*\n\s*)?@(?:\./)?AGENTS\.md\s*")
+
+
+@dataclass(frozen=True)
+class RuleFile:
+    #: The path in the project's folder, with forward slashes.
+    path: str
+    owner: str
+    text: str
+    #: The files it is for; none for a rule that is for all of them.
+    globs: tuple[str, ...] = field(default=())
+    about: str = ""
+    #: ``always``, ``files`` (when a file of ``globs`` is touched) or ``described`` (when ``about`` fits).
+    applies: str = "always"
+
+
+def _globs(value: Any) -> tuple[str, ...]:
+    items = value if isinstance(value, list) else re.split(r",(?![^{]*\})", str(value or ""))
+    return tuple(text for text in (str(item).strip().strip("\"'") for item in items) if text)
+
+
+def read(folder: Path, relative: str) -> Optional[RuleFile]:
+    """The rule file at ``relative``, ``None`` when it is gone, empty or leads out of the folder."""
+    owner = next((owner for owner, place, suffix in PLACES
+                  if relative == place or suffix and relative.startswith(f"{place}/") and relative.endswith(suffix)), "")
+    path = folder / relative
+    try:
+        if not owner or not path.is_file() or not path.resolve().is_relative_to(folder.resolve()) \
+                or path.stat().st_size > MAX_RULE_BYTES:
+            return None
+    except OSError:
+        return None
+    about, body = parse_frontmatter((text_or_none(path) or "").removeprefix("\ufeff"))
+    if not body.strip() or _POINTS_AT_AGENTS_MD.fullmatch(body):
+        return None
+    globs = _globs(about.get("paths") or about.get("globs") or about.get("applyTo"))
+    if set(globs) <= {"**", "**/*", "*"}:
+        globs = ()
+    described = str(about.get("description") or "").strip()
+    always = str(about.get("alwaysApply")).lower() == "true" or about.get("trigger") == "always_on"
+    applies = "always"
+    if not always and globs:
+        applies = "files"
+    elif not always and relative.endswith(".mdc"):
+        # Cursor leaves a rule without files to the agent, by its description.
+        applies = "described"
+    return RuleFile(relative, owner, body.strip(), globs if applies == "files" else (), described, applies)
+
+
+def available(folder: Path) -> list[RuleFile]:
+    """The rule files of the project in ``folder`` that are not read anyway."""
+    paths: list[str] = []
+    for _owner, place, suffix in PLACES:
+        here = folder / place
+        if not suffix:
+            # Without an AGENTS.md beside it a CLAUDE.md is read as one (``agents_md.FALLBACK``).
+            if here.is_file() and (place != "CLAUDE.md" or (folder / "AGENTS.md").is_file()):
+                paths.append(place)
+        elif here.is_dir():
+            found = sorted(Path(root) / name for root, _dirs, names in walk(here) for name in names
+                           if name.endswith(suffix))
+            paths += [path.relative_to(folder).as_posix() for path in found]
+    return [rule for rule in (read(folder, path) for path in paths[:MAX_FILES]) if rule is not None]
+
+
+# --- what the person chose ----------------------------------------------------
+
+def chosen_paths(project_id: str) -> list[str]:
+    from openprogram.state.store.project import project_store
+
+    kept = project_store.load_project_settings(project_id).get(SETTING)
+    return [path for path in kept if isinstance(path, str)] if isinstance(kept, list) else []
+
+
+def choose(project_id: str, paths: Iterable[str], used: bool) -> list[str]:
+    """Use the rule files ``paths`` in the project, or no longer; what it uses then."""
+    from openprogram.state.store.project import project_store
+
+    settings = project_store.load_project_settings(project_id)
+    wanted = list(paths)
+    kept = [path for path in chosen_paths(project_id) if path not in wanted]
+    settings[SETTING] = kept + list(dict.fromkeys(wanted)) if used else kept
+    if not settings[SETTING]:
+        del settings[SETTING]
+    project_store.save_project_settings(project_id, settings)
+    if chosen_paths(project_id) != settings.get(SETTING, []):
+        raise OSError("the project's settings could not be saved")
+    return settings.get(SETTING, [])
+
+
+def in_use() -> tuple[Optional[Path], list[RuleFile]]:
+    """The folder of the running conversation's project, and the rule files it uses."""
+    from openprogram.state.store.project.current import current_project, folder_of
+
+    project = current_project()
+    if project is None:
+        return None, []
+    paths = chosen_paths(project.id)
+    folder = folder_of(project) if paths else None
+    if folder is None:
+        return None, []
+    return folder, [rule for rule in (read(folder, path) for path in paths) if rule is not None]
+
+
+# --- which files a rule is for --------------------------------------------------
+
+def _alternatives(pattern: str) -> list[str]:
+    """``a.{ts,tsx}`` as ``a.ts`` and ``a.tsx``."""
+    match = re.search(r"\{([^{}]*)\}", pattern)
+    if match is None:
+        return [pattern]
+    return [text for option in match[1].split(",")
+            for text in _alternatives(pattern[:match.start()] + option + pattern[match.end():])][:64]
+
+
+def _expression(pattern: str) -> str:
+    out, i = "", 0
+    while i < len(pattern):
+        if pattern.startswith("**/", i):
+            out, i = out + "(?:.*/)?", i + 3
+        elif pattern.startswith("**", i):
+            out, i = out + ".*", i + 2
+        elif pattern[i] == "*":
+            out, i = out + "[^/]*", i + 1
+        elif pattern[i] == "?":
+            out, i = out + "[^/]", i + 1
+        else:
+            out, i = out + re.escape(pattern[i]), i + 1
+    return out
+
+
+def matches(rule: RuleFile, relative: str) -> bool:
+    """Whether ``rule`` is for the file ``relative``, a path in the project's folder.
+    A pattern without a folder names files at any depth."""
+    for written in rule.globs:
+        for pattern in _alternatives(written.removeprefix("./").lstrip("/")):
+            if "/" not in pattern:
+                pattern = f"**/{pattern}"
+            if re.fullmatch(_expression(pattern) + ("(?:/.*)?" if not pattern.endswith("*") else ""), relative):
+                return True
+    return False
+
+
+__all__ = ["OWNERS", "PLACES", "RuleFile", "SETTING", "available", "choose", "chosen_paths", "in_use", "matches", "read"]

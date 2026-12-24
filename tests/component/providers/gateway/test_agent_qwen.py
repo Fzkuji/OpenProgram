@@ -6,6 +6,7 @@ import json
 
 from openprogram.models.gateway.agents import engine
 from openprogram.models.gateway.keys import token_for
+from tests.support.started_command import command_file
 
 from .conftest import MODELS
 
@@ -162,10 +163,7 @@ def test_an_owned_entry_goes_whole_and_loose_fields_stay_owned(agent_home, monke
 
 def test_detect_sign_and_bin_not(tmp_path, monkeypatch) -> None:
     from openprogram.models.gateway.agents import Agent
-    binary = tmp_path / "bin" / "tool"
-    binary.parent.mkdir()
-    binary.write_text("#!/bin/sh\n")
-    binary.chmod(0o755)
+    binary = command_file(tmp_path / "bin", "tool")
     monkeypatch.setenv("PATH", str(binary.parent))
     folder = tmp_path / ".tool"
     folder.mkdir()

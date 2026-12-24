@@ -570,6 +570,37 @@ def test_cancel_keeps_incomplete_iteration_progress(tmp_db, monkeypatch):
     ]
 
 
+def test_a_turn_on_auto_stores_who_answered_or_that_every_model_failed(tmp_db):
+    from openprogram.interfaces.server.transcript.rows import reply_fields
+    from openprogram.models.providers.failures.errors import ErrorReason, LLMError
+
+    chosen = {"tier": "fast", "why": "easy", "backups": ["b/two"]}
+
+    def answered(*, req, **_):
+        req.model_override, req.auto_choice = "a/one", dict(chosen)
+        req.model_switch = {"tried": [{"model": "a/one", "reason": "overloaded"}], "answered": "b/two"}
+        return "hello", {"input_tokens": 1, "output_tokens": 1}, []
+
+    def refused(*, req, **_):
+        req.model_override, req.auto_choice = "a/one", dict(chosen)
+        failure = LLMError(message="slow down", reason=ErrorReason.RATE_LIMIT, retryable=True)
+        failure.error_model = "b/two"
+        failure.failover = [{"provider": "a", "model": "one", "reason": "overloaded"},
+                            {"provider": "b", "model": "two", "reason": "rate_limit"}]
+        raise failure
+
+    drawn = []
+    for loop in (answered, refused):
+        with patch.object(D, "_run_loop_blocking", loop):
+            D.process_user_turn(agent_turn_request.TurnRequest(session_id="auto", user_text="hi", agent_id="main", source="tui"))
+        drawn.append(reply_fields(tmp_db.get_messages("auto")[-1]))
+    assert drawn[0]["modelRef"] == "b/two" and drawn[0]["autoChoice"]["why"] == "backup"
+    assert drawn[0]["modelSwitch"] == [{"model": "a/one", "reason": "overloaded"}]
+    assert drawn[1]["status"] == "error" and drawn[1]["errorReason"] == "rate_limit"
+    assert drawn[1]["modelRef"] == "b/two" and drawn[1]["autoChoice"]["why"] == "backup"
+    assert [item["model"] for item in drawn[1]["modelSwitch"]] == ["a/one", "b/two"]
+
+
 def test_failed_turn_preserves_partial_reply_and_error_after_reopen(tmp_db, tmp_path, collector, captured):
     from openprogram.models.providers.failures.errors import LLMError, ErrorReason
     from openprogram.interfaces.server.persistence import aggregate_tool_messages

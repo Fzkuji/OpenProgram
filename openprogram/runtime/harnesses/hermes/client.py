@@ -126,6 +126,7 @@ class HermesAcpServer(AcpServer):
 
     label = "Hermes"
     thread_name = "hermes-acp"
+    provider = "hermes-harness"
     version = ""
 
     def _initialized(self, answer: dict) -> None:

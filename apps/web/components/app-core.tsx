@@ -68,6 +68,7 @@ const WARM_ROUTES = [
   "/settings/features",
   "/settings/versions",
   "/settings/import",
+  "/settings/hooks",
   "/settings/backup",
   "/mcp",
   "/plugins",

@@ -11,8 +11,8 @@
 <tr><th scope="row"><code translate="no">edit</code></th><td>文件内字符串替换，保持文件的编码和换行符</td></tr>
 <tr><th scope="row"><code translate="no">apply_patch</code></th><td>Codex 或 OpenClaw 格式的多文件结构化补丁</td></tr>
 <tr><th scope="row"><code translate="no">list</code></th><td>列出目录内容</td></tr>
-<tr><th scope="row"><code translate="no">glob</code></th><td>按文件名模式查找</td></tr>
-<tr><th scope="row"><code translate="no">grep</code></th><td>用 ripgrep 搜索内容：优先用电脑自带的 <code translate="no">rg</code>，没有就用内置的。遵循 <code translate="no">.gitignore</code>。ripgrep 无法运行时（例如 Windows 上路径超过 260 个字符的文件夹），改用较慢的 Python 搜索，它同样遵循 <code translate="no">.gitignore</code>，并列出因超过 2 MB 而没有搜索的文本文件</td></tr>
+<tr><th scope="row"><code translate="no">glob</code></th><td>按文件名模式查找，支持 <code translate="no">**</code>、<code translate="no">*</code>、<code translate="no">?</code>、<code translate="no">[ab]</code> 和 <code translate="no">{a,b}</code>。不含 <code translate="no">/</code> 的模式匹配任意深度的文件名</td></tr>
+<tr><th scope="row"><code translate="no">grep</code></th><td>用 ripgrep 搜索内容：优先用电脑自带的 <code translate="no">rg</code>，没有就用内置的。<code translate="no">read</code> 能确定编码的非 UTF-8 文本也能搜到。ripgrep 无法运行时（例如 Windows 上路径超过 260 个字符的文件夹），改用较慢的 Python 搜索，读取同样的文件，并列出因超过 2 MB 而没有搜索的文本文件</td></tr>
 <tr><th scope="row"><code translate="no">semble_search</code>、<code translate="no">semble_find_related</code></th><td>语义加词法代码搜索，返回排序后的代码块。第一次搜索时下载 semble 和它的代码模型（约 85 MB），设置 &gt; 功能里也能下载；源码开发者通过锁定环境安装 <code translate="no">search</code> extra。</td></tr>
 <tr><th scope="row"><code translate="no">lsp_diagnostics</code>、<code translate="no">lsp_references</code>、<code translate="no">lsp_definition</code></th><td>类型错误、真实调用点、真实定义：<a href="lsp.zh.html">语言服务器工具</a>。需要 <code translate="no">pyright</code>（Python）或 <code translate="no">typescript-language-server</code>（TypeScript）；缺失时工具会给出安装命令。</td></tr>
 </tbody></table>
@@ -28,10 +28,25 @@
 <tr><th scope="row">PNG、JPEG、WebP（静态）</th><td>编辑：裁剪、旋转、绘制、形状、文字。自动保存；<strong>转换为 PNG</strong> 生成单独文件，目标已存在时拒绝。</td></tr>
 <tr><th scope="row">动画 PNG/WebP、16 位 PNG</th><td>只读</td></tr>
 <tr><th scope="row">音频、视频</th><td>浏览器控件；编解码器取决于浏览器</td></tr>
-<tr><th scope="row">DOCX、PPTX、XLSX、ODT、ODP、ODS</th><td><strong>ONLYOFFICE</strong> 应用，打开即可编辑，没有预览切换</td></tr>
-<tr><th scope="row">DOC、PPT、XLS</th><td>转换到新的 DOCX、PPTX 或 XLSX 路径；原文件保留，目标已存在时拒绝</td></tr>
+<tr><th scope="row">DOCX、PPTX、XLSX、ODT、ODP、ODS</th><td><strong>ONLYOFFICE</strong> 应用，打开即可编辑，没有预览切换。没有它时显示只读的内容，不带版式</td></tr>
+<tr><th scope="row">DOC、PPT、XLS</th><td>同上，只读。<strong>转换</strong>生成新的 DOCX、PPTX 或 XLSX；原文件保留，目标已存在时拒绝</td></tr>
+<tr><th scope="row">RTF，以及带宏的 Office 文件、模板和放映文件（DOCM、XLSM、PPSX、OTT 等）</th><td>只读的内容，不带版式</td></tr>
 </tbody></table>
 <p class="note">损坏或不支持的文件保留原文件下载。聊天附件和历史预览只读。</p>
+<details>
+<summary>搜索覆盖哪些文件</summary>
+<ul>
+<li><code translate="no">glob</code>、<code translate="no">grep</code>、文件面板的搜索和输入框的 <code translate="no">@</code> 覆盖同样的文件，在这台电脑、已配对的电脑以及 SSH、WSL、Docker 机器上都一样。</li>
+<li>不覆盖 <code translate="no">.gitignore</code>、<code translate="no">.git/info/exclude</code>、<code translate="no">.ignore</code>、<code translate="no">.rgignore</code> 或 Git 的 <code translate="no">core.excludesFile</code> 所指文件忽略的内容。<code translate="no">include_ignored=true</code> 会包含它们，文件面板里是<strong>忽略的文件</strong>。按路径指定的文件总会搜索。<code translate="no">@</code> 没有这个选项：直接输入路径。</li>
+<li>没有忽略文件时也不覆盖 <code translate="no">node_modules</code>、<code translate="no">.venv</code>、<code translate="no">venv</code>、<code translate="no">__pycache__</code>、<code translate="no">.next</code>、<code translate="no">.tox</code> 和缓存文件夹，除非模式写出该文件夹名；<code translate="no">.git</code> 始终不覆盖。</li>
+<li>覆盖 <code translate="no">.github/</code>、<code translate="no">.env.example</code> 这类隐藏文件；搜索的文件夹是主目录或驱动器根目录时除外。</li>
+<li>不跟随链接。Git 已跟踪但忽略文件也列出的文件按忽略处理，没有 ripgrep 的机器除外。</li>
+<li>自己搜索时用<a href="../interfaces/web.zh.html#manage-project-files">文件面板</a>，可搜索名称和内容。终端界面在 <code translate="no">@</code> 后补全名称，不列出匹配的行：在旁边的 shell 里运行 <code translate="no">rg TEXT</code> 就是这种搜索。</li>
+<li>搜索在 60 秒后结束，并在已找到的结果旁说明；<strong>停止</strong>会立即结束它。</li>
+<li>在 SSH、WSL 或 Docker 机器上搜索非 ASCII 文本时，也会读取其他编码的文件，最多 50 个。该机器上需要有 <code translate="no">rg</code> 或 GNU <code translate="no">grep</code>。</li>
+<li>电脑没有安装 ripgrep 时，agent 的命令、连接的编程 agent 和内置终端可以按名称使用内置的 <code translate="no">rg</code>。</li>
+</ul>
+</details>
 <details>
 <summary>由模型发布生成的文档</summary>
 <ul>
@@ -58,7 +73,9 @@
 <details>
 <summary>Office 编辑（ONLYOFFICE）</summary>
 <ul>
-<li>内置应用 <code translate="no">office_editor</code>，所有 Office 格式共用的可选本地安装，不随默认 App 和 runtime。在<strong>应用</strong>页禁用时，文件只提供下载，什么都不安装。</li>
+<li>内置应用 <code translate="no">office_editor</code>，所有 Office 格式共用的可选本地安装，不随默认 App 和 runtime。在<strong>应用</strong>页禁用时什么都不安装，文件只显示其内容。</li>
+<li>不带版式的内容包括文字、表格、单元格的值和公式、批注、图表数值、幻灯片文字和演讲者备注；<strong>显示公式</strong>用公式代替值。</li>
+<li>组件未安装、编辑器无法启动时，以及在手机上，也显示它。文件有密码、已损坏，或格式需要其他程序时，会直接说明。</li>
 <li>没有组件时显示<strong>安装</strong>或<strong>取消</strong>，选择前不下载。约 699 MiB，含资源、字体、许可和源材料，从你所用版本的 GitHub release 下载。文件在本地处理。</li>
 <li>1.3.0 之前的版本不带它：这些版本会直接说明，并请你先更新 OpenProgram，而不是让你重试。</li>
 <li>选择完整版本前验证固定的压缩包和所有资源。失败可重试，已有安装保留。成功后无需重启即打开文档。<strong>取消</strong>保留下载，<strong>安装选项</strong>可重新选择。</li>
@@ -166,15 +183,15 @@
 <thead class="sr"><tr><th scope="col">工具</th><th scope="col">作用</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">read</code></th><td>让模型看到 PNG、JPEG、GIF、WebP、BMP、TIFF、ICO 或 AVIF 图片。每边超过 2,576 像素的会缩小；<code translate="no">region=[left, top, right, bottom]</code> 按原尺寸看原图的一块</td></tr>
-<tr><th scope="row"><code translate="no">read</code>，Word</th><td>把 .docx 读成 Markdown 行：标题、列表、表格、链接、脚注、批注、页眉和页脚。修订按已接受读取。<code translate="no">offset</code> 和 <code translate="no">limit</code> 按行</td></tr>
-<tr><th scope="row"><code translate="no">read</code>，Excel</th><td>把 .xlsx 读成带行号和列字母的行。单元格显示值和公式，日期写成日期。<code translate="no">cells="Sheet1!A1:F40"</code>、<code translate="no">"Sheet1"</code> 或 <code translate="no">"A1:F40"</code> 选取一部分；<code translate="no">offset</code> 和 <code translate="no">limit</code> 按行</td></tr>
-<tr><th scope="row"><code translate="no">read</code>，PowerPoint</th><td>逐页读 .pptx：标题、文字、表格、图表数值、图片名称和演讲者备注。<code translate="no">offset</code> 和 <code translate="no">limit</code> 按幻灯片</td></tr>
+<tr><th scope="row"><code translate="no">read</code>，Word</th><td>把 .docx、.doc、.odt 和 .rtf 读成 Markdown 行：标题、列表、表格、链接、脚注、批注、页眉和页脚。修订按已接受读取。<code translate="no">offset</code> 和 <code translate="no">limit</code> 按行</td></tr>
+<tr><th scope="row"><code translate="no">read</code>，Excel</th><td>把 .xlsx、.xls 和 .ods 读成带行号和列字母的行。单元格显示值和公式，日期和时长按其含义写出。合并区域、批注、图表数值、文本框和图片名称列在各行之后。<code translate="no">cells="Sheet1!A1:F40"</code>、<code translate="no">"Sheet1"</code> 或 <code translate="no">"A1:F40"</code> 选取一部分；<code translate="no">offset</code> 和 <code translate="no">limit</code> 按行</td></tr>
+<tr><th scope="row"><code translate="no">read</code>，PowerPoint</th><td>逐页读 .pptx、.ppt 和 .odp：标题、文字、表格、图表数值、图片名称和演讲者备注。<code translate="no">offset</code> 和 <code translate="no">limit</code> 按幻灯片</td></tr>
 <tr><th scope="row"><code translate="no">image_generate</code></th><td>按提示词生成图片并保存。OpenAI（<code translate="no">OPENAI_API_KEY</code>）、Gemini（<code translate="no">GEMINI_API_KEY</code> 或 <code translate="no">GOOGLE_API_KEY</code>）、fal（<code translate="no">FAL_KEY</code>）任一，或任何用 API key 接入的 Provider 的图片模型。带 <code translate="no">image_paths</code> 时是修改图片：附上一张图片，或打开图片点<strong>用描述修改</strong>，再说明要改什么。原图不变，结果是新文件。修改需要一个图片模型能接收图片的 Provider 的 API key，例如 <code translate="no">gpt-image-1</code> 或 Gemini 图片模型。</td></tr>
 <tr><th scope="row"><code translate="no">image_analyze</code></th><td>描述图片或回答问题，本地路径或 URL。任一已配置的 OpenAI、Anthropic 或 Gemini 视觉密钥。</td></tr>
 <tr><th scope="row"><code translate="no">pdf</code></th><td>提取文本，支持 offset 和 limit 分页。<code translate="no">pypdf</code>，完整发行版自带。</td></tr>
 </tbody></table>
 <p class="note">服务商不可用、请求失败或图片无法保存时，图片工具返回错误。</p>
-<p class="note">有密码保护的文件和旧的 .doc、.xls、.ppt 格式读不出文字。要生成 Office 文件，Agent 使用内置的 <a href="skills.zh.html#built-in-skills"><code translate="no">office-files</code> 技能</a>。</p>
+<p class="note">有密码保护的文件会直接说明。早于 Office 97 的格式和 .xlsb 工作簿在装有 LibreOffice 或 Microsoft Office（Windows）时可以读取，否则回答会说明要安装什么。要生成 Office 文件，Agent 使用内置的 <a href="skills.zh.html#built-in-skills"><code translate="no">office-files</code> 技能</a>。</p>
 <h2 id="session-and-collaboration">会话和协作</h2>
 <table class="stack">
 <thead><tr><th scope="col">领域</th><th scope="col">工具</th><th scope="col">作用</th></tr></thead>

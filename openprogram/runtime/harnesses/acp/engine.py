@@ -31,6 +31,7 @@ from openprogram.runtime.harnesses.deepseek.engine import (
 )
 from openprogram.runtime.harnesses.gemini_cli.engine import GeminiTurn
 from openprogram.runtime.harnesses.hermes.engine import _arguments, _result_text
+from openprogram.runtime.harnesses.machine import kept_as, of_turn
 
 _log = logging.getLogger(__name__)
 
@@ -52,7 +53,7 @@ class AcpEngine(DeepSeekHarnessEngine):
     """The engine registered for each ACP agent's provider."""
 
     def __init__(self, agent_id: str) -> None:
-        agent = agents.find(agent_id)
+        agent = agents.on_machine(agent_id)
         self.agent_id = agent_id
         self.provider = f"{agent_id}-harness"
         self.label = agent.label if agent else agent_id
@@ -65,12 +66,21 @@ class AcpEngine(DeepSeekHarnessEngine):
         return self._turn
 
 
+def machine_engine(agent_id: str, req: Any) -> Optional[AcpEngine]:
+    """The engine that runs a turn of an agent with an engine of its own (Gemini CLI, Hermes) on the
+    machine its conversation is on, or None for one on this computer. Their own engines read the
+    sign-in, the saved sessions and the store of the install on this computer; what a turn on
+    another machine needs is in the protocol."""
+    return AcpEngine(agent_id) if of_turn(req, f"{agent_id}-harness") is not None else None
+
+
 class AcpTurn(GeminiTurn):
     #: Whether this turn started the session, so its current values are the agent's defaults.
     _new_session = False
 
     def __init__(self, **values: Any) -> None:
         super().__init__(**values)
+        self.machine = of_turn(self.req, self.provider, self.model_id)
         #: Tool calls announced without their arguments, by id: the announcement.
         self._announced: dict[str, dict] = {}
         #: Tool calls known only from a permission request.
@@ -97,9 +107,9 @@ class AcpTurn(GeminiTurn):
     def _keep_models(self, options: list, *, new_session: bool) -> None:
         try:
             from openprogram.runtime.harnesses.models import remember_models
-            rows = client.remember(self.harness_id, options, new_session=new_session,
+            rows = client.remember(kept_as(self.harness_id, self.machine), options, new_session=new_session,
                                    images=bool(getattr(self.server, "takes_images", True)))
-            remember_models(self.harness_id, rows)
+            remember_models(self.harness_id, rows, self.machine)
         except Exception:  # noqa: BLE001 - the next session offers them again
             _log.debug("%s models not kept", self.label, exc_info=True)
 

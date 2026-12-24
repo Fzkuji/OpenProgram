@@ -70,6 +70,8 @@ export interface Turn {
   tag?: string;
   /** While streaming, render via monotonic splitStreamingMarkdown. */
   streaming?: boolean;
+  /** One muted line under a finished reply: which model answered, and why. */
+  footnote?: string;
 }
 
 const UserRow: React.FC<{ turn: Turn }> = ({ turn }) => {
@@ -304,6 +306,11 @@ const AssistantRow: React.FC<{ turn: Turn }> = ({ turn }) => {
           />
         );
       })}
+      {turn.footnote ? (
+        <Box paddingLeft={2}>
+          <Text color={colors.muted}>{turn.footnote}</Text>
+        </Box>
+      ) : null}
     </Box>
   );
 };

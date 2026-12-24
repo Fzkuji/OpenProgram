@@ -5,13 +5,19 @@ const assert = require("node:assert/strict");
 const path = require("node:path");
 const { createDictation } = require("../../main/windows/dictation");
 
-function setup({ platform = "win32", target, answer = { inserted: true, reason: "" }, copied = "" } = {}) {
+const settle = () => new Promise((resolve) => setImmediate(resolve));
+
+function setup({ platform = "win32", target, answer = { inserted: true, reason: "" }, copied = "", held = null,
+  taken = [], broken = false } = {}) {
   const handlers = new Map();
   const listeners = new Map();
   const shortcuts = new Map();
   const posted = [];
   const log = [];
+  const said = [];
+  const pages = [];
   let clipboard = copied;
+  let clock = 10_000;
   let win = null;
   class Win {
     constructor(options) {
@@ -20,7 +26,13 @@ function setup({ platform = "win32", target, answer = { inserted: true, reason: 
       this.webContents = { send: (...message) => this.sent.push(message), getZoomFactor: () => 1 };
       win = this;
     }
-    loadURL(url) { this.url = url; return Promise.resolve(); }
+    // The page asks for its run as soon as it is there.
+    loadURL(url) {
+      this.url = url;
+      if (broken) return Promise.reject(new Error("refused"));
+      this.current = handlers.get("dictation:current")({ sender: this.webContents });
+      return Promise.resolve();
+    }
     setBounds(bounds) { this.bounds = bounds; }
     setFocusable(value) { this.focusable = value; }
     setAlwaysOnTop() {} setSkipTaskbar() {} setMenuBarVisibility() {} on() {}
@@ -35,7 +47,11 @@ function setup({ platform = "win32", target, answer = { inserted: true, reason: 
     BrowserWindow: Win,
     ipcMain: { handle: (channel, fn) => handlers.set(channel, fn), on: (channel, fn) => listeners.set(channel, fn) },
     globalShortcut: {
-      register: (accelerator, fn) => { shortcuts.set(accelerator, fn); return true; },
+      register: (accelerator, fn) => {
+        if (taken.includes(accelerator)) return false;
+        shortcuts.set(accelerator, fn);
+        return true;
+      },
       unregister: (accelerator) => shortcuts.delete(accelerator),
     },
     screen: {
@@ -45,8 +61,16 @@ function setup({ platform = "win32", target, answer = { inserted: true, reason: 
     clipboard: { readText: () => clipboard, writeText: (text) => { clipboard = text; } },
     path,
     uiOrigin: () => "http://127.0.0.1:18200",
-    fetchJson: async (route) => {
+    notify: (message, page) => said.push(page ? `${message} [${page}]` : message),
+    openSettings: (page) => pages.push(page),
+    now: () => clock,
+    fetchJson: async (route, timeout) => {
+      if (route.startsWith("/api/dictation/held")) {
+        log.push(`${route.split("?")[1]} ${timeout}`);
+        return held?.();
+      }
       assert.equal(route, "/api/dictation/target");
+      if (target === null) return { target: null };
       return { target: { window: 42, app: "Notepad", selection: "", selection_too_long: false, refused: "", ...target } };
     },
     postJson: async (route, payload) => {
@@ -57,12 +81,15 @@ function setup({ platform = "win32", target, answer = { inserted: true, reason: 
     platform,
   });
   return {
-    dictation, posted, log, shortcuts,
+    dictation, posted, log, shortcuts, said, pages,
+    appStarts: () => listeners.get("quick-entry:listening")(),
+    settings: (page, sender = win.webContents) => listeners.get("dictation:settings")({ sender }, page),
+    wait: (ms) => { clock += ms; },
     window: () => win,
     clipboard: () => clipboard,
     run: () => win.sent.filter(([channel, run]) => channel === "dictation:run" && run).at(-1)[1],
-    insert: (text, id) => handlers.get("dictation:insert")(
-      { sender: win.webContents }, { text, id: id ?? win.sent.filter(([channel, run]) => channel === "dictation:run" && run).at(-1)[1].id }),
+    insert: (text, id, keep) => handlers.get("dictation:insert")(
+      { sender: win.webContents }, { text, keep, id: id ?? win.sent.filter(([channel, run]) => channel === "dictation:run" && run).at(-1)[1].id }),
     stranger: () => handlers.get("dictation:insert")({ sender: {} }, { text: "x", id: 1 }),
     closed: () => win.sent.at(-1),
   };
@@ -143,14 +170,113 @@ async function main() {
   assert.equal(box.run().refused, "no-selection");
   box.dictation.close();
 
-  // Other systems type nothing: the Worker is not asked and the text is copied.
+  // The Worker writes on every system; where it cannot, it says so and the text is copied.
   box = setup({ platform: "darwin" });
   await box.dictation.press("dictate");
+  assert.equal(await box.insert("hello"), null);
+  assert.equal(box.posted.length, 1);
+  box = setup({ platform: "linux", target: null, answer: { inserted: false, reason: "unsupported" } });
+  await box.dictation.press("dictate");
   assert.equal(box.run().app, "");
-  assert.equal(await box.insert("hello"), "copied");
+  assert.equal(await box.insert("hello"), "unsupported");
   assert.equal(box.clipboard(), "hello");
-  assert.deepEqual(box.posted, []);
   box.dictation.close();
+
+  // Text that was written although a phrase is missing leaves the box open for the reason.
+  box = setup();
+  await box.dictation.press("dictate");
+  assert.equal(await box.insert("hello", undefined, true), "written");
+  assert.equal(box.clipboard(), "");
+  assert.notDeepEqual(box.closed(), ["dictation:run", null]);
+  box.dictation.close();
+
+  // Esc discards a dictation while it records, and belongs to the other programs again afterwards.
+  box = setup();
+  await box.dictation.press("dictate");
+  box.shortcuts.get("Escape")();
+  assert.deepEqual(box.closed(), ["dictation:run", null]);
+  assert.equal(box.shortcuts.has("Escape"), false);
+  await box.dictation.press("rewrite");
+  assert.equal(box.shortcuts.has("Escape"), false, "the rewrite box has the keyboard itself");
+  box.dictation.close();
+
+  // Held while speaking: releasing the shortcut ends the recording, and the key's repeats are no second press.
+  const answers = [];
+  const next = () => new Promise((resolve) => answers.push(resolve));
+  box = setup({ held: next });
+  box.dictation.registerShortcuts({ dictate: "CmdOrCtrl+Alt+D" });
+  const press = box.shortcuts.get("CmdOrCtrl+Alt+D");
+  press();
+  await settle(); await settle(); await settle();
+  assert.ok(box.log.includes("key=D 20000"));
+  const finished = () => box.window().sent.filter(([channel]) => channel === "dictation:finish").length;
+  press();
+  answers.shift()({ known: true, down: true, seconds: 15 });
+  await settle();
+  press();
+  assert.equal(finished(), 0);
+  box.wait(16_000);
+  answers.shift()({ known: true, down: false, seconds: 1 });
+  await settle();
+  assert.equal(finished(), 1);
+  box.dictation.close();
+
+  // A short press starts the recording; the next one ends it.
+  press();
+  await settle(); await settle(); await settle();
+  box.wait(100);
+  answers.shift()({ known: true, down: false, seconds: 0.1 });
+  await settle();
+  assert.equal(finished(), 1);
+  press();
+  assert.equal(finished(), 2);
+  box.dictation.close();
+
+  // Where the key cannot be watched, presses in quick succession are the key repeating.
+  box = setup({ held: async () => ({ known: false }) });
+  box.dictation.registerShortcuts({ dictate: "F9" });
+  box.shortcuts.get("F9")();
+  await settle(); await settle(); await settle();
+  box.wait(30);
+  box.shortcuts.get("F9")();
+  assert.notDeepEqual(box.window().sent.at(-1), ["dictation:finish"]);
+  box.wait(800);
+  box.shortcuts.get("F9")();
+  assert.deepEqual(box.window().sent.at(-1), ["dictation:finish"]);
+  box.dictation.close();
+
+  // What cannot be shown in the box is said in a notification: no page, and a shortcut another program holds.
+  box = setup({ broken: true });
+  await box.dictation.press("dictate");
+  assert.match(box.said[0], /does not answer/);
+  box = setup({ taken: ["F9"] });
+  box.dictation.registerShortcuts({ dictate: "F9" });
+  box.dictation.registerShortcuts({ dictate: "F9" });
+  assert.equal(box.said.length, 1);
+  assert.match(box.said[0], /Another program uses F9.*\[keyboard\]$/);
+
+  // With a shortcut set, the box is loaded before the first press, once the App's page runs; without one it is not.
+  box = setup();
+  box.appStarts();
+  await settle();
+  assert.equal(box.window(), null);
+  box.dictation.registerShortcuts({ dictate: "F9" });
+  await settle(); await settle();
+  assert.match(box.window().url, /dictation$/);
+  assert.deepEqual(box.log, [], "nothing is shown");
+  await box.dictation.press("dictate");
+  assert.equal(box.run().app, "Notepad");
+  box.dictation.close();
+
+  // The box closes and the App shows the settings page it names; a page of another window may not ask.
+  box = setup();
+  await box.dictation.press("dictate");
+  box.settings("voice", {});
+  box.settings("../x");
+  assert.deepEqual(box.pages, []);
+  box.settings("features");
+  assert.deepEqual(box.pages, ["features"]);
+  assert.deepEqual(box.closed(), ["dictation:run", null]);
 
   console.log("dictation: ok");
 }

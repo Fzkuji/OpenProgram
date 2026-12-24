@@ -26,7 +26,7 @@ export function LimitContinuation({ sessionId, replyId }: { sessionId: string | 
   const { line, action, label } = limitContinuationText(data, text);
 
   async function change() {
-    if (!sessionId || busy) return;
+    if (!sessionId || !action || busy) return;
     setBusy(true);
     try {
       await changeLimitContinuation(sessionId, replyId, action);
@@ -41,9 +41,11 @@ export function LimitContinuation({ sessionId, replyId }: { sessionId: string | 
   return (
     <div className="flex flex-wrap items-center gap-1.5 text-fs-xs text-text-secondary" data-limit-continuation={data.state}>
       <span role="status">{line}</span>
-      <Button variant="ghost" size="xs" disabled={busy} onClick={() => void change()} data-limit-action={action}>
-        {label}
-      </Button>
+      {action ? (
+        <Button variant="ghost" size="xs" disabled={busy} onClick={() => void change()} data-limit-action={action}>
+          {label}
+        </Button>
+      ) : null}
     </div>
   );
 }

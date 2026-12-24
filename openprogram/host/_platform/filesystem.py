@@ -719,6 +719,64 @@ def inherit_access(folder) -> None:
             "the access of the files in %s could not be reset: %s", folder, ctypes.FormatError(error).strip())
 
 
+def container_path(path: str) -> str:
+    """Where a folder of this computer mounted into a Linux container is there:
+    ``C:\\work`` at ``/mnt/c/work``, a POSIX path at the same path."""
+    if path[1:2] != ":" or not path[0].isalpha() or path[2:3] not in ("\\", "/"):
+        return path
+    return f"/mnt/{path[0].lower()}/{path[3:]}".replace("\\", "/").rstrip("/")
+
+
+def keep_access(existing, replacement) -> None:
+    """Give ``replacement`` the access list that was set on ``existing`` itself.
+
+    For a file written beside another one and renamed over it. Windows gives
+    the new file what its folder passes on, so without this a list a person
+    narrowed for one file would be gone after the next write. A list that
+    only the folder gave stays the folder's. The caller keeps the mode, which
+    is all there is on POSIX. A refusal is logged: the replacement then has
+    the access of its folder.
+    """
+    if os.name != "nt":
+        return
+    import ctypes
+    import logging
+    from ctypes import wintypes
+
+    security = ctypes.WinDLL("advapi32", use_last_error=True)
+    security.GetFileSecurityW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD,
+                                          ctypes.POINTER(wintypes.DWORD)]
+    security.SetFileSecurityW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, ctypes.c_void_p]
+    security.GetSecurityDescriptorControl.argtypes = [ctypes.c_void_p, ctypes.POINTER(wintypes.WORD),
+                                                      ctypes.POINTER(wintypes.DWORD)]
+    security.GetSecurityDescriptorDacl.argtypes = [ctypes.c_void_p, ctypes.POINTER(wintypes.BOOL),
+                                                   ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(wintypes.BOOL)]
+    security.GetAce.argtypes = [ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(ctypes.c_void_p)]
+    dacl, dacl_protected, inherited_entry = 0x4, 0x1000, 0x10
+    path, needed = filesystem_path(existing), wintypes.DWORD()
+    security.GetFileSecurityW(path, dacl, None, 0, ctypes.byref(needed))
+    if not needed.value:
+        return
+    descriptor = ctypes.create_string_buffer(needed.value)
+    if not security.GetFileSecurityW(path, dacl, descriptor, needed, ctypes.byref(needed)):
+        return
+    control, revision = wintypes.WORD(), wintypes.DWORD()
+    present, defaulted, entries = wintypes.BOOL(), wintypes.BOOL(), ctypes.c_void_p()
+    if not (security.GetSecurityDescriptorControl(descriptor, ctypes.byref(control), ctypes.byref(revision))
+            and security.GetSecurityDescriptorDacl(descriptor, ctypes.byref(present), ctypes.byref(entries),
+                                                   ctypes.byref(defaulted))
+            and present.value and entries.value):
+        return
+    own, index, entry = bool(control.value & dacl_protected), 0, ctypes.c_void_p()
+    while not own and security.GetAce(entries, index, ctypes.byref(entry)):
+        # An entry begins with its type and its flags, one byte each.
+        own = not ctypes.c_ubyte.from_address(entry.value + 1).value & inherited_entry
+        index += 1
+    if own and not security.SetFileSecurityW(filesystem_path(replacement), dacl, descriptor):
+        logging.getLogger(__name__).warning(
+            "the access set on %s could not be kept: %s", existing, ctypes.FormatError(ctypes.get_last_error()).strip())
+
+
 def restrict_descriptor_to_user(descriptor: int) -> None:
     """Apply POSIX descriptor mode without rewriting inherited Windows ACLs."""
     if _sys.platform != "win32":

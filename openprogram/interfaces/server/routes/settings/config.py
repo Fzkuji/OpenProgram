@@ -257,7 +257,7 @@ def register(app):
         _, auth_err = require_owner_route(request, "system:reload")
         if auth_err is not None:
             return auth_err
-        if not is_declared_credential_name(env_var):
+        if not await asyncio.to_thread(is_declared_credential_name, env_var):
             return JSONResponse(
                 content={"error": "unknown credential name"},
                 status_code=404,
@@ -268,8 +268,11 @@ def register(app):
                 status_code=400,
             )
 
-        from openprogram.models.auth.services import remove_key
-        await asyncio.to_thread(remove_key, env_var)
+        def remove() -> None:
+            from openprogram.models.auth.services import remove_key
+            remove_key(env_var)
+
+        await asyncio.to_thread(remove)
         return Response(status_code=204)
 
     @app.post("/api/config/verify")

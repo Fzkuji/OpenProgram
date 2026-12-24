@@ -69,12 +69,14 @@ tests/component/cli/test_command_dispatch.py
 tests/component/cli/test_stdio_servers.py
 tests/component/core/test_hook_processes.py
 tests/component/host/test_folder_copies_with_junctions.py
+tests/component/host/test_remote_search.py
 tests/component/host/test_ssh_long_command.py
 tests/component/host/test_wsl_projects.py
 tests/component/models/test_resume_command.py
 tests/component/operations/test_forge_git_network.py
 tests/component/operations/test_local_sandbox_commands_and_files.py
 tests/component/operations/test_mesh_commands_on_windows.py
+tests/component/operations/test_mesh_search.py
 tests/component/operations/test_mesh_transport_loops.py
 tests/component/operations/test_mesh_workspace_watch.py
 tests/component/operations/test_speculative_file_checks.py

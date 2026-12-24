@@ -516,11 +516,12 @@ class Channel(abc.ABC):
         # ---- 房间层: 命令 / @提及门槛 / 限流 -----------------------------
         room_key = (self.platform_id, self.account_id, ch_msg.chat_id)
         verb = _room.command_verb(ch_msg.text)
-        if verb in ("/new", "/reset", "/activation", "/memory", "/stop", "/help"):
+        if verb in ("/new", "/reset", "/activation", "/memory", "/stop", "/continue", "/help"):
             # 只能聊天的人不能改全群的设置, 也不能替全群清空对话或停掉任务.
             if in_room and group_level != "full":
                 self._reply(peer_id, {
                     "/stop": "你在这个群里只能聊天，不能停止正在进行的任务。",
+                    "/continue": "你在这个群里只能聊天，不能让任务继续或取消继续。",
                     "/help": "你在这个群里只能聊天，这些命令需要完全访问权限。",
                 }.get(verb, "你在这个群里只能聊天，不能改设置或开始新对话。"),
                             ch_msg.thread_id)
@@ -646,7 +647,7 @@ class Channel(abc.ABC):
 
     def _room_command(self, verb: str, ch_msg, peer_id: str,
                       room_key: tuple[str, str, str], in_room: bool) -> str:
-        """/new · /reset · /activation · /memory · /stop · /help — 回执文本."""
+        """/new · /reset · /activation · /memory · /stop · /continue · /help — 回执文本."""
         from openprogram.interfaces.channels.inbound import _room
         if verb == "/help":
             return _room.HELP_TEXT
@@ -655,6 +656,13 @@ class Channel(abc.ABC):
             return stop_current_work(
                 channel=self.platform_id, account_id=self.account_id,
                 peer_kind=ch_msg.chat_type, peer_id=peer_id,
+            )
+        if verb == "/continue":
+            from openprogram.interfaces.channels.inbound._conversation import continue_after_limit
+            return continue_after_limit(
+                channel=self.platform_id, account_id=self.account_id,
+                peer_kind=ch_msg.chat_type, peer_id=peer_id,
+                arg=_room.command_arg(ch_msg.text).lower(),
             )
         if verb in ("/new", "/reset"):
             from openprogram.interfaces.channels.inbound._conversation import (

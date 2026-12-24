@@ -4,6 +4,8 @@ export interface TuiOptions {
   probe: boolean;
   altScreen: boolean;
   screenReader: boolean;
+  /** Begin with a private chat. */
+  startsPrivate: boolean;
   initialAgent?: string;
   initialConversation?: string;
 }
@@ -43,6 +45,7 @@ export function parseTuiOptions(argv: string[]): TuiOptions {
     probe,
     altScreen,
     screenReader,
+    startsPrivate: envEnabled('OPENPROGRAM_TUI_PRIVATE'),
     initialAgent: process.env.OPENPROGRAM_AGENT || undefined,
     initialConversation: process.env.OPENPROGRAM_CONV || undefined,
   };

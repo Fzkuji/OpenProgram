@@ -117,6 +117,15 @@ def test_a_changed_command_and_keep_running_start_with_the_worker(worker):
     assert asyncio.run(registry.stop_idle_servers(0)) == []
 
 
+def test_an_idle_time_of_its_own_goes_before_the_general_one(worker):
+    worker.configure(idle_minutes=0.5)
+    worker.run(registry.load_mcp_servers())
+    worker.call("plain", {})
+    assert asyncio.run(registry.stop_idle_servers(0)) == [], "used less than half a minute ago"
+    registry.get_client("jobs").last_used_at -= 31.0
+    assert asyncio.run(registry.stop_idle_servers(3600)) == ["jobs"]
+
+
 def test_an_idle_server_stops_and_the_next_call_starts_it_again(worker):
     worker.run(registry.load_mcp_servers())
     first = worker.call("plain", {}).content[0].text

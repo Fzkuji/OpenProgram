@@ -14,7 +14,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Check, Mic, X } from "lucide-react";
 
 import { useVoiceInput } from "@/components/chat/composer/voice/use-voice-input";
-import { VoiceStrip } from "@/components/chat/composer/voice/voice-controls";
+import { STRIP_ROOM, VoiceStrip } from "@/components/chat/composer/voice/voice-controls";
 import { SolarIcon } from "@/components/solar-icons";
 import { Button } from "@/components/ui/button";
 import { POPOVER_SURFACE } from "@/components/ui/menu/menu-styles";
@@ -22,12 +22,14 @@ import { Textarea } from "@/components/ui/textarea";
 import { desktopBridge, type DictationRun } from "@/lib/desktop/bridge/bridge-api";
 import { TOAST_EVENT, type ToastDetail } from "@/lib/format-utils/toast";
 import { useTranslation } from "@/lib/i18n";
-import { jsonFetch } from "@/lib/net/fetch-client";
+import { HttpError, jsonFetch } from "@/lib/net/fetch-client";
 import { isMacPlatform } from "@/lib/shortcut-keys";
 import { cn } from "@/lib/utils";
 
 /** A recording nobody ends stops by itself, and its text is written. */
 const LONGEST_MS = 10 * 60_000;
+/** A microphone that gives no voice for this long may be muted, or the wrong one. */
+const UNHEARD_MS = 8_000;
 
 type Text = (en: string, zh: string) => string;
 
@@ -49,16 +51,42 @@ function reasonText(reason: string, text: Text): string {
       return text("The text is longer than 20,000 characters.", "这段文字超过 20,000 个字符。");
     case "selection-changed":
       return `${text("The selection changed.", "选中的内容变了。")} ${copied}`;
+    case "not-pasted":
+      return `${text("This program did not take the text.", "这个程序没有接收文字。")} ${copied}`;
+    case "no-access":
+      return `${copied} ${text(
+        "To have it written for you, allow OpenProgram in System Settings → Privacy & Security → Accessibility.",
+        "要自动写入，请在 系统设置 → 隐私与安全性 → 辅助功能 里允许 OpenProgram。",
+      )}`;
+    case "no-window":
+      return `${text("The program is no longer there.", "原来的程序已经不在了。")} ${copied}`;
+    case "keys-held":
+      return `${text("The keys of the shortcut were still held down.", "快捷键一直没有松开。")} ${copied}`;
+    case "blocked":
+      return `${text("The system did not let the text through.", "系统没有放行这段输入。")} ${copied}`;
+    case "written":
+      return text("The rest was written.", "其余文字已写入。");
     default:
       return `${text("Nothing takes text here.", "这里不能输入文字。")} ${copied}`;
   }
 }
 
+/** Why the text was not rewritten: the Worker's sentence is English, its code says it in Chinese. */
+function rewriteFailure(error: unknown, text: Text): string {
+  const reason = error instanceof Error ? error.message : String(error);
+  if (error instanceof TypeError) return text("OpenProgram's Worker does not answer.", "OpenProgram 的后台没有响应。");
+  const chinese: Record<string, string> = {
+    no_model: "还没有用过任何模型。请先在 OpenProgram 里发一条消息，再试一次。",
+    cut_off: "模型达到输出上限，文字没有写完，因此没有替换。请选中较短的文字。",
+    no_text: "模型没有给出文字。",
+    empty: "没有文字或修改要求。",
+  };
+  return text(reason, (error instanceof HttpError && error.code ? chinese[error.code] : undefined) ?? reason);
+}
+
 /** The surface both forms share: centred in the room the window leaves for the shadow, and draggable. */
 const SURFACE = cn(POPOVER_SURFACE, "select-none text-fs-sm [-webkit-app-region:drag]");
 const NO_DRAG = "[-webkit-app-region:no-drag]";
-/** VoiceStrip places itself by the composer's tokens; here it fills the room it is given. */
-const STRIP_ROOM = "relative h-[28px] w-[98px] shrink-0 [--composer-action-gap:-28px] [--composer-action-inset:0px] [--composer-action-size:28px] [--composer-action-top:0px]";
 
 function DictationBox({ run }: { run: DictationRun }) {
   const { text } = useTranslation();
@@ -67,20 +95,36 @@ function DictationBox({ run }: { run: DictationRun }) {
   // What the box ends on (the text was copied, or it cannot start); an error leaves the rewrite form open.
   const [ending, setEnding] = useState<string>(run.refused);
   const [error, setError] = useState("");
+  // The settings page that helps with the error, as "voice"; "" when none does.
+  const [help, setHelp] = useState("");
   const fieldRef = useRef<HTMLTextAreaElement>(null);
   const boxRef = useRef<HTMLDivElement>(null);
   const rewriting = run.mode === "rewrite";
   const voice = useVoiceInput({
-    textareaRef: fieldRef, input, setInput, wrapperRef: boxRef, owner: String(run.id),
+    textareaRef: fieldRef, input, setInput, wrapperRef: boxRef, owner: String(run.id), mayDownload: false,
   });
   const { start, stop, finishAndSend, state, sendReady } = voice;
 
   // useVoiceInput reports what went wrong as a toast; this window shows it in the box.
   useEffect(() => {
-    const onToast = (event: Event) => setError((event as CustomEvent<ToastDetail>).detail.message);
+    const onToast = (event: Event) => {
+      const { message, link } = (event as CustomEvent<ToastDetail>).detail;
+      setError(message);
+      setHelp(link?.href.startsWith("/settings/") ? link.href.slice("/settings/".length) : "");
+    };
     window.addEventListener(TOAST_EVENT, onToast);
     return () => window.removeEventListener(TOAST_EVENT, onToast);
   }, []);
+
+  // Whether a voice was heard at all, and whether it has been missing for long.
+  const [heard, setHeard] = useState(false);
+  const [unheard, setUnheard] = useState(false);
+  if (!heard && voice.levels.at(-1)?.speaking) setHeard(true);
+  useEffect(() => {
+    if (state !== "recording" || heard) return;
+    const timer = setTimeout(() => setUnheard(true), UNHEARD_MS);
+    return () => { clearTimeout(timer); setUnheard(false); };
+  }, [heard, state]);
 
   const startRef = useRef(start);
   useEffect(() => { startRef.current = start; });
@@ -90,14 +134,23 @@ function DictationBox({ run }: { run: DictationRun }) {
     return () => clearTimeout(timer);
   }, [run]);
 
+  // A phrase that was not transcribed is missing from the text: the box stays and says so.
+  const missing = !rewriting && error !== "";
   const write = useCallback(async (value: string) => {
-    const reason = await desktopBridge()?.dictation?.insert({ id: run.id, text: value });
+    const reason = await desktopBridge()?.dictation?.insert({
+      id: run.id, text: value, ...(missing && value ? { keep: true } : {}),
+    });
     if (reason) setEnding(reason);
-  }, [run.id]);
+  }, [missing, run.id]);
 
   const submit = useCallback(async () => {
     if (busy || ending) return;
     if (!rewriting) {
+      if (!input.trim() && heard) {
+        setError(text("No words were recognized.", "没有识别出文字。"));
+        desktopBridge()?.dictation?.failed(run.id);
+        return;
+      }
       setBusy(true);
       await write(input.trim());
       return;
@@ -117,10 +170,11 @@ function DictationBox({ run }: { run: DictationRun }) {
       await write(reply.text);
     } catch (reason) {
       // The request stays in the field to try again.
-      setError(reason instanceof Error ? reason.message : String(reason));
+      setError(rewriteFailure(reason, text));
+      setHelp("");
       setBusy(false);
     }
-  }, [busy, ending, input, rewriting, run.selection, write]);
+  }, [busy, ending, heard, input, rewriting, run.id, run.selection, text, write]);
 
   // The recorder signals once every phrase is transcribed; a failed phrase or a microphone that did not
   // open ends in `idle` without the signal.
@@ -168,7 +222,7 @@ function DictationBox({ run }: { run: DictationRun }) {
 
   const recording = state === "recording";
   const status = ending
-    ? reasonText(ending, text)
+    ? [missing ? error : "", reasonText(ending, text)].filter(Boolean).join(" ")
     : error
       || (busy
         ? rewriting ? text("Rewriting…", "正在改写…") : text("Writing…", "正在输入…")
@@ -176,14 +230,24 @@ function DictationBox({ run }: { run: DictationRun }) {
           ? text("Transcribing…", "正在转写…")
           : state === "starting"
             ? text("Opening the microphone…", "正在打开麦克风…")
-            : "");
-  const trouble = Boolean(ending ? run.refused : error);
+            : unheard && recording
+              ? text("Nothing heard yet. Check the microphone in Settings → Voice.", "还没有听到声音，请在 设置 → 语音 里检查麦克风。")
+              : "");
+  const trouble = Boolean(ending ? run.refused || missing : error);
   const closeButton = (
     <Button type="button" variant="ghost" size="icon-sm" className={cn(NO_DRAG, "shrink-0 rounded-full text-text-muted")}
       aria-label={text("Close", "关闭")} onClick={close}>
       <X aria-hidden="true" />
     </Button>
   );
+  // Reached only where the App can open the page; an older one leaves the button out.
+  const openSettings = desktopBridge()?.dictation?.openSettings;
+  const helpPage = ending === "no-access" ? "permissions" : unheard && recording ? "voice" : error ? help : "";
+  const helpButton = helpPage && openSettings ? (
+    <Button type="button" variant="elevated" size="xs" className={cn(NO_DRAG, "shrink-0")} onClick={() => openSettings(helpPage)}>
+      {text("Settings", "设置")}
+    </Button>
+  ) : null;
   const strip = recording ? <div className={STRIP_ROOM}><VoiceStrip state={state} levels={voice.levels} /></div> : null;
 
   if (!rewriting || ending) {
@@ -191,17 +255,22 @@ function DictationBox({ run }: { run: DictationRun }) {
     const listening = run.app
       ? text(`Listening. The text goes to ${run.app}.`, `正在听，文字将写入 ${run.app}。`)
       : text("Listening", "正在听");
+    const keys = text(
+      "The shortcut again, or releasing it if you hold it, writes the text. Esc discards it.",
+      "再按一次快捷键，或松开按住的快捷键，即写入文字。按 Esc 放弃。",
+    );
     return (
-      <div className={cn(SURFACE, "flex min-h-[44px] w-[340px] items-center gap-[6px] py-[6px] pr-[6px] pl-[14px]", status ? "rounded-xl" : "rounded-full")} data-dictation={run.mode}>
+      <div className={cn(SURFACE, "flex min-h-[44px] items-center gap-[6px] py-[6px] pr-[6px] pl-[14px]", status ? "w-[420px] rounded-xl" : "w-[340px] rounded-full")} data-dictation={run.mode}>
         <span
           className={cn("min-w-0 flex-1", status ? "line-clamp-4 text-fs-xs" : "truncate", trouble ? "text-destructive" : status || !words ? "text-text-muted" : "text-text-primary")}
           role={trouble ? "alert" : "status"}
-          data-tip={status || words || listening}
+          data-tip={status || `${words || listening} ${keys}`}
         >
           {/* The newest words stay in view. */}
           {status || (words.length > 24 ? `…${words.slice(-24)}` : words) || listening}
         </span>
-        {ending ? null : strip}
+        {helpButton}
+        {ending || helpButton ? null : strip}
         {recording && !ending ? (
           <Button type="button" size="icon-sm" className={cn(NO_DRAG, "shrink-0 rounded-full")}
             aria-label={text("Finish and write the text", "结束并写入文字")} onClick={finish}>
@@ -247,14 +316,15 @@ function DictationBox({ run }: { run: DictationRun }) {
           className={cn(NO_DRAG, "shrink-0", recording && "text-(--recording-red)")}
           aria-pressed={recording}
           aria-label={recording ? text("Stop voice input", "停止语音输入") : text("Voice input", "语音输入")}
-          onClick={() => { if (state === "idle") { setError(""); void start(); } else stop(); }}>
+          onClick={() => { if (state === "idle") { setError(""); setHelp(""); void start(); } else stop(); }}>
           <Mic aria-hidden="true" />
         </Button>
-        {strip}
+        {helpButton ? null : strip}
         <span className={cn("min-w-0 flex-1 truncate", error ? "text-destructive" : "text-text-muted")}
           role={error ? "alert" : "status"} data-tip={status || undefined}>
           {status}
         </span>
+        {helpButton}
         <Button type="button" size="sm" className={cn(NO_DRAG, "shrink-0")} disabled={busy || (state === "idle" && !said)} onClick={finish}>
           {text("Rewrite", "改写")}
         </Button>

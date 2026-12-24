@@ -58,19 +58,33 @@
 <thead><tr><th scope="col"></th><th scope="col">需要与行为</th></tr></thead>
 <tbody>
 <tr><th scope="row">SSH 登录</th><td>系统 <code translate="no">ssh</code> 加 <code translate="no">BatchMode=yes</code>：不能有任何提示。使用 SSH agent 或 <code translate="no">~/.ssh/config</code> 已提供的密钥。新主机密钥首次接受，之后校验。连接共享五分钟；Windows 上每次调用都新建连接。</td></tr>
-<tr><th scope="row">SSH 主机</th><td>POSIX shell、<code translate="no">find</code>、<code translate="no">grep</code>；安装了 <code translate="no">rg</code> 时使用</td></tr>
+<tr><th scope="row">SSH 主机</th><td>POSIX shell、<code translate="no">find</code>、<code translate="no">grep</code>。安装了 <code translate="no">rg</code> 时用它，否则在仓库里用 Git 搜索，两者都遵循 <code translate="no">.gitignore</code></td></tr>
 <tr><th scope="row">WSL 发行版</th><td>用 <code translate="no">wsl --install</code> 安装并设置好用户；命令以它的默认用户在登录 Shell 里运行，因此能找到 profile 加到 PATH 上的程序。需要 <code translate="no">find</code>、<code translate="no">grep</code>；git 标签需要 <code translate="no">git</code>；安装了 <code translate="no">rg</code> 时使用。检查连接不会启动已停止的发行版，第一条命令才会启动它。</td></tr>
 <tr><th scope="row">Docker</th><td><code translate="no">docker</code> 在 PATH 上，daemon 正在运行</td></tr>
 <tr><th scope="row">Docker 容器</th><td>每个会话一个，名为 <code translate="no">openprogram-&lt;machine&gt;-&lt;conversation&gt;</code>。第一条命令启动，后续复用，安装的包保留。Docker 重启、<code translate="no">docker stop</code> 或手动删除之后，下一条命令会重新启动它。会话文件夹变化时重建。会话被删除时（单独删除或全部清除）连同其中的文件移除，机器被删除或关闭时也移除。共用同一个 Docker 的另一套 OpenProgram 安装保留自己的容器。</td></tr>
 </tbody>
 </table>
+<h2 id="agents">在那台机器上运行第三方 agent</h2>
+<p>项目在 WSL 发行版里或 SSH 主机上时，<strong>Harness</strong> 菜单列出安装在那里的 agent。选中的 agent 在那里、在项目的文件夹里运行，使用它在那里的登录。</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">情况</th><th scope="col">会怎样</th></tr></thead>
+<tbody>
+<tr><th scope="row">那里没有安装或没有登录</th><td>它的行显示<strong>安装…</strong>或<strong>设置…</strong>，并给出命令：打开那里的终端、安装、登录。OpenProgram 不会执行这些命令。完成后选<strong>重新检查</strong>。在终端界面里，<code translate="no">/harness &lt;id&gt;</code> 输出同样的命令；在命令行里用 <code translate="no">openprogram harnesses show &lt;id&gt; --machine &lt;machine&gt;</code>。</td></tr>
+<tr><th scope="row">OpenProgram 的模型</th><td>在 WSL 里，Codex 和 Claude Code 可以运行任一已启用的模型，和在这台电脑上一样。SSH 主机无法访问 OpenProgram 的模型：agent 在那里使用它自己的模型。</td></tr>
+<tr><th scope="row">停止</th><td>结束那里的 agent 和它启动的程序。下一条消息继续同一个会话。</td></tr>
+<tr><th scope="row">附加的文件</th><td>在 SSH 主机上复制到 <code translate="no">~/.cache/openprogram/attachments</code>；在 WSL 里从这台电脑的磁盘读取</td></tr>
+<tr><th scope="row">私密对话</th><td>对话结束时，agent 在那里为它保存的内容会删除，和在这台电脑上一样。机器没有响应时，OpenProgram 会再次尝试，重启后也会继续。</td></tr>
+<tr><th scope="row">更新</th><td>在那里的终端里更新 agent</td></tr>
+<tr><th scope="row">iPhone 应用</th><td>它的 Harness 列表显示安装在那里的 agent。没有安装时要运行的命令，在网页、桌面应用、终端界面和命令行里查看。</td></tr>
+</tbody>
+</table>
 <h2 id="limits">限制</h2>
 <ul>
-<li>一轮的撤销不覆盖 SSH 主机上或 WSL 发行版里改动的文件；这台电脑上的文件仍会恢复。</li>
-<li>SSH 主机上或 WSL 发行版里的项目没有工作树、自动提交和<strong>在文件管理器中显示</strong>。git 标签显示分支和改动，并能就地切换分支；PR 由 agent 在那里创建。文件面板和 <code translate="no">@</code> 文件搜索读的是那台机器上的文件夹；其中的文件可以编辑，但没有版本历史，拖放进来的文件会被拒绝。</li>
-<li>Claude Code、Codex 等在 OpenProgram 里运行会话的第三方 agent 是这台电脑上的程序，不能在 SSH 主机或 WSL 发行版的文件夹里启动；OpenProgram 自己的 agent 可以。</li>
-<li>停止命令会断开它的连接。它在 SSH 主机上或 WSL 发行版里留下的进程可能继续运行。</li>
-<li>在 SSH 主机上或 WSL 发行版里，文件必须先读取再编辑；读取后主机上有变化时，编辑被拒绝。</li>
+<li>一轮的撤销也会恢复 OpenProgram 自己的 agent 用文件工具在 SSH 主机上或 WSL 发行版里改动的文件。由 shell 命令或第三方 agent 在那里改动的文件不在它的记录里：回退对话框会说明这一点，可用那里的 Git 恢复。</li>
+<li>SSH 主机上或 WSL 发行版里的项目没有自动提交和<strong>在文件管理器中显示</strong>。git 标签、审阅、工作树和 PR 使用那里的 <code translate="no">git</code>、<code translate="no">gh</code> 和 GitHub 登录。文件面板和 <code translate="no">@</code> 文件搜索读的是那台机器上的文件夹；其中的文件可以编辑，但没有版本历史，拖放进来的文件会被拒绝。</li>
+<li>Claude Code、Codex、Gemini CLI、Hermes 和 ACP 智能体<a href="#agents">在项目所在的机器上</a>运行。DeepSeek Harness、Antigravity 和 Cursor 只能在这台电脑上运行。在 Docker 项目里，所有第三方 agent 都在这台电脑上、在项目文件夹里运行。</li>
+<li>停止 SSH 主机上或 WSL 发行版里的命令时，会在那里结束它和它启动的所有进程。如果那时机器没有响应，它启动的进程可能继续运行。</li>
+<li>在 SSH 主机上或 WSL 发行版里，文件必须先读取再编辑；读取后主机上有变化时，编辑被拒绝。附加到会话的文件留在这台电脑上，<code translate="no">read</code> 直接读取它；命令需要用到它时，agent 把它复制到主机上。</li>
 <li>本地沙箱只作用于这台电脑。SSH、WSL 和 Docker 的权限是远程账号、发行版用户或容器的权限。</li>
 <li>机器被删除或关闭后，即使在回合中途，会话的下一条命令或文件调用也会报错停止，绝不回退到这台电脑。用相同 ID 加回来、重新打开，或在另一台机器上打开项目的文件夹。</li>
 </ul>

@@ -44,6 +44,7 @@ from openprogram.runtime import program_host
 from . import background
 from .client import MCPClient
 from .progress import ProgressUpdates
+from .scope import serves_here
 
 _log = logging.getLogger(__name__)
 
@@ -77,6 +78,10 @@ def build_remote_tool(client: MCPClient, tool: Tool) -> Optional[AgentTool]:
                         on_update_cb) -> AgentToolResult:
         import asyncio
         from .apps import app_view, resource_uri, with_result
+        if not serves_here(client.config):
+            return AgentToolResult(
+                content=[TextContent(text=f"[mcp error] {client.config.name} is set up for another project only")],
+                details={"mcp_server": client.config.name}, is_error=True)
         # A tool with a view (MCP Apps): the view is read while the call
         # runs and shown as its progress, so the card has it, with the
         # call's input, before the result lands.
@@ -226,6 +231,7 @@ def register_remote_tool(client: MCPClient, tool: Tool) -> Optional[str]:
         execute=built.execute,
         toolsets=["mcp", f"mcp:{client.config.name}"],
         defer=not always_load_tool,
+        check_fn=(lambda: serves_here(client.config)) if getattr(client.config, "projects", None) else None,
     )
     # Sidecar attrs for the MCP origin + search hint — the dispatcher
     # and any future ToolSearch keyword mode reach in through these.

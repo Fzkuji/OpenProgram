@@ -257,14 +257,15 @@ def test_a_plugin_hook_finds_its_folder_inside_wsl(launched, wsl_sandbox, monkey
     monkeypatch.setattr(hooks, "_sandbox_missing", lambda hook: "")
     monkeypatch.setattr(hooks, "_community_hook_cwd", lambda: str(tmp_path))
     monkeypatch.setattr("openprogram.host._platform.environment.windows_path_to_wsl",
-                        lambda path: {root: "/mnt/c/my plugins/demo"}[path])
+                        lambda path: "/mnt/c/my plugins/demo" if path == root else "/mnt/c/data")
     gates = []
     ctx = types.SimpleNamespace(name="demo", root=root, gate=lambda event, gate: gates.append(gate))
     made, = hooks.command_hooks({"tool.before": [hook]}, root)
     assert hooks.mount(ctx, made) == ""
     gates[0](_event())
     folder = "'/mnt/c/my plugins/demo'"
-    assert wsl_sandbox == [f"export CLAUDE_PLUGIN_ROOT={folder} PLUGIN_ROOT={folder}\n{runs}"]
+    assert wsl_sandbox == [f"export CLAUDE_PLUGIN_ROOT={folder} PLUGIN_ROOT={folder} "
+                           f"CLAUDE_PLUGIN_DATA=/mnt/c/data\n{runs}"]
     assert launched[0]["args"][0] == "wsl.exe"
 
 

@@ -92,7 +92,9 @@
 <tr><th scope="row">列表</th><td><code translate="no">project_file_tree</code>：按目录懒加载、分页，由服务端排序。可按名称、类型、修改时间、大小排序，并可文件夹优先。框架比较器保持后端顺序，不回到字母排序。</td></tr>
 <tr><th scope="row">分页</th><td>目录已加载的最后一个条目在视野内、或距视野不到一屏时读取下一页，没有分页按钮。哪些行在视野内由滚动位置、行高和树的行数算出，直接跳到末尾和滚动一样会加载。新的一页就地加入树（<code translate="no">model.batch</code>）：选择、焦点和正在编辑的名称都保留。条目被删除、换序或移动时才重建所有行。</td></tr>
 <tr><th scope="row">视野范围</th><td>视野高度和列宽一起读取：树接入时读一次，之后在它的 <code translate="no">ResizeObserver</code> 回报时读；滚动位置在视野移动时读取。展开文件夹或加入新的一页都不读取。</td></tr>
-<tr><th scope="row">搜索</th><td>使用后端权限范围与分页。结果用 Pierre 层级显示；高亮模式保留目录。</td></tr>
+<tr><th scope="row">搜索</th><td>使用后端权限范围与分页。结果用 Pierre 层级显示；高亮模式保留目录。查询带有 <code translate="no">search_scope</code>，即输入它的搜索框；同一搜索框的新查询会在服务器上结束旧查询（<code translate="no">SUPERSEDED</code>）。</td></tr>
+<tr><th scope="row">内容搜索</th><td><code translate="no">project_text_search</code>，运行 <code translate="no">grep</code> 工具的搜索（<code translate="no">matching_lines</code>），但不应用工具的读取策略：面板本来就能打开这些文件。一次回复最多 2,000 行，按文件分组，并带有 <code translate="no">more</code> 和遗漏文件的原因。页面自己标出匹配部分；哪些行匹配由服务器决定。</td></tr>
+<tr><th scope="row">在某行打开</th><td>带 <code translate="no">scrollToLine</code> 的 <code translate="no">openFileTab</code>。窗口在该行显示源文本，有渲染预览的文件也一样，直到选择其他视图；<code translate="no">scrollSequence</code> 使同一行再次滚动。</td></tr>
 <tr><th scope="row">匹配</th><td>模糊匹配由后端判定，以匹配标记及原生当前项选中表示。字面查询使用框架文本高亮。</td></tr>
 <tr><th scope="row">定位</th><td>由控制器展开与滚动，不依赖手写行 DOM。</td></tr>
 </tbody>
@@ -176,7 +178,7 @@
 <tbody>
 <tr><th scope="row">未输入</th><td>项目根目录、本项目最近移动到的五个文件夹、顶层文件夹。</td></tr>
 <tr><th scope="row"><code translate="no">folder/name</code></th><td>最后一个斜杠之前的部分所指文件夹的子文件夹，来自 <code translate="no">project_file_tree</code>，再按其后的部分筛选，以它开头的排在前面。文件夹排在前面，读到第一个文件即停止。每层一次列表读取，因此任何大小的项目都能用。Tab 进入高亮的文件夹。</td></tr>
-<tr><th scope="row"><code translate="no">name</code></th><td>还会用 <code translate="no">project_file_search</code>（<code translate="no">type: "dir"</code>）列出项目其他位置的结果；超过搜索快照上限时没有这部分。</td></tr>
+<tr><th scope="row"><code translate="no">name</code></th><td>还会用 <code translate="no">project_file_search</code>（<code translate="no">type: "dir"</code>）列出项目其他位置的结果；项目文件数超过一次搜索的上限时没有这部分。</td></tr>
 <tr><th scope="row">路径不存在</th><td>可新建该文件夹（含缺失的父目录）并移入。</td></tr>
 </tbody>
 </table>

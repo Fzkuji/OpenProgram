@@ -11,7 +11,7 @@ import { useSyncExternalStore } from "react";
 import type { CanvasFrame } from "@/lib/tabs/canvas/canvas-transition";
 
 export interface HeldFilePane {
-  tab: { id: string; kind: string; projectId?: string; path?: string; readOnly?: boolean; fileSessionId?: string; previewOwnerSessionId?: string };
+  tab: { id: string; kind: string; projectId?: string; path?: string; readOnly?: boolean; fileSessionId?: string; previewOwnerSessionId?: string; scrollToLine?: number; scrollSequence?: number };
   /** Where the pane stands while it folds away; null once out of sight. */
   frame: CanvasFrame | null;
 }

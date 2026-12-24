@@ -118,7 +118,7 @@ openprogram channels accounts group-users reset telegram --group -1001234567890 
 <li>ID 是稳定的平台用户 ID：Telegram 和 Discord 是数字（开发者模式，复制用户 ID），Slack 以 <code translate="no">U…</code> 开头。worker 日志写出每个被忽略的发送者。下一条消息生效。</li>
 <li><strong>Settings > Channels</strong> 有账号级名单；单群名单只能用命令行。</li>
 <li><code translate="no">require_mention</code> 仍适用：名单上的人未提及时，消息只作为上下文等待。</li>
-<li><code translate="no">chat</code> 用户不能用 <code translate="no">/new</code>、<code translate="no">/reset</code>、<code translate="no">/activation</code>、<code translate="no">/memory</code>、<code translate="no">/stop</code>、<code translate="no">/help</code>。他们写的内容是之后代表你运行的轮次的上下文。</li>
+<li><code translate="no">chat</code> 用户不能用 <code translate="no">/new</code>、<code translate="no">/reset</code>、<code translate="no">/activation</code>、<code translate="no">/memory</code>、<code translate="no">/stop</code>、<code translate="no">/continue</code>、<code translate="no">/help</code>。他们写的内容是之后代表你运行的轮次的上下文。</li>
 <li><code translate="no">access revoke</code> 只动允许名单；这些名单用 <code translate="no">group-users remove</code>。绑定联系人不能设为 <code translate="no">chat</code>：先撤销，这也结束其私聊。绑定列为 <code translate="no">chat</code> 的人会把他从名单移除。</li>
 <li>发送者输入什么都不能改这些名单。</li>
 </ul>
@@ -187,6 +187,7 @@ openprogram channels accounts set telegram group_sessions per-user  # 或 shared
 <tbody>
 <tr><th scope="row"><code translate="no">/new</code>、<code translate="no">/reset</code></th><td>新对话</td></tr>
 <tr><th scope="row"><code translate="no">/stop</code></th><td>立即停止这个对话正在进行的工作。群里每人各有对话时（Discord、Slack、Telegram <code translate="no">per-user</code>）只停你自己的。已在排队的消息仍会运行</td></tr>
+<tr><th scope="row"><code translate="no">/continue</code></th><td>继续被用量限制打断的对话：到重置时继续，已经重置就立即继续。<code translate="no">/continue cancel</code> 取消<a href="../models/providers.zh.html">自动继续</a>。聊天里的出错消息会写明继续的时间</td></tr>
 <tr><th scope="row"><code translate="no">/help</code></th><td>列出这些命令</td></tr>
 <tr><th scope="row"><code translate="no">/activation [mention|always|ambient]</code></th><td>查看或切换群模式</td></tr>
 <tr><th scope="row"><code translate="no">/memory [on|read|off]</code></th><td>查看或收窄群的记忆访问</td></tr>

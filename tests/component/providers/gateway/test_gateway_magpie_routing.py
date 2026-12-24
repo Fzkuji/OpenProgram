@@ -521,8 +521,8 @@ def test_a_request_is_masked_before_routing_and_its_reply_restored(monkeypatch) 
     monkeypatch.setattr(redaction, "redaction_enabled", lambda: True)
     sent, vault = asyncio.run(masking.masked(context))
     assert secret not in sent.messages[0].content and vault
-    assert masking.holds_secret({"input": [{"role": "user", "content": f"my key is {secret}"}]})
-    assert not masking.holds_secret({"input": "hello"})
+    raw, kept = asyncio.run(masking.masked_json({"input": [{"role": "user", "content": f"my key is {secret}"}]}, "codex"))
+    assert secret not in str(raw) and kept
     placeholder = sent.messages[0].content.split("is ")[1]
 
     async def upstream():

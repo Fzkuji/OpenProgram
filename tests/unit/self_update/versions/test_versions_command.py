@@ -57,7 +57,7 @@ def test_a_sealed_version_finds_its_own_terminal_ui_and_the_bases_node(tmp_path,
     bundle = paths.frontend_bundle(paths.site_packages(version, BASE)) / "tui" / "index.cjs"
     bundle.parent.mkdir()
     bundle.write_text("// tui")
-    node = layout.base(BASE) / "bin" / "node"
+    node = layout.base(BASE) / "bin" / ("node.exe" if sys.platform == "win32" else "node")
     node.parent.mkdir()
     node.write_text("")
     monkeypatch.setattr(sys, "prefix", str(version / "venv"))

@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterator
+from pathlib import Path
 
 import pytest
 from fastapi import FastAPI
@@ -14,6 +15,7 @@ from starlette.testclient import TestClient
 from openprogram.models.providers.catalog.api_registry import get_api_provider, register_api_provider
 from openprogram.models.providers.types import Model
 from tests.component.providers.gateway.test_gateway_protocols import FakeProvider
+from tests.support.private_files import assert_owner_only
 
 GW = "http://127.0.0.1:18100"
 ROWS = [
@@ -121,7 +123,7 @@ def test_claude_science_restarts_its_daemon(science, monkeypatch) -> None:
     cs.on(True, want)
     assert science.calls == ["status"]
     # the note of the daemon holds the keyed address: only its owner reads it
-    assert cs.daemon_path().stat().st_mode & 0o077 == 0
+    assert_owner_only(cs.daemon_path())
 
     # the window, opened while none ran, started its own, and a session runs
     # in it: said, and the keeper leaves it running
@@ -354,7 +356,7 @@ def test_openmausbot_engine(omb) -> None:
     ours = instances["openprogram"]
     assert ours["driver"] == "claudeAgent" and ours["access"] == "custom" and ours["displayName"] == "OpenProgram"
     assert ours["config"]["requireApiKey"] is True
-    assert ours["config"]["configDir"].endswith("providers/openprogram")
+    assert Path(ours["config"]["configDir"]) == omb.parent / "providers" / "openprogram"
     assert ours["config"]["endpointModels"] == ["gateway-test/m1", "gateway-test/deepseek-v4-pro"]
     env = ours["environment"]
     assert env["ANTHROPIC_BASE_URL"] == GW + "/gateway/anthropic"

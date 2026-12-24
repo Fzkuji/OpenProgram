@@ -226,6 +226,59 @@ def _record_settings(result: dict, sources: dict) -> dict:
     return result
 
 
+def branch_choices(session_id: str, branch_id: str | None) -> dict:
+    """What is chosen now for a branch and also stands in a turn's stored
+    request: the model, effort, Fast, Sandbox and permission mode."""
+    from openprogram.runtime.context.session_database import default_db
+    from openprogram.state.store.session.branch_config import config_for_branch
+
+    row = default_db().get_session(session_id) or {}
+    recorded = bool(branch_id) and branch_id in (row.get("branch_refs") or {})
+    config = config_for_branch(row, branch_id) if recorded else row
+    provider, model = config.get("provider_override"), config.get("model_override")
+    return {
+        "model_override": f"{provider}/{model}" if provider and model else model,
+        "thinking_effort": config.get("thinking_effort"),
+        "service_tier": config.get("service_tier"),
+        "sandbox_enabled": config.get("sandbox_enabled"),
+        "permission_mode": _branch_permission(session_id, branch_id, config, recorded)[0],
+    }
+
+
+def changed_choices(session_id: str, branch_id: str | None, before: dict | None) -> dict:
+    """The choices (:func:`branch_choices`) made since ``before`` was read,
+    as request fields; a new permission mode comes with the branch's rules."""
+    if not isinstance(before, dict):
+        return {}
+    now = branch_choices(session_id, branch_id)
+    changed = {key: value for key, value in now.items() if key in before and before[key] != value}
+    if "permission_mode" in changed:
+        from openprogram.runtime.context.session_database import default_db
+        recorded = branch_id in ((default_db().get_session(session_id) or {}).get("branch_refs") or {})
+        from openprogram.runtime.permissions.rule import load_merged_rules
+        changed["permission_rules"] = load_merged_rules(
+            session_id, **({"branch_id": branch_id} if recorded and branch_id else {}))
+    return changed
+
+
+def with_choices(request: dict, changed: dict) -> dict:
+    """A stored turn's request for a later turn that takes over ``changed``
+    (:func:`changed_choices`); its ``turn_settings`` record names them."""
+    if not changed:
+        return request
+    result = {**request, **deepcopy(changed)}
+    record = deepcopy(result.get("turn_settings"))
+    if isinstance(record, dict):
+        for key in changed.keys() & set(_RECORDED_SETTINGS):
+            record.setdefault("values", {})[key] = deepcopy(changed[key])
+            record.setdefault("sources", {})[key] = "agent" if changed[key] is None else "branch"
+        if "model_override" in changed:
+            record["model"], record["model_source"] = _effective_model(result, record.get("sources") or {})
+            record.pop("model_changed_from", None)
+        result["turn_settings"] = record
+    return result
+
+
 def branch_holding(session_id: str, msg_id: str | None) -> str | None:
     """The recorded branch a message lies on, when that branch is not the
     selected one; ``None`` when the selected branch holds it (or none does).

@@ -1,13 +1,13 @@
 /** What /api/app-import answers: the setup of other agents on this computer. */
 
-export type ImportKind = "mcp" | "skill" | "command" | "instructions" | "memory" | "setting";
+export type ImportKind =
+  "mcp" | "skill" | "command" | "plugin" | "hook" | "instructions" | "rule_file" | "memory" | "setting";
 
 export type ImportNote =
   | { code: "renamed"; name: string }
-  | { code: "changed" }
   | { code: "replaces"; value: string }
-  | { code: "one_folder" | "cwd"; folder: string }
-  | { code: "off" | "sign_in" }
+  | { code: "cwd"; folder: string }
+  | { code: "edited" | "removed_here" | "plugin_taken" | "rule_files" | "rule_described" | "off" | "sign_in" | "extension" }
   | { code: "size"; kilobytes: number; limit: number }
   | { code: "rules"; rules: string[]; left_out: number };
 
@@ -25,42 +25,99 @@ export interface ImportItem {
   /** Variables it needs that have no value on this computer. */
   missing: string[];
   notes: ImportNote[];
-  /** Not here, here already, or something else is here in its place. */
-  state: "new" | "present" | "taken";
+  /** Not here, here already, something else is here in its place, or
+   *  imported before and changed in the other app since. */
+  state: "new" | "present" | "taken" | "update";
   target: string;
   /** The app that has the same thing, listed before this one. */
   same_as: string;
+  /** The folder of the project it is for; "" for every project. */
+  folder: string;
   suggested: boolean;
 }
 
 export interface ImportScan {
   items: ImportItem[];
-  unreadable: { app: string; path: string }[];
+  unreadable: { app: string; app_label: string; path: string }[];
+  /** What is there and has no counterpart here, counted. */
+  left_out: { app: string; app_label: string; kind: ImportKind; count: number; reason: "hook_kind" | "plugin" | "rule" }[];
+}
+
+/** Why an item was not copied: a reason the page has words for, and what the server says. */
+export interface ImportFailure {
+  code?: "hook_secret" | "name_taken" | "folder_name" | "plugin_taken" | "link" | "style_first" | "gone";
+  values?: Record<string, string>;
+  error?: string;
 }
 
 export interface ImportOutcome {
-  results: { id: string; status: "added" | "present" | "failed"; target?: string; error?: string }[];
+  results: (ImportFailure & {
+    id: string; kind?: ImportKind; name?: string;
+    status: "added" | "updated" | "present" | "failed"; target?: string;
+  })[];
+  /** The MCP servers it added or changed; the worker starts them afterwards. */
   servers: string[];
+  /** Names the import for its undo; "" when it changed nothing. */
+  run: string;
+}
+
+/** One item as the text it would bring; for an update with its difference to what is here. */
+export interface ImportPreview {
+  parts: { name: string; text: string; diff: string; cut: boolean; bytes?: number }[];
+  more: number;
+}
+
+export type UndoStatus = "undone" | "kept" | "gone" | "failed";
+
+export interface ImportRun {
+  id: string;
+  /** Seconds since the epoch. */
+  at: number;
+  undone_at: number | null;
+  conversations: number;
+  items: { id: string; app_label: string; kind: ImportKind; name: string; folder: string;
+    status: "added" | "updated"; undo: UndoStatus | "" }[];
+}
+
+export interface UndoOutcome {
+  run: string;
+  results: { id: string; name: string; kind: ImportKind; status: UndoStatus; error?: string }[];
+  conversations_deleted: number;
+  conversations_kept: number;
 }
 
 export const IMPORT_KINDS: { id: ImportKind; en: string; zh: string }[] = [
   { id: "mcp", en: "MCP servers", zh: "MCP 服务器" },
   { id: "skill", en: "Skills", zh: "技能" },
   { id: "command", en: "Commands", zh: "命令" },
+  { id: "plugin", en: "Plugins", zh: "插件" },
+  { id: "hook", en: "Hooks", zh: "Hook" },
   { id: "instructions", en: "Instructions", zh: "指令" },
+  { id: "rule_file", en: "Rule files", zh: "规则文件" },
   { id: "memory", en: "Memories", zh: "记忆" },
   { id: "setting", en: "Settings", zh: "设置" },
 ];
 
-/** The items by app, in the order the server lists the apps. */
-export function byApp(items: ImportItem[]): { app: string; label: string; items: ImportItem[] }[] {
-  const groups = new Map<string, { app: string; label: string; items: ImportItem[] }>();
+export interface ImportGroup {
+  /** The app, or the folder of a project. */
+  key: string;
+  app: string;
+  label: string;
+  folder: string;
+  items: ImportItem[];
+}
+
+/** The items by app in the order the server lists the apps, then those of each project's folder. */
+export function byApp(items: ImportItem[]): ImportGroup[] {
+  const groups = new Map<string, ImportGroup>();
   for (const item of items) {
-    const group = groups.get(item.app) ?? { app: item.app, label: item.app_label, items: [] };
+    const key = item.folder || item.app;
+    const label = item.folder ? item.folder.split(/[\\/]/).filter(Boolean).pop() ?? item.folder : item.app_label;
+    const group = groups.get(key) ?? { key, app: item.app, label, folder: item.folder, items: [] };
     group.items.push(item);
-    groups.set(item.app, group);
+    groups.set(key, group);
   }
-  return [...groups.values()];
+  return [...groups.values()].sort((a, b) => Number(Boolean(a.folder)) - Number(Boolean(b.folder)));
 }
 
 /** Whether an item is ticked: as the person set it, else as suggested. */

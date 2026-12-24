@@ -306,6 +306,11 @@ class AntigravityTurn:
                 found.append((media, data))
         return found
 
+    def _is_private(self) -> bool:
+        """A private conversation runs in agy where it is installed: the app would keep its copy."""
+        from openprogram.runtime.context.session_database import default_db
+        return bool((default_db().get_session(self.req.session_id) or {}).get("private"))
+
     def _way(self, records: dict, plan: "handoff.ThreadPlan") -> tuple[str, "handoff.ThreadPlan"]:
         """Which way the turn goes (the app or agy), and how it reaches its thread."""
         binary = agy.binary_path()
@@ -322,7 +327,7 @@ class AntigravityTurn:
             if via == APP and binary is not None and not client.installed():
                 return AGY, handoff.ThreadPlan("start", missed=list(self.history))
             return via, plan
-        if binary is not None and (self.key.startswith("agent:") or client.hub() is None):
+        if binary is not None and (self.key.startswith("agent:") or self._is_private() or client.hub() is None):
             return AGY, plan
         if not client.installed():
             from openprogram.models.providers.failures.errors import ErrorReason, LLMError

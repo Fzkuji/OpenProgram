@@ -5,7 +5,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const { execFile } = require("node:child_process");
-const { resolveTerminalCommand } = require("./terminal-command");
+const { resolveTerminalCommand, resolveWslTerminalCommand, windowsProgramName } = require("./terminal-command");
 
 const FILE_NAME = "terminal-shell.json";
 const WSL_KEY = "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Lxss";
@@ -78,6 +78,20 @@ function unixShells(env, exists, fileSystem) {
     ? { ...row, label: `${row.label} (${row.command})` } : row);
 }
 
+/** The arguments that run Claude Code in a shell. Where the shell can, it stays
+ * open afterwards, so that what Claude Code printed last can be read. */
+function claudeArguments(row, { env, existsSync }) {
+  const name = row.id.startsWith("/") ? path.posix.basename(row.id) : row.id;
+  if (name === "powershell") return ["-NoLogo", "-NoExit", "-Command", windowsProgramName("claude", env, existsSync)];
+  if (name === "pwsh") return ["-NoLogo", "-NoExit", "-Command", row.id === "pwsh" ? windowsProgramName("claude", env, existsSync) : "claude"];
+  if (name === "cmd") return ["/d", "/k", "claude"];
+  if (name === "git-bash") return ["--login", "-i", "-c", "claude; exec bash --login -i"];
+  if (name === "nu") return ["-l", "-i", "-c", "claude"];
+  // csh and tcsh take -l only alone, and read their start files with -i.
+  if (name === "csh" || name === "tcsh") return ["-i", "-c", "exec claude"];
+  return ["-l", "-i", "-c", "exec claude"];
+}
+
 /** The names in `reg query ... /v DistributionName`, without starting WSL. */
 function parseWslDistributions(output) {
   const names = [];
@@ -93,12 +107,23 @@ function createTerminalShells({ platform = process.platform, env = process.env, 
   const windows = platform === "win32";
   const file = directory && path.join(directory, FILE_NAME);
   const systemRoot = env.SystemRoot || env.SYSTEMROOT || "C:\\Windows";
-  let saved = null;
+  let saved = null, savedForClaude = null;
   if (file) {
     try {
       const value = JSON.parse(fileSystem.readFileSync(file, "utf8"));
       if (value?.version === 1 && typeof value.shell === "string") saved = value.shell;
+      if (value?.version === 1 && typeof value.claude_shell === "string") savedForClaude = value.claude_shell;
     } catch { /* none was chosen */ }
+  }
+  function store(shell, claudeShell) {
+    if (file) {
+      fileSystem.mkdirSync(directory, { recursive: true });
+      const staged = `${file}.tmp-${process.pid}`;
+      fileSystem.writeFileSync(staged, `${JSON.stringify({ version: 1, ...(shell ? { shell } : {}),
+        ...(claudeShell ? { claude_shell: claudeShell } : {}) })}\n`, "utf8");
+      fileSystem.renameSync(staged, file);
+    }
+    saved = shell; savedForClaude = claudeShell;
   }
   // A Store PowerShell is an app execution alias, which stat cannot follow.
   function exists(candidate) {
@@ -141,25 +166,39 @@ function createTerminalShells({ platform = process.platform, env = process.env, 
     });
   }
   return {
-    /** Every shell to choose from, and the one a new terminal runs. */
+    /** Every shell to choose from, the one a new terminal runs, and the one
+     *  chosen for Claude Code; null runs it in the system's shell. */
     async list() {
       const rows = installed(), command = wslProgram();
       const names = await wslDistributions();
       const all = [...rows, ...names.map((name) => wslShell(name, command))];
       let current = all.find((row) => row.id === saved)?.id ?? null;
       if (!current) { try { current = system(rows).shell.id; } catch { /* no shell at all */ } }
-      return { shells: all.map(({ id, label }) => ({ id, label })), default_shell: current };
+      return { shells: all.map(({ id, label }) => ({ id, label })), default_shell: current,
+        claude_shell: all.find((row) => row.id === savedForClaude)?.id ?? null };
     },
     setDefault(id) {
       if (!find(id)) return false;
-      if (file) {
-        fileSystem.mkdirSync(directory, { recursive: true });
-        const staged = `${file}.tmp-${process.pid}`;
-        fileSystem.writeFileSync(staged, `${JSON.stringify({ version: 1, shell: id })}\n`, "utf8");
-        fileSystem.renameSync(staged, file);
-      }
-      saved = id;
+      store(id, savedForClaude);
       return true;
+    },
+    /** The shell Claude Code starts in; null leaves it to the system's again. */
+    setClaude(id) {
+      if (id !== null && !find(id)) return false;
+      store(saved, id);
+      return true;
+    },
+    /** How to start Claude Code: in the shell chosen for it, else in the system's. */
+    launchClaude() {
+      const row = find(savedForClaude, savedForClaude ? installed() : []);
+      if (!row) return resolveTerminalCommand("claude", { platform, env, existsSync: fileSystem.existsSync });
+      const shell = { id: row.id, label: row.label };
+      if (row.id.startsWith("wsl:")) {
+        // In the Windows folder the terminal starts in, which the distribution mounts.
+        return { command: row.command, useConpty: true, shell,
+          args: ["-d", row.id.slice(4), "--exec", "sh", "-c", "exec \"${SHELL:-/bin/sh}\" -l -i -c 'exec claude'"] };
+      }
+      return { command: row.command, useConpty: windows, shell, args: claudeArguments(row, { env, existsSync: exists }) };
     },
     /** What to start: the asked shell, else the chosen default, else the
      *  system's. A shell that was uninstalled never leaves a tab unusable. */
@@ -168,6 +207,12 @@ function createTerminalShells({ platform = process.platform, env = process.env, 
       const row = find(id, rows) || find(saved, rows);
       if (!row) return system(installed());
       return { command: row.command, args: [...row.args], useConpty: windows, shell: { id: row.id, label: row.label } };
+    },
+    /** A distribution's shell in one of its own folders, or in the home folder where that is gone. */
+    launchWslFolder(id, folder) {
+      const row = find(id);
+      return { ...resolveWslTerminalCommand("shell", { distribution: row.id.slice(4), folder },
+        { platform, env, existsSync: fileSystem.existsSync }), shell: { id: row.id, label: row.label } };
     },
   };
 }

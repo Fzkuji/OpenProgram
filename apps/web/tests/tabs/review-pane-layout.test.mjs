@@ -14,7 +14,7 @@ installLoader({
     "@/lib/i18n": "const t = (key) => key; const text = (en) => en; const value = { t, text, locale: 'en' }; export const useTranslation = () => value; export const translateText = text;",
     "@/components/animated-icons": "export const FeatherIcon = () => null;",
     "@/lib/chat/send/send-queue": "export const sendFromTranscript = (sessionId, text) => { (globalThis.__sentMessages ??= []).push({ sessionId, text }); return 'q1'; };",
-    "@/lib/format-utils/toast": "export const showToast = () => {};",
+    "@/lib/format-utils/toast": "export const showToast = (message, options) => { (globalThis.__toasts ??= []).push({ message, ...options }); };",
     // The socket is open unless a test closes it; reopening calls the reconnect handlers.
     "@/lib/net/ws/socket": "export const getSocket = () => ({ readyState: globalThis.__socketOpen === false ? 3 : 1 });",
     "@/lib/net/ws/change-bus": "export const onReconnected = (handler) => { (globalThis.__onReconnected ??= new Set()).add(handler); return () => globalThis.__onReconnected.delete(handler); };",
@@ -25,7 +25,7 @@ installLoader({
       "  new Promise((resolve) => (globalThis.__wsRequests ??= []).push({ action, payload, responseType, match, options, resolve }));",
       "export const wsFire = (action, payload) => { (globalThis.__wsFired ??= []).push({ action, payload }); return true; };",
     ].join("\n"),
-    "/components/files/file-viewer.tsx": "export const FileViewer = () => null;",
+    "/components/files/file-viewer.tsx": "import { createElement } from 'react'; export const FileViewer = ({ path, line }) => createElement('div', { 'data-viewer': `${path}:${line ?? ''}` });",
     "/components/ui/tooltip.tsx": "export const HoverTip = ({ children }) => children;",
     "/components/ui/dropdown-menu.tsx": [
       // Menus render open, their items as buttons, so a test picks an item by name.
@@ -345,9 +345,9 @@ test("A scope request with no reply, or whose listing ran out of time, says noth
 
 test("A scope that cannot be listed says why instead of No changes", async () => {
   for (const [reason, said, initialFolder] of [
-    ["no_folder", "This chat has no project folder on this computer"],
+    ["no_folder", "This chat's project folder was not found"],
     ["no_repository", "This project is not a Git repository"],
-    ["no_folder", "This chat does not have this folder on this computer", "/work/library"],
+    ["no_folder", "This folder was not found", "/work/library"],
     ["no_repository", "This folder is not a Git repository", "/work/library"],
     ["too_many_changes", "Too many changes to show"],
     ["git_refused", "Git cannot read this repository"],
@@ -512,6 +512,18 @@ test("Revert says what the block did to the newline at the end of the file", asy
   assert.deepEqual(revert.payload.hunk, {
     new_start: 1, old_lines: ["keep", "old"], new_lines: ["keep", "new"], final_newline: "removed",
   });
+
+  // The notice takes it back with the hunk of the answer, whatever is selected by then.
+  const undo = { new_start: 1, old_lines: ["keep", "new"], new_lines: ["keep", "old"], final_newline: "added", text_digest: "d1" };
+  await view.act(async () => { revert.resolve({ status: "ready", undo }); await new Promise((resolve) => setTimeout(resolve, 5)); });
+  const notice = globalThis.__toasts.at(-1);
+  assert.match(notice.message, /Reverted/);
+  assert.equal(notice.action.label, "Undo");
+  await view.act(async () => notice.action.run());
+  const taken = sentOf("review_revert_hunk").at(-1);
+  assert.deepEqual([taken.payload.undo, taken.payload.hunk, taken.payload.path], [true, undo, revert.payload.path]);
+  await view.act(async () => { taken.resolve({ status: "conflict" }); await new Promise((resolve) => setTimeout(resolve, 5)); });
+  assert.match(globalThis.__toasts.at(-1).message, /changed since, so the revert stays/);
   await view.unmount();
 });
 
@@ -568,6 +580,42 @@ test("Line comments stay pinned under their line and go out together", async () 
   assert.deepEqual(useReviewNotes.getState().comments[sessionId], []);
   assert.equal(view.container.querySelector("[data-note=comment]"), null);
   await view.unmount();
+});
+
+test("A line of the diff shows the file at that line and comes back to the diff", async () => {
+  const { view } = await readyPane("unstaged", { staging: true });
+  const line = (text) => [...view.container.querySelectorAll("main .line")].find((element) => element.textContent.endsWith(text));
+  const viewer = () => view.container.querySelector("[data-viewer]")?.dataset.viewer;
+  await view.act(() => line("new").dispatchEvent(new Event("mouseover", { bubbles: true })));
+  assert.equal(view.container.querySelectorAll('[aria-label="Show this line in the file"]').length, 1, "only the line under the pointer has buttons");
+  await view.act(async () => button(view, "Show this line in the file").click());
+  assert.equal(viewer(), "/repo/a.ts:2");
+  assert.match(view.container.textContent, /Line 2 of the file as it is now/);
+  assert.equal(line("new"), undefined);
+  await view.act(async () => button(view, "Back to the changes").click());
+  assert.equal(viewer(), undefined);
+  assert.ok(line("new"));
+
+  const key = (element, name) => view.act(() => element.dispatchEvent(Object.assign(new Event("keydown", { bubbles: true, cancelable: true }), { key: name })));
+  await key(line("old"), "f");
+  assert.equal(viewer(), "/repo/a.ts:2", "a removed line counts as the one after it");
+  await key(view.container.querySelector("[data-viewer]"), "Escape");
+  assert.ok(line("old"));
+  await key(line("old"), "f");
+  await view.act(async () => [...view.container.querySelectorAll("aside button")].find((element) => element.textContent.includes("b.ts")).click());
+  assert.equal(viewer(), undefined, "another file starts at its changes");
+  await view.unmount();
+});
+
+test("A deleted file and one on a paired computer have no line to show", async () => {
+  for (const file of [{ path: "/repo/a.ts", rel: "a.ts", op: "delete" }, { path: "mesh://peer/repo/a.ts", rel: "a.ts", op: "modify" }]) {
+    const { view } = await readyPane("unstaged", { files: [{ ...file, added: 1, removed: 1 }], file_count: 1 });
+    const line = [...view.container.querySelectorAll("main .line")].at(-1);
+    await view.act(() => line.dispatchEvent(new Event("mouseover", { bubbles: true })));
+    assert.ok(button(view, "Comment on this line"));
+    assert.equal(button(view, "Show this line in the file"), undefined);
+    await view.unmount();
+  }
 });
 
 // The same file name in the project and in a working folder of the chat.

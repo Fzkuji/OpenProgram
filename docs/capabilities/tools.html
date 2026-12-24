@@ -12,8 +12,8 @@
 <tr><th scope="row"><code translate="no">edit</code></th><td>String replacement inside a file, which keeps its encoding and line endings</td></tr>
 <tr><th scope="row"><code translate="no">apply_patch</code></th><td>Structured multi-file patches in Codex or OpenClaw format</td></tr>
 <tr><th scope="row"><code translate="no">list</code></th><td>List directory contents</td></tr>
-<tr><th scope="row"><code translate="no">glob</code></th><td>Find files by name pattern</td></tr>
-<tr><th scope="row"><code translate="no">grep</code></th><td>Content search with ripgrep: the computer's own <code translate="no">rg</code>, else the bundled one. <code translate="no">.gitignore</code> is followed. Where ripgrep cannot run, such as in a Windows folder whose path has more than 260 characters, a slower Python search follows <code translate="no">.gitignore</code> too and names the text files over 2 MB it did not search</td></tr>
+<tr><th scope="row"><code translate="no">glob</code></th><td>Find files by name pattern: <code translate="no">**</code>, <code translate="no">*</code>, <code translate="no">?</code>, <code translate="no">[ab]</code> and <code translate="no">{a,b}</code>. A pattern without <code translate="no">/</code> matches names at any depth</td></tr>
+<tr><th scope="row"><code translate="no">grep</code></th><td>Content search with ripgrep: the computer's own <code translate="no">rg</code>, else the bundled one. Text in an encoding other than UTF-8 is found where <code translate="no">read</code> knows the encoding. Where ripgrep cannot run, such as in a Windows folder whose path has more than 260 characters, a slower Python search reads the same files and names the text files over 2 MB it did not search</td></tr>
 <tr><th scope="row"><code translate="no">semble_search</code>, <code translate="no">semble_find_related</code></th><td>Semantic and lexical code search returning ranked blocks. The first search downloads semble and its code model (about 85 MB), as Settings &gt; Features does; source developers install the <code translate="no">search</code> extra through the locked environment.</td></tr>
 <tr><th scope="row"><code translate="no">lsp_diagnostics</code>, <code translate="no">lsp_references</code>, <code translate="no">lsp_definition</code></th><td>Type-checker errors, real call sites, true definitions: <a href="lsp.html">language server tools</a>. Needs <code translate="no">pyright</code> (Python) or <code translate="no">typescript-language-server</code> (TypeScript); the tools name the install command when missing.</td></tr>
 </tbody></table>
@@ -29,10 +29,25 @@
 <tr><th scope="row">PNG, JPEG, WebP (static)</th><td>Edit: crop, rotate, draw, shapes, text. Autosaves; <strong>Convert to PNG</strong> makes a separate file and rejects an existing destination.</td></tr>
 <tr><th scope="row">Animated PNG/WebP, 16-bit PNG</th><td>Read-only</td></tr>
 <tr><th scope="row">Audio, video</th><td>Browser controls; codecs depend on the browser</td></tr>
-<tr><th scope="row">DOCX, PPTX, XLSX, ODT, ODP, ODS</th><td><strong>ONLYOFFICE</strong> application, ready to edit, no Preview switch</td></tr>
-<tr><th scope="row">DOC, PPT, XLS</th><td>Convert to a new DOCX, PPTX or XLSX path; original kept, existing destination rejected</td></tr>
+<tr><th scope="row">DOCX, PPTX, XLSX, ODT, ODP, ODS</th><td><strong>ONLYOFFICE</strong> application, ready to edit, no Preview switch. Without it: the content, read-only and without the layout</td></tr>
+<tr><th scope="row">DOC, PPT, XLS</th><td>As above, read-only. <strong>Convert</strong> makes a new DOCX, PPTX or XLSX; original kept, existing destination rejected</td></tr>
+<tr><th scope="row">RTF, and Office files with macros, templates and slide shows (DOCM, XLSM, PPSX, OTT and others)</th><td>The content, read-only and without the layout</td></tr>
 </tbody></table>
 <p class="note">Damaged or unsupported files keep an original-file download. Chat attachments and history previews are read-only.</p>
+<details>
+<summary>Which files a search covers</summary>
+<ul>
+<li><code translate="no">glob</code>, <code translate="no">grep</code>, the search of the Files panel and <code translate="no">@</code> in the message box cover the same files, on this computer, on a paired computer and on an SSH, WSL or Docker machine.</li>
+<li>Left out: what <code translate="no">.gitignore</code>, <code translate="no">.git/info/exclude</code>, <code translate="no">.ignore</code>, <code translate="no">.rgignore</code> or the file set as Git's <code translate="no">core.excludesFile</code> ignores. <code translate="no">include_ignored=true</code> brings it back, in the Files panel <strong>Ignored files</strong>. A file named by its path is always searched. <code translate="no">@</code> has no such option: type the path.</li>
+<li>Left out also without an ignore file: <code translate="no">node_modules</code>, <code translate="no">.venv</code>, <code translate="no">venv</code>, <code translate="no">__pycache__</code>, <code translate="no">.next</code>, <code translate="no">.tox</code> and cache folders, unless the pattern names the folder; <code translate="no">.git</code> always.</li>
+<li>Hidden files such as <code translate="no">.github/</code> and <code translate="no">.env.example</code> are covered, except when the searched folder is your home folder or the root of a drive.</li>
+<li>Links are not followed. A file Git tracks although an ignore file names it counts as ignored, except on a machine without ripgrep.</li>
+<li>To search yourself, use the <a href="../interfaces/web.html#manage-project-files">Files panel</a>, for names and for text. The terminal interface completes names after <code translate="no">@</code> and has no list of lines: <code translate="no">rg TEXT</code> in the shell beside it is that search.</li>
+<li>A search ends after 60 seconds and then says so beside what it found; <strong>Stop</strong> ends it at once.</li>
+<li>On an SSH, WSL or Docker machine, a search for text outside ASCII also reads files in other encodings, at most 50 of them. That needs <code translate="no">rg</code> or GNU <code translate="no">grep</code> there.</li>
+<li>Commands of the agent, connected coding agents and the built-in terminal find the bundled <code translate="no">rg</code> by its name when the computer has none.</li>
+</ul>
+</details>
 <details>
 <summary>Publish a generated document from the model</summary>
 <ul>
@@ -59,7 +74,9 @@
 <details>
 <summary>Office editing (ONLYOFFICE)</summary>
 <ul>
-<li>Built-in application <code translate="no">office_editor</code>, an optional local install shared by all Office formats; not in the default App or runtime. Disabled on <strong>Applications</strong>: the file offers only its download and nothing installs.</li>
+<li>Built-in application <code translate="no">office_editor</code>, an optional local install shared by all Office formats; not in the default App or runtime. Disabled on <strong>Applications</strong>: nothing installs, and the file shows its content alone.</li>
+<li>The content without the layout is text, tables, cell values with their formulas, comments, chart values, slide text and speaker notes; <strong>Show formulas</strong> puts the formulas in place of the values.</li>
+<li>It also stands in when the component is not installed or the editor does not start, and on a phone. A file with a password, a damaged one, or a format that needs another program says so instead.</li>
 <li>Without the component, <strong>Install</strong> or <strong>Cancel</strong>; nothing downloads until you choose. About 699 MiB, with resources, fonts, licenses and source materials, downloaded from your version's GitHub release. Files process locally.</li>
 <li>Releases before 1.3.0 do not carry it: such a version says so and asks you to update OpenProgram first, instead of offering a retry.</li>
 <li>The pinned archive and all resources are verified before a complete version is selected. Failures can retry and existing installs remain. On success the document opens without restarting. <strong>Cancel</strong> leaves the download, and <strong>Installation options</strong> lets you choose again.</li>
@@ -167,15 +184,15 @@
 <thead class="sr"><tr><th scope="col">Tool</th><th scope="col">What it does</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">read</code></th><td>Shows the model a PNG, JPEG, GIF, WebP, BMP, TIFF, ICO or AVIF. One over 2,576 pixels a side is scaled down; <code translate="no">region=[left, top, right, bottom]</code> shows a part of the original in full size</td></tr>
-<tr><th scope="row"><code translate="no">read</code>, Word</th><td>.docx as Markdown lines: headings, lists, tables, links, footnotes, comments, headers and footers. Tracked changes read as accepted. <code translate="no">offset</code> and <code translate="no">limit</code> are lines</td></tr>
-<tr><th scope="row"><code translate="no">read</code>, Excel</th><td>.xlsx as rows with row numbers and column letters. A cell shows its value and its formula; dates are written as dates. <code translate="no">cells="Sheet1!A1:F40"</code>, <code translate="no">"Sheet1"</code> or <code translate="no">"A1:F40"</code> picks a part; <code translate="no">offset</code> and <code translate="no">limit</code> are rows</td></tr>
-<tr><th scope="row"><code translate="no">read</code>, PowerPoint</th><td>.pptx slide by slide: title, text, tables, chart values, names of pictures and speaker notes. <code translate="no">offset</code> and <code translate="no">limit</code> are slides</td></tr>
+<tr><th scope="row"><code translate="no">read</code>, Word</th><td>.docx, .doc, .odt and .rtf as Markdown lines: headings, lists, tables, links, footnotes, comments, headers and footers. Tracked changes read as accepted. <code translate="no">offset</code> and <code translate="no">limit</code> are lines</td></tr>
+<tr><th scope="row"><code translate="no">read</code>, Excel</th><td>.xlsx, .xls and .ods as rows with row numbers and column letters. A cell shows its value and its formula; dates and elapsed times are written as such. Merged ranges, comments, chart values, text boxes and the names of pictures follow the rows. <code translate="no">cells="Sheet1!A1:F40"</code>, <code translate="no">"Sheet1"</code> or <code translate="no">"A1:F40"</code> picks a part; <code translate="no">offset</code> and <code translate="no">limit</code> are rows</td></tr>
+<tr><th scope="row"><code translate="no">read</code>, PowerPoint</th><td>.pptx, .ppt and .odp slide by slide: title, text, tables, chart values, names of pictures and speaker notes. <code translate="no">offset</code> and <code translate="no">limit</code> are slides</td></tr>
 <tr><th scope="row"><code translate="no">image_generate</code></th><td>Prompt to a saved image. One of OpenAI (<code translate="no">OPENAI_API_KEY</code>), Gemini (<code translate="no">GEMINI_API_KEY</code> or <code translate="no">GOOGLE_API_KEY</code>), fal (<code translate="no">FAL_KEY</code>), or an image model of any provider connected with an API key. With <code translate="no">image_paths</code> it edits: attach an image, or open one and choose <strong>Edit by description</strong>, and say what to change. The original stays; the result is a new file. Editing needs an API key of a provider whose image model takes images, such as <code translate="no">gpt-image-1</code> or a Gemini image model.</td></tr>
 <tr><th scope="row"><code translate="no">image_analyze</code></th><td>Describe or answer about an image, local path or URL. Any configured OpenAI, Anthropic or Gemini vision key.</td></tr>
 <tr><th scope="row"><code translate="no">pdf</code></th><td>Extract text, with offset and limit paging. <code translate="no">pypdf</code>, bundled with the complete release.</td></tr>
 </tbody></table>
 <p class="note">Image tools return an error when the provider is unavailable, its request fails, or an image cannot be saved.</p>
-<p class="note">Files protected by a password and the older .doc, .xls and .ppt formats give no text. To make Office files, the agent uses the built-in <a href="skills.html#built-in-skills"><code translate="no">office-files</code> skill</a>.</p>
+<p class="note">A file protected by a password is named as such. Formats older than Office 97 and .xlsb workbooks are read when LibreOffice or Microsoft Office (Windows) is installed; otherwise the answer says what to install. To make Office files, the agent uses the built-in <a href="skills.html#built-in-skills"><code translate="no">office-files</code> skill</a>.</p>
 <h2 id="session-and-collaboration">Session and collaboration</h2>
 <table class="stack">
 <thead><tr><th scope="col">Domain</th><th scope="col">Tool</th><th scope="col">What it does</th></tr></thead>

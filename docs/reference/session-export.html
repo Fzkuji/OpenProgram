@@ -26,12 +26,12 @@
 </table>
 
 <h2>Redaction</h2>
-<p>Title, session id, role label, tool name, turn text, arguments and results all pass through <code translate="no">remove_secret_values</code> (<code translate="no">openprogram/state/secrets/removal.py</code>), before clipping. The stored conversation is not changed.</p>
+<p>Title, session id, role label, tool name, turn text, arguments and results all pass through <code translate="no">remove_secret_values</code> (<code translate="no">openprogram/state/secrets/removal.py</code>), before clipping. A secret named in one message is left out of every other message too. The stored conversation is not changed.</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Matches</th><th scope="col">Becomes</th></tr></thead>
 <tbody>
 <tr><th scope="row">Secret-named fields: <code translate="no">api_key</code>, <code translate="no">authorization</code>, <code translate="no">token</code>, <code translate="no">password</code>, …</th><td><code translate="no">[secret removed]</code></td></tr>
-<tr><th scope="row">In free text: bearer tokens, <code translate="no">sk-</code> keys, credentials in URL query or userinfo</th><td><code translate="no">[secret removed]</code></td></tr>
+<tr><th scope="row">In free text: bearer tokens, credentials in URL query or userinfo, and every <a href="../models/providers.html#redacting-secrets-in-requests">secret that is hidden from model providers</a>, your own entries included</th><td><code translate="no">[secret removed]</code></td></tr>
 <tr><th scope="row">Arguments nested too deeply to redact safely</th><td><code translate="no">[arguments omitted: nesting too deep]</code></td></tr>
 </tbody>
 </table>

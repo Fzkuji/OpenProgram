@@ -2,6 +2,7 @@ import { currentView, requestControl, viewReady, type ControlContext } from './c
 import { branchDeletedOutcome } from '../screens/repl/wsHandlers/branchDeleted.js';
 import type { BranchRow, HarnessRow, PickerKind, ProjectRow } from '../screens/repl/types.js';
 import { backendBase, backendFetch } from '../utils/backend.js';
+import { redactionCommand } from './redactionCommand.js';
 import {
   gatewayQuotas, gatewayStatus, httpError, modelRows, remoteStatus, taskChange, taskRows, voiceStatus,
 } from './workerResponses.js';
@@ -12,6 +13,13 @@ export const URGENT_SLASH_COMMANDS: ReadonlySet<string> = new Set([
   'goal',
   'jobs',
   'permissions',
+  'btw',
+  'continue',
+  'running',
+  'preview',
+  'pr',
+  'mcp',
+  'backup',
   'usage',
   'cost',
   'session',
@@ -27,6 +35,7 @@ export const URGENT_SLASH_COMMANDS: ReadonlySet<string> = new Set([
   'gateway',
   'remote-access',
   'voice',
+  'redaction',
   'models',
   'help',
   'clear',
@@ -38,6 +47,8 @@ export function isUrgentSlashCommand(text: string): boolean {
   const trimmed = text.trim();
   if (!trimmed.startsWith('/')) return false;
   const cmd = trimmed.slice(1).split(/\s+/)[0]?.toLowerCase() ?? '';
+  // Its panel does not touch the turn; with words it is a command of the Worker, sent as a message.
+  if (/^\/import$/i.test(trimmed)) return true;
   return URGENT_SLASH_COMMANDS.has(cmd);
 }
 
@@ -55,6 +66,9 @@ export interface DomainSlashContext extends SessionPickerContext {
   setHarnessesList?: (items: HarnessRow[]) => void;
   setProjectsList?: (items: ProjectRow[]) => void;
 }
+
+/** The agents the general ACP engine runs (runtime/harnesses/acp/agents.py). */
+const ACP_AGENT = /^(?:grok|opencode|pi|goose|copilot|acp-.+)$/;
 
 async function fetchJson<T>(
   path: string,
@@ -123,6 +137,146 @@ function moveProject(ctx: SessionPickerContext, sid: string, projectId: string):
   });
 }
 
+/** An ACP agent's sign-in is known once it was asked or a turn ran in it. */
+export function signInState(harness: HarnessRow): string {
+  if (harness.error === 'this_computer_only') return 'this computer only';
+  if (harness.error === 'unreachable') return 'no answer';
+  if (harness.missingEnv?.length) return `no value for ${harness.missingEnv.join(', ')}`;
+  if (harness.checkError) return 'did not start';
+  if (!harness.signedIn) return 'signed-out';
+  return harness.signIn?.state === 'unknown' ? 'sign-in unknown' : 'signed-in';
+}
+
+/** The agents are those of the machine the conversation's project is on. */
+function ofConversation(path: string, sessionId?: string): string {
+  return sessionId ? `${path}?session_id=${encodeURIComponent(sessionId)}` : path;
+}
+
+/** What to run to install an agent or sign in, on the machine it was looked for on. */
+function setupSteps(harness: HarnessRow): string[] {
+  const { setup } = harness;
+  if (!setup) return [];
+  const then = setup.then ? ` and enter ${setup.then}` : '';
+  return [
+    ...(setup.connect ? [`  Open a terminal there: ${setup.connect}`] : []),
+    ...(harness.installed ? [] : [`  Install: ${setup.install || `see ${setup.url ?? 'its documentation'}`}`]),
+    ...(harness.signedIn || !setup.signIn ? [] : [`  Sign in: ${setup.signIn}${then}`]),
+    `  Then: /harness check ${harness.id}`,
+  ];
+}
+
+/** Ask an ACP agent whether it is signed in, before a message is sent to it. `asked` by the
+ *  person: say what was found either way. */
+function checkHarness(ctx: SessionPickerContext, id: string, asked: boolean): void {
+  void fetchJson<{ harness?: HarnessRow }>(ofConversation(`/api/harnesses/${encodeURIComponent(id)}/check`, ctx.currentConversation), {
+    // An agent that starts for the first time can take a minute.
+    method: 'POST', signal: AbortSignal.timeout(150_000),
+  }).then(res => {
+    if (!currentView(ctx)) return;
+    if (!res.ok) { if (asked) ctx.pushSystem(`/harness check failed: ${res.error}`); return; }
+    const found = res.data?.harness;
+    if (!found) return;
+    const label = found.label || found.id;
+    if (found.error === 'this_computer_only') {
+      if (asked) ctx.pushSystem(`${label} runs on this computer only, and this conversation's project is on another machine.`);
+      return;
+    }
+    if (found.missingEnv?.length) {
+      ctx.pushSystem(`${label} has no value for ${found.missingEnv.join(', ')} on this computer. Enter it in the web interface under Settings, Third-Party Clients, or run \`openprogram harnesses edit ${found.id} --env ${found.missingEnv[0]}=VALUE\`.`);
+      return;
+    }
+    if (found.checkError || found.error === 'unreachable') {
+      ctx.pushSystem(found.checkError || found.detail || 'The machine of this conversation does not answer.');
+      return;
+    }
+    if (!found.installed) {
+      if (asked) {
+        ctx.pushSystem(found.id.startsWith('acp-') && !found.setup?.machine
+          ? `The command of ${label} was not found on this computer. Install it, or change the command with \`openprogram harnesses edit ${found.id} --command ...\`.`
+          : [`${label} is not installed on ${found.setup?.machine || 'this computer'}.`, ...setupSteps(found)].join('\n'));
+      }
+      return;
+    }
+    if (!found.signedIn && found.setup) {
+      const where = found.setup.machine ? ` on ${found.setup.machine}` : '';
+      ctx.pushSystem([`${label} is not signed in${where}.`, ...setupSteps(found)].join('\n'));
+      return;
+    }
+    if (!found.signedIn) {
+      const how = found.signIn?.command
+        ? ` Run \`${found.signIn.command}\` in a terminal${found.signIn.then ? ` and enter ${found.signIn.then}` : ''}, then /harness check ${found.id}.`
+        : ' Sign in with its own command.';
+      ctx.pushSystem(`${label} is not signed in.${how}`);
+      return;
+    }
+    if (asked) {
+      ctx.pushSystem(`${label}: ${signInState(found)}. Models: ${
+        (found.models ?? []).map(model => model.label || model.id).join(', ') || '-'}`);
+    }
+  });
+}
+
+interface AgentConversation { source_id: string; title: string; state: string; updated_at?: number; cwd?: string | null }
+
+/** Conversations an ACP agent keeps itself: listed, or with `ids` ("all" for the new ones) imported
+ *  a few at a time. The agent is started for it; nothing is sent to a model. */
+async function importConversations(ctx: SessionPickerContext, id: string, ids: string[]): Promise<void> {
+  const url = `/api/harnesses/${encodeURIComponent(id)}/sessions`;
+  const say = ctx.pushSystem; // about no conversation: said wherever the person is by then
+  const listed = await agentAnswer<{ candidates: AgentConversation[] }>(url);
+  if ('error' in listed) { say(`/harness import failed: ${listed.error}`); return; }
+  const rows = listed.data.candidates;
+  const open = rows.filter(row => row.state === 'new' || row.state === 'updated');
+  if (!ids.length) {
+    if (!open.length) { say(rows.length ? 'Its conversations are all here already.' : 'No conversations found on this computer.'); return; }
+    const shown = open.slice(0, 20).map(row => [
+      row.source_id, row.state, row.updated_at ? new Date(row.updated_at * 1000).toLocaleDateString() : '-', row.title,
+    ]);
+    say([
+      `${open.length} to import:`, ...formatTableLines(shown),
+      ...(open.length > shown.length ? [`… and ${open.length - shown.length} more`] : []),
+      `Import them with /harness import ${id} all, or /harness import ${id} <session id>.`,
+    ].join('\n'));
+    return;
+  }
+  const wanted = ids[0] === 'all' ? open.map(row => row.source_id) : ids;
+  const unknown = ids[0] === 'all' ? [] : ids.filter(one => !rows.some(row => row.source_id === one));
+  if (unknown.length) { say(`Not one of its conversations: ${unknown.join(', ')}`); return; }
+  if (!wanted.length) { say('Nothing new to import.'); return; }
+  let done = 0; let failed = 0;
+  for (let at = 0; at < wanted.length; at += 4) {
+    const reply = await agentAnswer<{ results: { status: string }[] }>(`${url}/import`, { ids: wanted.slice(at, at + 4) });
+    if ('error' in reply) { say(`Imported ${done}, then stopped: ${reply.error}`); return; }
+    for (const { status } of reply.data.results) {
+      if (status === 'created' || status === 'appended') done += 1;
+      if (status === 'failed') failed += 1;
+    }
+  }
+  say(`Imported ${done} conversation${done === 1 ? '' : 's'}${failed ? `; ${failed} could not be read` : ''}. /resume opens them.`);
+}
+
+/** Why an agent's conversations could not be read, by the Worker's code. */
+const HISTORY_ERRORS: Record<string, string> = {
+  not_supported: 'the agent does not list its conversations to other programs.',
+  not_signed_in: 'the agent is not signed in; /harness check says how to.',
+  not_installed: 'the agent is not installed on this computer.',
+  unknown_harness: 'not an ACP agent; /harness list shows the ids.',
+};
+
+async function agentAnswer<T>(path: string, body?: object): Promise<{ data: T } | { error: string }> {
+  try {
+    const resp = await backendFetch(`${backendBase()}${path}`, {
+      signal: AbortSignal.timeout(600_000),
+      ...(body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {}),
+    });
+    const said = await resp.json().catch(() => undefined) as { code?: string } | undefined;
+    if (resp.ok && said) return { data: said as T };
+    return { error: HISTORY_ERRORS[said?.code ?? ''] ?? httpError(resp.status, said) };
+  } catch {
+    return { error: 'connection failed' };
+  }
+}
+
 function switchHarness(ctx: SessionPickerContext, sid: string, harness: string): void {
   if (!currentView(ctx)) return;
   void fetchJson<{
@@ -133,14 +287,20 @@ function switchHarness(ctx: SessionPickerContext, sid: string, harness: string):
     body: JSON.stringify({ harness, branch_id: ctx.branchId || undefined }),
   }).then(res => {
     if (!currentView(ctx)) return;
-    if (!res.ok) ctx.pushSystem(`/harness failed: ${res.error}`);
-    else {
+    if (!res.ok) {
+      // What is missing, and what to run where the conversation's project is.
+      if (res.error.endsWith(' harness_unavailable')) checkHarness(ctx, harness, true);
+      else ctx.pushSystem(`/harness failed: ${res.error}`);
+    } else {
       const data = res.data;
       const confirmed = data?.unchanged === true || (data?.switched === true
         && (!ctx.branchId || data.branch_id === ctx.branchId)
         && !!data.chat && (data.chat.harness ?? 'openprogram') === harness);
       if (data?.session_id !== sid || !confirmed) ctx.pushSystem('/harness unconfirmed. Check the session settings.');
-      else ctx.pushSystem(`Harness set to ${harness}.`);
+      else {
+        ctx.pushSystem(`Harness set to ${harness}.`);
+        if (ACP_AGENT.test(harness)) checkHarness(ctx, harness, false);
+      }
     }
   });
 }
@@ -200,9 +360,10 @@ export function handleDomainSlash(line: string, ctx: DomainSlashContext): boolea
       if (!viewReady(ctx, '/harness')) return true;
       const sub = (rest[0] ?? '').toLowerCase();
       if (!sub || sub === 'list') {
-        void fetchJson<{ harnesses?: HarnessRow[] }>('/api/harnesses', { signal: ctx.viewSignal }).then((res) => {
+        void fetchJson<{ harnesses?: HarnessRow[]; machine_error?: string }>(ofConversation('/api/harnesses', ctx.currentConversation), { signal: ctx.viewSignal }).then((res) => {
           if (!currentView(ctx)) return;
           if (!res.ok) { ctx.pushSystem(`/harness failed: ${res.error}`); return; }
+          if (res.data?.machine_error) { ctx.pushSystem(`/harness failed: ${res.data.machine_error}`); return; }
           const items = res.data?.harnesses;
           if (!Array.isArray(items)) { ctx.pushSystem('Harness list unavailable.'); return; }
           ctx.setHarnessesList?.(items);
@@ -214,12 +375,24 @@ export function handleDomainSlash(line: string, ctx: DomainSlashContext): boolea
           const rows = items.map((h) => [
             h.id,
             h.installed ? 'installed' : 'missing',
-            h.signedIn ? 'signed-in' : 'signed-out',
+            signInState(h),
             h.permissionPreset ?? '-',
             h.version ?? '-',
           ]);
           ctx.pushSystem(['Harnesses:', ...formatTableLines(rows)].join('\n'));
         });
+        return true;
+      }
+      if (sub === 'check') {
+        if (!rest[1]) { ctx.pushSystem('Use /harness check <id>; /harness list shows the ids.'); return true; }
+        ctx.pushSystem(`Asking ${rest[1]}…`);
+        checkHarness(ctx, rest[1], true);
+        return true;
+      }
+      if (sub === 'import') {
+        if (!rest[1]) { ctx.pushSystem('Use /harness import <id> to list the conversations an ACP agent keeps itself.'); return true; }
+        ctx.pushSystem(rest[2] ? `Importing from ${rest[1]}…` : `Asking ${rest[1]}…`);
+        void importConversations(ctx, rest[1], rest.slice(2));
         return true;
       }
       const sid = requireSession(ctx, cmd);
@@ -416,7 +589,6 @@ export function handleDomainSlash(line: string, ctx: DomainSlashContext): boolea
 
     case 'models': {
       if (rest[0] === 'pick') {
-        ctx.client.send({ action: 'list_models' });
         ctx.openPicker('model');
         return true;
       }
@@ -475,6 +647,11 @@ export function handleDomainSlash(line: string, ctx: DomainSlashContext): boolea
 
     case 'voice': {
       requestStatus(ctx, '/voice', '/api/voice/status', voiceStatus);
+      return true;
+    }
+
+    case 'redaction': {
+      redactionCommand(ctx.currentConversation, rest, ctx.pushSystem);
       return true;
     }
 

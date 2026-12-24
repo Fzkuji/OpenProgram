@@ -48,7 +48,9 @@ describe('decisionFromFrame', () => {
     const d = decisionFromFrame({
       id: 'q4', kind: 'approval', prompt: 'Run it?',
       options: ['allow', 'deny'], tool: 'Bash', args: { cmd: 'rm -rf /' },
+      allowed_scopes: ['once', 'session'], write_root: '/srv',
     });
+    expect(d).toMatchObject({ scopes: ['once', 'session'], writeRoot: '/srv' });
     expect(d?.kind).toBe('approval');
     expect(d?.tool).toBe('Bash');
     expect(d?.args).toEqual({ cmd: 'rm -rf /' });
@@ -71,9 +73,10 @@ describe('enqueueDecision', () => {
     expect(enqueueDecision([mk('a')], mk('b')).map((d) => d.id)).toEqual(['a', 'b']);
   });
 
-  it('dedupes by id (reconnect replay safe)', () => {
-    const q = [mk('a')];
+  it('dedupes by id, and takes the version a replay names', () => {
+    const q = [mk('a'), mk('b')];
     expect(enqueueDecision(q, mk('a'))).toBe(q); // same ref, no change
+    expect(enqueueDecision(q, { ...mk('a'), expectedVersion: 4 }).map((d) => [d.id, d.expectedVersion])).toEqual([['a', 4], ['b', 1]]);
   });
 });
 

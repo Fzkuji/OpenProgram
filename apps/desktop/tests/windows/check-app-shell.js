@@ -5,7 +5,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { createOpenPaths, describeOpenPath, parseOpenPathArg } = require("../../main/windows/open-path");
-const { LOGIN_ITEM_NAME, registerWindowShellIpc } = require("../../main/windows/window-shell");
+const { LOGIN_ITEM_NAME, createWindowPins, registerWindowShellIpc } = require("../../main/windows/window-shell");
 const { createAppLanguage } = require("../../main/app-language");
 
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "op-app-shell-"));
@@ -38,6 +38,10 @@ async function describesAndDelivers() {
   assert.equal(paths.add(["app", `--open-path=${file}`]), true, "a second instance");
   for (let turn = 0; turn < 50 && delivered.length < 2; turn += 1) await new Promise((resolve) => setTimeout(resolve, 10));
   assert.deepEqual(delivered[1], { kind: "file", path: file });
+  assert.equal(paths.open(scratch), true, "named by macOS in an open-file event");
+  assert.equal(paths.open(""), false);
+  for (let turn = 0; turn < 50 && delivered.length < 3; turn += 1) await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.deepEqual(delivered[2], { kind: "folder", path: scratch });
 }
 
 function shell(options = {}) {
@@ -86,6 +90,38 @@ function pinsAndStartsAtLogin() {
   assert.equal(shell({ shell: { platform: "linux" } }).invoke("window:pin", true), false);
 }
 
+async function reopensPinned() {
+  const filePath = path.join(scratch, "pins.json");
+  const created = [];
+  const app = { on: (name, listener) => { assert.equal(name, "browser-window-created"); created.push(listener); } };
+  const open = (id) => {
+    let onTop = false;
+    const win = { id, shown: [], once(_name, fn) { this.shown.push(fn); }, isDestroyed: () => false,
+      setAlwaysOnTop(value) { onTop = value; }, isAlwaysOnTop: () => onTop };
+    created.at(-1)({}, win);
+    for (const show of win.shown) show();
+    return win;
+  };
+  const start = () => {
+    const handlers = {}, now = {};
+    registerWindowShellIpc({ ipcMain: { handle(channel, fn) { handlers[channel] = fn; } }, app, platform: "win32",
+      appDocumentWindow: () => now.win, windowId: (win) => win.id, pins: createWindowPins({ filePath }),
+      explorerMenu: { state: () => true, set: async (next) => next } });
+    return { open: (id) => (now.win = open(id)), call: (channel, value) => handlers[channel]({}, value) };
+  };
+  const first = start();
+  first.open("main");
+  assert.equal(first.call("window:pin", true), true);
+  assert.equal(first.open("window-b").isAlwaysOnTop(), false, "another window has its own pin");
+  assert.equal(first.open("main").isAlwaysOnTop(), true, "closed and opened again");
+  assert.equal(first.call("app:explorer-menu"), true);
+  assert.equal(await first.call("app:explorer-menu", false), false);
+  const second = start();
+  assert.equal(second.open("main").isAlwaysOnTop(), true, "after a restart of the App");
+  assert.equal(second.call("window:pin", false), false);
+  assert.equal(start().open("main").isAlwaysOnTop(), false);
+}
+
 function keepsTheLanguage() {
   const filePath = path.join(scratch, "language", "app-language.json");
   const first = createAppLanguage({ filePath, systemLocale: "en-US" });
@@ -113,4 +149,4 @@ function mainWiresThem() {
 pinsAndStartsAtLogin();
 keepsTheLanguage();
 mainWiresThem();
-describesAndDelivers().then(() => console.log("app shell checks passed"), (error) => { console.error(error); process.exit(1); });
+reopensPinned().then(describesAndDelivers).then(() => console.log("app shell checks passed"), (error) => { console.error(error); process.exit(1); });

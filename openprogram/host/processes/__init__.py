@@ -102,7 +102,11 @@ def start(command, cwd=None, *, store=None, tty=False, run_command=None, env=Non
         if not interactive_pty_available():
             raise ValueError("tty needs a pseudo console, which Windows has since version 10 1809")
     # Resolve sandbox policy before leaving the trusted caller context.
-    launch = backend.spawn_spec(run_command or command, cwd=cwd)
+    marked = getattr(backend, "marked", None)
+    run_command, ending = marked(run_command or command) if marked is not None else (run_command or command, None)
+    launch = backend.spawn_spec(run_command, cwd=cwd)
+    if ending is not None:
+        launch["_end"] = ending
     if env:
         launch["env"] = {**(launch.get("env") or os.environ), **env}
     if tty:

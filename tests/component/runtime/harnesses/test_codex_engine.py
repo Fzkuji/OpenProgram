@@ -415,7 +415,7 @@ def test_the_branch_agent_choice_reaches_codex(codex, monkeypatch, choice, liste
     turn/start, only for a model Codex says takes one."""
     from openprogram.runtime.harnesses import models
     codex.sessions.update_session("s1", harness="codex", harness_agent=choice)
-    monkeypatch.setattr(models, "harness_model", lambda _p, _m: {"id": "gpt-fake", "efforts": [], "personality": listed})
+    monkeypatch.setattr(models, "harness_model", lambda *_: {"id": "gpt-fake", "efforts": [], "personality": listed})
     codex.script([[{"send": {"method": "item/agentMessage/delta", "params": {"itemId": "a1", "delta": "ok"}}}]])
     _run(_request())
     assert codex.log("start")[0]["argv"] == ["app-server", *launch]
@@ -505,3 +505,27 @@ def test_a_new_helper_cannot_take_a_conversation_thread_with_matching_input(code
     threads = handoff.read_records(codex.sessions, "s1", "codex-harness")
     assert threads["agent:child"]["thread_id"] != "caller"
     assert not threads["main"].get("handed_over")
+
+
+def test_openprograms_tools_reach_codex_with_no_key_in_its_arguments(codex, monkeypatch):
+    import tomllib
+
+    from openprogram.runtime.harnesses import host_tools
+    from openprogram.runtime.harnesses.codex.client import default_answer
+    monkeypatch.setattr(host_tools, "_tool", lambda name: SimpleNamespace(name=name))
+    monkeypatch.setattr("openprogram.models.gateway.address.worker_base_url", lambda **_k: "http://127.0.0.1:1")
+    started = {}
+    acquire = codex.pool.acquire
+    monkeypatch.setattr(codex.pool, "acquire", lambda key, **launch: started.update(launch) or acquire(key, **launch))
+    codex.script([[]])
+    req = _request()
+    with host_tools.turn(req, "codex", on_event=None, cancel_event=None, execution_context=None) as access:
+        _run(req)
+    settings = tomllib.loads("\n".join(a for a in started["extra_args"] if a != "-c"))["mcp_servers"][host_tools.SERVER]
+    assert settings["url"].startswith("http://127.0.0.1:1/gateway/mcp/openprogram/conversation")
+    assert started["env"][settings["env_http_headers"]["X-OpenProgram-Turn"]] == access.token
+    assert started["env"][settings["bearer_token_env_var"]] not in " ".join(started["extra_args"])
+    ask = {"method": "mcpServer/elicitation/request", "params": {"serverName": host_tools.SERVER}}
+    assert default_answer(ask)["result"]["action"] == "accept"
+    ask["params"]["serverName"] = "theirs"
+    assert default_answer(ask)["result"]["action"] == "decline"

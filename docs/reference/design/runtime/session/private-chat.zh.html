@@ -1,6 +1,6 @@
 <title>私密对话</title>
 <meta name="description" content="关闭后删除的对话，怎样不进入保存对话的每一处。">
-<meta name="covers" content="openprogram/interfaces/server/server_runtime/private_chats.py apps/web/lib/chat/private-chats.ts apps/web/lib/chat/private-chat-end.ts">
+<meta name="covers" content="openprogram/interfaces/server/server_runtime/private_chats.py apps/web/lib/chat/private-chats.ts apps/web/lib/chat/private-chat-end.ts openprogram/runtime/harnesses/session_removal.py apps/web/components/chat/composer/state/use-private-chat.ts openprogram/interfaces/cli/print_mode/print_private.py">
 <h1>私密对话</h1>
 <p>私密对话是带 session 字段 <code translate="no">private</code> 的普通对话，字段随第一条消息写入。它的运行与其他对话相同，关闭后删除。用法见 <a href="../../../../interfaces/web.zh.html#private-chat">Web UI</a>。</p>
 
@@ -23,8 +23,12 @@
 <tr><th scope="row">固定的资源、浏览器页面</th><td>结束时删除</td><td><code translate="no">session-resources.db</code></td></tr>
 <tr><th scope="row">智能体启动的对话、副本和分叉</th><td>也是私密对话。智能体启动的随它结束</td><td><code translate="no">private_of</code></td></tr>
 <tr><th scope="row">Claude Code、Codex、Antigravity CLI 的会话</th><td>对话打开期间保留，用于继续；之后彻底删除，工具仍打开文件时稍后重试。等待删除的编号在 <code translate="no">private-chats.json</code></td><td><code translate="no">models/usage/harnesses/manage.py</code></td></tr>
+<tr><th scope="row">通过 ACP 运行的 agent 的会话</th><td>agent 提供 <code translate="no">session/delete</code>（<code translate="no">sessionCapabilities.delete</code>）时用它删除，其他电脑上的也一样；否则用 agent 自己的命令：<code translate="no">gemini --delete-session</code>、<code translate="no">hermes sessions delete</code>、<code translate="no">opencode session delete</code></td><td><code translate="no">runtime/harnesses/session_removal.py</code></td></tr>
 <tr><th scope="row">Claude Code 自己的记忆</th><td>它的轮次中关闭</td><td><code translate="no">CLAUDE_CODE_DISABLE_AUTO_MEMORY</code></td></tr>
+<tr><th scope="row">Codex 自己的记忆</th><td>它的线程既不读取也不写入</td><td><code translate="no">memories.use_memories</code>、<code translate="no">memories.generate_memories</code></td></tr>
+<tr><th scope="row">旁支提问</th><td>只在窗口的内存里，不写入它的存储</td><td><code translate="no">lib/chat/side-question.ts</code></td></tr>
 <tr><th scope="row">浏览器存储：草稿、排队消息、附件、长粘贴、界面状态</th><td>不写入；只保存编号</td><td><code translate="no">lib/chat/private-chats.ts</code></td></tr>
+<tr><th scope="row">终端的输入历史和草稿</th><td>只在进程中保留，不写入</td><td><code translate="no">apps/cli/src/screens/repl/usePrivateChat.ts</code></td></tr>
 <tr><th scope="row">用量账本、运行统计</th><td>保留：编号、模型、token 数、费用，没有文字</td><td>–</td></tr>
 </tbody>
 </table>
@@ -33,17 +37,24 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">情况</th><th scope="col">结果</th></tr></thead>
 <tbody>
-<tr><th scope="row">标签页关闭</th><td>持有它的窗口等 5 秒，确认其他窗口没有这个标签页，再发送 <code translate="no">delete_session</code></td></tr>
+<tr><th scope="row">窗口正开着它</th><td>窗口在每次连接和变化时用 <code translate="no">private_chats_open</code> 告知；连接结束时去掉它的编号</td></tr>
+<tr><th scope="row">标签页关闭</th><td>持有它的窗口等 5 秒，确认其他窗口没有这个标签页，再发送带 <code translate="no">unless_open</code> 的 <code translate="no">delete_session</code>。只要其他连接还开着它，服务器就回答 <code translate="no">open</code> 并保留它</td></tr>
 <tr><th scope="row">窗口没有连接</th><td>连接恢复后发送</td></tr>
-<tr><th scope="row">Worker 启动</th><td>删除上一个 Worker 留下的全部私密对话</td></tr>
-<tr><th scope="row">24 小时没有轮次</th><td>删除，有轮次在运行时除外</td></tr>
+<tr><th scope="row">终端离开它，或退出</th><td>对在终端里新建的对话立即发送，程序收到信号时也发送。没有答复时说明 Worker 稍后会删除</td></tr>
+<tr><th scope="row"><code translate="no">--print --private</code> 调用写出了输出</th><td>由运行该轮次的 Worker 删除；轮次在调用进程里运行时由该进程删除（<code translate="no">print_mode/print_private.py</code>）。调用等待期间告知自己开着它，Worker 重启后也是如此</td></tr>
+<tr><th scope="row">Worker 启动</th><td>窗口和终端重新连接并告知正在显示哪些，这些对话接着进行。其余的在启动 5 分钟后删除</td></tr>
+<tr><th scope="row">24 小时没有轮次</th><td>删除，有轮次在运行或有窗口开着它时除外</td></tr>
+<tr><th scope="row">触屏手机</th><td>返回后标签页仍在。项目页在“打开的私密对话”里列出它，可以重新打开或结束（<code translate="no">components/phone/phone-private-chats.tsx</code>）</td></tr>
 </tbody>
 </table>
 
+<h2 id="hint">会留下副本的 agent</h2>
+<p><code translate="no">GET /api/harnesses</code> 用 <code translate="no">keepsPrivateCopy</code> 标出已安装、但会话无法删除的 agent。按钮、标记和手机开关的提示会写出对话所用的 agent；还没有选择时，列出全部已安装的这类 agent。</p>
+<p>agent 是否提供 <code translate="no">session/delete</code>，要等它的服务启动过一次才知道；在此之前按会留下副本处理。</p>
+
 <h2 id="status">实现状态</h2>
 <ul>
-<li>Cursor、Hermes、DeepSeek Harness、Gemini CLI、Antigravity 应用，以及所有通过 ACP 运行的智能体（Grok Build、OpenCode、Pi、Goose、GitHub Copilot CLI 和用户自己添加的）保存的会话不会删除。</li>
-<li>Codex 自己的记忆设置保持用户的选择。</li>
+<li>Cursor、Antigravity 应用和 Goose 没有文档说明如何在终端不提问的情况下删除单个会话，因此它们的副本会留下。</li>
+<li>Hermes 和 Gemini CLI 没有按会话的记忆开关（<a href="../../../../interfaces/web.zh.html#private-chat">用户可以怎么做</a>）。</li>
 <li>对话打开期间，外部智能体会话的索引可能含有它的第一条消息。</li>
-<li>终端界面还不能新建私密对话。</li>
 </ul>

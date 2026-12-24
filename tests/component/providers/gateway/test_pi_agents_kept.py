@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import pytest
 
-from .test_pi_agents import GW, MODELS, _json, _write, home  # noqa: F401 - the fixture
+from .test_pi_agents import GW, MODELS, _json, _mothx, _write, home  # noqa: F401 - the fixture
 
 
 def _serve(monkeypatch, ids):
@@ -264,7 +264,7 @@ def test_pi_thinking_and_protocol(home) -> None:
 
 def test_mothx_thinking(home) -> None:
     from openprogram.models.gateway.agents import engine
-    path = home / ".mothx" / "settings.json"
+    path = _mothx(home)
     engine.connect("mothx", {"model": "deepseek/deepseek-chat", "effort": "max"})
     assert _json(path)["defaultThinkingLevel"] == "max"
     engine.disconnect("mothx")

@@ -11,29 +11,40 @@ request becomes a placeholder, and the reply's events, the tool calls the
 agent runs included, get the real values back (:func:`restored`). It runs off the event
 loop as one known wait of the held turn (``unrouted.note_masking``), so a
 large request is never stopped for it. Off, nothing is done.
+
+Requests the gateway doesn't read as a conversation are masked as JSON
+(:func:`masked_json`): a provider's own API, ChatGPT's own models for Codex, a
+remote compaction, embeddings, images, videos, speech and decisions.
 """
 from __future__ import annotations
 
 import asyncio
-from typing import Any, Optional
+import json
+from typing import Any, Mapping, Optional
 
 
-async def masked(context: Any) -> tuple[Any, Optional[Any]]:
+async def masked(context: Any, agent: str = "") -> tuple[Any, Optional[Any]]:
     """``context`` as it goes upstream, and the vault its real values are
     kept in; the context as it came and ``None`` when redaction is off or
-    there was nothing to mask."""
+    there was nothing to mask. What was hidden is noted for ``agent``."""
     from openprogram.models.providers.request_hygiene.redaction import (
         new_vault,
+        note_hidden,
         redact_context,
         redaction_enabled,
     )
     if not redaction_enabled():
         return context, None
     from .unrouted import note_masking
+
+    def work() -> tuple[Any, Any]:
+        vault = new_vault()
+        out = redact_context(context, vault)
+        note_hidden(vault, context, agent=agent or "gateway")
+        return out, vault
     done = note_masking()
     try:
-        vault = new_vault()
-        out = await asyncio.to_thread(redact_context, context, vault)
+        out, vault = await asyncio.to_thread(work)
     finally:
         done()
     return (out, vault) if vault else (context, None)
@@ -47,15 +58,64 @@ def restored(events: Any, vault: Optional[Any]) -> Any:
     return restoring_stream(events, vault)
 
 
-def holds_secret(body: Any) -> bool:
-    """Whether a request's JSON body has something to mask, with request
-    redaction on."""
-    from openprogram.models.providers.request_hygiene.redaction import collect_secrets, new_vault, redaction_enabled
-    if not redaction_enabled():
-        return False
-    vault = new_vault()
-    collect_secrets(body, vault)
-    return bool(vault)
+async def masked_json(body: Any, agent: str, *, note: str = "", keep: bool = False) -> tuple[Any, Optional[Any]]:
+    """A JSON body the gateway sends on in the provider's own protocol, masked
+    as :func:`masked` masks a conversation: a turn passed on as the agent
+    wrote it, an embedding, an image, a speech, a decision. ``note``: the
+    turn's protocol, whose instructions tell the model of the placeholders."""
+    from openprogram.models.providers.request_hygiene.raw_requests import hide
+
+    from .unrouted import note_masking
+    done = note_masking()
+    try:
+        return await asyncio.to_thread(hide, body, note=note, agent=agent or "gateway", keep=keep)
+    finally:
+        done()
 
 
-__all__ = ["holds_secret", "masked", "restored"]
+async def masked_bytes(body: bytes, headers: Mapping[str, str], agent: str, *, note: str = "",
+                       keep: bool = False) -> tuple[bytes, dict[str, str], Optional[Any]]:
+    """:func:`masked_json` of a body not read yet, and the headers it goes out
+    with: both as they came when the body is no JSON or holds nothing to mask."""
+    sent = dict(headers)
+    if not body:
+        return body, sent, None
+    encoding = next((value for name, value in sent.items() if name.lower() == "content-encoding"), "")
+    try:
+        data = json.loads(await asyncio.to_thread(decoded, body, encoding))
+    except Exception:  # noqa: BLE001 - a file, a form, or an encoding not read here
+        return body, sent, None
+    out, vault = await masked_json(data, agent, note=note, keep=keep)
+    if vault:
+        body = json.dumps(out, ensure_ascii=False).encode("utf-8")
+        sent = {name: value for name, value in sent.items() if name.lower() not in ("content-encoding", "content-length")}
+    return body, sent, vault
+
+
+def decoded(body: bytes, encoding: str) -> bytes:
+    """A request body as it was before its ``Content-Encoding``: Codex sends a
+    ChatGPT turn zstd-compressed (``request_compression.py``)."""
+    encoding = (encoding or "").strip().lower()
+    if encoding in ("", "identity"):
+        return body
+    if encoding == "zstd":
+        import zstandard
+        return zstandard.ZstdDecompressor().decompressobj().decompress(body)
+    if encoding == "gzip":
+        import gzip
+        return gzip.decompress(body)
+    if encoding == "deflate":
+        import zlib
+        return zlib.decompress(body)
+    raise ValueError(f"a body in {encoding!r} is not one the gateway reads")
+
+
+def restored_bytes(chunks: Any, content_type: str, vault: Optional[Any]) -> Any:
+    """A provider's answer to a masked JSON body as it streams back, with the real values."""
+    if vault is None:
+        return chunks
+    from openprogram.models.providers.request_hygiene import raw_requests
+    return raw_requests.restored_bytes(chunks, content_type, vault)
+
+
+__all__ = ["decoded", "masked", "masked_bytes", "masked_json", "restored", "restored_bytes"]

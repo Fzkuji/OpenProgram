@@ -664,7 +664,8 @@ class DefaultContextEngine(ContextEngine):
                   {"ok": result.ok,
                    "tokens_before": result.tokens_before,
                    "tokens_after": result.tokens_after,
-                   "reason": result.reason},
+                   "reason": result.reason,
+                   "trigger": "manual" if result.reason == "manual" else "auto"},
                   {"session": session_id})
         return result
 

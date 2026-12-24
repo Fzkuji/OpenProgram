@@ -21,14 +21,16 @@ import { retryDelay } from "@/lib/abilities/kept-read";
 import { useTranslation } from "@/lib/i18n";
 import { SECONDS, useNow } from "@/lib/clock/use-now";
 import { SPOKEN_LANGUAGES } from "@/lib/voice/spoken-languages";
-import { bridge, run, start as startRun, type AudioStatus, type CaptureError } from "./api";
+import { bridge, run, start as startRun, type AudioStatus, type CaptureError, type PlayingProgram } from "./api";
 import {
-  captureErrorMessage, chunkProgress, clock, languageLabel, recordingNote, shownState, speakerLabel, stateLabel,
+  captureErrorMessage, chunkProgress, clock, languageLabel, programChoice, recordingNote, shownState, speakerLabel, stateLabel,
   systemAudioOf, type MeetingDocument, type MeetingStatus, type Readiness, type TranscriptLine,
 } from "./meeting-format";
 import styles from "./meeting.module.css";
 
 const MAX_SECONDS = 4 * 3600;
+/** How often the programs that play sound are read while a meeting can be started. */
+const PROGRAMS_MS = 5000;
 const MACOS = /Mac OS X/.test(navigator.userAgent);
 const WINDOWS = /Windows/.test(navigator.userAgent);
 
@@ -71,6 +73,11 @@ export function MeetingWindow() {
   const [summarizing, setSummarizing] = useState(false);
   const [title, setTitle] = useState("");
   const [language, setLanguage] = useState("");
+  /** The programs that can be recorded alone; null where only the whole computer can be. */
+  const [programs, setPrograms] = useState<PlayingProgram[] | null>(null);
+  const [program, setProgram] = useState<PlayingProgram | null>(null);
+  /** Whether the sound of all programs can be recorded where one alone cannot; null until it is known. */
+  const [computer, setComputer] = useState<boolean | null>(null);
   const [asking, setAsking] = useState(false);
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState<CaptureError | null>(null);
@@ -115,6 +122,24 @@ export function MeetingWindow() {
   const startedAt = recording ? (audio?.microphone.startedAt ?? recording.started_at * 1000) : 0;
   const now = useNow(active && recording ? SECONDS : null, startedAt);
 
+  // The list changes as programs join calls; it is read while there is something to choose.
+  useEffect(() => {
+    if (active) return;
+    let live = true;
+    const read = () => {
+      if (document.visibilityState === "hidden") return;
+      void bridge().audio.programs?.().then(list => {
+        if (!live) return;
+        setPrograms(list.available ? list.programs : null);
+        setComputer(list.available ? null : list.computer);
+      }).catch(() => {});
+    };
+    read();
+    const timer = setInterval(read, PROGRAMS_MS);
+    return () => { live = false; clearInterval(timer); };
+  }, [active]);
+  const { id: chosenProgram, closed: closedProgram } = programChoice(program, programs ?? []);
+
   async function begin() {
     setAsking(false);
     setStarting(true);
@@ -122,7 +147,8 @@ export function MeetingWindow() {
     try {
       await changeDocument(value => { value.prefs = { ...value.prefs, explained: true, language }; });
       const meeting = await run<MeetingStatus>("start", language ? { title: title.trim(), language } : { title: title.trim() });
-      const started = await bridge().audio.start({ key: meeting.id, tracks: ["mic", "system"], max_seconds: MAX_SECONDS });
+      const started = await bridge().audio.start({ key: meeting.id, tracks: ["mic", "system"], max_seconds: MAX_SECONDS,
+        ...(chosenProgram ? { program: chosenProgram } : {}) });
       if (!started.ok) {
         setError(started.error);
         await run("delete", { id: meeting.id }).catch(() => {});
@@ -231,6 +257,34 @@ export function MeetingWindow() {
                 ]}
               />
             </div>
+            {programs && <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className={styles.lead}>{text("Other side", "对方的声音")}</span>
+              <SimpleSelect
+                className="w-auto max-w-full"
+                label={text("Record the sound of", "录制哪里的声音")}
+                value={chosenProgram}
+                onValueChange={id => setProgram(programs.find(item => item.id === id) ?? null)}
+                options={[
+                  { value: "", label: text("The whole computer", "整台电脑") },
+                  ...programs.map(item => ({ value: item.id, label: item.playing ? text(`${item.name} (playing)`, `${item.name}（正在播放）`) : item.name })),
+                ]}
+              />
+            </div>}
+            {programs && !programs.length && <p className={styles.lead}>{text(
+              "A program can be recorded alone once it plays sound: join the call first.",
+              "程序播放声音后才能单独录制：请先加入通话。",
+            )}</p>}
+            {programs && closedProgram && <p className={styles.notice} role="status">{text(
+              `${closedProgram} is closed. The sound of the whole computer is recorded, unless ${closedProgram} plays sound again before you start.`,
+              `${closedProgram} 已关闭。将录制整台电脑的声音，除非它在开始之前再次播放声音。`,
+            )}</p>}
+            {computer !== null && <p className={styles.lead}>{computer ? text(
+              "The sound of all programs is recorded: mute or close those that do not belong to the call.",
+              "会录制所有程序的声音：请将与通话无关的程序静音或关闭。",
+            ) : text(
+              "This computer's sound cannot be recorded here, only your microphone. The other side is heard through your loudspeakers.",
+              "这里无法录制电脑声音，只能录制你的麦克风。对方的声音需要通过扬声器播放才能录到。",
+            )}</p>}
             <div className="flex justify-end">
               <Button type="button" disabled={starting || phase !== "idle"} onClick={() => explained ? void begin() : setAsking(true)}>
                 {starting ? text("Starting…", "正在开始…") : text("Start recording", "开始录制")}
@@ -344,6 +398,10 @@ function MeetingDetail({ meeting, onSummarize, onOpenConversation }: {
         {meeting.system_audio === "unavailable" && <p className={styles.notice}>{text(
           "The computer's sound was not recorded in this meeting; the other side was heard only through your microphone.",
           "这场会议没有录到电脑声音；对方的声音只通过你的麦克风录到。",
+        )}</p>}
+        {meeting.system_audio === "recording" && meeting.system_audio_program && <p className={styles.notice}>{text(
+          `Of the computer's sound, only ${meeting.system_audio_program} was recorded, while it was open.`,
+          `电脑声音中只录了 ${meeting.system_audio_program}，并且只在它打开期间。`,
         )}</p>}
         {meeting.failed > 0 && <p className={styles.notice}>{text(
           `${meeting.failed} chunks could not be transcribed: ${meeting.errors.at(-1) ?? ""}`,

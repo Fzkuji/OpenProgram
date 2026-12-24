@@ -7,7 +7,7 @@ from pathlib import Path
 
 from openprogram.host._platform.filesystem import filesystem_path
 
-from .paths import one_row_per_file, path_key
+from .paths import is_elsewhere, one_row_per_file, path_key
 from .prompt_checkpoints import PromptCheckpoints, writers_after
 from .store import text_lines
 
@@ -90,7 +90,7 @@ def _line_counts(current: dict, target: dict, path: str) -> tuple[int, int] | No
     def read(state: dict, source: str | None) -> list[str] | None:
         if state.get("kind") in {"absent", "mesh_absent"}:
             return []
-        if not source or str(source).startswith("mesh://"):
+        if not source or is_elsewhere(source):
             return None
         source = filesystem_path(source)
         if int(state.get("size") or os.path.getsize(source)) > STATS_MAX_BYTES:
@@ -152,7 +152,7 @@ def build_restore_plan(
 
     for path in sorted(targets):
         target = targets[path]
-        is_mesh = str(path).startswith("mesh://") or target.get("kind") in {"mesh_file", "mesh_absent"}
+        is_mesh = is_elsewhere(path) or target.get("kind") in {"mesh_file", "mesh_absent"}
         current = journal._inspect_state(path)
         kind = current.get("kind")
         target_kind = target.get("kind")

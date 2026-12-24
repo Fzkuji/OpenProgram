@@ -78,9 +78,9 @@ def test_a_session_still_open_elsewhere_is_tried_again(store, monkeypatch):
     tried = []
     monkeypatch.setattr(private_chats, "_RETRY_SECONDS", 0)
     monkeypatch.setattr(private_chats, "_remove_session", lambda *row: tried.append(row) or next(replies))
-    private_chats._write_waiting([("claude", "s1")])
+    private_chats._write_waiting([("claude", "s1", "/work", "")])
     private_chats._remove_waiting()
-    assert tried == [("claude", "s1")] * 2
+    assert tried == [("claude", "s1", "/work", "")] * 2
     assert private_chats._read_waiting() == []
 
 
@@ -125,3 +125,88 @@ def test_no_turn_of_the_runtimes_own_starts_while_it_is_deleted(store):
         assert ServerRunSlot().reserve("local_p", "notice", lock_wait=0) is False
         store.delete_session("local_p")
     assert ServerRunSlot().reserve("local_p", "notice", lock_wait=0) is False
+
+
+def test_a_chat_that_another_window_shows_is_not_ended_by_closing_one_tab(store):
+    import asyncio
+    import json
+
+    from openprogram.interfaces.server.websocket_actions.session import lifecycle
+
+    class Window:
+        def __init__(self):
+            self.said = []
+
+        async def send_text(self, text):
+            self.said.append(json.loads(text)["data"]["status"])
+
+    store.create_session("local_p", "main", **private_chats.session_fields(True))
+    first, second = Window(), Window()
+    deleted = []
+
+    async def both(monkeypatch):
+        async def delete(session_id):
+            deleted.append(session_id)
+
+        monkeypatch.setattr(lifecycle, "delete_session_now", delete)
+        for window in (first, second):
+            await lifecycle.handle_private_chats_open(window, {"session_ids": ["local_p"]})
+        close = {"session_id": "local_p", "unless_open": True, "request_id": "r1"}
+        await lifecycle.handle_private_chats_open(first, {"session_ids": []})
+        await lifecycle.handle_delete_session(first, close)
+        assert deleted == [] and first.said == ["open"]
+        private_chats.release(second)       # its connection ended with the window
+        await lifecycle.handle_delete_session(first, close)
+        assert deleted == ["local_p"] and first.said == ["open", "deleted"]
+
+    with pytest.MonkeyPatch.context() as patch:
+        asyncio.run(both(patch))
+
+
+@pytest.mark.parametrize("shown", [True, False])
+def test_after_a_restart_only_what_no_window_shows_ends(store, monkeypatch, shown):
+    import asyncio
+
+    from openprogram.interfaces.server.websocket_actions.session import lifecycle
+
+    store.create_session("local_p", "main", **private_chats.session_fields(True))
+    monkeypatch.setattr(private_chats, "_started_at", float("inf"))
+    monkeypatch.setattr(private_chats, "CLAIM_SECONDS", 0.05)
+    monkeypatch.setattr(private_chats, "_LOOK_EVERY_SECONDS", 0.01)
+    ended = []
+
+    async def delete(session_id):
+        ended.append(session_id)
+
+    monkeypatch.setattr(lifecycle, "delete_session_now", delete)
+    window = object()
+
+    async def start():
+        stop = asyncio.Event()
+        worker = asyncio.create_task(private_chats.run(stop))
+        if shown:
+            private_chats.set_open(window, ["local_p"])
+        await asyncio.sleep(0.4)
+        stop.set()
+        await worker
+
+    try:
+        asyncio.run(start())
+    finally:
+        private_chats.release(window)
+    assert ended == ([] if shown else ["local_p"])
+
+
+def test_the_sessions_of_every_agent_are_named(store, monkeypatch):
+    from openprogram.runtime.harnesses import handoff, session_removal
+
+    store.create_session("local_p", "main", **private_chats.session_fields(True))
+    handoff.write_record(store, "local_p", "goose-harness", "main", {"thread_id": "g1", "cwd": "/w"})
+    handoff.write_record(store, "local_p", "codex-harness", "main", {"thread_id": "c1", "cwd": "/w"})
+    rows = private_chats.engine_sessions("local_p")
+    assert sorted(rows) == [("codex", "c1", "/w", ""), ("goose-harness", "g1", "/w", "")]
+    asked = []
+    monkeypatch.setattr(session_removal, "remove", lambda *row: asked.append(row) or True)
+    assert private_chats._remove_session("goose-harness", "g1", "/w", "")
+    assert private_chats._remove_session("hermes", "h1", "", "")
+    assert asked == [("goose-harness", "g1", "/w", ""), ("hermes-harness", "h1", None, "")]

@@ -2,7 +2,20 @@
 // (openprogram/state/worktree/pull_requests.py,
 // openprogram/operations/pull_request_repair.py), and the words made of it.
 // Plain TypeScript so tests load it.
+import type { Refusal } from "./github-problems";
 import type { PrChecks } from "./pr-checks";
+
+/** Which pull requests the list shows: open ones, or the closed and merged ones. */
+export type PullRequestFilter = "all" | "mine" | "review" | "closed";
+
+export interface PullRequestPage {
+  pulls: PullRequestRow[];
+  repository: string;
+  /** How many the filter has, on all pages. */
+  total: number;
+  /** Where the next page begins; null on the last one. */
+  after: string | null;
+}
 
 export interface PullRequestRow {
   number: number;
@@ -11,10 +24,14 @@ export interface PullRequestRow {
   author: string;
   branch: string;
   base: string;
+  /** OPEN, CLOSED or MERGED. */
+  state?: string;
   is_draft: boolean;
   review_decision: string | null;
   updated_at: string | null;
   checks: PrChecks | null;
+  /** The automatic repair, where it is on or ended without success. */
+  repair?: PullRequestRepair | null;
 }
 
 export interface CheckRow {
@@ -22,6 +39,8 @@ export interface CheckRow {
   url: string | null;
   conclusion: string;
   outcome: "passed" | "failed" | "pending";
+  /** The rules of the base branch ask for it. */
+  required?: boolean;
 }
 
 export interface PullRequestComment {
@@ -44,6 +63,7 @@ export interface ReviewThread {
   /** The last lines of the diff the thread is on. */
   diff: string;
   comments: PullRequestComment[];
+  comments_left_out?: number;
 }
 
 export type MergeMethod = "squash" | "merge" | "rebase";
@@ -70,11 +90,67 @@ export interface PullRequest {
   comments: PullRequestComment[];
   threads: ReviewThread[];
   threads_left_out: number;
+  /** The most review threads the worker reads of one pull request. */
+  threads_limit: number;
+  /** The signed-in person opened it. */
+  own: boolean;
+  /** They may change title and text, mark it ready or turn it into a draft. */
+  can_edit: boolean;
+  can_close?: boolean;
+  can_reopen?: boolean;
+  /** The text as GitHub has it, for editing it; null where they may not. */
+  body_source?: string | null;
+  /** The base branch has new commits, and they may take them in. */
+  can_update_branch: boolean;
+  archived: boolean;
   can_merge: boolean;
   merge_methods: MergeMethod[];
   merge_method: MergeMethod | null;
   auto_merge_allowed: boolean;
   auto_merge: boolean;
+  /** The base branch merges through a queue. */
+  merge_queue: boolean;
+  /** Its place in that queue; null outside it. */
+  queue: { position: number | null; state: string } | null;
+}
+
+/** A file a pull request changes. */
+export interface ChangedFile {
+  path: string;
+  old_path: string | null;
+  op: "add" | "delete" | "rename" | "modify";
+  added: number;
+  removed: number;
+  /** Null where GitHub gives none: a binary, a very large or an only renamed file. */
+  diff: string | null;
+}
+
+export interface PullRequestChanges {
+  files: ChangedFile[];
+  total: number;
+  /** The next page; null on the last one. */
+  next: number | null;
+  /** The commit the files were read at. */
+  head: string;
+}
+
+/** A comment on a line of the diff, written and not sent yet. */
+export interface LineComment {
+  id: string;
+  path: string;
+  side: "old" | "new";
+  line: number;
+  quote: string;
+  body: string;
+  /** The commit whose diff has the line. */
+  head: string;
+}
+
+/** The comments in the order they are sent: a review is about one commit, so
+ *  those on an earlier one go first, by themselves. */
+export function reviewsToSend(lines: readonly LineComment[], head: string): { head: string; lines: LineComment[] }[] {
+  const earlier = [...new Set(lines.map((row) => row.head))].filter((commit) => commit !== head);
+  return [...earlier, head].map((commit) => ({ head: commit, lines: lines.filter((row) => row.head === commit) }));
 }
 
 /** The automatic repair of a pull request's failed checks. */
@@ -84,7 +160,34 @@ export interface PullRequestRepair {
   status: "off" | "active" | "escalated";
   attempts: number;
   max_attempts: number;
+  /** The conversation it runs in; null when that was deleted. */
   session_id: string | null;
+  session_title: string | null;
+  /** Why it is not on any more. */
+  ended: "attempts" | "conversation_deleted" | "no_chat" | "folder_missing" | "merged" | "closed" | "switched_off" | null;
+  /** When the checks were last read, in seconds. */
+  checked_at: number | null;
+  /** What a start waits for: the other checks, or the conversation's turn. */
+  waiting: "checks" | "conversation" | null;
+  /** Why the checks could not be read the last time. */
+  problem: Refusal | null;
+}
+
+/** What a new pull request of the folder's branch starts with. */
+export interface PullRequestDraft {
+  branch: string | null;
+  has_remote: boolean;
+  base: string | null;
+  bases: string[];
+  title: string;
+  body: string;
+  /** Commits the base branch has not. */
+  commits: number;
+  commits_more: boolean;
+  /** Changed files that no commit has yet. */
+  uncommitted: number;
+  existing: { number: number; url: string } | null;
+  problem: Refusal | null;
 }
 
 type Text = (en: string, zh: string) => string;
@@ -117,27 +220,91 @@ export interface MergeState {
   reason: string | null;
 }
 
+/** What the base branch still waits for, as far as GitHub tells it. */
+function unmetRules(pull: PullRequest, text: Text): string {
+  const required = pull.checks.filter((row) => row.required && row.outcome !== "passed");
+  const failed = required.filter((row) => row.outcome === "failed").map((row) => row.name);
+  const running = required.filter((row) => row.outcome === "pending").map((row) => row.name);
+  const parts = [
+    pull.review_decision === "CHANGES_REQUESTED" ? text("a reviewer asked for changes", "审阅者要求修改") : "",
+    pull.review_decision === "REVIEW_REQUIRED" ? text("an approving review is missing", "缺少批准的审阅") : "",
+    failed.length ? text(`required checks failed: ${failed.join(", ")}`, `必需的检查未通过：${failed.join("、")}`) : "",
+    running.length ? text(`required checks are running: ${running.join(", ")}`, `必需的检查正在运行：${running.join("、")}`) : "",
+  ].filter(Boolean);
+  return parts.length
+    ? text(`The rules of ${pull.base} are not met yet: ${parts.join("; ")}.`, `还不满足 ${pull.base} 的规则：${parts.join("；")}。`)
+    : text(`The rules of ${pull.base} are not met yet: a review, a required check or an unresolved comment.`,
+      `还不满足 ${pull.base} 的规则：审阅、必需的检查或未解决的评论。`);
+}
+
 /** What the merge buttons offer, from GitHub's own merge state. */
 export function mergeState(pull: PullRequest, text: Text): MergeState {
   const no = (reason: string, whenReady = false): MergeState => ({ now: false, whenReady, reason });
   if (pull.state === "MERGED") return no(text("Merged.", "已合并。"));
   if (pull.state !== "OPEN") return no(text("Closed.", "已关闭。"));
+  if (pull.queue) {
+    return no(pull.queue.state === "UNMERGEABLE"
+      ? text("It is in the merge queue, but cannot be merged: its checks failed there or it conflicts.", "它在合并队列中，但无法合并：队列中的检查未通过，或有冲突。")
+      : pull.queue.position
+        ? text(`In the merge queue, at position ${pull.queue.position}. GitHub merges it.`, `在合并队列中，第 ${pull.queue.position} 位。GitHub 会合并它。`)
+        : text("In the merge queue. GitHub merges it.", "在合并队列中。GitHub 会合并它。"));
+  }
+  if (pull.archived) return no(text("The repository is archived: nothing can be merged into it.", "此仓库已归档，无法合并。"));
   if (!pull.can_merge) return no(text("Your GitHub account may not merge into this repository.", "你的 GitHub 账号没有合并到此仓库的权限。"));
-  if (pull.is_draft) return no(text("This is a draft.", "这是草稿 PR。"));
+  if (pull.is_draft) return no(text("This is a draft. It can be merged once it is ready for review.", "这是草稿 PR，标记为可以审阅后才能合并。"));
   if (pull.mergeable === "CONFLICTING" || pull.merge_state === "DIRTY") {
     return no(text(`It conflicts with ${pull.base}.`, `与 ${pull.base} 有冲突。`));
   }
-  if (pull.merge_state === "BLOCKED") {
-    return no(text("The rules of the base branch are not met yet: a review or a required check is missing.",
-      "还不满足基础分支的规则：缺少审阅或必需的检查。"), pull.auto_merge_allowed);
-  }
-  if (pull.merge_state === "BEHIND") {
+  // A merge queue brings the branch up to date itself.
+  if (pull.merge_state === "BEHIND" && !pull.merge_queue) {
     return no(text(`The branch must be updated from ${pull.base} first.`, `需要先用 ${pull.base} 更新此分支。`), pull.auto_merge_allowed);
   }
+  if (pull.merge_state === "BLOCKED") return no(unmetRules(pull, text), pull.auto_merge_allowed);
   if (pull.mergeable === "UNKNOWN") {
     return { now: true, whenReady: false, reason: text("GitHub is still checking for conflicts.", "GitHub 仍在检查冲突。") };
   }
   return { now: true, whenReady: false, reason: null };
+}
+
+/** One line about the automatic repair: where it runs, how often it tried,
+ *  what it waits for, or why it ended. */
+export function repairNote(repair: PullRequestRepair, here: string | null, ago: (seconds: number) => string, text: Text): string {
+  const tried = text(`${repair.attempts} of ${repair.max_attempts} attempts`, `已尝试 ${repair.attempts}/${repair.max_attempts} 次`);
+  if (!repair.on) {
+    switch (repair.ended) {
+      case "attempts": return text(`Ended: checks still failed after ${repair.attempts} attempts. Switch it on to try again.`,
+        `已结束：尝试 ${repair.attempts} 次后检查仍未通过。重新开启可再次尝试。`);
+      case "conversation_deleted": return text("Ended: the conversation it ran in was deleted.", "已结束：它所在的对话已删除。");
+      case "no_chat": return text("Ended: the conversation it ran in has no message to continue.", "已结束：它所在的对话没有可以继续的消息。");
+      case "folder_missing": return text("Ended: the folder it was switched on in is gone.", "已结束：开启它时所在的文件夹已不存在。");
+      default: return text(`When checks of a new commit fail, the agent in this conversation corrects the cause and pushes, up to ${repair.max_attempts} times.`,
+        `新提交的检查未通过时，此对话中的 agent 会修复原因并推送，最多 ${repair.max_attempts} 次。`);
+    }
+  }
+  const where = repair.session_id === here ? text("On in this conversation", "已在此对话中开启")
+    : repair.session_title ? text(`On in “${repair.session_title}”`, `已在“${repair.session_title}”中开启`)
+      : text("On in another conversation", "已在另一个对话中开启");
+  const now = repair.waiting === "checks" ? text("waiting for the other checks to end", "正在等待其他检查结束")
+    : repair.waiting === "conversation" ? text("waiting for the conversation to be idle", "正在等待对话空闲")
+      : repair.checked_at ? text(`checks read ${ago(repair.checked_at)}`, `检查读取于 ${ago(repair.checked_at)}`)
+        : text("reads the checks about once a minute", "大约每分钟读取一次检查");
+  return [where, tried, now].join(" · ");
+}
+
+/** The instruction "Review with the agent…" puts in the composer. */
+export function reviewPrompt(pull: PullRequest, text: Text): string {
+  return text(
+    `Review pull request #${pull.number} (${pull.url}). Read its description, its diff and the code around it with gh and git, without changing this checkout, and tell me the problems you find with file and line, the most serious first. Do not write anything on GitHub.`,
+    `审阅 PR #${pull.number}（${pull.url}）。用 gh 和 git 阅读它的说明、差异和相关代码，不要改动当前检出，然后按严重程度告诉我发现的问题（文件和行号）。不要在 GitHub 上写任何内容。`,
+  );
+}
+
+/** The instruction "Resolve with the agent…" puts in the composer. */
+export function conflictPrompt(pull: PullRequest, text: Text): string {
+  return text(
+    `Pull request #${pull.number} (${pull.url}) conflicts with ${pull.base}. Merge ${pull.base} into the branch ${pull.branch} in a separate worktree, resolve the conflicts so that both sides keep their intent, run the relevant tests, and push. Tell me how you resolved each conflict.`,
+    `PR #${pull.number}（${pull.url}）与 ${pull.base} 有冲突。在单独的 worktree 中把 ${pull.base} 合并到分支 ${pull.branch}，解决冲突并保留双方的意图，跑相关测试后推送，然后告诉我每处冲突是怎么解决的。`,
+  );
 }
 
 /** The instruction "Answer with the agent…" puts in the composer. The agent

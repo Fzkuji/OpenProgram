@@ -81,6 +81,7 @@ export function pagesActions(set: StoreApi<CenterTabsState>["setState"], get: St
                 diffSessionId: options?.diffSessionId,
                 diffMsgId: options?.diffMsgId,
                 scrollToLine: options?.scrollToLine,
+                scrollSequence: options?.scrollToLine ? sequence : undefined,
                 highlightLines: options?.highlightLines,
               }
               : t,

@@ -18,8 +18,12 @@ export interface RecordingStatus {
   failed: number;
   errors: string[];
   system_audio: "recording" | "unavailable" | "";
-  system_audio_reason: "permission" | "unsupported" | "error" | "";
+  system_audio_reason: "permission" | "unsupported" | "program" | "error" | "";
   system_audio_message: string;
+  /** The one program whose sound is recorded; "" for the whole computer. */
+  system_audio_program: string;
+  /** That program was closed: nothing more of it is heard. */
+  system_audio_program_ended: boolean;
 }
 
 export interface MicrophoneStatus {
@@ -36,6 +40,9 @@ export interface AudioStatus {
   microphone: MicrophoneStatus;
 }
 
+/** A program whose sound can be recorded alone. */
+export interface PlayingProgram { id: string; name: string; playing: boolean }
+
 export type CaptureError = { kind: "capture"; name: string } | { kind: "server"; message: string };
 
 export interface StateDocument<T> { value: T; version: number }
@@ -51,9 +58,11 @@ interface Bridge {
   save(value: unknown, version: number): Promise<StateDocument<unknown>>;
   on(event: string, listener: (value: unknown) => void): () => void;
   audio: {
-    start(options: { key: string; tracks: string[]; max_seconds?: number }): Promise<{ ok: true; status: AudioStatus } | { ok: false; error: CaptureError }>;
+    start(options: { key: string; tracks: string[]; max_seconds?: number; program?: string }): Promise<{ ok: true; status: AudioStatus } | { ok: false; error: CaptureError }>;
     stop(): Promise<AudioStatus>;
     status(): Promise<AudioStatus>;
+    /** Those that play now first; not available where only the whole computer (`computer`), or only the microphone, can be recorded. */
+    programs(): Promise<{ available: boolean; reason: string; programs: PlayingProgram[]; computer: boolean }>;
   };
   conversations: { show(sessionId: string): Promise<boolean> };
 }

@@ -250,6 +250,9 @@ def _create_root_parser() -> argparse.ArgumentParser:
         help="Render the TUI inline and preserve terminal scrollback.")
     parser.add_argument("--screen-reader", action="store_true",
         help="Use an assistive-technology-friendly inline TUI without mouse tracking.")
+    parser.add_argument("--private", action="store_true",
+        help="Start the terminal chat with a private chat: kept nowhere, deleted when you leave it. "
+             "With --print: the call's conversation is deleted once its output is written.")
     return parser
 
 
@@ -400,6 +403,8 @@ def _add_chat_command(sub):
         help="Render inline and preserve terminal scrollback.")
     p_tui.add_argument("--screen-reader", action="store_true", default=argparse.SUPPRESS,
         help="Use an assistive-technology-friendly inline TUI without mouse tracking.")
+    p_tui.add_argument("--private", action="store_true", default=argparse.SUPPRESS,
+        help="Start with a private chat: kept nowhere, deleted when you leave it.")
 
 
 def _add_programs_command(sub):
@@ -793,26 +798,60 @@ def _add_trash_and_backup_commands(sub):
     return p_trash, p_backup
 
 
+def _add_redaction_command(sub):
+    """Add ``redaction``: the secrets hidden from model providers."""
+    p_redaction = sub.add_parser(
+        "redaction",
+        help="Secrets hidden from model providers: what was hidden, your own entries, values the model may see",
+        description="Keys, tokens and passwords go to a model provider as placeholders. Without a verb: what was "
+                    "hidden, your own entries and the values you allow. No value is ever printed.")
+    p_redaction.add_argument("--json", action="store_true", help="Print JSON")
+    verbs = p_redaction.add_subparsers(dest="redaction_verb", metavar="verb")
+    p_status = verbs.add_parser("status", help="Show what was hidden, your own entries and the values you allow")
+    p_status.add_argument("--session", metavar="ID", help="Only what was hidden in this conversation")
+    p_add = verbs.add_parser("add", help="Hide a value or a pattern of your own; the value is asked for")
+    p_add.add_argument("name", help="What lists call it")
+    p_add.add_argument("--pattern", help="Hide what matches instead of one value: * is any run of letters, digits, "
+                                         "- and _, ? is one of them, as in acme_live_*")
+    p_add.add_argument("--stdin", action="store_true", help="Read the value from standard input")
+    verbs.add_parser("remove", help="Remove an entry of your own").add_argument("id", help="The entry's id")
+    p_allow = verbs.add_parser("allow", help="Send a hidden value to model providers as it is")
+    p_allow.add_argument("id", help="The hidden value's id, as status shows it")
+    p_allow.add_argument("--project", metavar="ID|NAME", help="Only in this project (default: everywhere)")
+    verbs.add_parser("revoke", help="Hide an allowed value again").add_argument("id", help="The allowed value's id")
+    p_check = verbs.add_parser("check", help="Show what a request would hide of a file, by line")
+    p_check.add_argument("file", help="A file, or - for standard input")
+    verbs.add_parser("forget", help="Remove the values kept encrypted for reasoning only the provider can read")
+    for verb in (p_status, p_add, p_allow, p_check):
+        verb.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="Print JSON")
+
+
 def _add_import_command(sub):
     """Add ``import``: the setup of other agents on this computer."""
     p_import = sub.add_parser(
         "import",
-        help="Bring over MCP servers, skills, instructions, memories and settings "
-             "from Claude Code, Codex, Cursor, Antigravity and Hermes",
-        description="Lists what the other apps on this computer have, asks, and copies what is not "
-                    "here yet. Their files are not changed. Conversations: `openprogram sessions import`.")
+        help="Bring over MCP servers, skills, plugins, hooks, instructions, memories and settings "
+             "from Claude Code, Claude Desktop, Codex, Cursor, Antigravity and Hermes",
+        description="Lists what the other apps on this computer have, asks, and copies what is new or "
+                    "changed. Their files are not changed. Conversations: `openprogram sessions import`.")
     p_import.add_argument("items", nargs="*", metavar="ID",
         help="Only these items, by the ids --list shows (default: every one marked with *)")
     p_import.add_argument("--from", dest="import_from", default="all",
-        choices=["all", "claude-code", "codex", "cursor", "antigravity", "hermes"],
-        help="Whose setup to bring over (default: all)")
+        choices=["all", "claude-code", "claude-desktop", "codex", "cursor", "antigravity", "hermes", "projects"],
+        help="Whose setup to bring over; projects is what the folders of projects hold for them (default: all)")
     p_import.add_argument("--only", action="append", metavar="KIND",
-        choices=["mcp", "skill", "command", "instructions", "memory", "setting"],
-        help="Only this kind; may be repeated: mcp, skill, command, instructions, memory, setting")
+        choices=["mcp", "skill", "command", "plugin", "hook", "instructions", "rule_file", "memory", "setting"],
+        help="Only this kind; may be repeated: mcp, skill, command, plugin, hook, instructions, rule_file, "
+             "memory, setting")
     p_import.add_argument("--with-secrets", action="store_true",
         help="Copy the keys and tokens in the chosen items too; without it they are named and left out")
     p_import.add_argument("--list", action="store_true", dest="list_only",
         help="Show what there is and what is here already, and import nothing")
+    p_import.add_argument("--show", metavar="ID", default="",
+        help="Print what one item would bring, for an update the difference to what is here")
+    p_import.add_argument("--history", action="store_true", help="List the imports made")
+    p_import.add_argument("--undo", metavar="IMPORT", nargs="?", const="", default=None,
+        help="Take an import back, by the id --history shows (default: the last one)")
     p_import.add_argument("-y", "--yes", action="store_true", help="Import without asking")
     p_import.add_argument("--json", action="store_true", help="Print JSON")
 
@@ -1081,10 +1120,11 @@ def _add_sessions_command(sub):
         help="Import Claude Code / Codex conversations as sessions "
              "(re-running only adds what is new)")
     p_ss_imp.add_argument("paths", nargs="*",
-        help="Transcript files to import (default: every one found)")
+        help="Transcript files to import, or session IDs of an ACP agent (default: every one found)")
     p_ss_imp.add_argument("--from", dest="import_from", default="all",
-        choices=["all", "claude-code", "codex"],
-        help="Which agent's conversations to import (default: all)")
+        metavar="AGENT",
+        help="Which agent's conversations to import: claude-code, codex, or an ACP agent by its harness ID "
+             "(opencode, copilot, acp-...), which is started to list them. Default: all, Claude Code's and Codex's")
     p_ss_imp.add_argument("--since", type=float, default=None, metavar="DAYS",
         help="Only conversations active in the last DAYS days")
     p_ss_imp.add_argument("--list", action="store_true", dest="list_only",
@@ -1684,11 +1724,13 @@ def _add_mcp_command(sub):
     p_mcp_show = p_mcp_sub.add_parser("show", help="Show one server's tools + full schemas")
     p_mcp_show.add_argument("name", help="MCP server name to show")
     p_mcp_add = p_mcp_sub.add_parser("add",
-        help="Add a new MCP server (stdio command). Persists to "
-             "mcp_servers.json and spawns immediately.")
+        help="Add a server by the command that starts it, or a remote one by "
+             "its address, and connect it at once.")
     p_mcp_add.add_argument("name", help="Short identifier (used as tool prefix)")
     p_mcp_add.add_argument("server_command", metavar="command", nargs="+",
-        help="Command and args to spawn the server, e.g. `npx -y @drawio/mcp`")
+        help="Command and args to spawn the server, e.g. `npx -y @drawio/mcp`, "
+             "or the https:// address of a remote server. A remote server signs "
+             "in in the browser unless one of the options below says otherwise")
     p_mcp_add.add_argument("--env", action="append", default=None,
         metavar="KEY=VALUE",
         help="Env var to inject into the subprocess (repeatable)")
@@ -1696,6 +1738,53 @@ def _add_mcp_command(sub):
         help="Seconds for the start and for listings; a tool call may take at least as long (default: 30)")
     p_mcp_add.add_argument("--disabled", action="store_true",
         help="Create the entry but don't start it")
+    p_mcp_add.add_argument("--token", action="store_true",
+        help="Remote: ask for a bearer token instead of a sign-in")
+    p_mcp_add.add_argument("--no-auth", action="store_true",
+        help="Remote: the server needs neither a sign-in nor a token")
+    p_mcp_add.add_argument("--sse", action="store_true",
+        help="Remote: the address speaks the older SSE transport")
+    p_mcp_add.add_argument("--client-id", default="",
+        help="Remote: sign in with this OAuth client you registered yourself")
+    p_mcp_add.add_argument("--client-secret", action="store_true",
+        help="Remote: ask for the secret of that client")
+    p_mcp_add.add_argument("--redirect-port", type=int, default=0,
+        help="Remote: port of the redirect address registered with that client")
+    p_mcp_add.add_argument("--scope", default="",
+        help="Remote: OAuth scopes to ask for (default: the ones the server names)")
+    p_mcp_sub.add_parser("services",
+        help="List the services that connect by name, such as github or gmail")
+    p_mcp_connect = p_mcp_sub.add_parser("connect",
+        help="Connect one of the services: opens its sign-in page, or asks for "
+             "the token or the OAuth client it needs")
+    p_mcp_connect.add_argument("name", help="Service name (see `mcp services`)")
+    p_mcp_connect.add_argument("--client-id", default="",
+        help="OAuth client ID you registered with the service's maker")
+    p_mcp_connect.add_argument("--client-of", default="", metavar="NAME",
+        help="Use the client already entered for the server NAME of the same maker")
+    p_mcp_signin = p_mcp_sub.add_parser("signin",
+        help="Sign in to a server again, also with another account; "
+             "the present sign-in stays in use until the new one is finished")
+    p_mcp_signin.add_argument("name", help="MCP server name to sign in to")
+    p_mcp_finish = p_mcp_sub.add_parser("finish",
+        help="Finish a sign-in done in a browser on another computer: asks for "
+             "the address that browser ended on")
+    p_mcp_finish.add_argument("name", help="MCP server name that waits for a sign-in")
+    p_mcp_cancel = p_mcp_sub.add_parser("cancel", help="Stop waiting for a sign-in")
+    p_mcp_cancel.add_argument("name", help="MCP server name that waits for a sign-in")
+    p_mcp_set = p_mcp_sub.add_parser("set",
+        help="Change when and where a server runs, for which project, and how long its calls may take")
+    p_mcp_set.add_argument("name", help="MCP server name to change")
+    p_mcp_set.add_argument("--keep-running", choices=["on", "off"], default=None,
+        help="Local: on keeps it running, off starts it at the first call")
+    p_mcp_set.add_argument("--idle-minutes", default=None, metavar="MINUTES",
+        help="Local: stop it after this long without use; `default` is 30")
+    p_mcp_set.add_argument("--tool-timeout", default=None, metavar="SECONDS",
+        help="How long a tool call may stay silent; `default` is 300")
+    p_mcp_set.add_argument("--project", default=None, metavar="PROJECT",
+        help="Offer it only in the conversations of this project (its folder, name or id); `all` for every one")
+    p_mcp_set.add_argument("--cwd", default=None, metavar="FOLDER",
+        help="Local: the folder it starts in; `default` is OpenProgram's own")
     p_mcp_rm = p_mcp_sub.add_parser("rm", help="Remove a server (stop + delete config)")
     p_mcp_rm.add_argument("name", help="MCP server name to remove")
     p_mcp_rs = p_mcp_sub.add_parser("restart", help="Stop + respawn one server")
@@ -1893,6 +1982,7 @@ def build_parser() -> argparse.ArgumentParser:
     _add_diagnostic_commands(sub)
     p_trash, p_backup = _add_trash_and_backup_commands(sub)
     _add_import_command(sub)
+    _add_redaction_command(sub)
     _add_features_command(sub)
     p_sessions, p_ss_branches = _add_sessions_command(sub)
     p_execution, p_jobs = _add_execution_and_jobs_commands(sub)

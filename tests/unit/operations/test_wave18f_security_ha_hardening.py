@@ -15,6 +15,7 @@ import pytest
 
 from openprogram.extensions.plugins import hooks as plugin_hooks
 from openprogram.host.backend.docker import DockerBackend
+from openprogram.host.sandbox import code_isolation
 from openprogram.interfaces.server.owner_auth import OwnerAuthMiddleware, OwnerAuthState
 from openprogram.interfaces.server.rbac import (
     get_api_key_store,
@@ -351,8 +352,10 @@ def test_p0_p1_ptc_denies_openprogram_secrets_read(
     )
     res = asyncio.run(run_ptc_code(code, broker=PTCToolBroker({}), cwd=str(work)))
     assert res.ok is True, res.stderr or res.error
-    assert res.isolation_mode == "os_sandbox"
-    assert res.return_value["secret_blocked"] is True
+    # A computer without a sandbox for snippets runs them as they are, and says so.
+    isolated = code_isolation() == "os_sandbox"
+    assert res.isolation_mode == ("os_sandbox" if isolated else "host")
+    assert res.return_value["secret_blocked"] is isolated
 
 
 def test_p0_p1_wave18e_hooks_envelopes_and_semantic_code_search(

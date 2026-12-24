@@ -16,6 +16,7 @@ def test_forced_local_mcp_uses_shared_sandbox_invocation(tmp_path, monkeypatch):
     captured = {}
     policy = sandbox.SandboxPolicy(pass_env=("MCP_MODE",))
     monkeypatch.setattr(sandbox, "resolve_policy", lambda **_kwargs: policy)
+    monkeypatch.setattr(sandbox, "unavailable_reason", lambda: None)
 
     def fake_invocation(command, cwd=None, *, policy=None):
         captured.update(command=command, cwd=cwd, policy=policy)
@@ -39,6 +40,20 @@ def test_forced_local_mcp_uses_shared_sandbox_invocation(tmp_path, monkeypatch):
     assert params.args == ["--", "python -m 'server with space'"]
     assert params.env["MCP_MODE"] == "probe"
     assert "API_SECRET" not in params.env
+
+
+def test_a_test_without_a_sandbox_runs_as_the_saved_server_would(tmp_path, monkeypatch):
+    from openprogram.host import sandbox
+    from openprogram.extensions.mcp.client import MCPClient
+
+    monkeypatch.setattr(sandbox, "unavailable_reason", lambda: "this computer has none")
+    cfg = MCPServerConfig(name="probe", command=["python", "srv.py"], env={"API_SECRET": "theirs"})
+    tested = MCPClient(cfg, force_sandbox=True, sandbox_cwd=str(tmp_path))._local_parameters()
+    saved = MCPClient(cfg)._local_parameters()
+    assert (tested.command, tested.args, tested.env) == (saved.command, saved.args, saved.env)
+    assert tested.env["API_SECRET"] == "theirs"
+    with pytest.raises(sandbox.SandboxUnavailable, match="this computer has none"):
+        MCPClient(replace(cfg, sandbox="required"), force_sandbox=True)._local_parameters()
 
 
 def test_a_server_outside_the_sandbox_finds_installed_programs_on_windows(monkeypatch):

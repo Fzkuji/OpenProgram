@@ -22,7 +22,8 @@ import json
 import time
 from typing import Any, Optional
 
-from openprogram.state.secrets.removal import remove_secret_values
+from openprogram.state.secrets.removal import active_secret_redaction_scope, remove_secret_values
+from openprogram.state.secrets.shapes import secret_values
 from openprogram.state.store.session.nodes import WITHIN_CALL, is_spawn_branch_root
 from openprogram.state.store.session.reading.parts import call_of, input_text
 from openprogram.state.store.session.reading.text_clip import clip_with_count
@@ -44,6 +45,22 @@ def _redact(text: str) -> str:
     upstream cannot inject a non-string into the document.
     """
     return str(remove_secret_values(text))
+
+
+def _secrets_of(messages: list[dict[str, Any]]) -> set[str]:
+    """Every secret a conversation names somewhere: it is left out of the
+    export also where nothing around it says what it is."""
+    out: set[str] = set()
+    for msg in messages:
+        for field in ("content", "input"):
+            value = msg.get(field)
+            if value:
+                out.update(secret_values(value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, default=str)))
+        call = call_of(msg) if msg.get("role") == "tool" else None
+        seen = getattr(call, "seen_input", None)
+        if seen:
+            out.update(secret_values(seen if isinstance(seen, str) else json.dumps(seen, ensure_ascii=False, default=str)))
+    return out
 
 
 def _timestamp(value: Any) -> str:
@@ -326,10 +343,11 @@ def export_session(
         from openprogram.state.store.current import current_store
         store = current_store()
 
-    turns = collect_turns(session_id, head_id=head_id,
-                          include_tool_calls=include_tool_calls, store=store)
-    title = _redact(_session_title(session_id, store))
-    session_id = _redact(session_id)
+    with active_secret_redaction_scope(_secrets_of(store.get_messages(session_id))):
+        turns = collect_turns(session_id, head_id=head_id,
+                              include_tool_calls=include_tool_calls, store=store)
+        title = _redact(_session_title(session_id, store))
+        session_id = _redact(session_id)
     if export_format == "html":
         return render_html(session_id, turns, title)
     return render_markdown(session_id, turns, title)

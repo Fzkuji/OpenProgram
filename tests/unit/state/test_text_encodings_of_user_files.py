@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import logging
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -117,7 +118,8 @@ def test_plugin_commands_and_output_styles_are_read_the_same_way(tmp_path):
     from openprogram.state.user import output_style
 
     _files(tmp_path)
-    assert {row["name"]: row["prompt"] for row in loader._md_commands(tmp_path)} == dict.fromkeys(ENCODINGS, RULE)
+    plugin = SimpleNamespace(name="p", manifest=SimpleNamespace(root=tmp_path))
+    assert {row["name"]: row["prompt"] for row in loader._md_commands(plugin, ".")} == dict.fromkeys(ENCODINGS, RULE)
     assert all(output_style._read_style_file(tmp_path / f"{name}.md") == RULE for name in ENCODINGS)
     assert output_style._read_style_file(tmp_path / "broken.md") is None
 

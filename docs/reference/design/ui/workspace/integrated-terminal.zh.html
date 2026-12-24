@@ -41,8 +41,9 @@
 <tbody>
 <tr><th scope="row">Terminal Tab</th><td>项目目录下的登录 shell（macOS 为 zsh 或 bash，Windows 为 PowerShell），或用户选定的默认 shell。切 Tab 只卸载视图；关闭 Tab、销毁渲染层或停止才释放 PTY。</td></tr>
 <tr><th scope="row">Shell 菜单</th><td>点工具栏里的 shell 名称打开。可用另一个已安装的 shell 打开新 Tab，或设置默认 shell，对新终端和 Agent 打开的终端生效。Windows：PowerShell 7、Windows PowerShell、命令提示符、Git Bash、每个 WSL 发行版。macOS 和 Linux：<code translate="no">SHELL</code>、<code translate="no">/etc/shells</code>，以及 <code translate="no">PATH</code> 中的 fish、nu 和 pwsh。已卸载的 shell 退回默认 shell。</td></tr>
-<tr><th scope="row">App 重启之后</th><td>输入过内容的终端恢复之前的文本，后面一行说明原程序已结束，然后启动新的 shell。Windows 上这些文本在回滚缓冲区里，因为伪控制台启动时会清空可见行。关闭 Tab、清屏和重启进程会删除这些文本。</td></tr>
-<tr><th scope="row">Claude Code Tab</th><td>在同一目录直接运行 <code translate="no">claude</code>。</td></tr>
+<tr><th scope="row">App 重启之后</th><td>输入过内容的终端恢复之前的文本，后面一行说明原程序已结束，然后启动新的 shell。Windows 上这些文本在回滚缓冲区里，因为伪控制台启动时会清空可见行。新 shell 与原来的相同，在原 shell 最后报告的文件夹启动（<code translate="no">terminal-folder.js</code>）。关闭 Tab 和重启进程删除文本和文件夹；清屏只删除文本。</td></tr>
+<tr><th scope="row">文件夹报告</th><td>macOS 的 zsh 和 bash 通过 shell 集成报告。PowerShell 和命令提示符通过提示符（OSC 9;9），Git Bash 和 WSL 中的 bash 通过 <code translate="no">PROMPT_COMMAND</code>（OSC 9;9），只对该进程添加，排在用户自己的之后；fish 自行报告（OSC 7）。Linux 读取 shell 的 <code translate="no">/proc</code> 条目。从不采用网络文件夹。没有报告的 shell 在项目文件夹启动。</td></tr>
+<tr><th scope="row">Claude Code Tab</th><td>在同一目录直接运行 <code translate="no">claude</code>，或通过它的菜单或设置中选定的 shell 启动。</td></tr>
 <tr><th scope="row">项目未解析</th><td>短暂等待后在主目录启动，不留空白页。迟到的响应不重启。</td></tr>
 <tr><th scope="row">不可用</th><td>桥接、PTY 模块或 CLI 缺失：Tab 显示明确错误。Web 模式没有交互控件。</td></tr>
 <tr><th scope="row">主题</th><td>背景、前景、光标、选区和 ANSI 16 色来自语义 token。主题或 Custom CSS 变化只更新 xterm，PTY 和缓冲不变。</td></tr>
@@ -65,7 +66,7 @@
 <thead class="sr"><tr><th scope="col">边界</th><th scope="col">规则</th></tr></thead>
 <tbody>
 <tr><th scope="row">可执行文件</th><td>渲染层只能选预设 <code translate="no">shell</code> 或 <code translate="no">claude</code>，不能传任意 argv。shell 只传 id，由 <code translate="no">terminal-shells.js</code> 在已安装的 shell 中解析。</td></tr>
-<tr><th scope="row">保存的文本</th><td>位于 App 数据目录的 <code translate="no">terminal-history</code>，在 macOS 和 Linux 上只有用户本人可读。每个终端最多 200,000 字符、五次运行，共 64 个终端；每 30 秒、窗口关闭时和退出时写入。不含全屏程序的内容。Agent 打开的终端不保存。</td></tr>
+<tr><th scope="row">保存的文本</th><td>位于 App 数据目录的 <code translate="no">terminal-history</code>，在 macOS 和 Linux 上只有用户本人可读。每个终端最多 200,000 字符、五次运行，共 64 个终端；每 30 秒、窗口关闭时和退出时写入。不含全屏程序的内容。只在 Windows 上用 <code translate="no">safeStorage</code> 加密（<code translate="no">terminal-text-cipher.js</code>）：其他系统上它会打开钥匙串，而 App 不访问钥匙串。关闭该设置会删除这些文件。Agent 打开的终端不保存。</td></tr>
 <tr><th scope="row"><code translate="no">cwd</code></th><td>realpath 后必须是目录。PTY 绑定渲染层 sender 和终端 id。</td></tr>
 <tr><th scope="row">限制</th><td>Agent 输入 16 KiB，人工 64 KiB；工具的 cols 20–500、rows 5–200。被替换的进程不能写入新进程。</td></tr>
 <tr><th scope="row">权限</th><td>本地 App 用户的权限。没有远程沙箱。</td></tr>

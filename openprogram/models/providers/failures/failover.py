@@ -121,6 +121,36 @@ def should_failover(
     ) is not FailoverCategory.NONE
 
 
+#: Failures of the provider or the model that was picked, not of the message:
+#: a sign-in that ended, a plan without the model, an unknown model.
+_PICK_FAILURES = frozenset({
+    ErrorReason.AUTHENTICATION, ErrorReason.AUTHORIZATION, ErrorReason.NETWORK_BLOCK, ErrorReason.INVALID_REQUEST,
+})
+
+
+def _reason_of(exc: BaseException) -> ErrorReason:
+    return classify_error(exc, http_status=getattr(exc, "http_status", None),
+                          error_text=getattr(exc, "error_text", "") or "")[0]
+
+
+def another_pick_helps(exc: BaseException) -> bool:
+    """Whether a model Auto chose is given up for its next candidate.
+
+    Nobody picked the model by name, so beside :func:`should_failover` a
+    failure of the pick itself counts. A message that is too long or that a
+    provider refused for its content stays where it is.
+    """
+    if getattr(exc, "replay_blocked", False):
+        return False
+    return should_failover(exc) or _reason_of(exc) in _PICK_FAILURES
+
+
+def switch_reason(exc: BaseException) -> str:
+    """Why a model was given up: a :class:`FailoverCategory` value, or the ``ErrorReason`` of a failure in none."""
+    category = failover_category(exc)
+    return category.value if category is not FailoverCategory.NONE else _reason_of(exc).value
+
+
 # ---------------------------------------------------------------------------
 # Orchestration — try a primary model, fall back to others on a
 # failover-worthy *pre-content* failure. Off by default: a spent plan
@@ -281,6 +311,8 @@ def stream_with_failover(
     context: Any,
     options: Any,
     fallback_models: list[Any],
+    *,
+    switches: Callable[[BaseException], bool] = should_failover,
 ):
     """An EventStream that tries ``model`` then each fallback on a
     failover-worthy failure that happens *before any content* streamed.
@@ -291,6 +323,9 @@ def stream_with_failover(
     has been forwarded we are committed — any later failure propagates
     unchanged (no model switch). With an empty ``fallback_models`` this still
     works but never actually switches, so it's safe as a transparent wrapper.
+    ``switches`` says which failures go on to the next candidate. The final
+    message names the models passed over in ``failover``; when none answered,
+    the failure does (``failover`` with the last one, and ``error_model``).
     """
     from ..streams.event_stream import AssistantMessageEventStream, close_stream
 
@@ -322,11 +357,17 @@ def stream_with_failover(
         candidates = [*ranked_healthy, *ranked_degraded] if ranked_healthy else ranked_degraded
     else:
         candidates = raw_candidates
+    passed_over: list[dict[str, str]] = []
+    if candidates[0] is not model and (
+            model not in healthy or router.is_degraded(prim_prov, prim_id, min_samples=3)):
+        # It failed so often just before that another one is asked first.
+        passed_over.append({"provider": prim_prov, "model": prim_id, "reason": "circuit_open"})
+        _record_switch(passed_over[-1], candidates[0])
 
     async def _run() -> None:
         started_forwarded = False
         last_exc: Optional[BaseException] = None
-        skipped: list[dict[str, str]] = []
+        skipped: list[dict[str, str]] = list(passed_over)
         for idx, cand in enumerate(candidates):
             progress = StreamProgress()
             try:
@@ -367,10 +408,11 @@ def stream_with_failover(
                         if prefix_key:
                             router.record_prefix_affinity(prefix_key, cand_prov, cand_id)
                         probe_settled = True
-                        if skipped:
+                        others = [item for item in skipped if (item["provider"], item["model"]) != (cand_prov, cand_id)]
+                        if others:
                             message = getattr(ev, "message", None)
                             if message is not None and hasattr(message, "failover"):
-                                message.failover = list(skipped)
+                                message.failover = others
                     out.push(ev)
                     if etype in ("done", "error"):
                         await close_stream(inner, timeout=0.5)
@@ -407,14 +449,14 @@ def stream_with_failover(
                         ra_s = float(raw_ra) if isinstance(raw_ra, (int, float)) and raw_ra > 0 else 30.0
                         router.record_rate_limit(cand_prov, cand_id, retry_after_s=ra_s)
                     probe_settled = True
-                if progress.committed or is_last or not should_failover(exc):
-                    out.fail(progress.failure(exc))
+                if progress.committed or is_last or not switches(exc):
+                    out.fail(_with_tried(progress.failure(exc), skipped, cand_prov, cand_id, exc))
                     return
                 nxt = candidates[idx + 1]
                 skipped.append({
                     "provider": str(getattr(cand, "provider", "") or ""),
                     "model": str(getattr(cand, "id", "") or ""),
-                    "reason": failover_category(exc).value,
+                    "reason": switch_reason(exc),
                 })
                 _record_switch(skipped[-1], nxt)
                 _log.info(
@@ -436,6 +478,20 @@ def stream_with_failover(
     return out
 
 
+def _with_tried(failure: BaseException, skipped: list[dict[str, str]], provider: str, model: str,
+                cause: BaseException) -> BaseException:
+    """``failure`` with the model it is from and every model that failed before it, in order."""
+    try:
+        failure.error_model = f"{provider}/{model}"
+        failure.failover = [
+            *(item for item in skipped if (item["provider"], item["model"]) != (provider, model)),
+            {"provider": provider, "model": model, "reason": switch_reason(cause)},
+        ]
+    except AttributeError:  # an exception type that takes no attributes
+        _log.debug("the models tried were not kept on %s", type(failure).__name__)
+    return failure
+
+
 def _record_switch(skipped: dict[str, str], nxt: Any) -> None:
     """Keep the switch in the usage ledger for the routing overview. A
     bookkeeping failure never stops the request from moving on."""
@@ -452,9 +508,13 @@ def _record_switch(skipped: dict[str, str], nxt: Any) -> None:
         _log.warning("could not record the switch: %s", exc, exc_info=True)
 
 
-def failover_stream_fn(base_stream_fn: Callable[..., Any], fallback_models: list[Any]):
+def failover_stream_fn(base_stream_fn: Callable[..., Any], fallback_models: list[Any], *,
+                       switches: Callable[[BaseException], bool] = should_failover, start: Any = None):
     """Wrap a ``stream_fn`` (``(model, context, options) -> EventStream``) so it
-    fails over across ``fallback_models`` and records AdaptiveModelRouter telemetry."""
+    fails over across ``fallback_models`` and records AdaptiveModelRouter telemetry.
+
+    ``start`` is the model tried first instead of the request's own: the one
+    that answered the turn's round before, after a switch."""
     if not fallback_models:
         from openprogram.models.providers.streaming.routing import get_adaptive_model_router
 
@@ -482,15 +542,20 @@ def failover_stream_fn(base_stream_fn: Callable[..., Any], fallback_models: list
         return _single_fn
 
     def _fn(model: Any, context: Any, options: Any):
-        return stream_with_failover(base_stream_fn, model, context, options, fallback_models)
+        first, others = model, fallback_models
+        if start is not None and start is not model:
+            first, others = start, [model, *(other for other in fallback_models if other is not start)]
+        return stream_with_failover(base_stream_fn, first, context, options, others, switches=switches)
 
     return _fn
 
 
 __all__ = [
     "FailoverCategory",
+    "another_pick_helps",
     "failover_category",
     "should_failover",
+    "switch_reason",
     "resolve_fallback_models",
     "stream_with_failover",
     "failover_stream_fn",

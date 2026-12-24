@@ -18,14 +18,16 @@ def is_nonempty_printable_ascii(value: object) -> bool:
 def declared_credential_names() -> frozenset[str]:
     """Every credential env-var name any live registry declares.
 
-    Three sources, all read at call time so a provider registered after
+    Four sources, all read at call time so a provider registered after
     import still counts:
 
       * the providers' connection entries (``auth/login/login_method_registry.py``),
       * the models.dev community catalogue — 160+ providers with no static
         row, whose env-var names would otherwise be undeclared and so
         unsettable through the Web UI,
-      * the Web-search provider registry (``requires_env``).
+      * the Web-search provider registry (``requires_env``),
+      * the services tools reach with a key (``models/auth/services.py``),
+        which adds the image and speech services.
     """
     names: set[str] = set()
 
@@ -54,11 +56,17 @@ def declared_credential_names() -> frozenset[str]:
     for provider in registry.all():
         names.update(getattr(provider, "requires_env", ()) or ())
 
+    # The image and speech services (fal, ElevenLabs) are no provider and no search backend.
+    from openprogram.models.auth.services import SERVICES
+
+    for service in SERVICES:
+        names.update(service.env_vars)
+
     return frozenset(names)
 
 
 def is_declared_credential_name(name: object) -> bool:
-    """Whether a provider or Web-search registry declares ``name``."""
+    """Whether a provider, a Web-search backend or another tool service declares ``name``."""
     if not isinstance(name, str) or not name:
         return False
     return name in declared_credential_names()

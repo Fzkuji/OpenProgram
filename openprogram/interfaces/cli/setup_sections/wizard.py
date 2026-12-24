@@ -54,8 +54,8 @@ _ADVANCED_EXTRA_SECTIONS = [
      "Leave for later if you only want local chat.",
      run_channels_section),
     ("tts", "Text-to-speech",
-     "Spoken replies in CLI chat. Providers: openai / elevenlabs / "
-     "edge-tts (free). QuickStart leaves TTS off.",
+     "Spoken replies in CLI chat. Providers: openai / elevenlabs. "
+     "QuickStart leaves TTS off.",
      run_tts_section),
     ("ui", "Web UI preferences",
      "Port and auto-open-browser for `openprogram web`. "
@@ -174,6 +174,8 @@ def _print_summary() -> None:
         print(f"  model:            {model_label}")
         print(f"  thinking effort:  {(cfg.get('agent') or {}).get('thinking_effort', 'medium')}")
 
+    print("Used another agent app before? `openprogram import` lists the MCP servers, skills, instructions and "
+          "settings it can copy from Claude Code, Claude Desktop, Codex, Cursor and others.")
     print("Optional desktop access: open Settings > System on the execution computer before using desktop control. "
           "Ordinary chat needs no screen permission; setup never opens system permission prompts automatically.")
 

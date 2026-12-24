@@ -16,7 +16,7 @@ installLoader({
       "export const createBoundOfficeEditor = async () => { throw new Error('unexpected editor'); };",
     ].join("\n"),
   },
-  replace: { "/components/ui/button.tsx": "export const buttonVariants = () => '';" },
+  replace: { "/components/ui/button.tsx": "export const buttonVariants = () => ''; export const Button = 'button';" },
 });
 installDom();
 

@@ -203,6 +203,7 @@ def test_process_alive_on_posix_tells_gone_from_someone_elses(monkeypatch):
     import os as module_os
 
     assert versions_tool._alive(module_os.getpid())
+    monkeypatch.setattr(versions_tool.os, "name", "posix")
     monkeypatch.setattr(versions_tool.os, "kill", lambda pid, signal: (_ for _ in ()).throw(ProcessLookupError()))
     assert not versions_tool._alive(123)
     monkeypatch.setattr(versions_tool.os, "kill", lambda pid, signal: (_ for _ in ()).throw(PermissionError()))

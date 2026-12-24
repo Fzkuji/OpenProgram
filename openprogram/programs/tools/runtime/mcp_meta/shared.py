@@ -19,9 +19,10 @@ def ready_client(server: str):
     """
     from openprogram.extensions.mcp.client import available
     from openprogram.extensions.mcp.registry import get_client
+    from openprogram.extensions.mcp.scope import serves_here
 
     client = get_client(server)
-    if client is None:
+    if client is None or not serves_here(client.config):
         return None, f"Error: no MCP server named {server!r}"
     if not available(client):
         return None, (f"Error: MCP server {server!r} not ready "
@@ -37,6 +38,7 @@ async def list_across_servers(server: Optional[str], method: str) -> str:
     """
     from openprogram.extensions.mcp.client import available
     from openprogram.extensions.mcp.registry import list_clients
+    from openprogram.extensions.mcp.scope import serves_here
 
     if server:
         client, err = ready_client(server)
@@ -47,7 +49,7 @@ async def list_across_servers(server: Optional[str], method: str) -> str:
     else:
         out = []
         for client in list_clients():
-            if not available(client):
+            if not available(client) or not serves_here(client.config):
                 continue
             try:
                 items = await getattr(client, method)()

@@ -114,6 +114,19 @@ def test_the_notice_turn_reuses_the_last_chat_request(store, runtime):
     assert call["trusted_actor"] == {"speaker_kind": "human"}
 
 
+def test_the_notice_of_a_tool_call_carries_the_images_of_its_result(store, runtime, tmp_path):
+    from PIL import Image
+
+    drawn = tmp_path / "drawn.png"
+    Image.new("RGB", (4, 3), "red").save(drawn)
+    record = _exited(store)
+    store.update(record["id"], images=[{"path": str(drawn), "mime": "image/png"},
+                                       {"path": str(tmp_path / "gone.png"), "mime": "image/png"}])
+    notices.sweep(store)
+    (attached,) = runtime.admitted[0]["payload"]["request"]["attachments"]
+    assert (attached["type"], attached["path"]) == ("image", str(drawn)) and attached["data"]
+
+
 def test_a_conversation_without_a_chat_is_not_notified(store, runtime):
     record = _exited(store)
     runtime.executions.chat = False

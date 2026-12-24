@@ -21,7 +21,7 @@ await build({
   } }],
 });
 const {
-  captureErrorMessage, chunkProgress, clock, languageLabel, recordingNote, shownState, speakerLabel, stateLabel,
+  captureErrorMessage, chunkProgress, clock, languageLabel, programChoice, recordingNote, shownState, speakerLabel, stateLabel,
   systemAudioOf, transcriptText,
 } = await import(pathToFileURL(join(dir, "probe.mjs")));
 
@@ -82,6 +82,18 @@ test("the recording note says whether the server records the computer's sound, a
   assert.match(recordingNote(systemAudioOf({ system_audio: "unavailable", system_audio_reason: "unsupported" }), en), /macOS and on Windows 10 version 2004 or later/);
   assert.match(recordingNote(systemAudioOf({ system_audio: "unavailable", system_audio_reason: "error", system_audio_message: "stream broke" }), en), /\(stream broke\)$/);
   assert.deepEqual(systemAudioOf({}), { state: "", reason: "", message: "" });
+  const zoom = { system_audio: "recording", system_audio_program: "Zoom Meetings" };
+  assert.equal(recordingNote(systemAudioOf(zoom), en), "Recording your microphone and the sound of Zoom Meetings.");
+  assert.match(recordingNote(systemAudioOf({ ...zoom, system_audio_program_ended: true }), en), /^Zoom Meetings was closed/);
+  assert.match(recordingNote(systemAudioOf({ system_audio: "unavailable", system_audio_reason: "program" }), en), /already been closed/);
+});
+
+test("a chosen program is followed when it is started again, and named when it is closed", () => {
+  const zoom = { id: "7:1", name: "Zoom" };
+  assert.deepEqual(programChoice(null, [zoom]), { id: "", closed: "" });
+  assert.deepEqual(programChoice(zoom, [zoom, { id: "9:1", name: "Zoom" }]), { id: "7:1", closed: "" });
+  assert.deepEqual(programChoice(zoom, [{ id: "9:1", name: "Zoom" }]), { id: "9:1", closed: "" });
+  assert.deepEqual(programChoice(zoom, [{ id: "9:1", name: "Teams" }]), { id: "", closed: "Zoom" });
 });
 
 test("a meeting the document calls live that nothing works on any more reads as interrupted", () => {

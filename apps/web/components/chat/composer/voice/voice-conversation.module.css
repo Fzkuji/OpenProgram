@@ -24,6 +24,7 @@
   transition: transform 80ms linear;
 }
 .card[data-voice-conversation="starting"] .dot,
+.card[data-voice-conversation="held"] .dot,
 .card[data-voice-conversation="deciding"] .dot { background: var(--text-muted); }
 .phase { color: var(--text-bright); }
 .engines { color: var(--text-muted); font-size: var(--fs-xs); }

@@ -13,6 +13,16 @@ from typing import Callable
 
 logger = logging.getLogger(__name__)
 
+_STOP_LOOK_SECONDS = 0.2
+
+
+class Stopped(RuntimeError):
+    """The caller no longer wants the reply; the request was ended."""
+
+
+class ReplyCutOff(RuntimeError):
+    """The model stopped at its output limit, so the reply is not whole."""
+
 
 def background_model() -> tuple[str, str] | None:
     """``(provider, model_id)`` background work runs on: the last used model."""
@@ -25,11 +35,17 @@ def background_model() -> tuple[str, str] | None:
 
 def build_background_llm(call_kind: str = "memory", max_tokens: int = 2000, *,
                          pair: tuple[str, str] | None = None,
-                         session_id: str | None = None) -> Callable[[str, str], str] | None:
+                         session_id: str | None = None,
+                         whole: bool = False,
+                         stopped: Callable[[], bool] | None = None) -> Callable[[str, str], str] | None:
     """Return a synchronous ``(system_prompt, user_text) -> str`` callable.
 
     ``pair`` names the ``(provider, model_id)`` to run on instead of the last
     used model, and ``session_id`` the conversation its usage counts for.
+    With ``whole`` a reply cut off at the output limit raises
+    :class:`ReplyCutOff`, for a caller that puts it in the place of something.
+    ``stopped`` is asked several times a second; once it is true the request
+    ends with :class:`Stopped`.
     Returns ``None`` if no model has been used yet or it cannot be
     resolved. The callable runs the provider's stream
     interface synchronously and concatenates ``text_delta`` events.
@@ -78,6 +94,8 @@ def build_background_llm(call_kind: str = "memory", max_tokens: int = 2000, *,
                     if t == "text_delta":
                         chunks.append(getattr(ev, "delta", "") or "")
                     elif t == "done":
+                        if whole and getattr(ev, "reason", "") == "length":
+                            raise ReplyCutOff("The model stopped at its output limit.")
                         break
                     elif t == "error":
                         raise RuntimeError(
@@ -85,15 +103,27 @@ def build_background_llm(call_kind: str = "memory", max_tokens: int = 2000, *,
                         )
             return "".join(chunks)
 
+        async def _run() -> str:
+            if stopped is None:
+                return await _drive()
+            request = asyncio.ensure_future(_drive())
+            while not request.done():
+                await asyncio.wait({request}, timeout=_STOP_LOOK_SECONDS)
+                if stopped() and not request.done():
+                    request.cancel()
+                    await asyncio.wait({request}, timeout=5.0)
+                    raise Stopped("The request was stopped.")
+            return request.result()
+
         try:
-            return asyncio.run(_drive())
+            return asyncio.run(_run())
         except RuntimeError as e:
             # asyncio.run inside a running loop — try a fresh loop.
             if "already running" not in str(e):
                 raise
             loop = asyncio.new_event_loop()
             try:
-                return loop.run_until_complete(_drive())
+                return loop.run_until_complete(_run())
             finally:
                 loop.close()
 

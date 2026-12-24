@@ -6,6 +6,7 @@ import { GoalChip } from "../../badges/goal-chip";
 import { ProjectBadge, WorkingDirChips } from "../../top-bar";
 import { ChannelChip } from "./chips/channel-chip";
 import { EnvironmentChip } from "./chips/environment-chip";
+import { HiddenSecretsChip } from "./chips/hidden-secrets-chip";
 import { PrivateChip } from "./chips/private-chip";
 import { PreviewChip } from "./chips/preview-chip";
 import { WebSurfaceChip } from "./chips/web-surface-chip";
@@ -36,6 +37,7 @@ export const EnvironmentRow = memo(function EnvironmentRow({ sessionId }: Enviro
       <ChannelChip />
       <WorkingDirChips mainFolder={ProjectBadge} />
       <PreviewChip />
+      <HiddenSecretsChip />
       <GoalChip />
       {/* Web tab access; restores the floating preview: right-aligned (CSS). */}
       <WebSurfaceChip sessionId={sessionId} />

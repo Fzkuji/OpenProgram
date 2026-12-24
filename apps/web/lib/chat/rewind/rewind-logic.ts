@@ -189,7 +189,7 @@ export function planOutcome(plan: RewindPlan, elapsedMs: number, text: Text): Pl
       skipped,
     } };
   }
-  return elapsedMs < DIALOG_DELAY_MS ? { kind: "instant" } : { kind: "dialog", preview: { kind: "none" } };
+  return elapsedMs < DIALOG_DELAY_MS && !plan.shell_gaps?.some((gap) => UNRECORDED.includes(gap)) ? { kind: "instant" } : { kind: "dialog", preview: { kind: "none" } };
 }
 
 export function statsLine(preview: Extract<RewindPreview, { kind: "files" }>, text: Text): string {
@@ -257,7 +257,23 @@ export function observedLabels(rows: readonly ObservedRow[], text: Text): Map<st
   }));
 }
 
+/** What this point does not restore because no scan looks for it, which is said also when nothing is listed. */
+const UNRECORDED = ["third_party_agent", "other_machine"];
+
+/** What of the files changed since this point is not listed, or "". */
 export function shellGapLine(gaps: readonly string[], text: Text): string {
+  if (gaps.includes("third_party_agent")) {
+    return text(
+      "A third-party agent worked here. Files it changed itself are not restored.",
+      "这里由第三方 Agent 运行过。它自己改过的文件不会恢复。",
+    );
+  }
+  if (gaps.includes("other_machine")) {
+    return text(
+      "Commands ran on another machine. Files they changed there are not restored.",
+      "有命令在另一台机器上运行过。它们在那里改过的文件不会恢复。",
+    );
+  }
   if (gaps.includes("background")) {
     return text(
       "A command kept running in the background. Files it changed later are not listed.",

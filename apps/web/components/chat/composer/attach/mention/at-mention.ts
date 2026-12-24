@@ -196,7 +196,7 @@ export async function expandAtMentions(
       // Path-reference mention: the agent reads ``got.abs`` on demand.
       // ``lead`` preserves the whitespace / line break the user typed
       // before the mention.
-      const base = path.split("/").pop() || path;
+      const base = path.split(/[\\/]/).pop() || path;
       const kb = Math.max(1, Math.round(got.size / 1024));
       return `${lead}[attachment: ${base} (${extOf(base) || "file"}, ${kb} KB) @ ${got.abs}]`;
     }

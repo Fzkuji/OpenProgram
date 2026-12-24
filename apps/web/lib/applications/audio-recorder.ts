@@ -21,6 +21,7 @@
 import { create } from "zustand";
 
 import { applicationRequest } from "@/lib/net/applications";
+import { chosenMicrophone } from "@/lib/voice/microphone-choice";
 import { encodeWav } from "@/lib/voice/segmenter";
 
 /** Chunk length each track is recorded in (the page's microphone, the worker's computer sound). */
@@ -50,6 +51,10 @@ export interface RecordingStatus {
   system_audio: "recording" | "unavailable" | "";
   system_audio_reason: string;
   system_audio_message: string;
+  /** The one program whose sound is recorded; "" for the whole computer. */
+  system_audio_program?: string;
+  /** That program was closed: nothing more of it is recorded. */
+  system_audio_program_ended?: boolean;
   /** The answer to a start: the form the microphone is uploaded in. */
   microphone_format?: "webm" | "wav";
 }
@@ -73,6 +78,8 @@ export interface StartOptions {
   key: string;
   tracks?: AudioTrack[];
   max_seconds?: number;
+  /** Record this program's sound instead of the computer's: an id of `audio.programs()`. */
+  program?: string;
 }
 
 const IDLE: MicrophoneStatus = { phase: "idle", uploaded: 0, uploadFailures: 0, startedAt: null };
@@ -248,7 +255,7 @@ export const useAudioRecorder = create<AudioRecorderState>((set, get) => {
         if (!navigator.mediaDevices?.getUserMedia || !pickMime()) return fail({ kind: "capture", name: "NotSupportedError" });
         try {
           mic = await navigator.mediaDevices.getUserMedia({
-            audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+            audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, ...chosenMicrophone() },
           });
         } catch (reason) {
           return fail({ kind: "capture", name: (reason as DOMException)?.name || "Error" });
@@ -260,6 +267,7 @@ export const useAudioRecorder = create<AudioRecorderState>((set, get) => {
       try {
         recording = await applicationRequest<RecordingStatus>(base(instanceId), "POST", {
           key: options.key, tracks, max_seconds: options.max_seconds,
+          ...(options.program ? { program: options.program } : {}),
         });
       } catch (reason) {
         return fail({ kind: "server", message: reason instanceof Error ? reason.message : String(reason) }, mic ? [mic] : []);

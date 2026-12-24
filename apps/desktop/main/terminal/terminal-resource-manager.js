@@ -2,6 +2,7 @@
 
 const crypto = require("node:crypto");
 const { createShellProtocol } = require("./terminal-shell-protocol");
+const { createFolderReports } = require("./terminal-folder");
 
 const MAX_OUTPUT = 1_000_000;
 const MAX_READ = 24_000;
@@ -16,6 +17,7 @@ const randomId = () => crypto.randomBytes(16).toString("hex");
  */
 function createTerminalResourceManager({ spawn, stop, resolveLaunch,
   waitForPid = async (pty) => pty.pid, finalizeStop = () => {}, now = Date.now,
+  platform = process.platform, processFolder = () => null,
   emit = () => {}, startupTimeoutMs = 5_000, leaseMs = 90_000,
   maxSessions = 32, maxHistory = 64, timers = { setTimeout, clearTimeout } } = {}) {
   const schedule = timers.setTimeout, cancelTimer = timers.clearTimeout;
@@ -49,6 +51,7 @@ function createTerminalResourceManager({ spawn, stop, resolveLaunch,
   function append(entry, chunk) {
     if (records.get(entry.id) !== entry || ended(entry)) return;
     const data = String(chunk);
+    entry.reports.feed(data);
     entry.end += data.length;
     entry.buffer += data;
     // Trimming copies the whole text, so it waits until twice the limit is
@@ -141,6 +144,7 @@ function createTerminalResourceManager({ spawn, stop, resolveLaunch,
       entry = { id: request.id, host, pty, preset: request.preset, cwd: launch.startCwd || launch.cwd,
         shell: launch.shell || null, cols: request.cols || 100, rows: request.rows || 30,
         keepFrom: 0, keptEnd: 0, dropped: false,
+        reports: createFolderReports({ platform, shell: launch.shell?.id }),
         generation: randomId(), status: "starting", buffer: "", end: 0,
         shared: request.shared === true, privateSession: request.session_id || "",
         associations: new Set(request.session_id ? [request.session_id] : []),
@@ -187,6 +191,16 @@ function createTerminalResourceManager({ spawn, stop, resolveLaunch,
       else launch?.integration?.cleanup();
       return fail("terminal_start_failed");
     }
+  }
+  /** The folder an entry's shell is in, or was in when it ended; null where nothing tells. */
+  function folderOf(entry) {
+    if (!ended(entry)) entry.folder = processFolder(entry.pty) || entry.folder;
+    return entry.protocol?.snapshot().cwd?.value || entry.reports.folder() || entry.folder || null;
+  }
+  /** Where a terminal that ended in this run of the App was: `{ folder, shell }`, or null. */
+  function lastPlace(id, host) {
+    const entry = records.get(id), folder = entry?.host === host && !entry.dropped ? folderOf(entry) : null;
+    return folder ? { folder, shell: entry.shell?.id || "" } : null;
   }
   const find = (id, host, generation) => {
     const entry = records.get(id);
@@ -314,7 +328,7 @@ function createTerminalResourceManager({ spawn, stop, resolveLaunch,
       const held = entry.end - entry.buffer.length;
       const text = entry.buffer.slice(Math.max(0, entry.keepFrom - held));
       entry.keptEnd = entry.end;
-      if (text) texts.push({ id: entry.id, text, cols: entry.cols, rows: entry.rows });
+      if (text) texts.push({ id: entry.id, text, cols: entry.cols, rows: entry.rows, folder: folderOf(entry), shell: entry.shell?.id || "" });
     }
     return texts;
   }
@@ -339,7 +353,7 @@ function createTerminalResourceManager({ spawn, stop, resolveLaunch,
     trimHistory();
   }
   function dispose() { disposed = true; for (const entry of records.values()) beginStop(entry, "app_closed"); }
-  return { open, agent, human, textsToKeep, dropText, releaseHost, sweep, dispose };
+  return { open, agent, human, textsToKeep, lastPlace, dropText, releaseHost, sweep, dispose };
 }
 
 module.exports = { createTerminalResourceManager, MAX_INPUT, MAX_READ, MAX_OUTPUT };

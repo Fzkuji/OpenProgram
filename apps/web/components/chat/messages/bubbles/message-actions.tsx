@@ -60,7 +60,7 @@ import {
 import { useRowSessionId } from "../list/transcript-view-scope";
 import { errorDetailText } from "@/lib/net/error-text";
 import { useQuery } from "@tanstack/react-query";
-import { answeredBy } from "@/lib/models/auto-model";
+import { answeredBy, autoLabel, autoReason, classLabel } from "@/lib/models/auto-model";
 import { PICKER_QUERY_KEY } from "@/lib/models/provider-state";
 import { api } from "@/lib/net/api";
 
@@ -228,20 +228,22 @@ export function MessageTimestamp({ timestamp }: { timestamp?: number }) {
   );
 }
 
-/** The model that wrote a reply, beside its time: the one Auto chose, or the
- *  one picked by name. */
-export function MessageModel({ modelRef }: { modelRef?: string }) {
-  return modelRef ? <ModelName modelRef={modelRef} /> : null;
+/** The model that wrote a reply, or that failed to, beside its time: the one
+ *  Auto chose, or the one picked by name. */
+export function MessageModel({ modelRef, autoChoice, status }: Pick<ChatMsg, "modelRef" | "autoChoice"> & Partial<Pick<ChatMsg, "status">>) {
+  return modelRef ? <ModelName modelRef={modelRef} autoChoice={autoChoice} failed={status === "error"} /> : null;
 }
 
-function ModelName({ modelRef }: { modelRef: string }) {
+function ModelName({ modelRef, autoChoice, failed }: { modelRef: string; autoChoice?: ChatMsg["autoChoice"]; failed: boolean }) {
   const { text: tr } = useTranslation();
   const { data } = useQuery({ queryKey: PICKER_QUERY_KEY, queryFn: api.listPickerModels });
   const by = answeredBy(modelRef, data?.models);
   if (!by) return null;
+  const why = autoChoice ? `${autoLabel(tr)}${tr(": ", "：")}${autoReason(autoChoice.why, tr)}` : "";
+  const detail = autoChoice ? tr(`${why}. ${modelRef}, class ${classLabel(autoChoice.tier, tr)}`, `${why}。${modelRef}，等级：${classLabel(autoChoice.tier, tr)}`) : modelRef;
   return (
-    <HoverTip label={<TipBody title={tr(`Answered by ${by.name}`, `由 ${by.name} 回答`)} detail={modelRef} />}>
-      <span className="message-model" data-message-model={modelRef} tabIndex={0}>{by.name}</span>
+    <HoverTip label={<TipBody title={failed ? tr(`Sent to ${by.name}`, `已发给 ${by.name}`) : tr(`Answered by ${by.name}`, `由 ${by.name} 回答`)} detail={detail} />}>
+      <span className="message-model" data-message-model={modelRef} tabIndex={0}>{why ? `${by.name} · ${why}` : by.name}</span>
     </HoverTip>
   );
 }
@@ -410,7 +412,7 @@ export function MessageActions({
       aria-hidden={ariaHidden || undefined}
     >
       {hideTimestamp ? null : <MessageTimestamp timestamp={msg.timestamp} />}
-      {hideTimestamp || msg.role !== "assistant" ? null : <MessageModel modelRef={msg.modelRef} />}
+      {hideTimestamp || msg.role !== "assistant" ? null : <MessageModel modelRef={msg.modelRef} autoChoice={msg.autoChoice} status={msg.status} />}
       <ActionButton
         icon={copied ? SVG.check : SVG.copy}
         title={tr("Copy", "复制")}

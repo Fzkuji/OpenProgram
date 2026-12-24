@@ -40,8 +40,12 @@ type CostSplit = {
   unpriced_events?: number;
 };
 
+type Named = { en: string; zh: string };
+
 type KindRow = CostSplit & {
   kind: string;
+  /** What the kind is called (newer Workers). */
+  name?: Named;
   input_tokens: number;
   output_tokens: number;
   total_tokens: number;
@@ -86,7 +90,15 @@ type Summary = {
   by_model: ModelRow[];
   by_kind: KindRow[];
   by_label: LabelRow[];
+  /** What the kinds of the chart's series are called (newer Workers). */
+  kind_names?: Record<string, Named>;
 };
+
+/** A name for each source: the rows' own, and the chart's series'. */
+function sourceNames(summary: Summary | undefined, text: (en: string, zh: string) => string): Record<string, string> {
+  const named = [...Object.entries(summary?.kind_names ?? {}), ...(summary?.by_kind ?? []).map((r) => [r.kind, r.name] as const)];
+  return Object.fromEntries(named.flatMap(([kind, name]) => (name ? [[kind, text(name.en, name.zh)]] : [])));
+}
 
 type GroupedTrendResp = {
   bucket: string;
@@ -164,7 +176,7 @@ const DIMENSIONS: { key: Dimension; labelKey: "usage.dim.kind" | "usage.dim.mode
 
 // ── Legend ───────────────────────────────────────────────────────────────────
 
-function Legend({ categories }: { categories: string[] }) {
+function Legend({ categories, names }: { categories: string[]; names: Record<string, string> }) {
   return (
     <div className={local.legend}>
       {categories.map((cat, i) => (
@@ -173,7 +185,7 @@ function Legend({ categories }: { categories: string[] }) {
             className={local.legendDot}
             style={{ background: catColor(i) }}
           />
-          {cat || "—"}
+          {names[cat] ?? (cat || "—")}
         </span>
       ))}
     </div>
@@ -185,9 +197,11 @@ function Legend({ categories }: { categories: string[] }) {
 function CategoryBars({
   rows,
   categories,
+  names,
 }: {
   rows: { name: string; total_tokens: number; cost: number; events: number }[];
   categories: string[];
+  names: Record<string, string>;
 }) {
   const max = Math.max(...rows.map((r) => r.total_tokens), 1);
   return (
@@ -196,7 +210,7 @@ function CategoryBars({
         const ci = resolveCategoryIndex(r.name, categories);
         return (
           <div key={r.name} className="contents">
-            <span className={local.barLabel}>{r.name || "—"}</span>
+            <span className={local.barLabel}>{names[r.name] ?? (r.name || "—")}</span>
             <div className={local.barTrack}>
               <div
                 className={local.barFill}
@@ -265,6 +279,8 @@ export function usageExportUrl(days: PeriodDays, now = Date.now()): string {
   return `/api/usage/export?format=csv&since=${since}&limit=${EXPORT_ROWS}`;
 }
 
+const NO_NAMES: Record<string, string> = {};
+
 export function TokenUsageSection() {
   const { t, text } = useTranslation();
   const [days, setDays] = useState<PeriodDays>(30);
@@ -279,6 +295,9 @@ export function TokenUsageSection() {
     setPrevSummary(curSummary);
   }
   const summary = curSummary ?? prevSummary;
+  const sources = useMemo(() => sourceNames(summary, text), [summary, text]);
+  // A model or function is called what its id says, even one spelt like a source.
+  const names = dim === "call_kind" ? sources : NO_NAMES;
   const curTrend = useSettingsData<GroupedTrendResp>(urls[dim]);
   const [prevTrend, setPrevTrend] = useState<GroupedTrendResp | undefined>(undefined);
   if (curTrend && curTrend !== prevTrend) {
@@ -433,13 +452,13 @@ export function TokenUsageSection() {
                 format={(v) => fmtNum(Math.round(v))}
                 formatTip={(v) => `${fmtNum(v)} tok`}
               />
-              <Legend categories={categories} />
+              <Legend categories={categories} names={names} />
             </div>
 
             {/* horizontal breakdown bars */}
             {barRows.length > 0 && (
               <div className={local.section}>
-                <CategoryBars rows={barRows} categories={categories} />
+                <CategoryBars rows={barRows} categories={categories} names={names} />
               </div>
             )}
 
@@ -461,7 +480,7 @@ export function TokenUsageSection() {
                     <tbody>
                       {summary!.by_kind.map((r) => (
                         <tr key={r.kind}>
-                          <td className={local.modelCell}>{r.kind}</td>
+                          <td className={local.modelCell}>{sources[r.kind] ?? r.kind}</td>
                           <td className={local.num}>{fmtNum(r.input_tokens)}</td>
                           <td className={local.num}>{fmtNum(r.output_tokens)}</td>
                           <td className={local.num}>{fmtNum(r.events)}</td>

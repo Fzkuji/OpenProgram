@@ -34,7 +34,8 @@ _BUILTIN_SPECS: list[tuple[str, tuple[str, ...], str, str]] = [
      "list Programs: tools, applications, your packages and harnesses"),
     ("mcp", (), "[verb]",
      "manage MCP servers: list (default), show <name>, restart <name>, "
-     "enable <name>, disable <name>, rm <name>"),
+     "enable <name>, disable <name>, rm <name>, services, connect <service>, "
+     "signin <name>, finish <name>, cancel <name>"),
     ("session", (), "", "show the current session id + agent"),
     ("jobs", (), "[job_id]", "show canonical resource state for background jobs"),
     ("login", (), "<channel> [--id X]",
@@ -52,6 +53,7 @@ _BUILTIN_SPECS: list[tuple[str, tuple[str, ...], str, str]] = [
      "(bare /goal shows status; clear/stop/off/cancel removes it)"),
     ("compact", (), "[tokens]",
      "compress conversation history (optionally keep this many recent tokens)"),
+    ("btw", (), "<question>", "ask a side question about the conversation; it is not part of it"),
     ("context", (), "", "show token distribution across context window"),
     ("rewind", (), "[n]", "roll back code + conversation to a chosen point"),
     ("sandbox", (), "",
@@ -326,6 +328,7 @@ _LOCAL_ACTIONS = {
         args, console, rt, sid,
     ),
     "compact": lambda args, console, rt, agent, sid: _handle_compact(args, console, sid),
+    "btw": lambda args, console, rt, agent, sid: _handle_side_question(args, console, sid),
     "context": lambda args, console, rt, agent, sid: _handle_context(console, agent, sid),
     "rewind": lambda args, console, rt, agent, sid: _handle_rewind(args, console, sid),
     "sandbox": lambda args, console, rt, agent, sid: _handle_sandbox(console),
@@ -351,6 +354,37 @@ def _handle_goal(args: list[str], console, rt, session_id: str) -> bool:
         console.print(f"Goal chat started: {result['execution_id']}", markup=False)
     except Exception as e:  # noqa: BLE001 — surface, don't kill the REPL
         console.print(f"\n[red]Goal failed: {type(e).__name__}: {e}[/]")
+    return False
+
+
+_NO_SIDE_ANSWER = {
+    "no_question": "Usage: /btw <question>",
+    "too_long": "The question is too long.",
+    "no_conversation": "There is nothing in this conversation to ask about yet.",
+    "no_model": "No model is available. Choose one with /model first.",
+}
+
+
+def _handle_side_question(args: list[str], console, session_id: str) -> bool:
+    """Answer a question about the conversation without adding it (``side_question.answer``)."""
+    from rich.text import Text
+
+    from openprogram.runtime.conversation.turn_runtime import side_question
+
+    try:
+        with console.status("Answering the side question..."):
+            said = side_question.answer(session_id, " ".join(args))
+    except KeyboardInterrupt:
+        console.print("[yellow]Stopped.[/]")
+    except side_question.SideQuestionError as exc:
+        if exc.code == "failed":
+            console.print(Text(f"{exc.model or 'The model'} gave no answer: {exc.__cause__}", style="red"))
+            return False
+        console.print(f"[yellow]{_NO_SIDE_ANSWER.get(exc.code, 'The model gave no answer. Ask again.')}[/]")
+    except Exception as exc:  # noqa: BLE001 - said here; the chat goes on
+        console.print(Text(f"The model gave no answer: {exc}", style="red"))
+    else:
+        console.print(Text(said))
     return False
 
 
@@ -532,7 +566,12 @@ def _handle_rewind(args: list[str], console, session_id: str) -> bool:
             )
             for row in left:
                 console.print(f"  [dim]{row['path']}[/]")
-        if plan.get("shell_gaps"):
+        gaps = plan.get("shell_gaps") or []
+        if "third_party_agent" in gaps:
+            console.print("[dim]A third-party agent worked here. Files it changed itself are not restored.[/]")
+        if "other_machine" in gaps:
+            console.print("[dim]Commands ran on another machine. Files they changed there are not restored.[/]")
+        if set(gaps) & {"background", "scan_limit"}:
             console.print("[dim]Commands may have changed other files that were not recorded.[/]")
         confirmed = len(args) > 1 and args[1].lower() == "confirm"
         if not confirmed:
@@ -696,6 +735,7 @@ def _handle_model(args: list[str], console, agent) -> bool:
     from openprogram.models import listing as mc
     from openprogram.runtime.agent_registry import manager as _A
     from openprogram.runtime.agent_registry import runtime_registry as _R
+    from openprogram.models.auto_ref import AUTO, AUTO_REF
     enabled = mc.list_enabled_models()
     if not args:
         if not enabled:
@@ -715,6 +755,9 @@ def _handle_model(args: list[str], console, agent) -> bool:
         console.print(
             "[bold]Available[/] (use [cyan]/model <id>[/] to switch):"
         )
+        if enabled:
+            console.print(f"  [cyan]{'auto':42}[/]  [dim]one of them is picked for each message[/]"
+                          f"{' ← current' if cur == AUTO_REF else ''}")
         for m in enabled:
             full = f"{m['provider']}/{m['id']}"
             tag = " ← current" if full == cur else ""
@@ -723,6 +766,9 @@ def _handle_model(args: list[str], console, agent) -> bool:
         return False
 
     target = args[0].strip()
+    if target.lower() in (AUTO, AUTO_REF) and enabled:
+        enabled = [{"provider": AUTO, "id": AUTO}]
+        target = AUTO_REF
     matches = [m for m in enabled
                if f"{m['provider']}/{m['id']}" == target]
     if not matches:
@@ -920,6 +966,7 @@ def _handle_mcp(args: list[str], console) -> bool:
     from openprogram.interfaces.cli.commands.capabilities.mcp import (
         _cmd_mcp_list, _cmd_mcp_show, _cmd_mcp_restart,
         _cmd_mcp_enable, _cmd_mcp_disable, _cmd_mcp_rm,
+        _cmd_mcp_services, _cmd_mcp_connect, _cmd_mcp_signin, _cmd_mcp_finish, _cmd_mcp_cancel,
     )
     verb = args[0].lower() if args else "list"
     rest = args[1:]
@@ -941,10 +988,26 @@ def _handle_mcp(args: list[str], console) -> bool:
     if verb == "rm" and rest:
         _cmd_mcp_rm(rest[0])
         return False
+    if verb == "services" or (verb == "connect" and not rest):
+        _cmd_mcp_services()
+        return False
+    if verb == "connect":
+        _cmd_mcp_connect(rest[0])
+        return False
+    if verb == "signin" and rest:
+        _cmd_mcp_signin(rest[0])
+        return False
+    if verb == "finish" and rest:
+        _cmd_mcp_finish(rest[0])
+        return False
+    if verb == "cancel" and rest:
+        _cmd_mcp_cancel(rest[0])
+        return False
     console.print(
         "[yellow]Usage: /mcp [list | show <name> | restart <name> | "
-        "enable <name> | disable <name> | rm <name>][/]\n"
-        "[dim]For add/edit/test use `openprogram mcp ...` in a "
+        "enable <name> | disable <name> | rm <name> | services | "
+        "connect <service> | signin <name> | finish <name> | cancel <name>][/]\n"
+        "[dim]For add/set/test use `openprogram mcp ...` in a "
         "separate shell.[/]"
     )
     return False

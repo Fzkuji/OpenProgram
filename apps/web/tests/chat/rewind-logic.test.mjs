@@ -34,6 +34,15 @@ test("files changed while a command ran open the dialog and say why one cannot b
   assert.match(logic.shellGapLine(["background", "scan_limit"], text), /background/);
 });
 
+test("what no scan looks for is said before the rewind, also with no file listed", () => {
+  for (const [gap, says] of [["other_machine", /another machine/], ["third_party_agent", /third-party agent/i]]) {
+    const plan = { status: "ready", has_changes: false, skipped: [], shell_gaps: [gap] };
+    assert.deepEqual(logic.planOutcome(plan, 10, text), { kind: "dialog", preview: { kind: "none" } });
+    assert.match(logic.shellGapLine([gap], text), says);
+    assert.notEqual(logic.shellGapLine([gap], (_en, zh) => zh), "");
+  }
+});
+
 test("a row that deletes a file says so, and names the file that comes back with it", () => {
   const observed = [
     { path: "/w/src/a.py", action: "restore" }, { path: "/w/lib/a.py", action: "delete", restores: "/w/src/a.py" },

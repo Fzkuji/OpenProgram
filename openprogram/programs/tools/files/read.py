@@ -49,9 +49,9 @@ _DESCRIPTION = (
     "- PDF files are read as extracted text, one `[page N]` block per page. "
     "For PDFs `offset` and `limit` are PAGES (1-based; default: first "
     f"{PDF_PAGES_DEFAULT} pages).\n"
-    "- Word files are read as Markdown lines, PowerPoint files as one block per slide with speaker notes "
-    "(`offset` and `limit` are SLIDES), Excel files as rows with each cell's value and formula (`cells` "
-    "picks a sheet and range).\n"
+    "- Word, OpenDocument text and RTF files are read as Markdown lines, presentations (.pptx, .ppt, .odp) as one "
+    "block per slide with speaker notes (`offset` and `limit` are SLIDES), workbooks (.xlsx, .xls, .ods) as rows "
+    "with each cell's value and formula, then merged ranges, comments and charts (`cells` picks a sheet and range).\n"
     "- Images (PNG, JPEG, GIF, WebP, BMP, TIFF, AVIF) are shown to you. A large one is scaled down, and the "
     "result says its original size; `region` then shows one part in full size.\n"
     "- Other binary files return type/size metadata and establish the read baseline. Use document tools to inspect their contents."
@@ -141,6 +141,7 @@ def _read_pdf(file_path: str, offset: int, limit: int) -> str:
     the line default gets the first PDF_PAGES_DEFAULT pages."""
     try:
         from pypdf import PdfReader
+        from pypdf.errors import FileNotDecryptedError
     except ImportError:
         return (
             "Error: PDF reading is unavailable in this installation; "
@@ -150,6 +151,9 @@ def _read_pdf(file_path: str, offset: int, limit: int) -> str:
     try:
         reader = PdfReader(filesystem_path(file_path))
         total = len(reader.pages)
+    except FileNotDecryptedError:
+        from ._office import PASSWORD
+        return f"# {file_path} (PDF)\nIts text cannot be read: {PASSWORD}."
     except Exception as e:
         return f"Error reading {file_path}: {type(e).__name__}: {e}"
 
@@ -198,9 +202,11 @@ def _read_pdf(file_path: str, offset: int, limit: int) -> str:
         used_q += joined_q
 
     if not any_text:
-        return (f"Error: {file_path}: PDF 无文本层 — pages {start + 1}-{end} "
+        return (f"Error: {file_path}: this PDF has no text layer — pages {start + 1}-{end} "
                 f"of {total} contain no extractable text (likely a scanned "
-                "image PDF; OCR is required to read it).")
+                "image PDF; OCR is required to read it). To see the pages, "
+                "draw them as pictures with convert.pages of the office-files "
+                "skill and read those.")
 
     shown_end = truncated_at or end
     body = "\n\n".join(chunks)
@@ -315,7 +321,7 @@ def execute(file_path: str,
             For PDF files this is the number of PAGES (default 20).
         region: For an image: [left, top, right, bottom] in pixels of the
             original, to see that part in full size. Null shows it all.
-        cells: For an Excel file: "Sheet1", "A1:F40" or "Sheet1!A1:F40".
+        cells: For a workbook: "Sheet1", "A1:F40" or "Sheet1!A1:F40".
             Null shows every sheet from its first row.
     """
     if region is not None and len(region) != 4:
@@ -328,8 +334,12 @@ def execute(file_path: str,
     # An SSH conversation reads the remote disk.
     from ._remote import is_mesh_uri, mesh_read, remote_target
     _remote_fs = remote_target()
-    if _remote_fs is not None:
-        from . import _remote
+    from . import _remote
+    # A file attached to the conversation is on this computer, wherever the conversation works.
+    kept = _remote.kept_here(file_path) if _remote_fs is not None else None
+    if kept is not None:
+        file_path = kept
+    elif _remote_fs is not None:
         return _remote.read(_remote_fs, file_path, offset, limit, region, cells)
     if is_mesh_uri(file_path):
         if region is not None:
@@ -390,7 +400,7 @@ def execute(file_path: str,
             shown=file_path, path=file_path, warning=outside_warning)
 
     from . import _office
-    if _office.is_office(file_path):
+    if _office.is_office(file_path, native):
         _mark_read_baseline(file_path)
         return _office.read_office(native, st.st_size, offset, limit, cells,
                                    shown=file_path, path=file_path, warning=outside_warning)
@@ -515,7 +525,11 @@ def _legacy_text(file_path: str) -> tuple[str, str] | None:
     except UnicodeDecodeError:
         pass
     with open(native, "rb") as stream:
-        raw = stream.read()
+        return legacy_text(stream.read())
+
+
+def legacy_text(raw: bytes) -> tuple[str, str] | None:
+    """:func:`_legacy_text` for bytes known not to be UTF-8."""
     try:
         file = file_text(raw)
     except UndecodableText as exc:

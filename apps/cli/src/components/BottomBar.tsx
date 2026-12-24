@@ -38,6 +38,10 @@ export interface BottomBarProps {
   /** True after the first Ctrl+C while the 800 ms double-press window
    *  is open. Replaces the regular hint with a confirm-to-exit prompt. */
   exitPending?: boolean;
+  /** The chat is kept nowhere and deleted when it is left. */
+  isPrivate?: boolean;
+  /** Programs and MCP calls in the background of the conversation (/running). */
+  runningCount?: number;
 }
 
 const formatTokens = (n?: number): string | null => {
@@ -72,6 +76,8 @@ export const BottomBar: React.FC<BottomBarProps> = ({
   cacheReadTotal,
   tokenSourceMix,
   exitPending,
+  isPrivate,
+  runningCount = 0,
 }) => {
   const colors = useColors();
   const cols = useTerminalWidth();
@@ -136,6 +142,14 @@ export const BottomBar: React.FC<BottomBarProps> = ({
         </Text>
       ),
     });
+  }
+
+  if (isPrivate) {
+    candidates.push({ key: 'private', priority: 95, width: 7, node: <Text color={colors.primary}>private</Text> });
+  }
+  if (runningCount > 0) {
+    const runningText = `${runningCount} running`;
+    candidates.push({ key: 'running', priority: 80, width: stringWidth(runningText), node: <Text color={colors.success}>{runningText}</Text> });
   }
 
   const rawAgent = agent ?? '—';

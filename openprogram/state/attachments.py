@@ -286,6 +286,9 @@ def readable_roots(session_id: str | None = None) -> list[Path]:
     # A file an ``@name/...`` mention attached from a directory reference.
     from openprogram.state.directory_references import list_references
     roots.extend(Path(item.path) for item in list_references())
+    # A file the user opened from the Explorer, outside every project.
+    from openprogram.state import opened_files
+    roots.extend(opened_files.readable())
     return roots
 
 
@@ -405,6 +408,15 @@ def resolve_session_attachment(
             return moved
     target = resolve_within(path, roots)
     return target if target is not None and (allow_missing or target.is_file()) else None
+
+
+def kept_file(path: str | os.PathLike, session_id: str | None) -> Optional[Path]:
+    """A file conversation ``session_id`` itself keeps (an attachment of a message), or None.
+
+    It is on this computer also when the conversation works on another machine.
+    """
+    folders = _session_repo_candidates(session_id) if session_id else []
+    return resolve_session_attachment(path, session_id, [folder / "files" for folder in folders]) if folders else None
 
 
 def sendable_roots(session_id: str | None = None) -> list[Path]:

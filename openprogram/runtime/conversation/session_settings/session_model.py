@@ -123,6 +123,20 @@ def _auto_model(session_id: Optional[str]) -> tuple[Optional[str], Optional[str]
     return picked.provider, picked.id
 
 
+def models_beside(session_id: str, agent_id: Optional[str] = None) -> list[tuple[Optional[str], Optional[str]]]:
+    """``(provider, model)`` for a request beside the conversation, in the
+    order they are asked: its own model, or on Auto the one chosen and those
+    that answer when it fails."""
+    provider, model = read_session_chat_model(session_id)
+    if not provider:
+        provider, model = new_session_chat_model(agent_id)
+    if not is_auto_provider(provider):
+        return [ensure_session_chat_model(session_id, agent_id)]
+    from openprogram.models.listing.auto_model import choice_for
+    choice = choice_for(session_id=session_id, record=False)
+    return [(picked.provider, picked.id) for picked in (choice.model, *choice.backups)]
+
+
 def split_ref(ref: str) -> tuple[Optional[str], Optional[str]]:
     from openprogram.models.providers.catalog.models import split_model_ref
     return split_model_ref(ref)
@@ -138,19 +152,40 @@ def settle_auto_model(req, override: Optional[str], *, saved_model=None) -> Opti
     """
     if not is_auto_ref(override):
         return override
+    from openprogram.models.listing.auto_model import choice_for, choice_of
+    attachments = [a for a in (getattr(req, "attachments", None) or []) if isinstance(a, dict)]
+    images = any(a.get("type") == "image" and a.get("data") for a in attachments)
     if isinstance(saved_model, Mapping) and saved_model.get("provider") and saved_model.get("id"):
         req.model_override = f"{saved_model['provider']}/{saved_model['id']}"
+        from openprogram.models.providers.catalog.models import get_model
+        model = get_model(saved_model["provider"], saved_model["id"])
+        if model is not None:
+            _keep_choice(req, choice_of(model, images=images))
         return req.model_override
-    from openprogram.models.listing.auto_model import choose
-    attachments = [a for a in (getattr(req, "attachments", None) or []) if isinstance(a, dict)]
     session_id = getattr(req, "session_id", None)
-    picked = choose(
+    choice = choice_for(
         getattr(req, "user_text", None) or "", session_id=session_id, attachments=len(attachments),
-        images=any(a.get("type") == "image" and a.get("data") for a in attachments),
+        images=images,
         context_tokens=_last_prompt_tokens(session_id, getattr(req, "branch_id", None)),
     )
-    req.model_override = f"{picked.provider}/{picked.id}"
+    req.model_override = f"{choice.model.provider}/{choice.model.id}"
+    _keep_choice(req, choice)
     return req.model_override
+
+
+def _keep_choice(req, choice) -> None:
+    req.auto_choice = {"tier": choice.tier, "why": choice.why,
+                       "backups": [f"{model.provider}/{model.id}" for model in choice.backups]}
+
+
+def auto_backups(req, model) -> list:
+    """The models that answer when ``model``, which Auto chose for this turn, fails."""
+    choice = getattr(req, "auto_choice", None)
+    if not isinstance(choice, dict) or getattr(req, "model_override", None) != f"{model.provider}/{model.id}":
+        return []
+    from openprogram.models.providers.catalog.models import get_model
+    found = (get_model(*split_ref(ref)) for ref in choice.get("backups") or [])
+    return [backup for backup in found if backup is not None]
 
 
 def _last_prompt_tokens(session_id: Optional[str], branch_id: Optional[str]) -> int:

@@ -757,12 +757,12 @@ def _staged_names(root):
     return {name.decode("utf-8") for name in names.split(b"\0") if name}
 
 
-def test_staging_is_on_in_a_local_project_and_off_on_an_ssh_machine(store, tmp_path, monkeypatch):
+def test_a_project_on_a_machine_is_never_staged_in_the_index_here(store, tmp_path, monkeypatch):
     from dataclasses import replace
 
     from openprogram.host import machines
     from openprogram.host.machines import here
-    from openprogram.interfaces.server.websocket_actions.turn_files import diff as turn_files_diff
+    from openprogram.host.machines.remote import RemoteFS
     from openprogram.state.store.project import project_store
 
     root, target = _stage_repo(tmp_path, monkeypatch)
@@ -782,7 +782,11 @@ def test_staging_is_on_in_a_local_project_and_off_on_an_ssh_machine(store, tmp_p
     index = _index_text(root)
     assert index.splitlines()[1] == "first change" and index.splitlines()[17] == "line 18"
 
+    def down(self, *_args, **_kwargs):
+        raise ConnectionError("no answer")
+
     # The same path on an SSH machine is another checkout; the index here is not its index.
+    monkeypatch.setattr(RemoteFS, "run", down)
     config = tmp_path / "config.json"
     config.write_text("{}", encoding="utf-8")
     config.chmod(0o600)
@@ -796,10 +800,9 @@ def test_staging_is_on_in_a_local_project_and_off_on_an_ssh_machine(store, tmp_p
     for configured in (True, False):
         if not configured:
             machines.delete_machine("devbox")
-        assert turn_files_diff._staging_allowed("session") is False
-        # Its files may well be in a repository, only not on this computer.
+        # Its files may well be in a repository, only the machine does not answer or is gone.
         there = tf._workspace_scope("session", segment="unstaged")
-        assert (there["status"], there["reason"]) == ("unavailable", "no_folder")
+        assert (there["status"], there["reason"]) == ("unavailable", "unreachable")
         assert stage_first_block() == "error"
     assert _index_text(root) == index
 
@@ -1190,7 +1193,7 @@ def test_a_folder_beside_a_project_on_another_machine_is_not_looked_for_here(sto
     folder, _target = _beside_the_project(store, tmp_path, monkeypatch)
     monkeypatch.setattr(project_store, "folder_is_here", lambda project: project.name != "project")
     listed = _ask(tf.handle_review_scope, scope="unstaged", folder=str(folder))
-    assert (listed["status"], listed["reason"]) == ("unavailable", "no_folder")
+    assert (listed["status"], listed["reason"]) == ("unavailable", "unreachable")
 
 
 def test_a_folder_outside_any_repository_is_not_one(store, tmp_path, monkeypatch):
@@ -1385,7 +1388,7 @@ def test_review_stage_whole_files_and_refuses_where_staging_is_off(store, tmp_pa
 
     # Where the scope says staging is off, and in another scope, nothing is staged.
     from openprogram.interfaces.server.websocket_actions.turn_files import diff as turn_files_diff
-    monkeypatch.setattr(turn_files_diff, "_staging_allowed", lambda _sid: False)
+    monkeypatch.setattr(turn_files_diff, "_staging_allowed", lambda *_: False)
     remote = tf._workspace_scope("session", segment="unstaged")
     assert remote["staging"] is False
     ws = FakeWS()
@@ -2118,6 +2121,36 @@ def test_review_diff_keeps_line_ending_changes_without_eol_conversion(store, tmp
     diff = tf._workspace_file_diff("session", str(target), scope["snapshot_id"])["diff"]
     (hunk,) = _hunks(diff)
     assert len(hunk["new_lines"]) == 20
+
+
+@pytest.mark.parametrize("before, hunk, after", [
+    ("a\nb\nc\n", {"old_lines": ["x", "y"], "new_lines": ["b"], "new_start": 2}, "a\nx\ny\nc\n"),
+    ("a\nb\nc\n", {"old_lines": [], "new_lines": ["b"], "new_start": 2}, "a\nc\n"),
+    ("a\nc\n", {"old_lines": ["b"], "new_lines": [], "new_start": 1}, "a\nb\nc\n"),
+    ("a\r\nb\r\n", {"old_lines": ["x"], "new_lines": ["b"], "new_start": 2}, "a\r\nx\r\n"),
+    ("a\nb\n", {"old_lines": ["b"], "new_lines": ["b"], "new_start": 2, "final_newline": "added"}, "a\nb"),
+    ("a\nb", {"old_lines": ["b"], "new_lines": ["b"], "new_start": 2, "final_newline": "removed"}, "a\nb\n"),
+])
+def test_a_reverted_hunk_can_be_taken_back(store, tmp_path, monkeypatch, before, hunk, after):
+    from types import SimpleNamespace
+
+    from openprogram.interfaces.server.websocket_actions.turn_files.hunk import revert_review_hunk
+    from openprogram.state.store.project import project_store
+    from openprogram.state.store.project.identity import capture_directory_identity
+
+    root = tmp_path / "taken-back"
+    root.mkdir()
+    file = root / "code.py"
+    file.write_bytes(before.encode())
+    project = SimpleNamespace(id=tmp_path.name, path=str(root), **capture_directory_identity(root))
+    monkeypatch.setattr(project_store, "project_for_session", lambda _session: project)
+    monkeypatch.setattr(project_store, "get_project", lambda pid: project if pid == project.id else None)
+    done = revert_review_hunk("s1", str(file), hunk, f"{tmp_path.name}-k1")
+    assert done["status"] == "ready" and file.read_bytes().decode() == after
+    changed = {**done["undo"], "text_digest": "0" * 64}
+    assert revert_review_hunk("s1", str(file), changed, f"{tmp_path.name}-k2")["status"] == "conflict", "the file is another one now"
+    assert revert_review_hunk("s1", str(file), done["undo"], f"{tmp_path.name}-k3")["status"] == "ready"
+    assert file.read_bytes().decode() == before
 
 
 def test_review_revert_hunk_refuses_paths_outside_scope_and_active_runs(store, tmp_path, monkeypatch):

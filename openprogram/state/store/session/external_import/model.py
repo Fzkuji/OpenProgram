@@ -59,6 +59,11 @@ PROVIDER_TO_AGENT = {
 }
 
 
+def agent_of(provider: str) -> str:
+    """The agent of an engine's provider: an ACP agent goes by its harness id (``opencode-harness`` → ``opencode``)."""
+    return PROVIDER_TO_AGENT.get(provider) or provider.removesuffix("-harness")
+
+
 @dataclass
 class ToolBlock:
     call_id: str

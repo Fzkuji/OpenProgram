@@ -14,13 +14,14 @@ import {
   type AvatarConfig,
 } from "@/components/avatar";
 import { DesktopAttentionSection } from "./desktop-attention-section";
+import { CodeEditorSetting } from "./code-editor-setting";
 import { DesktopStartupSection } from "./desktop-startup-section";
+import { DesktopTerminalSection } from "./desktop-terminal-section";
 import { WebPushSection } from "./web-push-section";
 import { SchemaSettings } from "./schema-settings";
 import { SimpleSelect } from "@/components/ui/select";
 import { setComposerPredictions, useComposerPredictions } from "@/lib/prefs/composer-predictions";
 import { Input } from "@/components/ui/input";
-import { chooseCodeEditor, useCodeEditors } from "@/lib/files/code-editors";
 import { SettingsPage, SettingsRow, SettingsSection } from "../settings-ui";
 
 export type DropdownOption<T extends string> = {
@@ -132,29 +133,6 @@ function UserSection() {
   );
 }
 
-/** The editor "Open in …" uses; absent where the desktop app found none. */
-function CodeEditorRow() {
-  const { text } = useTranslation();
-  const { editors, current } = useCodeEditors();
-  if (!current) return null;
-  return (
-    <SettingsRow
-      label={text("Code editor", "代码编辑器")}
-      description={text(
-        "Opens files and project folders from their menus and from the file viewer.",
-        "从文件和项目文件夹的菜单以及文件查看器中打开时使用。",
-      )}
-    >
-      <SettingsDropdown
-        value={current}
-        options={editors.map((editor) => ({ value: editor.id, label: editor.name }))}
-        onChange={(id) => void chooseCodeEditor(id)}
-        label={text("Code editor", "代码编辑器")}
-      />
-    </SettingsRow>
-  );
-}
-
 export function GeneralSection() {
   const { t, text, locale, setLocale } = useTranslation();
   const predictions = useComposerPredictions();
@@ -182,7 +160,7 @@ export function GeneralSection() {
           <Switch id="composer-predictions" checked={predictions} onCheckedChange={setComposerPredictions} />
         </SettingsRow>
 
-        <CodeEditorRow />
+        <CodeEditorSetting />
       </SettingsSection>
 
       <UserSection />
@@ -190,6 +168,8 @@ export function GeneralSection() {
       <SchemaSettings group="Projects" title={text("Projects", "项目")} />
 
       <SchemaSettings group="Sessions" title={text("Sessions", "会话")} />
+
+      <DesktopTerminalSection />
 
       <DesktopStartupSection />
 

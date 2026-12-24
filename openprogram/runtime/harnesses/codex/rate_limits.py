@@ -120,6 +120,9 @@ def _record(snapshot: dict) -> None:
 
 def _home(server: Any) -> str:
     from .client import codex_home
+    program = getattr(server, "program", None)
+    if program is not None:
+        return f"machine:{program.backend.machine_id}"  # another machine's Codex has a sign-in of its own
     return codex_home(getattr(server, "env", None))
 
 

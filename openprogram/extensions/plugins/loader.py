@@ -213,33 +213,59 @@ def _rel(plugin: Plugin, value: str) -> Path:
     return path
 
 
-def _md_commands(directory: Path) -> list[dict[str, str]]:
+def _listed(value: Any) -> list[Any]:
+    """A manifest entry that may be one value or a list of them."""
+    return value if isinstance(value, list) else [] if value in (None, "", {}) else [value]
+
+
+def _md_files(plugin: Plugin, value: Any, *, deep: bool) -> list[Path]:
+    """The ``.md`` files the paths of ``value`` name: files, and folders of them."""
+    files: list[Path] = []
+    for item in _listed(value):
+        if not isinstance(item, str) or "*" in item:
+            continue
+        path = _rel(plugin, item)
+        if path.is_dir():
+            files += sorted(path.rglob("*.md") if deep else path.glob("*.md"))
+        elif path.suffix.lower() == ".md" and path.is_file():
+            files.append(path)
+    return files
+
+
+def _md_commands(plugin: Plugin, value: Any) -> list[dict[str, str]]:
     out: list[dict[str, str]] = []
-    for md_file in sorted(directory.rglob("*.md")) if directory.is_dir() else []:
+    for md_file in _md_files(plugin, value, deep=True):
         text = text_or_none(md_file)
         if text is None:
             continue
         fm, body = _split_frontmatter(text)
-        out.append({"name": fm.get("name", md_file.stem),
-                    "description": fm.get("description", ""), "prompt": body.strip()})
+        out.append({"name": fm.get("name", md_file.stem), "description": fm.get("description", ""),
+                    "prompt": paths.with_variables(body.strip(), plugin.name, plugin.manifest.root)})
     return out
 
 
+def _mapped_command(plugin: Plugin, definition: dict[str, Any]) -> tuple[str, str]:
+    """The prompt and description of a command the manifest defines by name:
+    its own ``prompt`` or ``content``, or the file ``source`` names."""
+    prompt, description = definition.get("prompt") or definition.get("content") or "", ""
+    if not prompt and isinstance(definition.get("source"), str):
+        fm, prompt = _split_frontmatter(text_or_none(_rel(plugin, definition["source"])) or "")
+        description = fm.get("description", "")
+    return (paths.with_variables(str(prompt).strip(), plugin.name, plugin.manifest.root),
+            str(definition.get("description") or description))
+
+
 def _agent_definitions(plugin: Plugin, value: Any) -> list[dict[str, Any]]:
-    """Agents as a list of objects or a directory of Claude-style ``.md``."""
-    if isinstance(value, list):
-        return [dict(item) for item in value if isinstance(item, dict)]
-    if not isinstance(value, str):
-        return []
-    rows = []
-    directory = _rel(plugin, value)
-    for md_file in sorted(directory.glob("*.md")) if directory.is_dir() else []:
+    """Agents as objects, or as Claude-style ``.md`` files and folders of them."""
+    rows = [dict(item) for item in _listed(value) if isinstance(item, dict)]
+    for md_file in _md_files(plugin, value, deep=False):
         text = text_or_none(md_file)
         if text is None:
             continue
         fm, body = _split_frontmatter(text)
         rows.append({"name": fm.get("name", md_file.stem), "description": fm.get("description", ""),
-                     "prompt": body.strip(), "tools": fm.get("tools", "")})
+                     "prompt": paths.with_variables(body.strip(), plugin.name, plugin.manifest.root),
+                     "tools": fm.get("tools", "")})
     return rows
 
 
@@ -273,25 +299,39 @@ def _install_agents(ctx: Any, plugin: Plugin, value: Any) -> None:
 
 
 def _mcp_entries(plugin: Plugin, value: Any) -> dict[str, dict[str, Any]]:
-    """``mcpServers`` inline or as a ``.mcp.json``-style file."""
-    if isinstance(value, str):
-        value = json.loads(read_text(_rel(plugin, value)))
-    if isinstance(value, dict) and isinstance(value.get("mcpServers"), dict):
-        value = value["mcpServers"]
-    if not isinstance(value, dict):
-        return {}
-    return {str(k): dict(v) for k, v in value.items() if isinstance(v, dict)}
+    """``mcpServers`` inline or as a ``.mcp.json``-style file; of a list, the later entry of a name wins."""
+    found = _keyed_entries(plugin, value, "mcpServers")
+    return paths.with_variables(found, plugin.name, plugin.manifest.root, _options(plugin.name))
+
+
+def _keyed_entries(plugin: Plugin, value: Any, key: str) -> dict[str, dict[str, Any]]:
+    found: dict[str, dict[str, Any]] = {}
+    for item in _listed(value):
+        if isinstance(item, str):
+            if not item.endswith(".json"):
+                _log.warning("plugin %s: %s %r is no JSON file, skipped", plugin.name, key, item)
+                continue
+            item = json.loads(read_text(_rel(plugin, item)))
+        if isinstance(item, dict) and isinstance(item.get(key), dict):
+            item = item[key]
+        if isinstance(item, dict):
+            found.update({str(k): dict(v) for k, v in item.items() if isinstance(v, dict)})
+    return found
 
 
 def _lsp_entries(plugin: Plugin, value: Any) -> dict[str, dict[str, Any]]:
     """``lspServers`` inline or as a plugin-relative JSON file."""
-    if isinstance(value, str):
-        value = json.loads(read_text(_rel(plugin, value)))
-    if isinstance(value, dict) and isinstance(value.get("lspServers"), dict):
-        value = value["lspServers"]
-    if not isinstance(value, dict):
-        return {}
-    return {str(k): dict(v) for k, v in value.items() if isinstance(v, dict)}
+    found = paths.with_variables(_keyed_entries(plugin, value, "lspServers"), plugin.name, plugin.manifest.root)
+    for entry in found.values():
+        # Claude Code names the extensions as the keys of a map to language ids.
+        if not entry.get("extensions") and isinstance(entry.get("extensionToLanguage"), dict):
+            entry["extensions"] = list(entry["extensionToLanguage"])
+    return found
+
+
+def _hook_values(plugin: Plugin, value: Any) -> list[Any]:
+    """Each hooks mapping of the manifest, a file's read."""
+    return [json.loads(read_text(_rel(plugin, item))) if isinstance(item, str) else item for item in _listed(value)]
 
 
 def _activate(plugin: Plugin) -> str:
@@ -313,22 +353,20 @@ def _activate(plugin: Plugin) -> str:
     contrib: dict[str, Any] = {}
     notice = ""
     try:
-        if isinstance(ep.get("skills"), str):
-            ctx.skills(ep["skills"])
-            contrib["skills"] = str(_rel(plugin, ep["skills"]))
+        for number, folder in enumerate(item for item in _listed(ep.get("skills")) if isinstance(item, str)):
+            ctx.skills(folder, number=number)
+            contrib.setdefault("skills", str(_rel(plugin, folder)))
         cmds = ep.get("commands")
         if isinstance(cmds, dict):
             for cname, cdef in cmds.items():
                 if isinstance(cdef, dict):
-                    ctx.command(str(cname), str(cdef.get("prompt", "")), str(cdef.get("description", "")))
-        elif isinstance(cmds, str) and "*" not in cmds:
-            for c in _md_commands(_rel(plugin, cmds)):
+                    ctx.command(str(cname), *_mapped_command(plugin, cdef))
+        else:
+            for c in _md_commands(plugin, cmds):
                 ctx.command(c["name"], c["prompt"], c["description"])
-        hooks_ep = ep.get("hooks")
-        if isinstance(hooks_ep, str):
-            hooks_ep = json.loads(read_text(_rel(plugin, hooks_ep)))
-        for hook in _hooks.command_hooks(hooks_ep, mf.root):
-            notice = _hooks.mount(ctx, hook) or notice
+        for hooks_ep in _hook_values(plugin, ep.get("hooks")):
+            for hook in _hooks.command_hooks(hooks_ep, mf.root):
+                notice = _hooks.mount(ctx, hook) or notice
         for server, entry in _mcp_entries(plugin, ep.get("mcpServers")).items():
             ctx.mcp_server(server, entry)
         for lang_id, entry in _lsp_entries(plugin, ep.get("lspServers")).items():

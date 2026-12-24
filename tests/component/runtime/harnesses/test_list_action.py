@@ -23,7 +23,7 @@ class _Socket:
 def test_the_reply_echoes_the_request_id_and_the_action(monkeypatch):
     import openprogram.runtime.harnesses.models as models
 
-    monkeypatch.setattr(models, "list_harnesses", lambda refresh=False: [{"id": "codex"}])
+    monkeypatch.setattr(models, "list_harnesses", lambda refresh=False, machine=None: [{"id": "codex"}])
     socket = _Socket()
     asyncio.run(action.handle_list_harnesses(socket, {"request_id": "r1", "session_id": "s1"}))
     [frame] = socket.sent

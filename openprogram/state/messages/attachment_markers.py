@@ -25,7 +25,7 @@ import json
 import os
 import re
 from pathlib import Path
-from typing import Iterable
+from typing import Callable, Iterable
 
 
 #: Names/paths are interpolated into a bracketed marker, so a literal
@@ -170,10 +170,12 @@ def _is_uploaded_image_marker(match: re.Match, path: str, preview_path: str | No
     return preview_path is not None or _KEPT_FILE.search(path) is not None
 
 
-def format_for_outside(text: str, *, strip_images: bool = False) -> str:
+def format_for_outside(text: str, *, strip_images: bool = False,
+                       path_of: Callable[[str], str] | None = None) -> str:
     """Rewrite OpenProgram's internal ``[attachment: ... @json ... @previewjson ...]``
     markers into plain paths for outside harnesses, stripping uploaded image
     markers when the images are already passed as native media/image blocks.
+    ``path_of`` gives the path the outside agent opens a file at, where that is another one.
     """
     out = text or ""
     matches = _marker_matches(out)
@@ -198,7 +200,7 @@ def format_for_outside(text: str, *, strip_images: bool = False) -> str:
         if path and strip_images and _is_uploaded_image_marker(match, path, preview_path):
             replacement = ""
         else:
-            replacement = path or match.group(1).strip()
+            replacement = (path_of(path) if path and path_of else path) or match.group(1).strip()
         out = out[:match.start()] + replacement + out[match.end():]
     out = re.sub(r"[ \t]+\n", "\n", out)
     out = re.sub(r"\n{3,}", "\n\n", out)

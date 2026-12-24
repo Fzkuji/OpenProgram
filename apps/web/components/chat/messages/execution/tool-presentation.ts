@@ -210,12 +210,17 @@ export function presentProviderSearch(input: string | undefined, text: Text): To
   };
 }
 
+/** A tool OpenProgram gives an outside agent (runtime/harnesses/host_tools.py), under the names agents
+ *  show for it: `mcp__openprogram_conversation__project_preview`, `openprogram_conversation_project_preview`. */
+const GIVEN_TOOL = /(?:^|[^a-z])openprogram_conversation[^a-z]+(project_preview)\b/;
+
 export function presentTool(
-  name: string,
+  calledAs: string,
   input: string | undefined,
   text: Text,
   options: PresentToolOptions = {},
 ): ToolPresentation {
+  const name = GIVEN_TOOL.exec(calledAs)?.[1] ?? calledAs;
   if (options.providerExecuted && name === "web_search") return presentProviderSearch(input, text);
   const args = parseToolArgs(input);
   const path = shortPath(pick(args, "path", "file_path", "filename", "file", "notebook_path"));

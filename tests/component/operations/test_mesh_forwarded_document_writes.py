@@ -85,6 +85,13 @@ def test_default_permissions_do_not_reach_the_other_document_writes(mesh_documen
         forward(coordinator, paired(store), app, "POST", path, body=b"{}")
 
 
+def test_default_permissions_preview_an_earlier_version_by_its_bytes(mesh_documents):
+    app, coordinator, store, _ = mesh_documents
+    result = forward(coordinator, paired(store), app, "POST", "/api/documents/office-preview",
+                     query=(("path", "a.rtf"),), body=rb"{\rtf1 Hello}")
+    assert result["status"] == 200 and b"Hello" in base64.b64decode(result["body_b64"])
+
+
 def test_default_permissions_still_read_a_document(mesh_documents):
     app, coordinator, store, _ = mesh_documents
     result = forward(coordinator, paired(store), app, "GET", "/api/documents/history", query=CONTENT_QUERY)

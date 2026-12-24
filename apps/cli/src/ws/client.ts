@@ -60,7 +60,9 @@ type Command =
   // With `since` its answer names the rows that are as this client holds them.
   | ({ action: 'load_session'; session_id: string; request_id: string; history_before?: string; history_latest?: true; since?: Since } & ReadsTurns)
   | { action: 'close_view'; session_id: string; view: string }
-  | { action: 'delete_session'; session_id: string }
+  // With `unless_open` a private chat stays while another window or terminal shows it.
+  | { action: 'delete_session'; session_id: string; unless_open?: true }
+  | { action: 'private_chats_open'; session_ids: string[] }
   | { action: 'search_messages'; query: string; limit?: number; agent_id?: string }
   | { action: 'list_channel_accounts' }
   | { action: 'add_channel_account'; channel: string; account_id: string; token: string }
@@ -97,6 +99,18 @@ type Command =
   | { action: 'keep_worktree'; worktree_id: string }
   | { action: 'sandbox'; session_id?: string }
   | { action: 'compact'; session_id: string }
+  // Answered beside the conversation's turn and not kept (`side_question_answer`).
+  | { action: 'side_question'; session_id: string; question: string; earlier: Array<{ question: string; answer: string }>; question_id?: string }
+  | { action: 'side_question'; session_id: string; stop: string }
+  // Each is answered by a frame of its own name (websocket_actions/pull_requests.py).
+  | { action: 'git_pull_requests'; path: string; machine_id?: string; which?: string; after?: string }
+  | { action: 'git_pull_request'; path: string; machine_id?: string; number: number }
+  | { action: 'git_pull_request_repair'; path: string; machine_id?: string; number: number; on: boolean; session_id?: string }
+  | { action: 'git_pull_request_merge'; path: string; machine_id?: string; number: number; method: string; head: string; when_ready?: boolean; cancel?: boolean; queue?: boolean }
+  | { action: 'git_pull_request_ready'; path: string; machine_id?: string; number: number; draft: boolean }
+  | { action: 'git_pull_request_update'; path: string; machine_id?: string; number: number; head: string }
+  | { action: 'git_pull_request_changes'; path: string; machine_id?: string; number: number; page?: number }
+  | { action: 'git_pull_request_state'; path: string; machine_id?: string; number: number; open: boolean }
   | { action: 'get_run_state'; session_id: string; request_id?: string }
   | { action: 'operation.cancel'; session_id: string; op_id: string }
   // An omitted head_msg_id refers to the checked-out branch.
@@ -630,6 +644,11 @@ export type WsEnvelope =
   | { type: 'session_deleted'; session_id?: string }
   | { type: 'running_sessions'; data: { sessions?: Array<{ session_id?: string }> } }
   | { type: 'app_activity'; data: { session_id?: string; activity?: unknown } }
+  | { type: 'side_question_answer'; data: { session_id?: string; request_id?: string; text?: string; model?: string; error_code?: string; error_reason?: string } }
+  // The continuation of a reply a usage limit ended was set, cancelled or started.
+  | { type: 'limit_continuation'; data: { session_id?: string; reply_id?: string } }
+  // Something a panel shows changed (openprogram/host/_platform/changes.py).
+  | { type: 'changed'; topic: string; keys?: string[] | null }
   | { type: 'pong' };
 
 export type WsListener = (ev: WsEnvelope) => void;

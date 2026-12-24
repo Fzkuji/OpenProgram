@@ -44,6 +44,9 @@
 ; (main/windows/open-path.js). Explorer runs a command once per selected item,
 ; so the entry is offered for one item only. Windows 11 lists it under "Show
 ; more options": its short menu takes entries from signed packages alone.
+; The App looks at the entries at each start (main/windows/explorer-menu.js):
+; it writes them after an update that did not run this installer, puts them in
+; its own language, and removes them where the user switched them off.
 !macro openProgramMenuEntry KEY PATH
   ${if} $LANGUAGE == 2052
   ${orif} $LANGUAGE == 1028

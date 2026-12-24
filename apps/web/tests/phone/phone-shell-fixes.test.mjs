@@ -86,3 +86,10 @@ test("SHELL-13 & CHAT-05: PhoneDetails tiles, centered Navbar title, disambiguat
     /\.phone-composer-settings\s*>\s*:not\(\.phone-composer-mark\):not\(\.phone-composer-danger\):not\(\.phone-composer-permission\[data-mode="bypass"\]\)\s*\{\s*display:\s*none;\s*\}/,
   );
 });
+
+test("private chats the phone has open are listed on Projects, where they can be opened and ended", () => {
+  const rows = read("components/phone/phone-private-chats.tsx");
+  assert.match(rows, /onClick=\{\(\) => openSessionWhenReady\(id\)\}/);
+  assert.match(rows, /deleteSessionAndRefocus\(id/);
+  assert.match(read("components/phone/phone-home.tsx"), /\{q \? null : <PhonePrivateChats \/>\}/);
+});

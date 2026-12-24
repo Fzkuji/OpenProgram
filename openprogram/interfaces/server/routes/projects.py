@@ -352,6 +352,52 @@ def register(app) -> None:
         result = await asyncio.to_thread(find_workbenches, root)
         return JSONResponse({"project_id": project_id, **result}, headers={"Cache-Control": "no-store"})
 
+    def rule_files(project_id: str, body: dict[str, Any] | None = None) -> dict[str, Any] | None:
+        from pathlib import Path
+
+        from openprogram.runtime.context.prompt_assembly import project_rules
+
+        project = project_store.get_project(project_id)
+        if project is None:
+            return None
+        folder = Path(project.path) if project.path and not project.is_default else None
+        found = project_rules.available(folder) if folder is not None and project_store.folder_is_here(project) else []
+        if body is not None:
+            project_rules.choose(project_id, [str(body["path"])], body["used"] is True)
+        used = project_rules.chosen_paths(project_id)
+        known = {rule.path for rule in found}
+        return {"project_id": project_id, "files": [
+            {"path": rule.path, "owner": project_rules.OWNERS[rule.owner], "globs": list(rule.globs),
+             "about": rule.about, "applies": rule.applies, "used": rule.path in used, "missing": False}
+            for rule in found] + [
+            {"path": path, "owner": "", "globs": [], "about": "", "applies": "always", "used": True, "missing": True}
+            for path in used if path not in known]}
+
+    @router.get("/api/projects/{project_id}/rule-files")
+    async def get_rule_files(project_id: str, request: Request):
+        """The rule files other agents have in the project, and which of them it uses."""
+        _, auth_err = _require_project_owner(request, scope="projects:read", project_id=project_id)
+        if auth_err is not None:
+            return auth_err
+        result = await asyncio.to_thread(rule_files, project_id)
+        return JSONResponse(result or {"ok": False, "error": "not_found"}, status_code=200 if result else 404,
+                            headers={"Cache-Control": "no-store"})
+
+    @router.post("/api/projects/{project_id}/rule-files")
+    async def set_rule_file(project_id: str, request: Request):
+        """``{path, used}``: use one of them in the project, or no longer."""
+        _, auth_err = _require_project_owner(request, scope="projects:write", project_id=project_id)
+        if auth_err is not None:
+            return auth_err
+        body = await _json_body(request)
+        if not isinstance(body.get("path"), str) or not body["path"] or not isinstance(body.get("used"), bool):
+            return JSONResponse({"ok": False, "error": "path and used are needed"}, status_code=400)
+        try:
+            result = await asyncio.to_thread(rule_files, project_id, body)
+        except OSError as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=500)
+        return JSONResponse(result or {"ok": False, "error": "not_found"}, status_code=200 if result else 404)
+
     @router.get("/api/projects/{project_id}/work-board")
     async def get_work_board(project_id: str, request: Request, status: str | None = None):
         _, auth_err = _require_project_owner(request, scope="projects:read", project_id=project_id)

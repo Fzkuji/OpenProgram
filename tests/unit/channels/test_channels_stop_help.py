@@ -124,7 +124,36 @@ def test_a_stopped_turn_with_no_text_says_it_stopped(status, text) -> None:
     assert _conversation._empty_reply_text(store, "e1") == text
 
 
-@pytest.mark.parametrize("command", ["/stop", "/help"])
+def test_a_limited_conversation_says_when_it_goes_on_and_takes_continue(monkeypatch) -> None:
+    from openprogram.interfaces.channels.inbound import _limits
+    from openprogram.runtime.conversation import limit_continuation
+
+    _no_dispatch(monkeypatch)
+    view = {"reply_id": "r", "state": "waiting", "continues_at": 9_000.0, "resets_at": 8_990.0, "max_in_a_row": 3}
+    monkeypatch.setattr(limit_continuation, "of_conversation", lambda session_id: {"e1": view} if session_id == SESSION else {})
+    assert "自动继续" in _limits.after_failure(SESSION, "e1") and _limits.after_failure(SESSION, "other") == ""
+    assert "/continue cancel" in _limits.limit_line(view, now=1_000.0)
+    for state in ("cancelled", "off", "stopped", "expired", "failed"):
+        assert _limits.limit_line({**view, "state": state}, now=1_000.0).endswith("可以让它到时继续。")
+        assert _limits.limit_line({**view, "state": state}, now=10_000.0).endswith("发送 /continue 可以现在继续。")
+    assert _limits.limit_line({"state": "not_continued", "why": "helper"}) == ""
+
+    asked: list[tuple] = []
+    monkeypatch.setattr(limit_continuation, "latest", lambda _session: view)
+    monkeypatch.setattr(limit_continuation, "ask", lambda *args: asked.append(("ask", *args)) or view)
+    monkeypatch.setattr(limit_continuation, "cancel",
+                        lambda *args: asked.append(("cancel", *args)) or {**view, "state": "cancelled"})
+    channel = _FakeChannel()
+    for text in ("/continue", "/continue cancel", "/continue later"):
+        channel._dispatch_and_reply(_direct(text))
+    assert asked == [("ask", SESSION, "r"), ("cancel", SESSION, "r")]
+    assert "已取消自动继续" in channel.sent[1][1] and channel.sent[2][1] == _limits.USAGE
+    monkeypatch.setattr(limit_continuation, "latest", lambda _session: None)
+    channel._dispatch_and_reply(_direct("/continue"))
+    assert channel.sent[-1][1] == _limits.NOTHING_TO_CONTINUE
+
+
+@pytest.mark.parametrize("command", ["/stop", "/continue", "/help"])
 def test_group_member_without_full_access_is_refused(command, monkeypatch) -> None:
     _no_dispatch(monkeypatch)
     _set_group_level(monkeypatch, "chat")

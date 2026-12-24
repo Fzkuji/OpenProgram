@@ -67,10 +67,15 @@ export function MicButton({ state, onToggle, sending = false }: {
   );
 }
 
-export function VoiceStrip({ state, levels, sending = false }: {
+/** Room for a VoiceStrip outside the composer, whose tokens place it otherwise. */
+export const STRIP_ROOM = "relative h-[28px] w-[98px] shrink-0 [--composer-action-gap:-28px] [--composer-action-inset:0px] [--composer-action-size:28px] [--composer-action-top:0px]";
+
+export function VoiceStrip({ state, levels, sending = false, modelProgress = null }: {
   state: VoiceState;
   levels: VoiceLevel[];
   sending?: boolean;
+  /** How much of the speech model is here, 0 to 1, while the phrases wait for it. */
+  modelProgress?: number | null;
 }) {
   const { text } = useTranslation();
   if (state === "idle") return null;
@@ -78,7 +83,9 @@ export function VoiceStrip({ state, levels, sending = false }: {
     return (
       <div className={styles.strip} role="status">
         <span className={styles.finishing}>
-          {sending ? text("Sending…", "转写并发送…") : text("Transcribing…", "正在转写…")}
+          {modelProgress !== null
+            ? text(`Downloading ${Math.round(modelProgress * 100)}%`, `正在下载 ${Math.round(modelProgress * 100)}%`)
+            : sending ? text("Sending…", "转写并发送…") : text("Transcribing…", "正在转写…")}
         </span>
       </div>
     );

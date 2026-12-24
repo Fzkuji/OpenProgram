@@ -21,7 +21,7 @@
 <li>优先能力检测。不支持的功能在入口失败，不在后期抛 <code translate="no">NotImplementedError</code>。</li>
 <li>对 POSIX 安全属性的弱化替代必须是明确记录的决定。</li>
 <li>Windows CI 契约覆盖之前，修复不算完成。</li>
-<li>POSIX <code translate="no">0600</code>、<code translate="no">0700</code> 不是 Windows 要求：保留配置文件继承的 ACL，任何步骤都不移除继承。原子替换和跨进程锁仍然必需。</li>
+<li>POSIX <code translate="no">0600</code>、<code translate="no">0700</code> 不是 Windows 要求：保留配置文件继承的 ACL，任何步骤都不移除继承。OpenProgram 重写其他程序的设置文件时，单独为该文件设置的 ACL 会保留（<code translate="no">filesystem.keep_access</code>）。原子替换和跨进程锁仍然必需。</li>
 <li>Python 会把 <code translate="no">0700</code> 变成一份 ACL；文件夹由提升权限的进程创建时，它会挡住同一用户的普通进程。所以私有文件夹用 <code translate="no">filesystem.PRIVATE_DIRECTORY_MODE</code> 创建，要移动到位的文件先放在 <code translate="no">filesystem.make_staging_directory</code> 里，pip 安装的包恢复为继承的条目。用户在配置文件夹之外选的文件夹，使用所在位置的访问权限。</li>
 </ul>
 
@@ -43,7 +43,8 @@
 <tr><th scope="row">文本与字节</th><td>文本打开都写明 UTF-8，仓库契约计数的五处除外；<code translate="no">openprogram/state</code> 下每个文本模式的子进程也是。应用环境的 <code translate="no">.pth</code> 文件按区域编码写入，Python 的 <code translate="no">site</code> 模块在每个受支持的版本上都读这种编码。用 <code translate="no">os.write</code> 写入的描述符是二进制的，所以行尾是 LF，字节偏移保持准确</td></tr>
 <tr><th scope="row">其他程序写的文本</th><td>先看字节顺序标记，包括 Windows PowerShell 的 <code translate="no">&gt;</code> 写出的 UTF-16；没有标记的按 UTF-8，不是 UTF-8 的按 ANSI 代码页。文件工具、指令文件、技能、插件和 MCP 配置都这样读取</td></tr>
 <tr><th scope="row">要写回的文件的编码</th><td><code translate="no">text_encoding.file_text</code> 依次采用字节顺序标记、UTF-8、文件声明的编码、ANSI 代码页，每一种都要能解码全部字节并还原出相同的字节。没有代码页时（macOS 和 Linux）只采用文件声明的编码</td></tr>
-<tr><th scope="row">文件工具处理旧编码文本</th><td><code translate="no">read</code> 在页首写明声明的编码或代码页。<code translate="no">edit</code>、<code translate="no">apply_patch</code> 和重写文件的 <code translate="no">write</code> 保持该编码，拒绝它没有的字符；各行编码不一的文件不修改。1252 这类单字节代码页几乎能解码任何字节，所以 GB18030、Big5、韩文或 Shift-JIS 也能解码时，只写入在各编码下字节相同的改动。模式能匹配 ASCII 以外的字符时，<code translate="no">grep</code> 用 <code translate="no">--encoding</code> 再运行一次 ripgrep，搜索代码页中的文件</td></tr>
+<tr><th scope="row">文件工具处理旧编码文本</th><td><code translate="no">read</code> 在页首写明声明的编码或代码页。<code translate="no">edit</code>、<code translate="no">apply_patch</code> 和重写文件的 <code translate="no">write</code> 保持该编码，拒绝它没有的字符；各行编码不一的文件不修改。1252 这类单字节代码页几乎能解码任何字节，所以 GB18030、Big5、韩文或 Shift-JIS 也能解码时，只写入在各编码下字节相同的改动</td></tr>
+<tr><th scope="row">搜索旧编码文本</th><td>模式能匹配 ASCII 以外的字符时，<code translate="no">grep</code> 让 ripgrep 列出含有非 UTF-8 字节的文件，再用 <code translate="no">--encoding</code> 按每个文件的编码搜索。各行编码不一的文件和 ripgrep 不认识的编码，先解码，再把文本交给它。所有系统都这样做</td></tr>
 <tr><th scope="row">UTF-8 模式</th><td>每个 launcher 和安装器都用 <code translate="no">-X utf8</code> 启动 Python：<code translate="no">openprogram-launcher.exe</code>、每个 <code translate="no">openprogram.cmd</code>、seed 安装器、命令行安装器的校验脚本，以及从这样的 Python 重启的 Worker。发布工作流不设 <code translate="no">PYTHONUTF8</code>。<code translate="no">-I</code> 会丢掉 <code translate="no">PYTHONUTF8</code>，所以模式作为参数传递。<code translate="no">.pth</code> 文件在这个模式下仍用区域编码。<code translate="no">netstat</code>、<code translate="no">schtasks</code> 和任务服务用的 PowerShell 按 OEM 代码页输出，所以它们的输出按字节读取，再用这个代码页解码</td></tr>
 <tr><th scope="row">状态文件替换</th><td><code translate="no">filesystem.replace_file</code> 发布每个先写临时文件再重命名的文件：配置、凭据、定时任务、Agent 注册表、项目、检查点、更新记录。目标被另一个句柄、索引器或杀毒扫描占用时，它重试一秒。不加锁的配置读取以同样方式重试。有七处重命名保持直接调用，仓库契约逐一写明原因</td></tr>
 <tr><th scope="row">新文件和完成的文件夹</th><td><code translate="no">publish_new_file</code> 从不替换已有文件，也不需要硬链接，所以文档可以保存在 exFAT 和 FAT32 磁盘上。文件夹里有文件被扫描程序或正在结束的进程占用时，<code translate="no">move_folder</code> 最多等 30 秒</td></tr>
@@ -335,7 +336,7 @@
 <tr><th scope="row">本地刷新</th><td>只有底层能力：编排、崩溃恢复、已安装 App 验收待完成</td></tr>
 <tr><th scope="row">命令 shell</th><td>见 <a href="windows-command-shell.zh.html#implementation-status">Windows 命令 shell</a></td></tr>
 <tr><th scope="row">托盘</th><td>显示图标，按任务栏的深浅使用白色或黑色。状态行只说在不在运行；正在跑的任务数需要带认证的读取，没有显示。任务栏按钮按 App 各窗口的报告显示有会话在运行和等待处理的对话数（<code translate="no">apps/desktop/main/windows/taskbar.js</code>）</td></tr>
-<tr><th scope="row">资源管理器菜单</th><td>安装程序为当前用户写入传统菜单项。Windows 11 的精简菜单只接受带身份的签名软件包提供的菜单项，App 没有这样的软件包</td></tr>
+<tr><th scope="row">资源管理器菜单</th><td>App 启动时为当前用户写入传统菜单项，使用 App 的语言（<code translate="no">apps/desktop/main/windows/explorer-menu.js</code>），因此不运行安装程序的更新也会有；卸载程序移除它们。Windows 11 的精简菜单只接受带身份的签名软件包提供的菜单项，App 没有这样的软件包</td></tr>
 <tr><th scope="row">没有 WSL2 时的沙箱</th><td>WSL2 原因和 community 插件缺少的钩子都有测试。在 WSL2 里运行、使用插件文件夹 Linux 路径的插件钩子，只用替身沙箱测试过。只限制写入的沙箱在 Windows 上用普通文件、硬链接、受保护文件和标签的移除测试过；<code translate="no">ptc_execute</code> 的隔离要等能限制读取的沙箱</td></tr>
 <tr><th scope="row">浏览器里的快捷键</th><td>被浏览器留用的键在 Windows 和 Linux 上没有第二套绑定，语音输入也没有一个 Windows 不占用的键。尚未决定</td></tr>
 <tr><th scope="row">权限规则里的路径</th><td>在 Windows 上测试过。macOS 上允许规则按写下的大小写比较，大小写不同的规则会再次询问</td></tr>

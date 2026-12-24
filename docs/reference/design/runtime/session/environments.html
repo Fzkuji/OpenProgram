@@ -103,7 +103,11 @@
 <tbody>
 <tr><th scope="row"><code translate="no">stat</code></th><td>One <code translate="no">test</code> command: exists, directory, size</td></tr>
 <tr><th scope="row"><code translate="no">read_bytes</code></th><td><code translate="no">cat</code>, at most 32 MiB</td></tr>
-<tr><th scope="row"><code translate="no">write_bytes</code></th><td><code translate="no">mkdir -p</code>, temporary file in the same folder, then <code translate="no">mv</code> over the target</td></tr>
+<tr><th scope="row"><code translate="no">write_bytes</code></th><td><code translate="no">mkdir -p</code>, temporary file in the same folder with the mode of the file it replaces, then <code translate="no">mv</code> over the target; a symbolic link keeps pointing where it did</td></tr>
+<tr><th scope="row">Encoding</th><td><code translate="no">state/files/text_encoding.py</code>, as for a local file: a byte order mark, UTF-8, or on Windows the ANSI code page. An edit keeps the encoding, the mark and the line ends</td></tr>
+<tr><th scope="row">Undo</th><td>The bytes before and after a change go into the turn's checkpoint under <code translate="no">machine://&lt;id&gt;/&lt;path&gt;</code>; undoing checks the file on the machine first and leaves one that changed since. Shell commands and outside agents there are not recorded: they leave the reason <code translate="no">other_machine</code> or <code translate="no">third_party_agent</code> in <code translate="no">shell_gaps</code>, which the rewind dialog words</td></tr>
+<tr><th scope="row">Stop</th><td><code translate="no">Backend.marked</code> gives a managed command a mark in its environment and the launch that ends what carries it. The supervisor runs that launch when the command is stopped or interrupted, and ends the client</td></tr>
+<tr><th scope="row">A path of Windows in WSL</th><td><code translate="no">wslpath</code> says where the distribution mounts the drives (<code translate="no">wsl.conf</code> can move them); asked once for each distribution</td></tr>
 <tr><th scope="row">Exit 255</th><td>The failure of ssh or wsl.exe itself: <code translate="no">ConnectionError</code>, reported as an error, not file content</td></tr>
 <tr><th scope="row"><code translate="no">glob</code></th><td><code translate="no">find</code> on the host plus a regex translated from the glob. GNU <code translate="no">-printf</code> for mtimes, BSD <code translate="no">stat</code> as fallback</td></tr>
 <tr><th scope="row"><code translate="no">grep</code></th><td><code translate="no">rg</code> if present, else <code translate="no">grep -rE</code>, capped by <code translate="no">head</code></td></tr>
@@ -114,8 +118,13 @@
 </tbody>
 </table>
 
+<h2 id="outside-agents">Third-party agents</h2>
+<p>An engine asks <code translate="no">harnesses.machine.of_turn</code> where the conversation's folder is. For a WSL distribution or an SSH host it starts the agent there as a <code translate="no">Program</code> (<code translate="no">host/backend/program.py</code>) over the client of <code translate="no">Backend.program_client</code>. The program's standard input and output are those of <code translate="no">wsl.exe</code> or <code translate="no">ssh</code>, its folder and environment are set on the machine, and it carries a mark in its environment.</p>
+<p>Stop ends every process with that mark, then the connection. <a href="../../integrations/harness-engines.html#machines">Harness engines</a> says how the agent is found, signed in and routed.</p>
+
 <h2 id="remote-git">Git pill</h2>
-<p><code translate="no">git_folder_status</code> and <code translate="no">git_switch_branch</code> take a <code translate="no">machine_id</code>. <code translate="no">folder_git.on_machine</code> then sends every git command through <code translate="no">RemoteFS.run</code>, so the git on the machine reads the folder. Such a status carries <code translate="no">remote</code> and leaves out worktrees and pull requests; creating either is refused. A machine that does not answer counts as a git that did not finish, never as a folder without a repository.</p>
+<p><code translate="no">git_folder_status</code> and <code translate="no">git_switch_branch</code> take a <code translate="no">machine_id</code>. <code translate="no">folder_git.on_machine</code> then sends every <code translate="no">git</code> and <code translate="no">gh</code> command through <code translate="no">RemoteFS.run</code>, so the ones on the machine read the folder, create the worktree beside the repository there and open the pull request with the sign-in there.</p>
+<p>Review reads through the same connection: <code translate="no">turn_files.machine_folder.MachineFolder</code> is a folder whose Git runs on its machine. A machine that does not answer counts as a git that did not finish, never as a folder without a repository.</p>
 
 <h2 id="composer">Composer</h2>
 <table class="stack fixed">
@@ -128,16 +137,14 @@
 <p class="note">The chip is the only place the composer sets the channel. Menu and chip share <code translate="no">channel-choices.ts</code> and follow the composer's pane (<code translate="no">useBoundChat</code>). <code translate="no">channelHealth</code> is a store slice of its own.</p>
 
 <h2 id="implementation-status">Implementation status</h2>
-<p>Implemented: the environment as a role over the machines registry, decided by the project; shells for the methods <code translate="no">local</code>, <code translate="no">ssh</code>, <code translate="no">wsl</code> and <code translate="no">docker</code>; <code translate="no">openprogram machines</code>, wizard step, Settings → Devices, WebSocket actions; remote file tools; the git pill on a remote machine; per-conversation Docker containers removed by label.</p>
+<p>Implemented: the environment as a role over the machines registry, decided by the project; shells for the methods <code translate="no">local</code>, <code translate="no">ssh</code>, <code translate="no">wsl</code> and <code translate="no">docker</code>; <code translate="no">openprogram machines</code>, wizard step, Settings → Devices, WebSocket actions; remote file tools with undo; third-party agents, the git pill, Review, worktrees and pull requests on a remote machine; per-conversation Docker containers removed by label.</p>
 <p>Not implemented:</p>
 <ul>
 <li>Cloud environments</li>
-<li>Third-party agent engines started inside a WSL distribution or on an SSH host</li>
-<li>Worktrees and pull requests from the git pill of a remote folder</li>
-<li>Ending the processes a stopped command left behind on an SSH host or in a WSL distribution</li>
+<li>A reverse tunnel, through which an agent on an SSH host would reach OpenProgram's models</li>
 <li>A check of the <code translate="no">wsl</code> method against a real distribution: its tests put a stand-in at <code translate="no">wsl.exe</code></li>
 <li>Password or interactive SSH sign-in</li>
-<li>Checkpoint or undo for remote files; revert does not restore them</li>
+<li>Undo of what a shell command or a third-party agent changed on an SSH host or in a WSL distribution</li>
 <li>Moving a project to another machine</li>
 <li>Waiting for supervised processes that outlived a worker restart before a removed or switched-off machine's instances go; after the restart they are not counted</li>
 </ul>

@@ -157,4 +157,5 @@ module.exports = {
   resolveTerminalCommand,
   resolveWslTerminalCommand,
   waitForTerminalPid,
+  windowsProgramName,
 };

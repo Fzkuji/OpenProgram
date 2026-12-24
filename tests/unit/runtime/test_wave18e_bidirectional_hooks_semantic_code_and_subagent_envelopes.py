@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import importlib
 import json
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -106,7 +107,7 @@ def test_bidirectional_hook_protocol_parsing_merging_and_events(
 ) -> None:
     # 1) New Claude Code event parity in EVENTS & CLAUDE_EVENTS
     expected_map = {
-        "PostToolUseFailure": "tool.failed",
+        "PostToolUseFailure": "tool.finished_with_error",
         "SubagentStart": "subagent.start",
         "SubagentStop": "subagent.stop",
         "PreCompact": "context.pre_compact",
@@ -122,7 +123,7 @@ def test_bidirectional_hook_protocol_parsing_merging_and_events(
             "PostToolUseFailure": [{"matcher": "bash", "hooks": [{"type": "command", "command": "echo fail"}]}],
         }
     })
-    assert {h.event for h in parsed_hooks} == {"subagent.start", "tool.failed"}
+    assert {h.event for h in parsed_hooks} == {"subagent.start", "tool.finished_with_error"}
 
     # 2) parse_hook_json_output supports updatedInput, additionalContext, systemMessage, continue, suppressOutput
     d1 = parse_hook_json_output(
@@ -424,9 +425,8 @@ func persistTarArchive(path string) error {
 
     fake_lang_marker = object()
     register_tree_sitter_language("python", fake_lang_marker)
-    import tree_sitter
-
-    monkeypatch.setattr(tree_sitter, "Parser", _FakeParser)
+    # Only its Parser is used, and that is the stand-in: the package need not be installed.
+    monkeypatch.setitem(sys.modules, "tree_sitter", SimpleNamespace(Parser=_FakeParser))
     try:
         parsed = code_index_mod._try_tree_sitter_extract("foo.py", "def ignored(): pass", "python")
         assert parsed is not None

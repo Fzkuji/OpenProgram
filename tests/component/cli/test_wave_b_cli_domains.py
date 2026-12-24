@@ -444,6 +444,21 @@ def test_cli_remote_access_and_voice_and_completion(monkeypatch, tmp_path: Path,
 
     code, out, _ = _run_cli(["voice", "set", "--engine", "local", "--language", "zh", "--json"], capsys)
     assert code == 0 and json.loads(out)["engine"] == "local"
+    code, out, _ = _run_cli(["voice", "speak", "hi", "--json"], capsys)
+    assert code != 0 and "No voice service is chosen" in out
+    code, out, _ = _run_cli(["voice", "set", "--reader", "openai", "--reader-voice", "nova", "--json"], capsys)
+    speech = json.loads(out)["speech"]
+    assert (speech["provider"], speech["voice"]) == ("openai", "nova")
+    code, out, _ = _run_cli(["voice", "set", "--reader", "elevenlabs", "--json"], capsys)
+    assert json.loads(out)["speech"]["voice"] == "", "a voice belongs to its service"
+    code, out, _ = _run_cli(["voice", "status"], capsys)
+    assert "Read aloud: elevenlabs (no API key); voice: default" in out
+    said = []
+    monkeypatch.setattr("openprogram.interfaces.speech.text_to_speech.audio", lambda text: said.append(text) or b"ID3")
+    mp3 = tmp_path / "said.mp3"
+    code, out, _ = _run_cli(["voice", "speak", "hi there", "--output", str(mp3), "--json"], capsys)
+    assert code == 0 and json.loads(out) == {"spoken": False, "path": str(mp3)}
+    assert said == ["hi there"] and mp3.read_bytes() == b"ID3"
     code, out, _ = _run_cli(["voice", "transcribe", str(wav), "--json"], capsys)
     assert code == 0 and json.loads(out)["text"] == "hello world"
     code, out, _ = _run_cli(["voice", "download-model", "tiny", "--json"], capsys)

@@ -9,31 +9,18 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import sys
 
 import pytest
 
 from openprogram.host import machines
-from openprogram.host._platform import environment
 from openprogram.host.backend import backend_for, wsl
 from openprogram.host.machines import MachineError, here, kinds, shells, status
 from openprogram.state.store.project import project_store as projects
+from tests.component.host.machine_stand_in import DISTRO, shell_folder
 
-DISTRO = "Ubuntu-24.04"
-
-
-def _shell_folder() -> str | None:
-    if os.name != "nt":
-        found = shutil.which("sh")
-        return str(Path(found).parent) if found else None
-    from openprogram.host._platform.command_shell import host_shell
-    profile = host_shell()
-    return str(Path(profile.path).parent) if profile.kind == "git-bash" else None
-
-
-pytestmark = pytest.mark.skipif(_shell_folder() is None, reason="needs a POSIX shell")
+pytestmark = pytest.mark.skipif(shell_folder() is None, reason="needs a POSIX shell")
 
 
 class Wsl:
@@ -44,7 +31,7 @@ class Wsl:
 
     def client(self) -> list[str]:
         return [sys.executable, str(Path(__file__).with_name("fake_wsl.py")), str(self.home),
-                "1" if self.running else "0", str(_shell_folder())]
+                "1" if self.running else "0", str(shell_folder())]
 
     def calls(self) -> list[dict]:
         path = self.home.parent / "calls.jsonl"
@@ -168,14 +155,63 @@ def test_the_file_tools_work_there(distribution):
     project = projects.resolve_project("app", machine_id="ubuntu")
     token = set_worktree(project.path)
     try:
-        # The stand-in may find this computer's own rg, which writes backslashes on Windows.
-        assert "src/main.py:1:print(1)" in _remote.grep(fs, "print", None, None, "content", False).replace("\\", "/")
+        assert "src/main.py:1:print(1)" in _remote.grep(fs, "print", None, None, "content", False)
         assert f"{project.path}/src/main.py" in _remote.glob(fs, "**/*.py", None)
         _remote.read(fs, "src/main.py", 1, 100)
         assert _remote.edit(fs, "src/main.py", "print(1)", "print(2)", False).startswith("Edited ubuntu:")
         assert (distribution.home / "app" / "src" / "main.py").read_bytes() == b"print(2)\n"
     finally:
         reset_worktree(token)
+
+
+def test_a_file_there_keeps_its_encoding(distribution):
+    """Read, edit, write and patch, and the Files panel, decode a file on the machine as a local one."""
+    import codecs
+    import hashlib
+
+    from openprogram.host.machines.remote import RemoteFS
+    from openprogram.interfaces.server.websocket_actions.files import remote
+    from openprogram.programs.tools.files import _remote
+    from openprogram.state.worktree.context import reset_worktree, set_worktree
+
+    fs = RemoteFS(machines.get_machine("ubuntu"))
+    project = projects.resolve_project("app", machine_id="ubuntu")
+    folder = distribution.home / "app"
+    wide, declared, marked, unknown = (folder / name for name in ("log.txt", "old.py", "marked.txt", "bytes.txt"))
+    wide.write_bytes(codecs.BOM_UTF16_LE + "第一\r\nsecond\r\n".encode("utf-16-le"))
+    declared.write_bytes("# coding: latin-1\nname = 'é'\n".encode("latin-1"))
+    marked.write_bytes(codecs.BOM_UTF8 + b"one\n")
+    unknown.write_bytes(b"\x81\x00\xff")
+    token = set_worktree(project.path)
+    try:
+        assert "     1\t第一" in _remote.read(fs, "log.txt", 1, 10)
+        assert _remote.edit(fs, "log.txt", "second", "第二", False).startswith("Edited")
+        assert wide.read_bytes() == codecs.BOM_UTF16_LE + "第一\r\n第二\r\n".encode("utf-16-le")
+
+        shown = _remote.read(fs, "old.py", 1, 10)
+        assert "as it declares" in shown and "name = 'é'" in shown
+        assert "cannot be encoded" in _remote.edit(fs, "old.py", "é", "世", False)
+        done = _remote.apply_patch(fs, [("update", f"{project.path}/old.py", ["@@", "-name = 'é'", "+name = 'éé'"])])
+        assert done.startswith("Updated")
+        assert declared.read_bytes() == "# coding: latin-1\nname = 'éé'\n".encode("latin-1")
+
+        assert "     1\tone" in _remote.read(fs, "marked.txt", 1, 10)
+        assert _remote.write(fs, "marked.txt", "二\n").startswith("Wrote")
+        assert marked.read_bytes() == codecs.BOM_UTF8 + "二\n".encode()
+        assert "(binary" in _remote.read(fs, "bytes.txt", 1, 10)
+    finally:
+        reset_worktree(token)
+
+    there = remote.target(project.id)
+    opened = remote.read_file(there, "log.txt")
+    assert opened["content"] == "第一\r\n第二\r\n" and "binary" not in opened
+    assert remote.write_file(there, "log.txt", "三\n", opened["revision"])["ok"]
+    assert wide.read_bytes() == codecs.BOM_UTF16_LE + "三\n".encode("utf-16-le")
+    assert remote.write_file(there, "log.txt", "x", opened["revision"])["conflict"]
+    opened = remote.read_file(there, "old.py")
+    assert opened["content"].endswith("name = 'éé'\n")
+    assert opened["revision"] == hashlib.sha256(declared.read_bytes()).hexdigest()
+    assert "cannot be encoded" in remote.write_file(there, "old.py", "# coding: latin-1\n世", opened["revision"])["error"]
 
 
 def _git(folder: Path, *args: str) -> None:
@@ -201,13 +237,9 @@ def test_git_of_the_distribution_reads_its_folder(distribution):
         read = folder_git.folder_status(path, include_branches=True)
         assert (read["is_repo"], read["remote"], read["branch"], read["repo_name"]) == (True, True, "main", "app")
         assert (read["changes"]["files"], read["changes"]["insertions"], read["changes"]["deletions"]) == (2, 5, 1)
-        assert sorted(read["branches"]) == ["feature", "main"] and "worktrees" not in read
+        assert sorted(read["branches"]) == ["feature", "main"]
         assert folder_git.switch_branch(path, "feature")["branch"] == "feature"
         assert folder_git.folder_status(path.removesuffix("/app"))["is_repo"] is False
-        with pytest.raises(folder_git.FolderGitError, match="only for folders on this computer"):
-            folder_git.create_worktree(path, "other")
-        with pytest.raises(folder_git.FolderGitError, match="only for folders on this computer"):
-            folder_git.create_pull_request(path)
 
 
 def test_an_unreachable_machine_is_not_a_folder_without_a_repository():
@@ -223,15 +255,39 @@ def test_an_unreachable_machine_is_not_a_folder_without_a_repository():
 
 @pytest.mark.parametrize("given, expected", [
     ("\\\\wsl.localhost\\Ubuntu\\home\\me\\app", "/home/me/app"),
-    ("//wsl$/Ubuntu/home/me", "/home/me"),
+    ("//wsl$/ubuntu/home/me", "/home/me"),
     ("\\\\wsl.localhost\\Ubuntu", "/"),
+    ("\\\\wsl.localhost\\Debian\\home\\me", None),
     ("C:\\work\\a b", "/mnt/c/work/a b"),
+    ("D:\\", "/win/d"),
+    ("d:/x", "/win/d/x"),
     ("/home/me", None),
     ("\\\\server\\share\\x", None),
     ("app", None),
 ])
-def test_a_windows_spelling_of_a_linux_folder(given, expected):
-    assert environment.windows_path_in_wsl(given) == expected
+def test_a_windows_spelling_of_a_linux_folder(monkeypatch, given, expected):
+    monkeypatch.setattr(wsl, "_mount", lambda distro, drive: {"c": "/mnt/c", "d": "/win/d"}[drive.lower()])
+    assert wsl.path_there("Ubuntu", given) == expected
+
+
+def test_where_a_drive_is_mounted_is_asked_of_the_distribution_once(monkeypatch):
+    """``[automount] root`` of ``/etc/wsl.conf`` moves the drives away from ``/mnt``; ``wslpath`` knows."""
+    asked = []
+
+    def run_bytes(self, command, data=None, timeout=120):
+        asked.append(command)
+        return answer
+
+    monkeypatch.setattr(wsl.WslBackend, "run_bytes", run_bytes)
+    monkeypatch.setattr(wsl, "_mounts", {})
+    answer = (0, b"/win/c/\n", b"")
+    assert wsl.path_there("Ubuntu", "C:\\work\\x") == "/win/c/work/x"
+    assert wsl.path_there("Ubuntu", "c:\\") == "/win/c"
+    assert asked == ["wslpath -a -u 'C:\\'"]
+    # One that does not say is taken to have the usual place, and is not asked with every path.
+    answer = (127, b"", b"wslpath: not found")
+    assert wsl.path_there("Ubuntu", "E:\\work") == wsl.path_there("Ubuntu", "E:\\work") == "/mnt/e/work"
+    assert len(asked) == 2
 
 
 def test_the_websocket_reads_git_on_the_machine(distribution):

@@ -32,7 +32,7 @@ from pathlib import Path
 from openprogram.host._platform.filesystem import filesystem_path, is_link_metadata
 
 from . import manifest
-from .paths import file_key, names_one_file, path_key, recorded_path, session_backup_root
+from .paths import file_key, is_elsewhere, names_one_file, path_key, recorded_path, session_backup_root
 from openprogram.host._platform.filesystem import replace_file
 
 _log = logging.getLogger(__name__)
@@ -252,10 +252,13 @@ class PromptCheckpoints:
             manifest.save(self._path(str(owner["user_msg_id"])), owner)
 
     def note_shell_gaps(self, turn_id: str, reasons: set[str], paths: list[str]) -> None:
-        """Say what the scan around a shell command could not record.
+        """Say what of a turn's changes to files is not recorded.
 
         ``reasons`` are ``scan_limit`` (the folder holds more files than a
-        scan covers) and ``background`` (the command outlived its scan);
+        scan covers), ``background`` (the command outlived its scan),
+        ``other_machine`` (the command ran where the folder is not on this
+        computer's disk, so nothing is scanned) and ``third_party_agent`` (the
+        turn ran in an agent that changes files by its own tools);
         ``paths`` changed but have no saved copy.
         """
         with self._lock():
@@ -308,7 +311,7 @@ class PromptCheckpoints:
             temporary.unlink(missing_ok=True)
 
     def _refresh(self, path: str, entry: dict) -> dict:
-        if entry.get("kind") in {"mesh_file", "mesh_absent"} or str(path).startswith("mesh://"):
+        if entry.get("kind") in {"mesh_file", "mesh_absent"} or is_elsewhere(path):
             return dict(entry)
         try:
             info = os.lstat(filesystem_path(path))

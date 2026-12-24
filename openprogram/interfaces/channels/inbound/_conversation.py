@@ -441,6 +441,21 @@ def stop_current_work(
     return "✓ 已停止正在进行的任务。" if stopped else "现在没有正在进行的任务。"
 
 
+def continue_after_limit(
+    *, channel: str, account_id: str, peer_kind: str, peer_id: str, arg: str,
+) -> str:
+    """``/continue``: 让用量限制打断的对话继续, 或取消自动继续. 路由和 /stop 一样只读."""
+    route = _route(channel, account_id, {"kind": peer_kind or "direct", "id": str(peer_id)}, rotate=False)
+    if isinstance(route, str):
+        return route
+    from openprogram.interfaces.channels.inbound import _limits
+    try:
+        return _limits.continue_command(route[1], arg)
+    except Exception as e:  # noqa: BLE001
+        _log.exception("[%s:%s] /continue failed", channel, account_id)
+        return f"[error] {type(e).__name__}: {e}"
+
+
 def _already_admitted(session_key: str, request_id: str) -> bool:
     from openprogram.runtime.execution import default_store
     return default_store().execution_for_request(session_key, request_id) is not None
@@ -914,6 +929,9 @@ def _run_turn_core(
         if ambient:
             return None
         err_text = f"[error] {getattr(result, 'error', '') or 'the agent run failed'}"
+        from openprogram.interfaces.channels.inbound import _limits
+        if goes_on := _limits.after_failure(session_key, admission.execution_id):
+            err_text = f"{err_text}\n\n{goes_on}"
         if progress_handle is not None:
             _finish_placeholder(progress_handle, err_text, thread_id=thread_id)
             return None

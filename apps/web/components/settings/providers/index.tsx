@@ -34,6 +34,7 @@ import { Detail } from "./detail";
 import { AddCredentialDialog } from "./detail/add-credential-dialog";
 import { failingCredential } from "./detail/credential-model";
 import type { CredentialFix } from "./detail/credentials-section";
+import { RequestRedactionSection } from "../sections/request-redaction-section";
 import { SchemaSettings } from "../sections/schema-settings";
 import { RoutingOverview } from "./routing-overview";
 import { Masonry } from "./status/masonry";
@@ -91,6 +92,15 @@ export function ProvidersSection({ initialProviderId }: { initialProviderId?: st
     if (p) openAdd({ step: "connect", choice: choiceOf(p, detected) });
     else openProvider(id);
   };
+
+  // ?show=behavior opens that segment: the model picker's "Models Auto uses" links here.
+  useEffect(() => {
+    const url = new URL(window.location.href);
+    if (url.searchParams.get("show") !== "behavior") return;
+    url.searchParams.delete("show");
+    window.history.replaceState(window.history.state, "", url);
+    setSegment("behavior");
+  }, []);
 
   // ?add=1 (or ?add=<provider>) opens Add provider on arrival — the model
   // picker and the "no model" notice link here — and leaves the address clean.
@@ -232,7 +242,10 @@ export function ProvidersSection({ initialProviderId }: { initialProviderId?: st
       ) : segment === "routing" ? (
         <RoutingOverview providers={catalogue} onSelectProvider={openProvider} />
       ) : segment === "behavior" ? (
-        <SchemaSettings group="Models" />
+        <>
+          <SchemaSettings group="Models" />
+          <RequestRedactionSection />
+        </>
       ) : payload ? (
         <div className={styles.listWrap} data-view={view}>
           {view === "rows" ? (

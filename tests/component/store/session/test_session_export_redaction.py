@@ -59,3 +59,20 @@ def test_export_omits_arguments_when_nesting_prevents_safe_redaction(tmp_path, f
         assert 'Safe result' in output
     finally:
         store.close()
+
+
+def test_export_leaves_a_secret_out_wherever_it_stands(tmp_path):
+    """A tool result names the password; the reply repeats it with nothing beside it that says what it is."""
+    password, token = 'kX83hHs73hsQz', 'ghp_' + 'q7Wm2Zx9Lr4Tn8Kd5Vb1' * 2
+    store = SessionStore(tmp_path / 'sessions')
+    try:
+        store.create_session('export', 'main', title=f'About {password}')
+        store.append_message('export', {'id': 'u', 'role': 'user', 'content': f'read .env, here is {token}'})
+        store.append_message('export', {'id': 't', 'role': 'tool', 'content': f'DB_PASSWORD={password}', 'caller': 'u',
+                                        'function': 'read', 'extra': {'tool_use': {'arguments': {'path': '.env'}}}})
+        store.append_message('export', {'id': 'a', 'role': 'assistant', 'content': f'It is {password}.', 'predecessor': 'u'})
+        for fmt in ('md', 'html'):
+            output = export_session('export', fmt, store=store)
+            assert password not in output and token not in output and '.env' in output
+    finally:
+        store.close()

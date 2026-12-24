@@ -55,6 +55,26 @@ export function useGitRepoClaim(id: string, root: string | null, order: number):
   ).endsWith("true");
 }
 
+interface PullsOpener { chatKey: string | null; order: number; open: () => void }
+const pullsOpeners = new Map<string, PullsOpener>();
+
+/** Offer this pill's pull request window to the command palette; null where
+ *  the pill has none (hidden, on another machine, no remote). */
+export function usePullRequestsOpener(id: string, chatKey: string | null, order: number, open: (() => void) | null) {
+  useEffect(() => {
+    if (!open) return;
+    pullsOpeners.set(id, { chatKey, order, open });
+    return () => { pullsOpeners.delete(id); };
+  }, [id, chatKey, order, open]);
+}
+
+/** Opens the pull requests of the active chat's repository, or of the one
+ *  shown when that chat has none; null when no pill has any. */
+export function pullRequestsOpener(activeChatKey: string | null): (() => void) | null {
+  const all = [...pullsOpeners.values()].sort((a, b) => a.order - b.order);
+  return (all.find((each) => each.chatKey === activeChatKey) ?? all[0])?.open ?? null;
+}
+
 /** Tell every pill on a checkout that its git state changed. */
 export function notifyGitChanged(root?: string | null) {
   window.dispatchEvent(new CustomEvent("op:git-changed", { detail: { root: root ?? null } }));

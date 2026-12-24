@@ -145,4 +145,19 @@ def reset_from_text(text: str, now: float) -> Optional[float]:
     return _relative(text, now) or _absolute(text, now)
 
 
-__all__ = ["SHORT_WAIT_S", "is_plan_limit", "limit_name", "reset_from_text"]
+def reset_time(row: dict, now: float) -> tuple[float, dict] | None:
+    """``(reset, cause)`` when a failed reply's row names a limit that resets, else None."""
+    cause = row.get("error_cause") if isinstance(row.get("error_cause"), dict) else {}
+    if cause.get("cause") == "quota_exhausted":
+        reset = cause.get("resets_at")
+    elif not cause and row.get("error_reason") == "rate_limit":
+        after = row.get("error_retry_after_s")
+        reset = now + after if isinstance(after, (int, float)) and not isinstance(after, bool) else None
+    else:
+        return None
+    if not isinstance(reset, (int, float)) or isinstance(reset, bool) or reset <= 0:
+        return None
+    return float(reset), cause
+
+
+__all__ = ["SHORT_WAIT_S", "is_plan_limit", "limit_name", "reset_from_text", "reset_time"]

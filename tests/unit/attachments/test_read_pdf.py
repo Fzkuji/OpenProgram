@@ -86,7 +86,7 @@ def test_read_pdf_without_text_layer_reports(tmp_path) -> None:
     with open(target, "wb") as f:
         w.write(f)
     out = _read(str(target))
-    assert "无文本层" in out and "no extractable text" in out
+    assert "no text layer" in out and "no extractable text" in out
 
 
 def test_read_text_file_unchanged(tmp_path) -> None:

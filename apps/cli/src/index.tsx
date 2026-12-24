@@ -6,6 +6,7 @@ import { BackendClient } from './ws/client.js';
 import { ThemeProvider } from './theme/ThemeProvider.js';
 import { parseTuiOptions } from './options.js';
 import { createTuiReadyHandshake } from './startupHandshake.js';
+import { exitNotice, runExitTasks } from './utils/exitTasks.js';
 
 const {
   ws,
@@ -15,13 +16,24 @@ const {
   screenReader,
   initialAgent,
   initialConversation,
+  startsPrivate,
 } = parseTuiOptions(process.argv.slice(2));
 
 // Raw-mode Ctrl-C is handled by the REPL. Signals delivered by a supervisor,
 // ssh disconnect, or `kill` still need conventional exit codes; process.exit
 // runs the runtime's synchronous signal-exit terminal cleanup first.
-process.once('SIGINT', () => process.exit(130));
-process.once('SIGTERM', () => process.exit(143));
+// A private chat is deleted first, for which the Worker has a moment; a second
+// signal exits at once.
+let isEnding = false;
+const endWith = (code: number) => () => {
+  if (isEnding) process.exit(code);
+  isEnding = true;
+  void runExitTasks(1800).finally(() => process.exit(code));
+};
+process.on('SIGINT', endWith(130));
+process.on('SIGTERM', endWith(143));
+// The terminal window was closed, or the connection to it was lost.
+process.on('SIGHUP', endWith(129));
 
 async function main(): Promise<void> {
   if (probe) {
@@ -54,6 +66,7 @@ async function main(): Promise<void> {
             screenReader={screenReader}
             initialAgent={initialAgent}
             initialConversation={initialConversation}
+            startsPrivate={startsPrivate}
           />
         </ThemeProvider>
       );
@@ -64,10 +77,15 @@ async function main(): Promise<void> {
     });
     startup.mounted();
     await instance.waitUntilExit();
+    if (exitNotice()) process.stderr.write(`${exitNotice()}\n`);
   } finally {
     // A synchronous Ink mount/raw-mode failure must not leave the WebSocket
     // (or one of its reconnect timers) keeping the CLI process alive.
     if (!demo) client.close();
+    // What still waits for an answer (the sign-in of /mcp connect, a backup)
+    // goes on in the Worker; it does not hold the shell. Nothing waits here
+    // when the program ends by itself before that.
+    setTimeout(() => process.exit(), 1500).unref();
   }
 }
 

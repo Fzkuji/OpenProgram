@@ -43,6 +43,7 @@ def test_the_bundle_is_outside_the_pristine_zip_and_shared(layout):
         json.loads((second / "version.json").read_text())["frontend_sha"]
 
 
+@pytest.mark.skipif(os.name == "nt", reason="a version holds no symbolic links on Windows")
 def test_symlinks_are_sealed_as_links(layout):
     version = make_version(layout, "v1")
     with zipfile.ZipFile(version / "pristine.zip") as archive:
@@ -98,6 +99,7 @@ def test_attempts_count_inside_the_window_and_clear(layout):
     assert layout.attempts("v1").exists()
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows allows no tab in a file name")
 def test_a_tab_in_a_path_is_refused(layout):
     staging = layout.versions / ".staging-bad"
     (staging / "desktop").mkdir(parents=True)

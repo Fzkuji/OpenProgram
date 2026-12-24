@@ -62,6 +62,8 @@ from .store import ProcessStore, process_identity
 
 #: A stopped command's group has this long after SIGTERM before SIGKILL.
 STOP_GRACE_SECONDS = 5.0
+#: How long ending a stopped command on another machine may take.
+END_THERE_SECONDS = 30.0
 
 
 def wait_timeout(stopping_at: float | None, killed: bool, now: float) -> float | None:
@@ -178,6 +180,17 @@ def _feed(stream, data: bytes) -> None:
         pass
 
 
+def _end_there(launch: dict) -> None:
+    """End a stopped command on the machine it runs on: the end of the client here does not reach it."""
+    launch = dict(launch)
+    script = launch.pop("_stdin", "")
+    try:
+        subprocess.run(**launch, input=script.encode("utf-8"), stdout=subprocess.DEVNULL,
+                       stderr=subprocess.DEVNULL, timeout=END_THERE_SECONDS)
+    except (OSError, subprocess.SubprocessError):
+        pass  # the machine does not answer; the command ends when it finds its connection gone
+
+
 def supervise(store_path: str, process_id: str, read_launch) -> None:
     """Run one command to its end. ``read_launch`` gives its launch data; a
     failure of it is recorded as any other."""
@@ -190,6 +203,8 @@ def supervise(store_path: str, process_id: str, read_launch) -> None:
     stop_members = None
     selector = None
     ctl_w = None
+    ending = None
+    endings: list[threading.Thread] = []
     wake = _Wake()
     bell = Doorbell()
     if os.name == "nt":
@@ -215,6 +230,7 @@ def supervise(store_path: str, process_id: str, read_launch) -> None:
     try:
         launch = read_launch()
         launch.pop("sandboxed", None)
+        ending = launch.pop("_end", None)
         expected_scope = launch.pop("_supervisor_scope", None)
         if expected_scope is not None:
             cgroups = Path("/proc/self/cgroup").read_text(encoding="utf-8")
@@ -290,8 +306,14 @@ def supervise(store_path: str, process_id: str, read_launch) -> None:
         if proc.stdin is not None:
             os.set_blocking(proc.stdin.fileno(), False)
 
+        def end_there():
+            if ending is not None and not endings:
+                endings.append(threading.Thread(target=_end_there, args=(ending,), daemon=True, name="end-there"))
+                endings[0].start()
+
         def begin_stop():
             nonlocal stopping_at
+            end_there()
             if os.name == "posix":
                 _signal_group(proc.pid, signal.SIGTERM)
             else:
@@ -336,6 +358,7 @@ def supervise(store_path: str, process_id: str, read_launch) -> None:
                         # Ctrl-C for a command without a terminal: SIGINT to its
                         # group. A terminal's Ctrl-C arrives as written input.
                         if stopping_at is None and members_alive():
+                            end_there()
                             if os.name == "posix":
                                 _signal_group(proc.pid, signal.SIGINT)
                             else:
@@ -483,6 +506,8 @@ def supervise(store_path: str, process_id: str, read_launch) -> None:
                   exit_code=proc.returncode if proc else None)
         bell.ring()
     finally:
+        for thread in endings:
+            thread.join(END_THERE_SECONDS + 5)
         if stop_members is not None:
             stop_members()
         if terminal is not None:

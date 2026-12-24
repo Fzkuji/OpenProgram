@@ -10,6 +10,8 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import time
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 from fastapi import FastAPI
@@ -324,6 +326,69 @@ def test_a_chat_not_created_yet_searches_its_picked_project(client, tmp_path, mo
 def test_no_chat_keeps_the_default_root(client, project):
     found = client.get("/api/file-search", params={"q": "hello"}).json()
     assert found["root"] == str(project.resolve())
+
+
+def test_a_path_is_found_as_it_is_written_on_windows_and_from_the_folder(client):
+    for query in ("sub\\hel", "./sub/hel", ".\\sub\\", "SUB/"):
+        found = client.get("/api/file-search", params={"q": query}).json()
+        assert "sub/hello.txt" in [match["path"] for match in found["matches"]], query
+        assert "incomplete" not in found
+
+
+def test_the_letters_typed_while_a_folder_is_read_do_not_read_it_again(client, monkeypatch):
+    from openprogram.interfaces.server.routes.files import file_search
+    reads = []
+    list_folder = file_search._list_folder
+
+    def slow(folder, max_scan):
+        reads.append(folder)
+        time.sleep(0.2)
+        return list_folder(folder, max_scan)
+
+    monkeypatch.setattr(file_search, "_list_folder", slow)
+    monkeypatch.setattr(file_search, "_listings", {})
+    with ThreadPoolExecutor(4) as pool:
+        answers = list(pool.map(
+            lambda query: client.get("/api/file-search", params={"q": query}).json(), ("h", "he", "hel", "zz")))
+    assert len(reads) == 1
+    assert [len(answer["matches"]) for answer in answers] == [1, 1, 1, 0]
+    # A listing does not stay: a file written since is found.
+    monkeypatch.setattr(file_search, "_listings", {key: (0.0, kept) for key, (_, kept) in file_search._listings.items()})
+    (reads[0] / "zz.txt").write_text("new")
+    assert client.get("/api/file-search", params={"q": "zz"}).json()["matches"] == [{"path": "zz.txt", "is_dir": False}]
+
+
+@pytest.mark.parametrize("program", ["rg", None])
+def test_a_folder_that_is_not_listed_whole_says_so(client, project, monkeypatch, program):
+    from openprogram.host._platform import ripgrep
+    from openprogram.interfaces.server.routes.files import file_search
+    from openprogram.state.files import search_scope
+    if program and not ripgrep.ripgrep():
+        pytest.skip("ripgrep is not installed")
+    if program is None:
+        monkeypatch.setattr(ripgrep, "ripgrep", lambda: None)
+    (project / "a.txt").write_text("")
+    monkeypatch.setattr(file_search, "_listings", {})
+    found = client.get("/api/file-search", params={"q": "", "max_scan": 1}).json()
+    assert found["incomplete"] == "LIMIT_EXCEEDED" and len(found["matches"]) >= 1
+
+    def slow(self, *_):
+        raise search_scope.SearchTimeout(["sub/hello.txt"])
+
+    monkeypatch.setattr(search_scope.SearchScope, "rg_files", slow)
+    found = client.get("/api/file-search", params={"q": "hello"}).json()
+    # What was listed until then is offered.
+    assert found["incomplete"] == "TIMEOUT" and [match["path"] for match in found["matches"]] == ["sub/hello.txt"]
+
+
+def test_a_machine_that_cannot_be_reached_is_named(client, monkeypatch):
+    from openprogram.host.machines.remote import RefusedFS
+    from openprogram.interfaces.server.routes.files import file_search
+    from openprogram.interfaces.server.websocket_actions.files import remote
+    project = type("Project", (), {"path": "/srv/app", "name": "app", "id": "p1"})()
+    monkeypatch.setattr(file_search, "_remote_project", lambda *_: remote.Remote(project, RefusedFS("machine box is off")))
+    found = client.get("/api/file-search", params={"q": "a", "project_id": "p1"}).json()
+    assert found == {"root": "/srv/app", "matches": [], "incomplete": "UNREACHABLE", "detail": "machine box is off"}
 
 
 # --- /api/file-paths: which paths in a reply name an openable file ---------

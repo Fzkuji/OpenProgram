@@ -432,8 +432,9 @@ def _affects_cli(path: str) -> bool:
     # Include removed paths. A deleted test or changed config can alter test discovery.
     if path in {
         "package.json", "package-lock.json", ".npmrc",
-        # The CLI imports both Web modules, and keybindings/core reads the action table.
-        "apps/web/lib/keybindings/core.ts", "apps/web/lib/vim/vim.ts",
+        # The CLI imports these Web modules, and keybindings/core reads the action table.
+        "apps/web/lib/keybindings/core.ts", "apps/web/lib/vim/vim.ts", "apps/web/lib/models/auto-model.ts",
+        "apps/web/lib/git/pull-requests.ts", "apps/web/lib/git/github-problems.ts", "apps/web/components/mcp/mcp-words.ts",
         "openprogram/state/user/keybinding_actions.json",
     }:
         return True

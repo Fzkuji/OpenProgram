@@ -6,7 +6,7 @@
  * chat switches and cold boot incur zero synchronous `localStorage.setItem`
  * stalls or redundant serialization.
  */
-import type { Harness } from "@/lib/models/harnesses";
+import { rememberAddedNames, type Harness } from "../models/harnesses.ts";
 import { isPrivateChat } from "../chat/private-chats.ts";
 import { readLocal, removeLocal, writeLocal } from "../storage/local-storage.ts";
 
@@ -91,7 +91,10 @@ function hydrate(): void {
       const valid = parsed.harnesses.filter(
         (h): h is Harness => Boolean(h && typeof h === "object" && typeof h.id === "string"),
       );
-      if (valid.length > 0) cachedHarnesses = valid;
+      if (valid.length > 0) {
+        cachedHarnesses = valid;
+        rememberAddedNames(valid);
+      }
     }
     if (Array.isArray(parsed.agents) && parsed.agents.length > 0) {
       const valid = parsed.agents.filter(
@@ -223,6 +226,11 @@ export function writeCachedLocalHarnesses(harnesses: Harness[]): void {
       installed: h.installed,
       version: h.version,
       signedIn: h.signedIn,
+      ...(h.keepsPrivateCopy ? { keepsPrivateCopy: true } : {}),
+      // What it still needs shows with the chat, before the listing is read again.
+      ...(h.signIn ? { signIn: h.signIn } : {}),
+      ...(h.missingEnv?.length ? { missingEnv: h.missingEnv } : {}),
+      ...(h.setup ? { setup: h.setup } : {}),
       models: Array.isArray(h.models)
         ? h.models.map((m) => ({
             id: m.id,

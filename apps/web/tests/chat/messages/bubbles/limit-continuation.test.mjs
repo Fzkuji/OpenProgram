@@ -66,3 +66,11 @@ test("Cancel is sent for this reply and the state read again; no continuation dr
   assert.equal(none.container.textContent, "");
   await none.unmount();
 });
+
+test("a turn something else goes on with says who, without a button", () => {
+  for (const [why, words] of [["helper", /agent that started it/], ["check_in", /next check-in/], ["one_shot", /command line/]]) {
+    const shown = limitContinuationText(view({ state: "not_continued", why }), en, noon);
+    assert.match(shown.line, words);
+    assert.equal(shown.action, undefined);
+  }
+});

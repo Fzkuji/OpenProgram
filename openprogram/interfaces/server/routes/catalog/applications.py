@@ -466,14 +466,24 @@ def register(app):
             return {"recording": await asyncio.to_thread(audio.status, key), "system_audio": audio.support()}
         return await guarded(apply)
 
+    @app.get("/api/application-instances/{key}/audio/programs")
+    async def audio_programs(key: str):
+        """The programs whose sound a recording can take alone (Windows)."""
+        def read():
+            audio.status(key)  # the application must declare audio.record
+            return audio.programs()
+        return await guarded(lambda: asyncio.to_thread(read))
+
     @app.post("/api/application-instances/{key}/audio")
     async def audio_start(key: str, body: dict):
         """Start recording. ``microphone_format`` is the form the page uploads the microphone in: ``wav`` where
-        this computer has no ffmpeg to convert the browser's own format, else ``webm``."""
+        this computer has no ffmpeg to convert the browser's own format, else ``webm``. ``program`` takes one
+        program's sound instead of the computer's."""
         def begin():
             from openprogram.runtime import speech_link
             started = audio.start(key, body.get("key"), tracks=body.get("tracks") or audio.TRACKS,
-                                  max_seconds=body.get("max_seconds") or audio.MAX_SECONDS)
+                                  max_seconds=body.get("max_seconds") or audio.MAX_SECONDS,
+                                  program=body.get("program") or "")
             return {**started, "microphone_format": "webm" if speech_link.readiness()["ffmpeg"] else "wav"}
         return await guarded(lambda: asyncio.to_thread(begin))
 

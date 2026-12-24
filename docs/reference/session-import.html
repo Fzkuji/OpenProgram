@@ -1,5 +1,5 @@
 <title>Session import</title>
-<meta name="description" content="Bring conversations, MCP servers, skills, instructions, memories and settings from other apps into OpenProgram; importing again adds only what is new.">
+<meta name="description" content="Bring conversations, MCP servers, skills, plugins, hooks, instructions, memories and settings from other apps into OpenProgram; preview, update and undo an import.">
 <h1>Session import</h1>
 
 <figure>
@@ -27,6 +27,21 @@
 </tbody>
 </table>
 <p class="note">Claude Code is read from <code translate="no">$CLAUDE_CONFIG_DIR</code> when set, Codex from <code translate="no">$CODEX_HOME</code>.</p>
+
+<h2 id="acp">Conversations of ACP agents</h2>
+<p>OpenCode, GitHub Copilot CLI, Goose, Grok Build, Pi and <a href="../models/third-party-harnesses.html">agents you added</a> list and replay their conversations themselves; OpenProgram does not read their files. The agent is started when you ask, and nothing is sent to a model.</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Point</th><th scope="col">Rule</th></tr></thead>
+<tbody>
+<tr><th scope="row">Web UI</th><td><strong>Settings</strong> › <strong>Import</strong>: <strong>Find Conversations</strong> beside the agent, then <strong>Import</strong> on a row or <strong>Import new</strong>. <strong>Stop</strong> ends a long import; what came in stays</td></tr>
+<tr><th scope="row">Terminal chat</th><td><code translate="no">/harness import opencode</code>: the new ones<span class="arg"><code translate="no">/harness import opencode all</code>, or session ids: imports them</span></td></tr>
+<tr><th scope="row">CLI</th><td><code translate="no">openprogram sessions import --from opencode</code><span class="arg"><code translate="no">--list</code>, <code translate="no">--dry-run</code>, <code translate="no">--since DAYS</code> as above</span><span class="arg"><code translate="no">ID ...</code>: only these sessions of the agent</span></td></tr>
+<tr><th scope="row">HTTP</th><td><code translate="no">GET /api/harnesses/{id}/sessions</code>, <code translate="no">POST /api/harnesses/{id}/sessions/import</code>, for the owner</td></tr>
+<tr><th scope="row">An agent that does not offer it</th><td>It has to support <code translate="no">session/list</code> and <code translate="no">session/load</code> of the Agent Client Protocol. One that does not says so when you look</td></tr>
+<tr><th scope="row">Times</th><td>The protocol gives no time for a message, so all messages show when the conversation was last active</td></tr>
+<tr><th scope="row">Started from OpenProgram</th><td>A session that ran in a conversation here is listed as imported</td></tr>
+</tbody>
+</table>
 
 <h2>What comes across</h2>
 <table class="stack fixed">
@@ -56,37 +71,47 @@
 </table>
 
 <h2 id="setup">Setup of other apps</h2>
-<p>MCP servers, skills, commands, instructions, memories and settings come over from Claude Code, Codex, Cursor, Antigravity and Hermes in one step. They are copied; the other apps' files are only read.</p>
+<p>MCP servers, skills, commands, plugins, hooks, instructions, memories and settings come over from Claude Code, Claude Desktop, Codex, Cursor, Antigravity and Hermes in one step, with what the folders of your projects hold for them. They are copied; the other apps' files are only read.</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">From</th><th scope="col">Do</th></tr></thead>
 <tbody>
-<tr><th scope="row">Web UI</th><td><strong>Settings</strong> › <strong>Import</strong> › <strong>Setup of other apps</strong>: what is new is ticked; open an app to choose, then <strong>Import selected</strong>. An app's conversations that are not imported yet can be ticked there too</td></tr>
-<tr><th scope="row">CLI</th><td><code translate="no">openprogram import</code>: lists, asks, copies<span class="arg"><code translate="no">--from claude-code|codex|cursor|antigravity|hermes</code></span><span class="arg"><code translate="no">--only mcp|skill|command|instructions|memory|setting</code></span><span class="arg"><code translate="no">--list</code>, <code translate="no">--yes</code>, <code translate="no">--json</code></span><span class="arg"><code translate="no">--with-secrets</code></span><span class="arg"><code translate="no">ID ...</code>: only these items</span></td></tr>
-<tr><th scope="row">HTTP</th><td><code translate="no">GET /api/app-import</code>, <code translate="no">POST /api/app-import</code>, for the owner</td></tr>
+<tr><th scope="row">Web UI</th><td><strong>Settings</strong> › <strong>Import</strong> › <strong>Setup of other apps</strong>: what is new or changed is ticked; open an app or a project to choose, <strong>Preview</strong> to read an item, then <strong>Import selected</strong>. An app's conversations that are not imported yet can be ticked there too. <strong>Imports</strong> below lists the last 20, each with <strong>Undo</strong></td></tr>
+<tr><th scope="row">CLI</th><td><code translate="no">openprogram import</code>: lists, asks, copies<span class="arg"><code translate="no">--from claude-code|claude-desktop|codex|cursor|antigravity|hermes|projects</code></span><span class="arg"><code translate="no">--only mcp|skill|command|plugin|hook|instructions|rule_file|memory|setting</code></span><span class="arg"><code translate="no">--list</code>, <code translate="no">--yes</code>, <code translate="no">--json</code></span><span class="arg"><code translate="no">--with-secrets</code></span><span class="arg"><code translate="no">ID ...</code>: only these items</span><span class="arg"><code translate="no">--show ID</code>: what one item brings, for an update the difference</span><span class="arg"><code translate="no">--history</code>, <code translate="no">--undo [IMPORT]</code>: the last import when none is named</span></td></tr>
+<tr><th scope="row">Terminal chat</th><td><code translate="no">/import</code>: what is new is ticked; secrets are copied only when chosen</td></tr>
+<tr><th scope="row">Any conversation</th><td><code translate="no">/import all</code>, <code translate="no">/import claude-code</code>, <code translate="no">/import history</code>, <code translate="no">/import undo</code>: the ticked items, without secrets</td></tr>
+<tr><th scope="row">HTTP</th><td><code translate="no">GET /api/app-import</code>, <code translate="no">POST /api/app-import</code>, <code translate="no">POST /api/app-import/preview</code>, <code translate="no">GET /api/app-import/history</code>, <code translate="no">POST /api/app-import/undo</code>, for the owner</td></tr>
 </tbody>
 </table>
 <table class="stack">
 <thead><tr><th scope="col">Part</th><th scope="col">Read from</th><th scope="col">Goes to</th></tr></thead>
 <tbody>
-<tr><th scope="row">MCP servers</th><td><code translate="no">~/.claude.json</code>, <code translate="no">~/.codex/config.toml</code>, <code translate="no">~/.cursor/mcp.json</code>, Antigravity's <code translate="no">mcp_config.json</code>, Hermes's <code translate="no">config.yaml</code></td><td>The MCP page. A Claude Code server that was only for one folder is not ticked: here it is for every project</td></tr>
+<tr><th scope="row">MCP servers</th><td><code translate="no">~/.claude.json</code>, <code translate="no">claude_desktop_config.json</code> and the extensions installed in Claude Desktop, <code translate="no">~/.codex/config.toml</code>, <code translate="no">~/.cursor/mcp.json</code>, Antigravity's <code translate="no">mcp_config.json</code>, Hermes's <code translate="no">config.yaml</code></td><td>The MCP page. A remote server without a key is added with the OAuth sign-in: one that asks for it shows <strong>Sign in</strong> after the import</td></tr>
 <tr><th scope="row">Skills</th><td>Each app's <code translate="no">skills</code> folder, <code translate="no">~/.agents/skills</code></td><td><code translate="no">~/.openprogram/skills</code></td></tr>
 <tr><th scope="row">Commands</th><td><code translate="no">~/.claude/commands</code>, <code translate="no">~/.codex/prompts</code>, <code translate="no">~/.cursor/commands</code>, Antigravity's global workflows</td><td><code translate="no">~/.openprogram/commands</code></td></tr>
+<tr><th scope="row">Plugins</th><td>Installed plugins of Claude Code (user scope first) and Codex</td><td>An installed <a href="../capabilities/plugins.html">plugin</a> with its skills, commands, agents, hooks and servers. Off here when it was off there; one that was on there is <a href="../capabilities/plugins.html"><code translate="no">verified</code></a> here. Not ticked when it runs programs</td></tr>
+<tr><th scope="row">Hooks</th><td><code translate="no">hooks</code> in <code translate="no">~/.claude/settings.json</code>, <code translate="no">~/.codex/hooks.json</code> and <code translate="no">config.toml</code>, <code translate="no">~/.cursor/hooks.json</code></td><td><a href="../capabilities/hooks.html">Settings › Hooks</a>, with the tools and the condition they are for. Not ticked: a hook runs a program in every conversation</td></tr>
 <tr><th scope="row">Instructions</th><td><code translate="no">~/.claude/CLAUDE.md</code> and its rules, <code translate="no">~/.codex/AGENTS.md</code>, Cursor's User Rules, <code translate="no">~/.gemini/GEMINI.md</code>, Hermes's <code translate="no">SOUL.md</code> (not ticked)</td><td>A marked block each in <a href="../capabilities/agents-md.html"><code translate="no">~/.openprogram/AGENTS.md</code></a></td></tr>
 <tr><th scope="row">Memories</th><td>Claude Code's notes of each project, <code translate="no">~/.codex/memories</code>, Antigravity's knowledge summaries, Hermes's <code translate="no">MEMORY.md</code> and <code translate="no">USER.md</code></td><td>The project's <a href="../capabilities/memory.html">memory</a> when its folder is a project here, else the personal one</td></tr>
-<tr><th scope="row">Settings</th><td>Claude Code's output styles and active style, Vim mode (Cursor CLI's too), permission rules for <code translate="no">Bash</code> and MCP tools</td><td>The setting of the same meaning. Rules that allow without asking are not ticked</td></tr>
+<tr><th scope="row">Settings</th><td>Claude Code's output styles and active style, Vim mode (Cursor CLI's too), permission rules and mode, the model; Codex's <code translate="no">rules/*.rules</code> and model</td><td>The setting of the same meaning. Rules that allow without asking and the mode are not ticked. The model is offered when it is enabled here</td></tr>
+<tr><th scope="row">A project's folder</th><td>Servers in <code translate="no">.mcp.json</code>, <code translate="no">.cursor/mcp.json</code>, <code translate="no">.codex/config.toml</code> and Claude Code's for one folder; <a href="../capabilities/agents-md.html#rule-files">rule files</a></td><td>That project only, never ticked: someone else may have written them</td></tr>
 </tbody>
 </table>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Case</th><th scope="col">Result</th></tr></thead>
 <tbody>
 <tr><th scope="row">A key or token</th><td>It is named, never shown, and copied only where you tick it (<code translate="no">--with-secrets</code>). Without it a server is added switched off and a text says <code translate="no">[secret removed]</code>. Memories never take a secret along</td></tr>
-<tr><th scope="row">A variable with no value here</th><td>Named; the server is added switched off</td></tr>
+<tr><th scope="row">A variable with no value here</th><td>Named; the server is added switched off. So is a value Claude Desktop keeps encrypted for an extension</td></tr>
 <tr><th scope="row">The name is taken by something else</th><td>Yours stays; the copy is added as <code translate="no">name-claude-code</code></td></tr>
-<tr><th scope="row">Imported before</th><td>Shown as already here. Instructions that changed since are offered again and replace their block; new memories are offered alone</td></tr>
+<tr><th scope="row">Imported before</th><td>Shown as already here, also when you edited the copy. New memories are offered alone</td></tr>
+<tr><th scope="row">Changed in the other app since</th><td>Offered as <strong>Update</strong> of the same copy: skills, commands, output styles, plugins, hooks, servers and instructions. A server keeps the values, the sign-in and the on/off state you set here. A copy you edited is not ticked</td></tr>
+<tr><th scope="row">Removed here, or its import undone</th><td>Offered again, not ticked</td></tr>
+<tr><th scope="row">Undo</th><td>Removes what the import added, restores what it replaced and deletes the conversations it brought. What changed here since stays, and is named</td></tr>
+<tr><th scope="row">OpenProgram stops during an import</th><td>What was copied until then is listed under <strong>Imports</strong> and can be undone; import again for the rest</td></tr>
 <tr><th scope="row">A setting that has another value</th><td>Not ticked; the present value is shown</td></tr>
 </tbody>
 </table>
-<p class="note">Not copied: hooks, plugins, keyboard shortcuts, model choices, rule files inside a project (<code translate="no">.cursor/rules</code>, <code translate="no">.claude/rules</code>), and memories an app keeps in its cloud. A project's <code translate="no">AGENTS.md</code> or <code translate="no">CLAUDE.md</code> and sub-agents in <code translate="no">.claude/agents</code> are read where they are.</p>
+<p class="note">Counted and not listed: hooks for an event OpenProgram does not have, such as Claude Code's <code translate="no">SessionEnd</code> or Cursor's events about typing suggestions, and those of type <code translate="no">agent</code> or <code translate="no">mcp_tool</code>; permission rules that would allow more here than there.</p>
+<p class="note">Not read: keyboard shortcuts, whose actions differ; hooks in a project's <code translate="no">.claude/settings.json</code>, which would run for whoever opens the repository; memories an app keeps in its cloud. A project's <code translate="no">AGENTS.md</code> or <code translate="no">CLAUDE.md</code> and sub-agents in <code translate="no">.claude/agents</code> are read where they are.</p>
 
 <h2>Conversations in other apps</h2>
 <p>Conversations in the Codex app and the Codex CLI, the Claude app's Code tab, DeepSeek Harness, Antigravity (the app and <code translate="no">agy</code>), Cursor (the editor's agent chats and <code translate="no">cursor-agent</code>) and Hermes Agent need no import.</p>

@@ -9,21 +9,34 @@ openprogram mcp show drawio</code></pre>
 <thead class="sr"><tr><th scope="col">命令</th><th scope="col">作用</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">openprogram mcp add NAME COMMAND…</code></th><td>添加 stdio server，立即生效。<code translate="no">--env KEY=VALUE</code>（可重复）、<code translate="no">--timeout</code>（启动和列表的秒数）、<code translate="no">--disabled</code>（只写配置不启动）。</td></tr>
+<tr><th scope="row"><code translate="no">openprogram mcp add NAME ADDRESS</code></th><td>添加远程 server，并在浏览器中登录。其他方式：<code translate="no">--token</code>（询问 bearer token）、<code translate="no">--no-auth</code>、<code translate="no">--client-id</code>、<code translate="no">--client-secret</code>（询问密钥）、<code translate="no">--redirect-port</code>、<code translate="no">--scope</code>、<code translate="no">--sse</code>。</td></tr>
+<tr><th scope="row"><code translate="no">openprogram mcp services</code></th><td>可以按名称连接的服务，以及各自需要什么</td></tr>
+<tr><th scope="row"><code translate="no">openprogram mcp connect SERVICE</code></th><td>连接其中一个。打印登录页面并等待；按 Ctrl-C 停止等待。</td></tr>
+<tr><th scope="row"><code translate="no">openprogram mcp signin NAME</code></th><td>重新登录，也可以<a href="#switch-accounts">换一个账号</a></td></tr>
+<tr><th scope="row"><code translate="no">openprogram mcp finish NAME</code></th><td>完成<a href="#sign-in-on-another-device">在其他设备上</a>进行的登录</td></tr>
+<tr><th scope="row"><code translate="no">openprogram mcp cancel NAME</code></th><td>停止等待登录</td></tr>
+<tr><th scope="row"><code translate="no">openprogram mcp set NAME</code></th><td><code translate="no">--keep-running on|off</code>、<code translate="no">--idle-minutes MINUTES</code>、<code translate="no">--tool-timeout SECONDS</code>、<code translate="no">--project FOLDER|all</code>、<code translate="no">--cwd FOLDER</code>；<code translate="no">default</code> 恢复默认值</td></tr>
 <tr><th scope="row"><code translate="no">openprogram mcp list</code></th><td>每个 server 的状态</td></tr>
 <tr><th scope="row"><code translate="no">openprogram mcp show NAME</code></th><td>其工具和完整 schema</td></tr>
 <tr><th scope="row"><code translate="no">openprogram mcp rm NAME</code></th><td>停止并删除配置和登录信息</td></tr>
 <tr><th scope="row"><code translate="no">openprogram mcp restart NAME</code></th><td>停止后重新启动</td></tr>
 <tr><th scope="row"><code translate="no">openprogram mcp enable</code>、<code translate="no">disable NAME</code></th><td>切换；禁用保留配置</td></tr>
 <tr><th scope="row"><code translate="no">openprogram mcp test</code></th><td>启动临时 server，确认能返回工具列表，不写磁盘</td></tr>
-<tr><th scope="row"><code translate="no">openprogram mcp edit</code></th><td>仅为兼容：提示原始编辑已移除，因为会暴露存储的密钥。请用 <code translate="no">add</code>、<code translate="no">rm</code> 或 MCP 设置页。</td></tr>
+<tr><th scope="row"><code translate="no">openprogram mcp edit</code></th><td>仅为兼容：提示原始编辑已移除，因为会暴露存储的密钥。请用 <code translate="no">add</code>、<code translate="no">set</code>、<code translate="no">rm</code> 或 MCP 设置页。</td></tr>
 </tbody>
 </table>
 <p class="note">管理命令与后台 worker 通信：<code translate="no">openprogram worker start</code>、<code translate="no">openprogram status</code>。worker 启动时 server 在后台连接，App 和核心 API 不受影响。新 server 第一次列出工具之前，其工具不可用；<code translate="no">mcp list</code> 和设置页显示状态。</p>
 <h2 id="connect-a-service">连接服务</h2>
-<p>在 App 的 MCP 页面打开<strong>发现</strong>，在某个服务上点<strong>连接</strong>。浏览器会打开它的登录页面，登录完成后卡片显示<strong>已连接</strong>。登录时限为四分钟，超时后点<strong>重新连接</strong>。需要令牌的服务会弹出对话框，并给出创建令牌的页面链接。</p>
+<p>在 App 的 MCP 页面打开<strong>发现</strong>，在某个服务上点<strong>连接</strong>。浏览器会打开它的登录页面，登录完成后卡片显示<strong>已连接</strong>。登录时限为四分钟，超时后点<strong>重新连接</strong>。点<strong>取消</strong>停止等待。可以同时等待多个服务的登录。</p>
+<p>需要令牌的服务会弹出对话框，并给出创建令牌的页面链接。在终端界面中，<code translate="no">/mcp connect</code> 列出同样的服务。</p>
 <table class="stack">
 <thead><tr><th scope="col">服务</th><th scope="col">内容</th><th scope="col">登录方式</th></tr></thead>
 <tbody>
+<tr><th scope="row">Gmail</th><td>搜索、阅读、撰写和发送邮件</td><td><a href="#own-client">你自己的客户端</a></td></tr>
+<tr><th scope="row">Google 日历</th><td>活动和空闲时间</td><td><a href="#own-client">你自己的客户端</a></td></tr>
+<tr><th scope="row">Google 云端硬盘</th><td>搜索和阅读文件，创建并共享新文件</td><td><a href="#own-client">你自己的客户端</a></td></tr>
+<tr><th scope="row">Slack</th><td>消息、频道和画布；以你的身份发送消息</td><td><a href="#own-client">你自己的客户端</a></td></tr>
+<tr><th scope="row">Microsoft 365</th><td>工作或学校账号的 Outlook 邮件和日历、Teams 与文件</td><td><a href="#own-client">你自己的客户端</a></td></tr>
 <tr><th scope="row">Zapier</th><td>连接到你 Zapier 账号的 Gmail、Google 日历、Google 云端硬盘、Outlook、Slack 等应用</td><td>你创建的令牌</td></tr>
 <tr><th scope="row">GitHub</th><td>代码仓库、议题、拉取请求、工作流运行</td><td>你创建的令牌</td></tr>
 <tr><th scope="row">Fastmail</th><td>邮件、日历、通讯录</td><td>浏览器</td></tr>
@@ -36,13 +49,33 @@ openprogram mcp show drawio</code></pre>
 <tr><th scope="row">Sentry</th><td>错误和事件</td><td>浏览器</td></tr>
 </tbody>
 </table>
-<p class="note">OpenProgram 连接的是各服务自己运行的 MCP server，套餐、限额和管理员设置由该服务决定。浏览器登录要在运行 OpenProgram 的电脑上完成。</p>
+<p class="note">OpenProgram 连接的是各服务自己运行的 MCP server，套餐、限额和管理员设置由该服务决定。</p>
+<h3 id="own-client">需要你自己的 OAuth 客户端的服务</h3>
+<p>Google、Slack 和 Microsoft 只接受在它们那里注册的 OAuth 客户端。你只需注册一次；点<strong>连接</strong>会显示步骤、服务商页面的链接，以及填写该页面所给内容的输入框。</p>
+<table class="stack">
+<thead><tr><th scope="col">服务</th><th scope="col">要注册什么</th><th scope="col">重定向地址</th><th scope="col">要填写什么</th></tr></thead>
+<tbody>
+<tr><th scope="row">Gmail、Google 日历、Google 云端硬盘</th><td>在 Google Cloud 项目中创建类型为 “Desktop app” 的客户端，<a href="https://developers.google.com/workspace/guides/configure-mcp-servers">步骤见 Google 的说明</a>。三个服务共用一个客户端。</td><td><code translate="no">http://127.0.0.1:18190/callback</code></td><td>客户端 ID 和客户端密钥</td></tr>
+<tr><th scope="row">Slack</th><td>你的工作区中的一个应用；链接的页面会填好设置和权限。可能需要管理员<a href="https://docs.slack.dev/ai/slack-mcp-server/">批准</a>。</td><td><code translate="no">http://localhost:18190/callback</code></td><td>客户端 ID</td></tr>
+<tr><th scope="row">Microsoft 365</th><td>类型为“移动和桌面应用程序”的应用注册，带权限 <code translate="no">WorkIQAgent.Ask</code>。管理员需启用 <a href="https://learn.microsoft.com/en-us/microsoft-365/copilot/extensibility/work-iq/mcp/overview">Work IQ</a>（由 Microsoft 按用量计费）并授予同意。在管理员允许修改之前，Microsoft 只允许智能体读取。</td><td><code translate="no">http://localhost:18190/callback</code></td><td>客户端 ID</td></tr>
+</tbody>
+</table>
+<p>连接第二个 Google 服务时，可以直接使用已填写的客户端。<strong>更换客户端</strong>用于替换它。如果不想注册客户端，可以用 Zapier 通过你的 Zapier 账号使用 Gmail、Google 日历、Google 云端硬盘、Outlook 和 Slack。</p>
+<h3 id="sign-in-on-another-device">在其他设备上登录</h3>
+<p>登录结束时，浏览器会转到运行 OpenProgram 的电脑上的地址。手机或另一台电脑无法打开这个地址，浏览器会给出提示。登录结果就在这个地址里：</p>
+<ol>
+<li>从卡片打开登录页面并完成登录。</li>
+<li>复制那个无法打开的页面的完整地址，开头是 <code translate="no">http://127.0.0.1</code> 或 <code translate="no">http://localhost</code>。</li>
+<li>点<strong>在其他设备上登录？</strong>，粘贴地址，然后点<strong>完成登录</strong>。在终端界面中用 <code translate="no">/mcp finish NAME</code>，在 shell 中用 <code translate="no">openprogram mcp finish NAME</code>。</li>
+</ol>
 <h2 id="when-servers-run">server 何时运行</h2>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">情形</th><th scope="col">结果</th></tr></thead>
 <tbody>
 <tr><th scope="row">以前列出过工具的本地 server</th><td>按保存的列表立即提供工具，首次调用时才启动。在此之前状态为 <code translate="no">standby</code>（设置页中的“使用时启动”）。</td></tr>
-<tr><th scope="row">30 分钟没有使用</th><td>停止本地 server。工具仍然可用，下一次调用会再次启动它。</td></tr>
+<tr><th scope="row">30 分钟没有使用</th><td>停止本地 server。工具仍然可用，下一次调用会再次启动它。<code translate="no">"idle_minutes"</code>（“没有使用多久后停止”）可设为其他时间；OpenProgram 每五分钟检查一次。</td></tr>
+<tr id="project-scope"><th scope="row"><code translate="no">"projects": ["ID"]</code>（“用于”）</th><td>只有该项目的对话能使用这个 server 的工具、资源和提示词，其他智能体也不能通过网关使用它。不写时用于所有对话。项目的 ID 在它的<strong>信息</strong>标签页。</td></tr>
+<tr><th scope="row"><code translate="no">"cwd": "FOLDER"</code>（“启动文件夹”）</th><td>本地 server 从这个文件夹启动，而不是 OpenProgram 自己的文件夹。</td></tr>
 <tr><th scope="row"><code translate="no">"keep_running": true</code>（“始终运行”）</th><td>server 随 OpenProgram 启动，且不会停止。适合在调用之间保存状态的 server，例如保持打开的浏览器。</td></tr>
 <tr><th scope="row">连接断开</th><td>工具仍在列表中；server 会重新连接，调用等待连接恢复。</td></tr>
 <tr><th scope="row">远程 server</th><td>OpenProgram 启动时连接，并保持连接</td></tr>
@@ -51,7 +84,14 @@ openprogram mcp show drawio</code></pre>
 <p>保存的列表只用于相同的命令和环境变量，并且在 server 最近一次运行后的 7 天内有效。</p>
 <h2 id="long-calls">耗时长的调用</h2>
 <p>超过 2 分钟的调用转到后台继续；server 作为 MCP task 运行的调用在 5 秒后转到后台。agent 继续做其他工作，调用结束时得到结果。</p>
-<p>在此期间，运行面板列出这次调用及其进度，并提供停止按钮。OpenProgram 重启后会继续跟踪远程 server 上的 task，前提是 server 仍保留它。子 agent 会等待自己的调用结束。</p>
+<p>在此期间，运行面板列出这次调用及其进度，并提供停止按钮。结果中的图片显示在 agent 的回复和运行面板中。子 agent 会等待自己的调用结束。</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">在此期间</th><th scope="col">调用会怎样</th></tr></thead>
+<tbody>
+<tr><th scope="row">连接断开、OpenProgram 重启，或需要重新登录</th><td>远程 server 上的 task 在那里继续运行。server 一连接上就继续跟踪，最长等待 24 小时；运行面板显示正在等待什么。其他调用会结束，其结果说明结局未知。</td></tr>
+<tr><th scope="row">server 被移除或禁用，或其地址被更改</th><td>调用立即结束并说明原因，同时请求 server 停止其 task</td></tr>
+</tbody>
+</table>
 <h2 id="where-the-config-lives">配置</h2>
 <p><code translate="no">~/.openprogram/mcp_servers.json</code>（使用 <code translate="no">--profile &lt;name&gt;</code> 时为 <code translate="no">~/.openprogram-&lt;name&gt;/mcp_servers.json</code>）：</p>
 <pre translate="no" tabindex="0"><code>{
@@ -88,18 +128,21 @@ openprogram mcp show drawio</code></pre>
 <tbody>
 <tr><th scope="row"><code translate="no">none</code></th><td>无</td></tr>
 <tr><th scope="row"><code translate="no">bearer</code></th><td><code translate="no">token</code></td></tr>
-<tr><th scope="row"><code translate="no">oauth</code></th><td>OAuth 2.1 PKCE。支持动态客户端注册的 server 无需配置，其他需要 <code translate="no">client_id</code> 和 <code translate="no">client_secret</code>。</td></tr>
+<tr><th scope="row"><code translate="no">oauth</code></th><td>OAuth 2.1 PKCE。支持动态客户端注册的 server 无需配置。其他需要 <code translate="no">client_id</code>，多数还需要 <code translate="no">client_secret</code>，以及 <code translate="no">redirect_port</code>：需要登记的地址是 <code translate="no">http://127.0.0.1:PORT/callback</code>，设置 <code translate="no">"redirect_host": "localhost"</code> 时主机名为 <code translate="no">localhost</code>。<code translate="no">scope</code> 限定请求的权限。</td></tr>
 </tbody>
 </table>
 <h3 id="oauth-sign-in-happens-once">OAuth 只需授权一次</h3>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">时机</th><th scope="col">行为</th></tr></thead>
 <tbody>
-<tr><th scope="row">首次连接</th><td>打开授权页，并在 localhost 捕获回调；等待四分钟</td></tr>
+<tr><th scope="row">首次连接</th><td>打开授权页，并在本机捕获回调；等待四分钟</td></tr>
+<tr><th scope="row">server 不提供自动注册</th><td>连接结果会说明这一点。请在 server 的服务商处注册客户端，再在<strong>编辑</strong>中填写客户端 ID 和重定向端口。</td></tr>
 <tr><th scope="row">保存</th><td>令牌、客户端注册和发现的端点，存到 <code translate="no">~/.openprogram/mcp_tokens/&lt;server&gt;.json</code>（权限 <code translate="no">0600</code>）</td></tr>
 <tr><th scope="row">之后的连接</th><td>直接复用，过期令牌静默续期</td></tr>
 <tr><th scope="row">refresh token 被拒绝</th><td>该 server 显示为需要登录。点<strong>重新连接</strong>或<strong>重新认证</strong>，或运行 <code translate="no">openprogram mcp restart NAME</code> 时才打开浏览器，对话期间不会打开</td></tr>
-<tr><th scope="row">切换账号</th><td><code translate="no">POST /api/mcp/servers/{name}/auth/clear</code> 清除状态并重启 server</td></tr>
+<tr><th scope="row">server 的地址被更改</th><td>修改保存后登录信息被清除；在新的登录过程中取消修改则会保留。换到其他主机时，已保存的请求头、令牌和客户端密钥需要重新填写。</td></tr>
+<tr><th scope="row"><span id="switch-accounts">切换账号</span></th><td>在 server 的详情中点<strong>重新登录</strong>，或运行 <code translate="no">openprogram mcp signin NAME</code> 或 <code translate="no">/mcp signin NAME</code>。如果取消、新的登录被拒绝，或其间 OpenProgram 重启，会继续使用现在的登录。</td></tr>
+<tr><th scope="row">同时使用两个账号</th><td>用<strong>添加 MCP 服务器</strong>以另一个名称再添加一次相同的地址</td></tr>
 </tbody>
 </table>
 <h2 id="serve-openprogram-over-mcp">通过 MCP 提供 OpenProgram</h2>

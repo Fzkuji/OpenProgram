@@ -137,6 +137,20 @@ def _log_excerpts(max_lines: int) -> list[tuple[str, str]]:
     return out
 
 
+def _request_redaction() -> dict[str, Any]:
+    """Whether secrets are hidden from providers, and how many were: numbers and kinds alone."""
+    try:
+        from openprogram.operations.request_redaction import overview
+
+        view = overview()
+        return {"enabled": view["enabled"], "days": view["summary"]["days"], "requests": view["summary"]["requests"],
+                "values": view["summary"]["values"],
+                "kinds": {row["kind"]: row["amount"] for row in view["summary"]["kinds"]},
+                "own_entries": len(view["own"]), "allowed_values": len(view["allowed"])}
+    except Exception as e:  # noqa: BLE001 - the report is made without it
+        return {"_error": type(e).__name__}
+
+
 def _environment_probes() -> dict[str, Any]:
     """Port / worker / build-artifact / directory-permission facts.
 
@@ -169,6 +183,7 @@ def _environment_probes() -> dict[str, Any]:
         else:
             dirs[label] = {"path": str(path), "exists": False}
     probes["directories"] = dirs
+    probes["request_redaction"] = _request_redaction()
     return probes
 
 

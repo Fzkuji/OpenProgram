@@ -10,6 +10,7 @@ Everything event-related lives here:
                        decide_tool_gate / ToolGateDenied).
 * ``shell_hooks.py`` — config.json ``hooks`` shell subscribers
                        (install_config_hooks, exit-code protocol).
+* ``claude_hooks.py`` — Claude Code's event names, matchers and hook input.
 * ``event_log.py``   — per-session events.jsonl with 5 MB rotation.
 * ``bridges.py``     — type-B subsystem bridges (auth → bus).
 

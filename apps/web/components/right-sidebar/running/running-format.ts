@@ -109,11 +109,26 @@ function progressLine(look: ProgressLook): string {
   return [look.stage, look.count, look.rate].filter(Boolean).join(" · ");
 }
 
+/** What a call of an MCP server waits for while its server is not connected (openprogram/extensions/mcp/background.py). */
+export function waitsForServer(item: ManagedProcess): { server: string; signIn: boolean } | null {
+  const said = item.backend_id === "mcp" && processIsActive(item) ? /^waiting for a (sign-in|connection) to (.+)$/.exec(item.last_line ?? "") : null;
+  return said && { server: said[2], signIn: said[1] === "sign-in" };
+}
+
+/** The last line of a program's output; what a call waits for, in the reader's language. */
+export function programLastLine(item: ManagedProcess, text: Text): string {
+  const waits = waitsForServer(item);
+  if (!waits) return item.last_line ?? "";
+  return waits.signIn
+    ? text(`Waiting for a sign-in to ${waits.server}`, `等待登录 ${waits.server}`)
+    : text(`Waiting for a connection to ${waits.server}`, `等待连接 ${waits.server}`);
+}
+
 /** A program's status line on its row: progress while it runs, the outcome after. */
 export function programStatus(item: ManagedProcess, look: ProgressLook | null, now: number, text: Text): string {
   if (processIsActive(item)) {
     if (item.status === "running" && look && (look.count || look.rate)) return progressLine(look);
-    return [`${programState(item, text)} · ${duration(now - item.started_at, text)}`, item.last_line].filter(Boolean).join(" · ");
+    return [`${programState(item, text)} · ${duration(now - item.started_at, text)}`, programLastLine(item, text)].filter(Boolean).join(" · ");
   }
   if (item.status === "failed" || (item.exit_code != null && item.exit_code !== 0)) {
     const at = look?.count && look.fraction != null && look.fraction < 1 ? text(` at ${look.count}`, `于 ${look.count}`) : "";

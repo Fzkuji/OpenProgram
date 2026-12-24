@@ -39,6 +39,7 @@ See ``docs/reference/design/cli/slash-commands.html`` for the full design.
 - **`directory_references.py`** — ``/references``: list, add, remove and refresh directory references
 - **`dispatch.py`** — Resolve + render a slash-command invocation into the next action
 - **`frontmatter.py`** — Frontmatter parsing for command files
+- **`hooks.py`** — ``/hooks``: the commands that run at an event (the setting ``hooks``), listed, switched and removed
 - **`keybindings.py`** — ``/keybindings``: show or change keyboard shortcuts
 - **`loader.py`** — Scan command source directories and yield parsed entries
 - **`registry.py`** — Process-wide merge of every command source

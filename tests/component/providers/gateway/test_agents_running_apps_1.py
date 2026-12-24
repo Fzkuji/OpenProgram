@@ -9,10 +9,12 @@ import json
 import os
 import shutil
 import socket
+import sys
 import tempfile
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Callable
 from urllib.parse import parse_qs, urlparse
 
@@ -21,6 +23,8 @@ import yaml
 
 from openprogram.models.gateway import stash
 from openprogram.models.gateway.agents import dim, engine, hanako, kun, nowledge_mem
+from tests.support.private_files import assert_owner_only
+from tests.support.started_command import recorded_command
 
 GW = "http://127.0.0.1:18100/gateway/openai/v1"
 MODELS = [
@@ -168,9 +172,22 @@ class FakeDim:
                 return self.sel, ""
             return None, "method_not_found"
 
+    def reply(self, line: bytes) -> bytes:
+        m = json.loads(line)
+        res, code = self.answer(m["method"], m.get("params") or {})
+        out = {"jsonrpc": "2.0", "id": m["id"]}
+        if code:
+            out["error"] = {"code": -32000, "message": code, "data": {"appError": code}}
+        else:
+            out["result"] = res
+        return (json.dumps(out) + "\n").encode()
+
     def serve(self, folder: Path):
         path = dim.socket_path(folder)
         path.parent.mkdir(parents=True, exist_ok=True)
+        if os.name == "nt":
+            self.serve_pipe(path.parent)
+            return
         self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self.sock.bind(str(path))
         self.sock.listen(8)
@@ -178,14 +195,7 @@ class FakeDim:
         def conn(c):
             with c, c.makefile("rb") as r:
                 for line in r:
-                    m = json.loads(line)
-                    res, code = self.answer(m["method"], m.get("params") or {})
-                    out = {"jsonrpc": "2.0", "id": m["id"]}
-                    if code:
-                        out["error"] = {"code": -32000, "message": code, "data": {"appError": code}}
-                    else:
-                        out["result"] = res
-                    c.sendall((json.dumps(out) + "\n").encode())
+                    c.sendall(self.reply(line))
 
         def loop():
             while True:
@@ -196,12 +206,74 @@ class FakeDim:
                 threading.Thread(target=conn, args=(c,), daemon=True).start()
         threading.Thread(target=loop, daemon=True).start()
 
+    def serve_pipe(self, native: Path):
+        """The daemon of Windows: a named pipe, which Dim's own server program
+        (:data:`BRIDGE` here) connects to and passes on."""
+        from multiprocessing.connection import Listener
+        (native / "dimcode-server.exe").touch()
+        self.sock = Listener(dim.pipe_name(native), family="AF_PIPE")
+        self.closed = False
+
+        def conn(c):
+            with c:
+                try:
+                    while True:
+                        c.send_bytes(self.reply(c.recv_bytes()))
+                except (EOFError, OSError):
+                    return
+
+        def loop():
+            while not self.closed:
+                try:
+                    c = self.sock.accept()
+                except (EOFError, OSError):
+                    continue
+                threading.Thread(target=conn, args=(c,), daemon=True).start()
+        threading.Thread(target=loop, daemon=True).start()
+
     def close(self):
+        if os.name == "nt":
+            from multiprocessing.connection import Client
+            self.closed = True
+            Client(self.sock.address, family="AF_PIPE").close()  # ends the waiting accept
         self.sock.close()
+
+
+#: What stands in for Dim's ``dimcode-server.exe app-server --connect-pipe <pipe>``.
+BRIDGE = """import os, sys, threading
+from multiprocessing.connection import Client
+assert sys.argv[1:3] == ["app-server", "--connect-pipe"]
+daemon = Client(sys.argv[3], family="AF_PIPE")
+print('{"status":"ready"}', file=sys.stderr, flush=True)
+def answers():
+    try:
+        while True:
+            sys.stdout.buffer.write(daemon.recv_bytes())
+            sys.stdout.buffer.flush()
+    except (EOFError, OSError):
+        os._exit(0)
+threading.Thread(target=answers, daemon=True).start()
+for line in sys.stdin.buffer:
+    daemon.send_bytes(line)
+"""
+
+
+def bridge_here(monkeypatch) -> None:
+    """On Windows, Python runs :data:`BRIDGE` where Dim's server program would be started."""
+    if os.name != "nt":
+        return
+    import subprocess
+
+    def start(argv, **options):
+        assert Path(argv[0]).name == "dimcode-server.exe" and Path(argv[0]).is_file()
+        return subprocess.Popen([sys.executable, "-I", "-S", "-c", BRIDGE, *argv[1:]], **options)
+    stand_in = SimpleNamespace(**{**vars(subprocess), "Popen": start})
+    monkeypatch.setattr(dim, "subprocess", stand_in)
 
 
 @pytest.fixture
 def dimd(state, monkeypatch):
+    bridge_here(monkeypatch)
     # a short folder: a Unix socket's path has a small limit
     folder = Path(tempfile.mkdtemp(prefix="dim"))
     monkeypatch.setenv("DIMCODE_HOME", str(folder))
@@ -297,6 +369,7 @@ def test_dim_sync_moves_to_its_provider(state, zshrc, monkeypatch) -> None:
     """A Dim connected while its daemon was away is on the dima function; a
     sync with no daemon keeps it, and one while the daemon runs fills the
     provider in and takes the function out (magpie TestDimSyncMovesToProvider)."""
+    bridge_here(monkeypatch)
     folder = Path(tempfile.mkdtemp(prefix="dim"))
     monkeypatch.setenv("DIMCODE_HOME", str(folder))
 
@@ -352,20 +425,15 @@ def test_dima_runs_on_the_variables(dimd, zshrc, monkeypatch, tmp_path) -> None:
     """``openprogram dim run`` (the function dima) starts the real dima with
     the gateway's variables while Dim is on the function, and as it is
     otherwise (magpie launchSpec, cli/agy_cli.go)."""
-    import os
     from openprogram.interfaces.cli.application import _agent_passthrough
     bin_dir = tmp_path / "bin"
-    bin_dir.mkdir()
-    (bin_dir / "dima").write_text("#!/bin/sh\n")
-    (bin_dir / "dima").chmod(0o755)
+    started = recorded_command(bin_dir, "dima", monkeypatch)
     monkeypatch.setenv("PATH", str(bin_dir))
-    started = []
-    monkeypatch.setattr(os, "execve", lambda path, argv, env: started.append((argv, env)))
     monkeypatch.setenv("DIM_MODEL", "mine")
     dimd.providers["magpie"].update(base="http://192.168.1.9:3425/v1", enabled=True)
     engine.connect("dim", {"model": "deepseek/pro"})
     assert _agent_passthrough(["dim", "run", "chat", "hi"]) == 0
-    argv, env = started[-1]
+    argv, env = started()[-1]
     assert argv == ["dima", "chat", "hi"] and env["DIM_MODEL"] == "deepseek/pro" and env["DIM_API_KEY"] == key("dim")
     from openprogram.models.gateway.agents.shellfn import cli_program
     ps = dim.function("powershell", cli_program())
@@ -373,7 +441,7 @@ def test_dima_runs_on_the_variables(dimd, zshrc, monkeypatch, tmp_path) -> None:
     assert dim.launch_command(False).endswith(" dima") and "DIM_BASE_URL=" in dim.launch_command(False)
     engine.disconnect("dim")
     dim.run(["chat"])
-    assert started[-1][0] == ["dima", "chat"] and started[-1][1]["DIM_MODEL"] == "mine"
+    assert started()[-1][0] == ["dima", "chat"] and started()[-1][1]["DIM_MODEL"] == "mine"
 
 
 def test_dim_lists_again_when_names_change(dimd) -> None:
@@ -761,7 +829,7 @@ def test_hanako_files(hana) -> None:
     assert c["providers"]["openprogram"] == _want()
     assert c["providers"]["openai"] == {"api_key": "sk-x"} and c["capabilities"] == {"x": 1}
     assert c["meta"]["deletedProviders"] == ["old"]
-    assert (catalog.stat().st_mode & 0o777) == 0o600
+    assert_owner_only(catalog)
     assert not stale.parent.parent.exists() and (hana / "provider-plugins" / "other").exists()
     raw = cfg.read_text()
     assert _chat(cfg) == {"id": "deepseek/pro", "provider": "openprogram"}
@@ -795,7 +863,8 @@ def test_hanako_fresh(hana) -> None:
     engine.connect("hanako", {"model": "deepseek/pro"})
     path = hana / "provider-catalog.json"
     c = json.loads(path.read_text())
-    assert c["catalogVersion"] == 2 and len(c) == 2 and (path.stat().st_mode & 0o777) == 0o600
+    assert c["catalogVersion"] == 2 and len(c) == 2
+    assert_owner_only(path)
     assert _chat(hana / "agents" / "a" / "config.yaml") == {"id": "deepseek/pro", "provider": "openprogram"}
     assert (hana / "agents" / "b" / "config.yaml").read_text() == "agent:\n  name: B\n"
     engine.disconnect("hanako")  # nothing was kept: the model goes, as does the provider

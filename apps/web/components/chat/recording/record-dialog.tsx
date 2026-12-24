@@ -144,7 +144,7 @@ export function RecordSetupFields({ setup }: { setup: ReturnType<typeof useRecor
             value={deviceId}
             onValueChange={setDeviceId}
             aria-label={text("Microphone", "麦克风")}
-            options={[{ value: "", label: text("System default", "系统默认") }, ...devices]}
+            options={[{ value: "", label: text("The microphone of Settings → Voice", "设置 → 语音 里的麦克风") }, ...devices]}
           />
         ) : null}
         {mic && engine === false ? (

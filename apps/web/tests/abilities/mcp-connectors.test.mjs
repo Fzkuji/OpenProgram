@@ -25,6 +25,7 @@ installDom();
 const { createElement } = await import("react");
 const { ConnectorsSection, connectRequest, connectorServer } =
   await import("../../components/mcp/connectors-section.tsx");
+const { reasonText } = await import("../../components/mcp/mcp-words.ts");
 
 const NOTION = {
   name: "notion", title: "Notion", icon: "notes", type: "http", url: "https://mcp.notion.com/mcp",
@@ -37,6 +38,17 @@ const GITHUB = {
   token_page: "https://github.com/settings/personal-access-tokens/new",
   token_help: { en: "Create a token.", zh: "创建令牌。" },
 };
+const google = (name, title) => ({
+  name, title, icon: "mail", type: "http", url: `https://${name}.example/mcp`,
+  description: { en: `${title} data.`, zh: `${title} 数据。` },
+  auth: { kind: "oauth", scope: `${name}.read`, redirect_port: 18190 },
+  client: {
+    maker: "google", page: "https://console.example/clients", secret: "required",
+    redirect_address: "http://127.0.0.1:18190/callback", steps: [{ en: "Create a client.", zh: "创建客户端。" }],
+  },
+});
+const GMAIL = google("gmail", "Gmail");
+const DRIVE = google("google-drive", "Google Drive");
 const server = (over = {}) => ({
   name: "notion", type: "http", url: NOTION.url, enabled: true, ready: true, error: null, tools: [], tool_count: 1,
   auth: { kind: "oauth", authenticated: true }, ...over,
@@ -60,6 +72,15 @@ function serve(answer) {
 const buttons = (container) => [...container.querySelectorAll("button")].map((node) => node.textContent.trim());
 const button = (container, label) => [...container.querySelectorAll("button")].find((node) => node.textContent.trim() === label);
 const click = (view, node) => view.act(() => { node.dispatchEvent(new window.Event("click", { bubbles: true })); });
+const type = (view, input, value) => view.act(() => {
+  input.type ||= "text"; // linkedom has no default type, and React only treats text inputs as changing.
+  Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), "value").set.call(input, value);
+  input.dispatchEvent(new window.Event("input", { bubbles: true }));
+});
+const submit = async (view) => {
+  await view.act(() => { view.container.querySelector("form").dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true })); });
+  await flush(view);
+};
 const flush = (view) => view.act(async () => { for (let i = 0; i < 5; i += 1) await Promise.resolve(); });
 
 let view;
@@ -67,6 +88,14 @@ afterEach(async () => { await view?.unmount(); view = null; });
 
 const element = (props = {}) => createElement(ConnectorsSection, {
   connectors: [NOTION], servers: [], query: "", onChanged: async () => {}, onOpen: () => {}, ...props,
+});
+
+test("the reasons of the Worker are said in Chinese too, and an unknown one stays as it is", () => {
+  const zh = (_en, chinese) => chinese;
+  assert.equal(reasonText(zh, "the sign-in was refused"), "登录被拒绝");
+  assert.equal(reasonText(zh, "the sign-in was not accepted (invalid_code)"), "登录未被接受（invalid_code）");
+  assert.equal(reasonText(zh, "server 'notion' was changed or removed while it connected"), "连接过程中，服务器 notion 被更改或移除");
+  assert.equal(reasonText(zh, "HTTP 503 Service Unavailable"), "HTTP 503 Service Unavailable");
 });
 
 describe("services with a Connect button", () => {
@@ -107,34 +136,46 @@ describe("services with a Connect button", () => {
     assert.deepEqual(buttons(view.container), ["Details"]);
   });
 
-  test("Cancel removes a service nobody signed in to, and the late answer shows nothing", async () => {
+  test("Cancel asks the Worker to stop waiting, and the late answer shows nothing", async () => {
     const pending = deferred();
-    serve((url, init) => (init.method === "POST" ? pending.promise : Promise.resolve({})));
+    serve((url) => (url.endsWith("/auth/cancel") ? Promise.resolve({ removed: "notion" }) : pending.promise));
     view = await render(element());
     await click(view, button(view.container, "Connect"));
     await click(view, button(view.container, "Cancel"));
     await flush(view);
-    assert.deepEqual(requests.at(-1).slice(0, 2), ["DELETE", "/api/mcp/servers/notion"]);
+    assert.deepEqual(requests.at(-1).slice(0, 2), ["POST", "/api/mcp/servers/notion/auth/cancel"]);
     pending.reject(new Error("server was removed while it connected"));
     await flush(view);
     assert.equal(view.container.querySelector('[role="alert"]'), null);
     assert.deepEqual(buttons(view.container), ["Connect"]);
   });
 
-  test("Cancel of a new sign-in switches a configured service off and keeps its configuration", async () => {
-    const pending = deferred();
-    serve((url) => (url.endsWith("/auth/reauth") ? pending.promise : Promise.resolve({})));
-    const expired = server({ ready: false, error: "mcp_server_unavailable", error_kind: "needs_reauth",
-      error_detail: "a sign-in in the browser is needed" });
-    view = await render(element({ servers: [expired] }));
-    await click(view, button(view.container, "Connect again"));
-    // The Worker has forgotten the old sign-in and waits for the new one.
-    await view.rerender(element({ servers: [server({ ready: false, auth: { kind: "oauth", authenticated: false } })] }));
+  test("a sign-in that waits while the page is loaded again is shown and can be cancelled", async () => {
+    serve(() => Promise.resolve({}));
+    const waiting = server({ ready: false, sign_in_url: "https://mcp.notion.com/authorize", auth: { kind: "oauth" } });
+    view = await render(element({ servers: [waiting] }));
+    assert.deepEqual(buttons(view.container), ["Signing in on another device?", "Cancel"]);
     await click(view, button(view.container, "Cancel"));
     await flush(view);
-    assert.deepEqual(requests.map((request) => request.slice(0, 2)), [
-      ["POST", "/api/mcp/servers/notion/auth/reauth"], ["POST", "/api/mcp/servers/notion/disable"],
-    ]);
+    assert.deepEqual(requests.map((request) => request.slice(0, 2)), [["POST", "/api/mcp/servers/notion/auth/cancel"]]);
+  });
+
+  test("the address another device ended on finishes the sign-in, and a wrong one says why", async () => {
+    const sentence = "this address belongs to another sign-in";
+    serve(() => Promise.reject(new Error(sentence)));
+    const page = "https://mcp.notion.com/authorize?redirect_uri=http%3A%2F%2F127.0.0.1%3A5%2Fcallback";
+    view = await render(element({ servers: [server({ ready: false, sign_in_url: page })] }));
+    await click(view, button(view.container, "Signing in on another device?"));
+    assert.match(view.container.textContent, /http:\/\/127\.0\.0\.1:5\/callback/);
+    assert.equal(button(view.container, "Finish sign-in").disabled, true);
+    const address = "http://127.0.0.1:5/callback?code=c&state=s";
+    await type(view, view.container.querySelector("input"), ` ${address}`);
+    await submit(view);
+    assert.deepEqual(requests, [["POST", "/api/mcp/servers/notion/auth/callback", { address }]]);
+    assert.equal(view.container.querySelector('[role="alert"]').textContent, sentence);
+    serve(() => Promise.resolve({ accepted: true }));
+    await submit(view);
+    assert.equal(view.container.querySelector("input"), null, "the dialog closes");
   });
 
   test("a failed connection says why and can be tried again", async () => {
@@ -161,10 +202,74 @@ describe("services with a Connect button", () => {
     ]);
   });
 
-  test("a name taken by another server is said, and the search looks in both languages", async () => {
+  test("a service that needs an own client says where it is made and takes its ID and secret", async () => {
+    serve(() => Promise.resolve(server({ name: "gmail", url: GMAIL.url })));
+    view = await render(element({ connectors: [GMAIL, DRIVE] }));
+    await click(view, button(view.container, "Connect"));
+    assert.equal(requests.length, 0);
+    assert.match(view.container.textContent, /Create a client\..*http:\/\/127\.0\.0\.1:18190\/callback/);
+    assert.equal(view.container.querySelector("form a").getAttribute("href"), GMAIL.client.page);
+    const [id, secret] = view.container.querySelectorAll("form input");
+    await type(view, id, " cid ");
+    await submit(view);
+    assert.equal(requests.length, 0, "the secret is needed");
+    await type(view, secret, "sec");
+    await submit(view);
+    assert.deepEqual(requests, [["POST", "/api/mcp/servers", {
+      name: "gmail", type: "http", url: GMAIL.url, auth: { ...GMAIL.auth, client_id: "cid", client_secret: "sec" } }]]);
+  });
+
+  test("a client entered for one service of a maker is offered for the next, without its secret", async () => {
+    const gmail = server({ name: "mail", url: GMAIL.url, auth: { kind: "oauth", client_id: "cid", has_client_secret: true } });
+    serve(() => Promise.resolve(server({ name: "google-drive", url: DRIVE.url })));
+    view = await render(element({ connectors: [GMAIL, DRIVE], servers: [gmail] }));
+    await click(view, button(view.container, "Connect"));
+    assert.match(view.container.textContent, /registered for Gmail works here too/);
+    await click(view, button(view.container, "Use it"));
+    assert.deepEqual(requests[0][2].auth, { ...DRIVE.auth, client_of: "mail" });
+  });
+
+  test("a refused client is asked for again, and any other failure is tried again with it", async () => {
+    serve(() => Promise.resolve(server()));
+    const failed = (error_detail) => server({ name: "gmail", url: GMAIL.url, ready: false, error: "x", error_kind: "needs_reauth",
+      error_detail, auth: { kind: "oauth", client_id: "cid", has_client_secret: true } });
+    view = await render(element({ connectors: [GMAIL], servers: [failed("the client ID or client secret was not accepted")] }));
+    await click(view, button(view.container, "Connect again"));
+    assert.equal(view.container.querySelector("form input").value, "cid");
+    await submit(view);
+    assert.deepEqual(requests, [["PATCH", "/api/mcp/servers/gmail", { enabled: true, auth: { ...GMAIL.auth, client_id: "cid" } }]],
+      "an unchanged client keeps its stored secret");
+    await view.rerender(element({ connectors: [GMAIL], servers: [failed("the sign-in was refused")] }));
+    await click(view, button(view.container, "Connect again"));
+    assert.deepEqual(requests.at(-1).slice(0, 2), ["POST", "/api/mcp/servers/gmail/auth/reauth"]);
+  });
+
+  test("a service whose name another server has gets a free one, also for Cancel", async () => {
+    serve((url) => (url.endsWith("/auth/cancel") ? Promise.resolve({ removed: "notion-2" }) : deferred().promise));
     view = await render(element({ servers: [server({ url: "https://other.example/mcp" })] }));
-    assert.match(view.container.textContent, /Another server is named notion/);
-    assert.equal(button(view.container, "Connect").disabled, true);
+    await click(view, button(view.container, "Connect"));
+    assert.equal(requests[0][2].name, "notion-2");
+    await click(view, button(view.container, "Cancel"));
+    await flush(view);
+    assert.deepEqual(requests.at(-1).slice(0, 2), ["POST", "/api/mcp/servers/notion-2/auth/cancel"]);
+  });
+
+  test("two services can wait at once, and one that ends leaves the other waiting", async () => {
+    const answers = { notion: deferred(), linear: deferred() };
+    const LINEAR = { ...NOTION, name: "linear", title: "Linear", url: "https://mcp.linear.app/mcp" };
+    serve((_url, init) => answers[JSON.parse(init.body).name].promise);
+    view = await render(element({ connectors: [NOTION, LINEAR] }));
+    await click(view, button(view.container, "Connect"));
+    await click(view, button(view.container, "Connect"));
+    assert.deepEqual(buttons(view.container), ["Cancel", "Cancel"]);
+    answers.notion.reject(new Error("no answer"));
+    await flush(view);
+    assert.deepEqual(buttons(view.container), ["Connect", "Cancel"]);
+    assert.equal(view.container.querySelector('[role="alert"]').textContent, "no answer");
+  });
+
+  test("the search looks in both languages", async () => {
+    view = await render(element());
     await view.rerender(element({ query: "工作区" }));
     assert.match(view.container.textContent, /Notion/);
     await view.rerender(element({ query: "nothing" }));

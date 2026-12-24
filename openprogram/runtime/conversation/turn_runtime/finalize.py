@@ -298,7 +298,9 @@ def finalize_turn(
     if assistant_msg.get("status") != "cancelled":
         # A turn on Auto: its outcome counts in the next choice of a model.
         from openprogram.models.listing.auto_model import learn
-        learn(req.session_id, answered=assistant_msg.get("status") != "error")
+        switch = getattr(req, "model_switch", None) if getattr(req, "auto_choice", None) else None
+        learn(req.session_id, answered=assistant_msg.get("status") != "error",
+              by=switch["answered"] if switch else None)
     # 6. Update session bookkeeping (head_id, token tracking, model).
     # ``head_id`` is decided by the TurnWriter (turn_writer.py) — None
     # on a spawned turn, which update_session treats as "don't touch".

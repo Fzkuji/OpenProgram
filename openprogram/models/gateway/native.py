@@ -511,6 +511,7 @@ async def serve(method: str, provider: str, raw_rest: str, query: str, headers: 
     model_id = _body_model(body)
     if model_id and await asyncio.to_thread(_model_off, provider, model_id):
         raise GatewayError(403, "permission", f"{provider}/{model_id} is disabled in OpenProgram")
+    body, headers, vault = await _masked(body, headers, harness, urlparse(url).path)
     sent = {k: v for k, v in headers.items() if not header_dropped(k)}
     sent = signed(api, key, sent)
     tap = UsageSniffer(sniffed(api, urlparse(url).path), False)
@@ -520,7 +521,25 @@ async def serve(method: str, provider: str, raw_rest: str, query: str, headers: 
             return
         counted = read.usage() if read is not None else None
         record(provider, model_id or (counted.served if counted else ""), harness, counted, base=base, api=api)
-    return await _send(provider, method, url, sent, body, tap, ended)
+    return _unmasked(await _send(provider, method, url, sent, body, tap, ended), vault)
+
+
+async def _masked(body: bytes, headers: Mapping[str, str], harness: str, path: str) -> tuple[bytes, Mapping[str, str], Any]:
+    """A JSON body with its secrets as placeholders, its headers and what the
+    answer is restored with (``masking.py``); any other body as it came."""
+    from openprogram.models.providers.request_hygiene.raw_requests import protocol_of
+
+    from .masking import masked_bytes
+    return await masked_bytes(body, headers, harness, note=protocol_of(path))
+
+
+def _unmasked(reply: Reply, vault: Any) -> Reply:
+    """The vendor's answer to a masked body, with the real values."""
+    if vault is None:
+        return reply
+    from .masking import restored_bytes
+    headers = {k: v for k, v in reply.headers.items() if k != "content-length"}
+    return Reply(reply.status, headers, restored_bytes(reply.body, reply.headers.get("content-type", ""), vault))
 
 
 async def _ark(method: str, provider: str, base: str, path: str, query: str, headers: Mapping[str, str],
@@ -541,6 +560,7 @@ async def _ark(method: str, provider: str, base: str, path: str, query: str, hea
         if model_id and await asyncio.to_thread(_model_off, provider, model_id):
             raise GatewayError(403, "permission", f"{provider}/{model_id} is disabled in OpenProgram")
         sent_body = body
+    sent_body, _, vault = await _masked(sent_body, {}, harness, "")
     url = base.rstrip("/") + "/" + path + ("?" + query if query else "")
     sent = {"Content-Type": "application/json"} if sent_body else {}
     accept = next((v for k, v in headers.items() if k.lower() == "accept"), "")
@@ -554,7 +574,7 @@ async def _ark(method: str, provider: str, base: str, path: str, query: str, hea
     reply = await _send(provider, method, url, sent, sent_body, None, ended)
     # Ark's answer: its type, caching and request id
     kept = {k: v for k, v in reply.headers.items() if k in ("content-type", "cache-control", "x-request-id")}
-    return Reply(reply.status, kept, reply.body)
+    return _unmasked(Reply(reply.status, kept, reply.body), vault)
 
 
 def raw_rest(raw_path: str, provider: str) -> str:

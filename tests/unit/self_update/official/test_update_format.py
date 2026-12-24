@@ -208,7 +208,8 @@ def test_the_store_verifies_adopts_places_and_prunes(tmp_path):
     assert store.adopt(objects.sha256_bytes(b"nope"), local) is None
     target = tmp_path / "out" / "run.sh"
     objects.place(store.path(digest), target, 0o755)
-    assert target.read_bytes() == blob and os.stat(target).st_mode & 0o777 == 0o755
+    assert target.read_bytes() == blob
+    assert os.name == "nt" or os.stat(target).st_mode & 0o777 == 0o755
     target.write_bytes(b"changed")  # A placed file is its own, never the store's.
     assert store.read(digest) == blob
     other = store.put(objects.sha256_bytes(b"other"), b"other")

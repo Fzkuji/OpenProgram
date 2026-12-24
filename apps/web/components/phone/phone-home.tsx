@@ -57,6 +57,7 @@ import { PhoneComputerSwitcher, useLinkedComputers, useShownMachine } from "./ph
 import { openSessionWhenReady, pushUrl } from "./phone-nav";
 import { askDelete, askRename } from "./phone-dialogs";
 import { PhonePortal } from "./phone-portal";
+import { PhonePrivateChats } from "./phone-private-chats";
 import { PhoneProjectMenu } from "./phone-project-menu";
 import { ProjectIcon } from "@/components/projects/project-icon";
 import { backTo } from "./phone-router";
@@ -739,6 +740,7 @@ function PhoneProjects() {
           </Link>
       </Navbar>
       <SearchField onChange={setQuery} />
+      {q ? null : <PhonePrivateChats />}
       {q ? (
         found.length ? <ChatRows rows={found} /> : <Block>{text("No matching chats", "没有匹配的对话")}</Block>
       ) : groups.length ? (

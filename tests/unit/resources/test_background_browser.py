@@ -9,8 +9,8 @@ from openprogram.host.resources import background_browser
 
 def _chromium(folder, name=None, complete=True):
     """A Chromium folder; by default the build the installed Playwright starts."""
-    name = name or min(next(names for names in background_browser._wanted() if any(
-        n.startswith("chromium-") for n in names)))
+    name = name or min(next((names for names in background_browser._wanted() if any(
+        n.startswith("chromium-") for n in names)), {"chromium-1223"}))  # any will do without Playwright here
     (folder / name).mkdir(parents=True)
     if complete:
         (folder / name / "INSTALLATION_COMPLETE").write_text("")
@@ -31,6 +31,9 @@ def test_a_browser_is_there_when_one_was_downloaded_or_the_user_has_chrome(_no_b
     available = _no_browser_of_its_own
     monkeypatch.setattr(background_browser, "_found", None)
     monkeypatch.setattr(background_browser, "_installed", lambda: False)
+    monkeypatch.setattr(background_browser, "_has_playwright", lambda: True)
+    if not background_browser._wanted():
+        pytest.skip("Playwright names the builds it runs, and it is not installed")
     monkeypatch.setenv("PLAYWRIGHT_BROWSERS_PATH", str(tmp_path))
     assert available() is False
     # A download that stopped half way left a folder without the marker: not a browser.
@@ -181,6 +184,7 @@ def test_only_the_chromium_this_playwright_starts_counts_and_an_earlier_one_is_o
 
 
 def test_the_wanted_builds_are_read_from_the_installed_playwright():
+    pytest.importorskip("playwright")
     wanted = background_browser._wanted()
     assert len(wanted) == 2
     assert all(len(names) >= 1 for names in wanted)

@@ -251,7 +251,49 @@ def _persist_attachments(session_id: str, incoming: list, text: str) -> str:
                                    source_path=source_path,
                                    saved_version=d.get("type") == "image")
 
-    return new_text
+    return files_of_this_computer(session_id, new_text)
+
+
+def files_of_this_computer(session_id: str, text: str) -> str:
+    """``text`` with the files it attaches by their path kept in the conversation, when that works on another machine.
+
+    The desktop App and the terminal attach a file by its place on this
+    computer. The tools of a conversation on an SSH host look on that host, and
+    find what the conversation keeps (``files._remote.kept_here``). A WSL
+    distribution reaches this computer's files itself.
+    """
+    import os
+    from pathlib import Path
+
+    from openprogram.host._platform.filesystem import filesystem_path
+    from openprogram.host.machines import MachineError, resolve_for_session
+    from openprogram.runtime.conversation.session_settings.workdir import remote_project_folder
+    from openprogram.state.attachments import kept_file
+    from openprogram.state.messages import attachment_markers
+
+    markers = attachment_markers.find_markers(text) if "@json" in text else []
+    if not markers:
+        return text
+    try:
+        machine = resolve_for_session(session_id)
+    except MachineError:
+        return text
+    if not machine.remote_files or machine.method == "wsl":
+        return text
+    project = remote_project_folder(session_id)
+    for marker, name, path in markers:
+        if project and path.startswith(project.rstrip("/") + "/") or kept_file(path, session_id):
+            continue
+        try:
+            native = filesystem_path(path)
+            if not os.path.isabs(path) or not os.path.isfile(native) or os.path.getsize(native) > MAX_ATTACH_BYTES:
+                continue
+            raw = Path(native).read_bytes()
+        except OSError:
+            continue
+        kept = _keep(session_id, raw, name)
+        text = text.replace(marker, attachment_markers.format_marker(name, kept, len(raw)), 1)
+    return text
 
 
 async def _persist_attachments_async(session_id: str, incoming: list,

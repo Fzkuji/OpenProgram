@@ -1,0 +1,33 @@
+/* Docks above the input box on the same column and surface as the queued
+   messages (messages/editing/queued-messages.module.css). */
+.card {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  min-height: 44px;
+  max-width: min(var(--chat-column-max), calc(100% - 2 * var(--composer-column-gutter, var(--chat-column-gutter))));
+  margin: 0 auto 8px;
+  padding: 8px 8px 8px 16px;
+  background: var(--bg-input);
+  box-shadow: var(--composer-shadow);
+  border-radius: var(--radius-2xl);
+  color: var(--text-primary);
+  font-size: var(--fs-sm);
+}
+.words { flex: 1 1 240px; min-width: 0; overflow-wrap: anywhere; }
+.command { font-family: var(--font-mono); font-size: var(--fs-xs); }
+/* The setup dialog's numbered commands. */
+.steps { display: grid; gap: 12px; margin: 0; padding-inline-start: 20px; list-style: decimal; }
+.line {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  width: fit-content;
+  max-width: 100%;
+  margin-top: 4px;
+  padding: 2px 2px 2px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--muted);
+}
+.line .command { min-width: 0; overflow-wrap: anywhere; }

@@ -78,6 +78,36 @@ def add_core_domain_commands(sub) -> tuple[argparse.ArgumentParser, ...]:
     p_h_models.add_argument("--refresh", action="store_true", help="Probe the harness now")
     p_h_models.add_argument("--json", action="store_true", help="Emit JSON")
 
+    p_h_check = harn_sub.add_parser(
+        "check", help="Ask an agent whether it is signed in and which models it has",
+        description="Starts the agent's own server for a few seconds; no message is sent.")
+    p_h_check.add_argument("harness_id", help="Harness ID (e.g. opencode, acp-qwen-code)")
+    p_h_check.add_argument("--json", action="store_true", help="Emit JSON")
+    for verb in (p_h_list, p_h_show, p_h_models, p_h_check):
+        verb.add_argument("--machine", metavar="ID",
+                          help="The agents on this SSH host or WSL distribution (see `openprogram machines list`)")
+
+    env_help = "An environment variable; NAME alone takes its value from this terminal. Can be repeated"
+    p_h_add = harn_sub.add_parser(
+        "add", help="Add an agent that has an Agent Client Protocol (ACP) server",
+        description='Example: openprogram harnesses add "Qwen Code" "qwen --acp" --env QWEN_API_KEY')
+    p_h_add.add_argument("name", help="The name it is listed under")
+    p_h_add.add_argument("command_line", metavar="command", help="The command that starts its ACP server, in one pair of quotes")
+    p_h_add.add_argument("--env", action="append", default=[], metavar="NAME[=VALUE]", help=env_help)
+    p_h_add.add_argument("--json", action="store_true", help="Emit JSON")
+
+    p_h_edit = harn_sub.add_parser("edit", help="Change an agent you added; what is not named stays")
+    p_h_edit.add_argument("harness_id", help="Harness ID (acp-...)")
+    p_h_edit.add_argument("--name", help="Another name; the ID stays")
+    p_h_edit.add_argument("--command", dest="command_line", help="Another command")
+    p_h_edit.add_argument("--env", action="append", default=[], metavar="NAME[=VALUE]", help=env_help)
+    p_h_edit.add_argument("--unset", action="append", default=[], metavar="NAME", help="Drop an environment variable")
+    p_h_edit.add_argument("--json", action="store_true", help="Emit JSON")
+
+    p_h_remove = harn_sub.add_parser("remove", help="Remove an agent you added; its own files and sessions stay")
+    p_h_remove.add_argument("harness_id", help="Harness ID (acp-...)")
+    p_h_remove.add_argument("--json", action="store_true", help="Emit JSON")
+
     p_h_update = harn_sub.add_parser("update", help="Update a supported harness CLI")
     p_h_update.add_argument("harness_id", help="Harness ID")
     p_h_update.add_argument("--json", action="store_true", help="Emit JSON")
@@ -135,6 +165,14 @@ def add_core_domain_commands(sub) -> tuple[argparse.ArgumentParser, ...]:
     p_m_default.add_argument("model_spec", nargs="?", default=None, help="Model as PROVIDER/MODEL")
     p_m_default.add_argument("--clear", action="store_true", help="Forget the recorded default model")
     p_m_default.add_argument("--json", action="store_true", help="Emit JSON")
+
+    p_m_auto = mod_sub.add_parser(
+        "auto", help="List the models Auto chooses from with their class, or allow or exclude some")
+    auto_choice = p_m_auto.add_mutually_exclusive_group()
+    auto_choice.add_argument("--allow", nargs="+", metavar="PROVIDER/MODEL", help="Let Auto use these models")
+    auto_choice.add_argument("--exclude", nargs="+", metavar="PROVIDER/MODEL", help="Keep Auto from using these models")
+    auto_choice.add_argument("--allow-all", action="store_true", help="Let Auto use every enabled model")
+    p_m_auto.add_argument("--json", action="store_true", help="Emit JSON")
 
     # ---- scheduler ---------------------------------------------------------
     p_scheduler = sub.add_parser(
@@ -445,7 +483,7 @@ def add_observability_domain_commands(sub) -> tuple[argparse.ArgumentParser, ...
     # ---- voice -------------------------------------------------------------
     p_voice = sub.add_parser(
         "voice",
-        help="Configure speech-to-text engines, manage local models, and transcribe WAV files",
+        help="Configure speech engines, manage local models, transcribe WAV files, and read text aloud",
     )
     v_sub = p_voice.add_subparsers(dest="voice_verb", metavar="verb")
 
@@ -456,6 +494,10 @@ def add_observability_domain_commands(sub) -> tuple[argparse.ArgumentParser, ...
     p_v_set.add_argument("--engine", choices=["auto", "openai", "groq", "local"], default=None, help="Speech recognition engine")
     p_v_set.add_argument("--language", choices=["auto", "zh", "en", "ja", "ko", "fr", "de", "es"], default=None, help="Preferred spoken language")
     p_v_set.add_argument("--model", default=None, help="Engine-specific model override")
+    p_v_set.add_argument("--reader", choices=["none", "openai", "elevenlabs"], default=None,
+                         help="Service that reads replies aloud; none is the system voice of the App and the browser")
+    p_v_set.add_argument("--reader-voice", dest="reader_voice", default=None,
+                         help="Voice name or id of that service; an empty value uses its default")
     p_v_set.add_argument("--json", action="store_true", help="Emit JSON")
 
     p_v_transcribe = v_sub.add_parser("transcribe", help="Transcribe a WAV audio file to text")
@@ -463,6 +505,11 @@ def add_observability_domain_commands(sub) -> tuple[argparse.ArgumentParser, ...
     p_v_transcribe.add_argument("--language", choices=["auto", "zh", "en", "ja", "ko", "fr", "de", "es"], default=None, help="Language hint (for --segments)")
     p_v_transcribe.add_argument("--segments", action="store_true", help="Return timed segments instead of plain text")
     p_v_transcribe.add_argument("--json", action="store_true", help="Emit JSON")
+
+    p_v_speak = v_sub.add_parser("speak", help="Read text aloud with the chosen voice service")
+    p_v_speak.add_argument("text", help="Text to read; '-' reads it from stdin")
+    p_v_speak.add_argument("--output", metavar="FILE", default=None, help="Write the MP3 to FILE instead of playing it")
+    p_v_speak.add_argument("--json", action="store_true", help="Emit JSON")
 
     p_v_dl = v_sub.add_parser("download-model", help="Download a local whisper.cpp model")
     p_v_dl.add_argument("model", nargs="?", default=None, help="Model name (defaults to configured local default)")

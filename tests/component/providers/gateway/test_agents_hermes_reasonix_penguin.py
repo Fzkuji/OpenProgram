@@ -12,6 +12,7 @@ import pytest
 import yaml
 
 from openprogram.models.gateway import edit
+from tests.support.private_files import assert_owner_only
 
 from .conftest import HERMES_FOLDER
 
@@ -486,5 +487,5 @@ def test_penguin_prices_vision_model_and_user_models(home, registry, with_claude
 def test_penguin_new_config_is_owner_only(home, registry) -> None:
     from openprogram.models.gateway.agents import engine, penguin
     engine.connect("penguin", {"model": "deepseek/pro"})
-    assert penguin.config_path().stat().st_mode & 0o777 == 0o600
+    assert_owner_only(penguin.config_path())
     engine.disconnect("penguin")

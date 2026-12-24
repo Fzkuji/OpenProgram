@@ -58,7 +58,6 @@ EXPECTED_CONSUMERS = {
     "mcp.loopback.callback",
     "tts.fixed_api",
     "tts.configured_api",
-    "tts.edge_sdk",
     "webui.mcp.catalog",
     "webui.model_listing.fixed",
     "webui.model_listing.configured",
@@ -303,7 +302,6 @@ def test_sdk_consumers_have_managed_dispositions():
         "provider.anthropic.sdk",
         "provider.amazon_bedrock.sdk",
         "tts.configured_api",
-        "tts.edge_sdk",
         "tts.fixed_api",
     }
     sdk_specs = {

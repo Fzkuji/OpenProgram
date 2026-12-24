@@ -17,6 +17,7 @@ from .lifecycle import handle_delete_session
 from .lifecycle import _rename_tasks
 from .lifecycle import handle_rename_session
 from .lifecycle import handle_predict_next_prompt
+from .lifecycle import handle_private_chats_open
 from .lifecycle import handle_side_question
 from .lifecycle import handle_update_session_flags
 from .lifecycle import handle_clear_sessions
@@ -72,6 +73,7 @@ ACTIONS = {
     "set_window_hidden": handle_set_window_hidden,
     "rename_session": handle_rename_session,
     "predict_next_prompt": handle_predict_next_prompt,
+    "private_chats_open": handle_private_chats_open,
     "side_question": handle_side_question,
     "update_session_flags": handle_update_session_flags,
     "clear_sessions": handle_clear_sessions,
@@ -113,6 +115,7 @@ __all__ = [
     "_rename_tasks",
     "handle_rename_session",
     "handle_predict_next_prompt",
+    "handle_private_chats_open",
     "handle_side_question",
     "handle_update_session_flags",
     "handle_clear_sessions",

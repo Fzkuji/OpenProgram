@@ -13,10 +13,14 @@ can do is read from its ``initialize`` answer, never assumed from its name:
 An agent signs in by itself. ``authenticate`` is called only for a sign-in the agent's own
 documentation asks a client to choose and that needs no browser (``AcpAgent.auth_methods``);
 ``auth_required`` from any other tells the person which command signs in. No credential is read.
+Whether it is signed in is what the agent last said: its ``auth/status`` answer where it offers
+one, a session it started, or one it refused.
 
-Nothing lists the models without opening a session, which would write one into the person's
-own history and start their MCP servers, so an agent is listed with its default until a
-conversation has seen its models; those are kept in OpenProgram's cache.
+:func:`check` asks an agent the person just picked, before their first message. It reads the
+models from a session of its own only where that session can be deleted again (``session/delete``,
+or the agent's own command, ``session_removal.py``), so nothing is left in the person's history. Any other agent is listed with its
+default until a conversation has seen its models. Both are kept in OpenProgram's cache, and the
+listing itself starts no process.
 """
 from __future__ import annotations
 
@@ -32,6 +36,7 @@ from openprogram.runtime.harnesses.acp import agents
 from openprogram.runtime.harnesses.acp.agents import AcpAgent
 from openprogram.runtime.harnesses.codex.client import REQUEST_TIMEOUT_SECONDS, AppServerError, ProcessPool
 from openprogram.runtime.harnesses.deepseek.client import AcpServer
+from openprogram.runtime.harnesses.machine import kept_as
 
 _log = logging.getLogger(__name__)
 
@@ -103,19 +108,30 @@ def binary_version(agent: AcpAgent, binary: str) -> str:
 class AcpAgentServer(AcpServer):
     """One agent's ACP server process."""
 
-    def __init__(self, agent: AcpAgent, argv: list[str], *, env: Optional[dict[str, str]] = None) -> None:
-        super().__init__(argv, env=env)
+    def __init__(self, agent: AcpAgent, argv: list[str], *, env: Optional[dict[str, str]] = None,
+                 program: Any = None, machine: Any = None) -> None:
+        super().__init__(argv, env=env, program=program)
         self.agent = agent
+        self.machine = machine
+        #: What is known of the agent is kept under this name: one on another machine is another install.
+        self.kept_as = kept_as(agent.id, machine)
         self.label = agent.label
+        self.provider = agent.provider
         self.thread_name = f"{agent.id}-acp"
         self.capabilities: dict = {}
+        self.methods: list[dict] = []
+
+    #: Its command can be run again in a terminal for a sign-in of the kind ``terminal``.
+    client_capabilities = {"auth": {"terminal": True}}
 
     def _initialized(self, answer: dict) -> None:
         offered = answer.get("agentCapabilities")
         self.capabilities = offered if isinstance(offered, dict) else {}
-        methods = {str(m.get("id")) for m in answer.get("authMethods") or [] if isinstance(m, dict)}
+        self.methods = [m for m in answer.get("authMethods") or [] if isinstance(m, dict)]
+        methods = {str(m.get("id")) for m in self.methods}
         for method, variable in self.agent.auth_methods:
-            if method in methods and (not variable or os.environ.get(variable) or self.env.get(variable)):
+            here = os.environ if self.machine is None else {}
+            if method in methods and (not variable or here.get(variable) or self.env.get(variable)):
                 try:
                     self.request("authenticate", {"methodId": method, "_meta": {"headless": True}}, timeout=60)
                 except AppServerError as exc:
@@ -133,39 +149,124 @@ class AcpAgentServer(AcpServer):
             return "session/resume"
         return "session/load" if self.capabilities.get("loadSession") else None
 
+    def offers(self, name: str) -> bool:
+        """Whether the agent supports ``session/<name>`` (``sessionCapabilities``)."""
+        sessions = self.capabilities.get("sessionCapabilities")
+        return isinstance(sessions, dict) and sessions.get(name) not in (None, False)
+
+    def auth_state(self) -> str:
+        """``authenticated``, ``not_required``, ``unauthenticated``, or ``unknown`` for an agent
+        that does not say (``auth/status``)."""
+        auth = self.capabilities.get("auth")
+        if not isinstance(auth, dict) or auth.get("status") in (None, False):
+            return "unknown"
+        try:
+            answer = self.request("auth/status", {}, timeout=60)
+        except AppServerError as exc:
+            if exc.exited:
+                raise
+            return "unknown"
+        state = str((answer or {}).get("state") or "") if isinstance(answer, dict) else ""
+        return state if state in ("authenticated", "not_required", "unauthenticated") else "unknown"
+
+    def sign_in(self) -> dict[str, Any]:
+        """How the person signs in: ``command`` to run in a terminal and what to enter ``then``;
+        ``args`` are what an added agent's own command takes for it."""
+        if self.agent.sign_in_command:
+            return {"command": self.agent.sign_in_command, "then": self.agent.sign_in_then, "args": []}
+        for method in self.methods:
+            args = method.get("args")
+            if method.get("type") == "terminal" and not method.get("env") and isinstance(args or [], list):
+                args = [str(part) for part in args or []]
+                return {"command": agents.command_text([self.agent.command, *self.agent.args, *args]),
+                        "then": "", "args": args}
+        return {"command": "", "then": "", "args": []}
+
     def request(self, method: str, params: Optional[dict] = None, *,
                 timeout: float = REQUEST_TIMEOUT_SECONDS) -> Any:
         if method in ("session/load", "session/resume") and self.reopen_method is None:
             # ACP forbids the call without the capability; the turn starts a session instead.
             raise AppServerError(f"{self.label} does not reopen sessions")
         try:
-            return super().request(method, params, timeout=timeout)
+            answer = super().request(method, params, timeout=timeout)
         except AppServerError as exc:
             if exc.code == AUTH_REQUIRED and method != "authenticate":
-                raise AppServerError(f"not signed in. {self.agent.sign_in}, then send the message again.",
+                self._note("unauthenticated")
+                command = self.sign_in()["command"]
+                how = (f"Run `{command}` in a terminal" if command and not self.agent.sign_in_command
+                       else self.agent.sign_in)
+                if self.machine is not None:
+                    how = how.replace(" in a terminal", "") + f" on {self.machine.name}"
+                raise AppServerError(f"not signed in. {how}, then send the message again.",
                                      code=AUTH_REQUIRED, data=exc.data) from exc
             raise
+        if method == "session/new":
+            self._note("authenticated")
+        return answer
+
+    def _note(self, state: str) -> None:
+        note_status(self.kept_as, state=state, lists=self.offers("list") and bool(self.capabilities.get("loadSession")),
+                    sign_in=self.sign_in())
 
 
 def start_acp_server(agent: AcpAgent, extra_args: Optional[list[str]] = None,
-                     env: Optional[dict[str, str]] = None) -> AcpAgentServer:
+                     env: Optional[dict[str, str]] = None, *, machine: Any = None, chat: str = "",
+                     cwd: str = "") -> AcpAgentServer:
+    """Start the agent's ACP server and finish its handshake; on ``machine`` it is the one installed
+    there, started in ``cwd`` for the conversation ``chat``."""
     from openprogram.runtime.harnesses import launch
-    binary = binary_path(agent)
-    if binary is None:
-        raise AppServerError(f"{agent.label} is not installed on this computer.")
-    own = {**_path_env(binary), **dict(agent.env), **(env or {})}
-    try:
-        argv = launch.start_argv([*launch.command(binary), *agent.args, *(extra_args or [])], {**os.environ, **own})
-    except launch.CommandLineError as exc:
-        raise AppServerError(f"{agent.label} did not start: {exc}") from exc
-    server = AcpAgentServer(agent, argv, env=own)
+    if agent.missing_env:
+        names = ", ".join(agent.missing_env)
+        raise AppServerError(
+            f"{agent.label} was not started: its environment variable{'s' if len(agent.missing_env) > 1 else ''} "
+            f"{names} {'have' if len(agent.missing_env) > 1 else 'has'} no value on this computer. Enter one in "
+            f"Settings, Third-Party Clients, or with `openprogram harnesses edit {agent.id} --env NAME=VALUE`.")
+    if machine is not None:
+        from openprogram.runtime.harnesses import machine as machines
+        own = {**dict(agent.env), **(env or {})}
+        try:
+            argv = [machines.binary(machine, agent.id, agent.label), *agent.args, *(extra_args or [])]
+            program = machines.program(machine, argv, cwd=cwd or machines.tools(machine).home, env=own, chat=chat)
+        except (machines.MachineAgentError, ConnectionError) as exc:
+            raise AppServerError(str(exc)) from exc
+        server = AcpAgentServer(agent, argv, env=own, program=program, machine=machine)
+    else:
+        binary = binary_path(agent)
+        if binary is None:
+            raise AppServerError(f"{agent.label} is not installed on this computer.")
+        own = {**_path_env(binary), **dict(agent.env), **(env or {})}
+        try:
+            argv = launch.start_argv([*launch.command(binary), *agent.args, *(extra_args or [])], {**os.environ, **own})
+        except launch.CommandLineError as exc:
+            raise AppServerError(f"{agent.label} did not start: {exc}") from exc
+        server = AcpAgentServer(agent, argv, env=own)
     try:
         server.start()
     except (AppServerError, OSError) as exc:
         tail = server.stderr_tail().splitlines()[-1:] if server.stderr_tail() else []
+        running = server.alive
         server.kill()
-        raise AppServerError(f"{agent.label} did not start: {tail[0] if tail else exc}") from exc
+        why = tail[0] if tail else str(exc)
+        if running and not tail:
+            typed = agents.command_text([agent.command, *agent.args])
+            why = f"`{typed}` runs, but does not answer as an Agent Client Protocol server."
+        said = f"{agent.label} did not start: {why}"
+        _note_start(server.kept_as, said)
+        raise AppServerError(said) from exc
+    _note_start(server.kept_as, "")
     return server
+
+
+#: Why an agent's server did not start the last time; the listing shows it until one starts.
+_start_errors: dict[str, str] = {}
+
+
+def _note_start(kept: str, error: str) -> None:
+    before = _start_errors.pop(kept, "")
+    if error:
+        _start_errors[kept] = error
+    if error != before:
+        _announce()
 
 
 _pools: dict[str, ProcessPool] = {}
@@ -178,11 +279,11 @@ def pool_of(agent_id: str) -> ProcessPool:
     with _pools_lock:
         pool = _pools.get(agent_id)
         if pool is None:
-            def start(extra_args: list[str], env: dict[str, str]) -> AcpAgentServer:
-                agent = agents.find(agent_id)  # as the config has it now
+            def start(extra_args: list[str], env: dict[str, str], **there: Any) -> AcpAgentServer:
+                agent = agents.on_machine(agent_id) if there else agents.find(agent_id)  # as the config has it now
                 if agent is None:
                     raise AppServerError("This agent was removed from OpenProgram.")
-                return start_acp_server(agent, extra_args, env)
+                return start_acp_server(agent, extra_args, env, **there)
 
             pool = _pools[agent_id] = ProcessPool(starter=start, idle_seconds=0)
             import atexit
@@ -191,8 +292,161 @@ def pool_of(agent_id: str) -> ProcessPool:
 
 
 def forget(agent_id: str) -> None:
-    """Look for the agent's program again: its entry changed."""
+    """Look for the agent's program again: its entry changed, or it was installed."""
     _found.pop(agent_id, None)
+    _start_errors.pop(agent_id, None)
+
+
+def forget_kept(agent_id: str) -> None:
+    """Drop what was kept of an agent whose command changed or that was removed."""
+    with _models_lock:
+        for file in (_cache_file(agent_id), _cache_file(f"{agent_id}.status")):
+            file.unlink(missing_ok=True)
+
+
+# -- sign-in ----------------------------------------------------------------
+
+def saved_status(agent_id: str) -> dict:
+    """What the agent last said of its sign-in: ``state``, ``sign_in`` (``command``, ``then``),
+    ``lists`` (it lists and reopens its own conversations) and when (``at``)."""
+    try:
+        data = json.loads(_cache_file(f"{agent_id}.status").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def note_status(agent_id: str, *, state: str, lists: bool, sign_in: dict[str, Any]) -> None:
+    """Keep what the agent said; the harness listing shows a change at once."""
+    before = saved_status(agent_id)
+    said = {"state": state, "lists": lists, "sign_in": sign_in}
+    if {key: before.get(key) for key in said} == said:
+        return
+    try:
+        with _models_lock:
+            _cache_file(f"{agent_id}.status").write_text(
+                json.dumps({**said, "at": time.time()}, ensure_ascii=False), encoding="utf-8")
+    except OSError:
+        _log.debug("sign-in of %s not kept", agent_id, exc_info=True)
+        return
+    _announce()
+
+
+def _announce() -> None:
+    """Have the open clients read the harnesses again."""
+    from openprogram.runtime.events import emit_ws_frame
+    emit_ws_frame({"type": "agent_settings_changed", "data": {}})
+
+
+def sign_in_argv(agent: AcpAgent) -> tuple[list[str], dict[str, str]]:
+    """The agent's own sign-in as a process to run in the person's terminal, and its environment.
+    Raises :class:`AppServerError` when the agent names none or its program is not found."""
+    from openprogram.runtime.harnesses import launch
+    binary = binary_path(agent)
+    if binary is None:
+        raise AppServerError(f"{agent.label} is not installed on this computer.")
+    env = {**_path_env(binary), **dict(agent.env)}
+    if agent.sign_in_command:
+        name, *args = agent.sign_in_command.split()
+        if name != agent.command:  # Pi signs in with ``pi``, not with its ACP adapter
+            import shutil
+            found = shutil.which(name, path=env.get("PATH") or os.environ.get("PATH"))
+            if found is None:
+                raise AppServerError(f"`{name}` was not found on this computer.")
+            binary = found
+        argv = [*launch.command(binary), *args]
+    else:
+        kept = saved_status(agent.id).get("sign_in")
+        args = kept.get("args") if isinstance(kept, dict) else None
+        if not args:
+            raise AppServerError(f"{agent.label} does not say how it signs in; see its documentation.")
+        argv = [*launch.command(binary), *agent.args, *map(str, args)]
+    try:
+        return launch.start_argv(argv, {**os.environ, **env}), env
+    except launch.CommandLineError as exc:
+        raise AppServerError(f"{agent.label} could not be started: {exc}") from exc
+
+
+_check_locks: dict[str, threading.Lock] = {}
+_checked: dict[str, float] = {}
+
+
+def _probe_dir() -> str:
+    folder = _cache_file("probe").parent / "probe"
+    folder.mkdir(parents=True, exist_ok=True)
+    return str(folder)
+
+
+def check(agent_id: str, machine: Any = None) -> dict:
+    """Ask the agent whether it is signed in and, where that leaves nothing behind, for its
+    models. Starts its ACP server for as long as that takes; returns :func:`saved_status`, with
+    ``error`` when it did not start."""
+    agent = agents.find(agent_id) if machine is None else agents.on_machine(agent_id)
+    if agent is None or machine is None and binary_path(agent) is None:
+        return {}
+    from openprogram.runtime.harnesses.session_removal import has_command
+    kept = kept_as(agent_id, machine)
+    with _models_lock:
+        lock = _check_locks.setdefault(kept, threading.Lock())
+    asked = time.monotonic()
+    with lock:
+        if _checked.get(kept, 0.0) > asked:
+            return saved_status(kept)  # another asked meanwhile, and this is its answer
+        try:
+            server = start_acp_server(agent, **({"machine": machine} if machine is not None else {}))
+        except AppServerError as exc:
+            _log.info("%s could not be checked: %s", agent.label, exc)
+            return {**saved_status(kept), "error": str(exc)}
+        try:
+            state = server.auth_state()
+            if state != "unauthenticated" and (
+                    server.offers("delete") or machine is None and has_command(agent.provider)):
+                state = _read_from_session(server) or state
+            server._note("authenticated" if state == "not_required" else state)
+        except AppServerError as exc:
+            _log.info("%s could not be checked: %s", agent.label, exc)
+            return {**saved_status(kept), "error": str(exc)}
+        finally:
+            server.close()
+            _checked[kept] = time.monotonic()
+    return saved_status(kept)
+
+
+def _read_from_session(server: AcpAgentServer) -> Optional[str]:
+    """Read the models from a session that is deleted again; the sign-in it shows, if any."""
+    agent_id = server.kept_as
+    cwd = _probe_dir() if server.machine is None else "/tmp"
+    try:
+        answer = server.request("session/new", {"cwd": cwd, "mcpServers": []}, timeout=120)
+    except AppServerError as exc:
+        if exc.exited:
+            raise
+        return "unauthenticated" if exc.code == AUTH_REQUIRED else None
+    session_id = answer.get("sessionId") if isinstance(answer, dict) else None
+    try:
+        rows = remember(agent_id, options_of(answer), new_session=True, images=server.takes_images)
+        from openprogram.runtime.harnesses.models import remember_models
+        remember_models(agent_id, rows)
+        _announce()
+    finally:
+        if session_id:
+            from openprogram.runtime.harnesses.session_removal import remove
+            try:
+                if server.offers("delete"):
+                    server.request("session/delete", {"sessionId": session_id}, timeout=30)
+                else:
+                    server.close()  # its command finds a session nobody has open
+                    if not remove(server.agent.provider, str(session_id), cwd):
+                        raise AppServerError("its command did not delete it")
+            except AppServerError:
+                _log.warning("%s kept the session %s it was asked to delete", server.label, session_id)
+    return "authenticated"
+
+
+def check_later(agent_id: str, machine: Any = None) -> None:
+    """:func:`check` in the background, for an agent the person just picked."""
+    threading.Thread(target=check, args=(agent_id, *([machine] if machine is not None else [])),
+                     name=f"acp-check-{agent_id}", daemon=True).start()
 
 
 # -- models and thinking levels ---------------------------------------------
@@ -313,21 +567,44 @@ def remember(agent_id: str, options: list[dict], *, new_session: bool, images: b
     return rows
 
 
-def read_agent(agent_id: str) -> dict[str, Any]:
-    """What the agent on this computer is (``GET /api/harnesses``), read without its ACP server.
+def status_now(agent: AcpAgent, machine: Any = None) -> dict[str, Any]:
+    """The part of an agent's listing that changes between two readings of its program."""
+    status = saved_status(kept_as(agent.id, machine))
+    kept = status.get("sign_in")
+    sign_in = kept if isinstance(kept, dict) else {}
+    return {
+        "signedIn": status.get("state") != "unauthenticated",
+        "signIn": {"state": status.get("state") or "unknown",
+                   "command": agent.sign_in_command or str(sign_in.get("command") or ""),
+                   "then": agent.sign_in_then or str(sign_in.get("then") or "")},
+        "listsSessions": status.get("lists"),  # None: it has not been asked
+        "missingEnv": list(agent.missing_env),
+        "checkError": _start_errors.get(kept_as(agent.id, machine)),  # None: it started, or was not started
+    }
 
-    ``signedIn`` stands for installed: only a session tells whether an agent is signed in, and
-    a turn it refuses says how to sign in."""
-    agent = agents.find(agent_id)
+
+def read_agent(agent_id: str, machine: Any = None) -> dict[str, Any]:
+    """What the agent on this computer, or on ``machine``, is (``GET /api/harnesses``), read without
+    its ACP server.
+
+    ``signedIn`` is false only for an agent that said so; ``signIn`` is how the person signs in."""
+    agent = agents.find(agent_id) if machine is None else agents.on_machine(agent_id)
     entry: dict[str, Any] = {
         "id": agent_id, "provider": f"{agent_id}-harness", "label": agent.label if agent else agent_id,
-        "installed": False, "version": "", "signedIn": False, "models": [],
+        "acp": True, "installed": False, "version": "", "signedIn": False, "models": [],
         "agents": [{"id": "default", "label": "Default", "kind": "default", "default": True}],
     }
-    binary = binary_path(agent) if agent else None
+    if machine is not None:
+        from openprogram.runtime.harnesses.machine import find as find_there
+        there = find_there(machine, agent_id)
+        binary, version = there if there is not None else (None, "")
+    else:
+        binary = binary_path(agent) if agent else None
+        version = binary_version(agent, binary) if agent and binary else ""
     if agent is None or binary is None:
         return entry
-    entry["installed"] = entry["signedIn"] = True
-    entry["version"] = binary_version(agent, binary)
-    entry["models"] = saved_models(agent_id) or [dict(DEFAULT_MODEL)]
+    entry["installed"] = True
+    entry.update(status_now(agent, machine))
+    entry["version"] = version
+    entry["models"] = saved_models(kept_as(agent_id, machine)) or [dict(DEFAULT_MODEL)]
     return entry

@@ -588,7 +588,7 @@ describe('unified secondary panels', () => {
     );
   });
 
-  it('keeps scrolled heavy-approval QuestionPicker and BottomBar intact across 80x20..23 and avoids double ellipsis in ChannelActivityFeed', async () => {
+  it('keeps a scrolled QuestionPicker with many options and BottomBar intact across 80x20..23 and avoids double ellipsis in ChannelActivityFeed', async () => {
     for (const rows of [20, 21, 22, 23]) {
       const frames: string[] = [];
       const stdout = new Stream.Writable({
@@ -625,7 +625,7 @@ describe('unified secondary panels', () => {
             client={mockClient}
             decision={{
               id: `q-scroll-${rows}`,
-              kind: 'approval',
+              kind: 'ask',
               prompt: 'Approve executing this unusually long deployment migration script across all production worker clusters right now?',
               detail: 'This operation applies pending SQL migrations, restarts worker daemons, and rotates session keys carefully.',
               tool: 'bash',

@@ -25,14 +25,11 @@ import { useTranslation } from "@/lib/i18n";
 import { eventFires, releasesHold } from "../../../../lib/keybindings/registry.ts";
 import { VoiceRecorder } from "@/lib/voice/recorder";
 import { joinPhrase } from "@/lib/voice/segmenter";
-import { errorDetailText } from "@/lib/net/error-text";
 import { microphoneErrorText } from "../../../../lib/voice/microphone-error.ts";
+import {
+  FEATURE_SETTINGS, recognizerOf, recognizerProblem, transcribePhrase, waitsForModel, type VoiceStatus,
+} from "../../../../lib/voice/speech-service.ts";
 import type { RunningSendMode } from "../submit/use-chat-submit";
-
-/** POST /api/voice/transcribe. */
-interface TranscribeReply { text?: unknown; error?: unknown; detail?: unknown }
-/** GET /api/voice/status. */
-interface VoiceStatusReply { resolved_engine?: unknown }
 
 export type VoiceState = "idle" | "starting" | "recording" | "finishing";
 
@@ -90,13 +87,22 @@ interface Options {
   owner?: string | null;
   /** Focus the textarea when recording starts (desktop). */
   focusOnStart?: boolean;
+  /** Whether the first phrase may wait for the local engine's model to be downloaded; else the recording
+   *  does not start without it. */
+  mayDownload?: boolean;
 }
 
-export function useVoiceInput({ textareaRef, input, setInput, wrapperRef, disabled, owner, focusOnStart = false }: Options) {
+const loadStatus = () => fetch("/api/voice/status").then(async (r) => await r.json() as VoiceStatus);
+/** How often a download of the speech model is asked for its progress. */
+const PROGRESS_MS = 2000;
+
+export function useVoiceInput({ textareaRef, input, setInput, wrapperRef, disabled, owner, focusOnStart = false, mayDownload = true }: Options) {
   const { text } = useTranslation();
   const [state, setState] = useState<VoiceState>("idle");
   const [levels, setLevels] = useState<VoiceLevel[]>(() => Array(VOICE_STRIP_SAMPLES).fill(SILENT));
   const [sending, setSending] = useState(false);
+  // The model the phrases wait for: how much of it is here (0 to 1), null when nothing waits.
+  const [modelProgress, setModelProgress] = useState<number | null>(null);
   const [sendReady, setSendReady] = useState<VoiceSendReady | null>(null);
   const recorder = useRef<VoiceRecorder | null>(null);
   const inputRef = useRef(input);
@@ -168,30 +174,20 @@ export function useVoiceInput({ textareaRef, input, setInput, wrapperRef, disabl
     const gen = generation.current;
     pending.current += 1;
     try {
-      const response = await fetch("/api/voice/transcribe", {
-        method: "POST",
-        headers: { "Content-Type": "audio/wav" },
-        body: wav,
-      });
-      const body = await response.json().catch(() => ({})) as TranscribeReply;
+      const said = await transcribePhrase(wav, text);
       if (gen !== generation.current) return;
-      if (!response.ok || body.error) {
-        hadError.current = true;
-        results.current.set(seq, "");
-        showToast(errorDetailText(body.error ?? body.detail, text("Transcription failed.", "转写失败。")), { tone: "error" });
-      } else {
-        results.current.set(seq, typeof body.text === "string" ? body.text : "");
-      }
+      results.current.set(seq, said);
       flushResults();
-    } catch {
+    } catch (error) {
       if (gen !== generation.current) return;
       hadError.current = true;
       results.current.set(seq, "");
       flushResults();
-      showToast(text("Could not reach the worker to transcribe.", "无法连接后台进行转写。"), { tone: "error" });
+      showToast(error instanceof Error ? error.message : String(error), { tone: "error", duration: 8000 });
     } finally {
       if (gen === generation.current) {
         pending.current -= 1;
+        setModelProgress(null);
         finishIfDone();
       }
     }
@@ -252,17 +248,27 @@ export function useVoiceInput({ textareaRef, input, setInput, wrapperRef, disabl
     hadError.current = false;
     stateRef.current = "starting";
     setState("starting");
+    let waits: number | null = null;
     try {
-      const status = await fetch("/api/voice/status").then(async (r) => await r.json() as VoiceStatusReply);
+      const status = await loadStatus();
       if (attempt.current !== mine) return;
-      if (!status?.resolved_engine) {
-        showToast(text(
-          "No speech engine is set up. Choose one in Settings → Voice.",
-          "还没有可用的语音识别服务，请在 设置 → 语音 里选择。",
-        ), { tone: "error" });
+      const problem = recognizerProblem(status, text, mayDownload);
+      if (problem) {
+        showToast(problem.message, {
+          tone: "error", duration: 8000, link: { label: text("Settings", "设置"), href: problem.href },
+        });
         stateRef.current = "idle";
         setState("idle");
         return;
+      }
+      if (waitsForModel(status)) {
+        const row = recognizerOf(status);
+        waits = row?.progress ?? 0;
+        const size = row?.download_mb ? ` (${row.download_mb} MB)` : "";
+        showToast(text(
+          `The speech model${size} is downloaded with your first phrase. What you say appears once it is here.`,
+          `说完第一句后会先下载语音识别模型${size}，下载完成后文字才会出现。`,
+        ), { tone: "info", duration: 8000, link: { label: text("Settings", "设置"), href: FEATURE_SETTINGS } });
       }
     } catch {
       // The transcribe call reports a missing worker on its own.
@@ -277,12 +283,18 @@ export function useVoiceInput({ textareaRef, input, setInput, wrapperRef, disabl
     nextInsert.current = 0;
     results.current.clear();
     pending.current = 0;
+    setModelProgress(waits);
     setLevels(Array(VOICE_STRIP_SAMPLES).fill(SILENT));
     const next = new VoiceRecorder({
       onLevel: (level, speaking) =>
         setLevels((prev) => [...prev.slice(1), { level, speaking }]),
       onPhrase: (wav) => void transcribe(wav),
-    });
+      onEnded: () => {
+        if (recorder.current !== next) return;
+        showToast(text("The microphone was disconnected.", "麦克风已断开。"), { tone: "error" });
+        stop();
+      },
+    }, undefined, true);
     try {
       await next.start();
     } catch (error) {
@@ -313,7 +325,7 @@ export function useVoiceInput({ textareaRef, input, setInput, wrapperRef, disabl
       stopWhenStarted.current = false;
       stop();
     }
-  }, [disabled, focusOnStart, stop, textareaRef, text, transcribe]);
+  }, [disabled, focusOnStart, mayDownload, stop, textareaRef, text, transcribe]);
 
   const cancel = useCallback(() => {
     if (stateRef.current === "idle") return;
@@ -340,6 +352,17 @@ export function useVoiceInput({ textareaRef, input, setInput, wrapperRef, disabl
     stateRef.current = "idle";
     setState("idle");
   }, [setInput]);
+
+  const waitsNow = modelProgress !== null && (state === "recording" || state === "finishing");
+  useEffect(() => {
+    if (!waitsNow) return;
+    const timer = setInterval(() => {
+      void loadStatus().then((status) => {
+        setModelProgress((shown) => shown === null || !waitsForModel(status) ? null : recognizerOf(status)?.progress ?? shown);
+      }).catch(() => {});
+    }, PROGRESS_MS);
+    return () => clearInterval(timer);
+  }, [waitsNow]);
 
   const toggle = useCallback(() => {
     if (stateRef.current === "recording") stop();
@@ -442,6 +465,7 @@ export function useVoiceInput({ textareaRef, input, setInput, wrapperRef, disabl
     state,
     levels,
     sending: state === "finishing" && sending,
+    modelProgress: state === "finishing" ? modelProgress : null,
     sendReady,
     start,
     stop,

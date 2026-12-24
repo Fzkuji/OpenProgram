@@ -338,7 +338,7 @@
   },
   {
     "name": "glob",
-    "description": "Find files matching a glob pattern (like `**/*.py`), sorted by modification time (newest first).\n\n- Use this instead of `find` or `ls` for file discovery.\n- Supports recursive `**` and standard glob syntax.\n- Respects `.gitignore` and skips build/vendor dirs (`node_modules`, `.venv`, `.git`) by default; pass `include_ignored=true` to include ignored/hidden files.\n- `path` defaults to cwd.\n- ALWAYS scope `path` to the smallest known project / target root. Do not glob `$HOME` or `/` — recursive `**` over a home directory walks tens of thousands of files and stalls the turn.",
+    "description": "Find files matching a glob pattern (like `**/*.py`), sorted by modification time (newest first).\n\n- Use this instead of `find` or `ls` for file discovery.\n- Supports `**`, `*`, `?`, `[ab]` and `{a,b}`. A pattern without `/` matches names at any depth.\n- Leaves out ignored files (`.gitignore`), `node_modules`, `.venv` and caches unless `include_ignored=true`. Lists hidden files such as `.github/`, but not `.git`.\n- `path` defaults to cwd.\n- ALWAYS scope `path` to the smallest known project / target root. Do not glob `$HOME` or `/` — recursive `**` over a home directory walks tens of thousands of files and stalls the turn.",
     "parameters": {
       "type": "object",
       "properties": {
@@ -358,7 +358,7 @@
             "boolean",
             "null"
           ],
-          "description": "Include gitignored and hidden files. Default false."
+          "description": "Include ignored files, installed packages and caches. Default false."
         }
       },
       "required": [
@@ -368,7 +368,7 @@
   },
   {
     "name": "grep",
-    "description": "Search file contents for a regular expression or fixed string. Uses ripgrep when available, falls back to a pruned Python regex walker otherwise.\n\n- Pattern is a standard regex (or literal substring with `fixed_strings=true`).\n- `path` defaults to cwd; absolute paths recommended.\n- Output modes: `files_with_matches` (default), `content`, `count`.\n- Supports `file_type`, `context_lines`/`before_context`/`after_context`, `multiline`, `head_limit`, and `offset` pagination.\n- Use `glob` for pure filename matching.",
+    "description": "Search file contents for a regular expression or fixed string. Uses ripgrep when available, falls back to a pruned Python regex walker otherwise.\n\n- Pattern is a standard regex (or literal substring with `fixed_strings=true`).\n- `path` defaults to cwd; absolute paths recommended.\n- Searches the files `glob` lists, without ignored ones unless `include_ignored=true` or `path` names the file.\n- Output modes: `files_with_matches` (default), `content`, `count`.\n- Supports `file_type`, `context_lines`/`before_context`/`after_context`, `multiline`, `head_limit`, and `offset` pagination.\n- Use `glob` for pure filename matching.",
     "parameters": {
       "type": "object",
       "properties": {
@@ -459,6 +459,13 @@
             "null"
           ],
           "description": "Number of leading result lines to skip before head_limit."
+        },
+        "include_ignored": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "description": "Also search ignored files, installed packages and caches. Default false."
         }
       },
       "required": [
@@ -609,7 +616,7 @@
   },
   {
     "name": "read",
-    "description": "Read a file from disk and return its contents as text, with line numbers in `cat -n` style (1-based).\n\n- Paths MUST be absolute.\n- By default reads up to 2000 lines from the top. Use `offset` and `limit` to page through larger files.\n- Individual lines longer than 2000 characters are truncated with an ellipsis.\n- A range too long for one result stops at the last whole line that fits and gives the offset to continue from.\n- PDF files are read as extracted text, one `[page N]` block per page. For PDFs `offset` and `limit` are PAGES (1-based; default: first 20 pages).\n- Word files are read as Markdown lines, PowerPoint files as one block per slide with speaker notes (`offset` and `limit` are SLIDES), Excel files as rows with each cell's value and formula (`cells` picks a sheet and range).\n- Images (PNG, JPEG, GIF, WebP, BMP, TIFF, AVIF) are shown to you. A large one is scaled down, and the result says its original size; `region` then shows one part in full size.\n- Other binary files return type/size metadata and establish the read baseline. Use document tools to inspect their contents.",
+    "description": "Read a file from disk and return its contents as text, with line numbers in `cat -n` style (1-based).\n\n- Paths MUST be absolute.\n- By default reads up to 2000 lines from the top. Use `offset` and `limit` to page through larger files.\n- Individual lines longer than 2000 characters are truncated with an ellipsis.\n- A range too long for one result stops at the last whole line that fits and gives the offset to continue from.\n- PDF files are read as extracted text, one `[page N]` block per page. For PDFs `offset` and `limit` are PAGES (1-based; default: first 20 pages).\n- Word, OpenDocument text and RTF files are read as Markdown lines, presentations (.pptx, .ppt, .odp) as one block per slide with speaker notes (`offset` and `limit` are SLIDES), workbooks (.xlsx, .xls, .ods) as rows with each cell's value and formula, then merged ranges, comments and charts (`cells` picks a sheet and range).\n- Images (PNG, JPEG, GIF, WebP, BMP, TIFF, AVIF) are shown to you. A large one is scaled down, and the result says its original size; `region` then shows one part in full size.\n- Other binary files return type/size metadata and establish the read baseline. Use document tools to inspect their contents.",
     "parameters": {
       "type": "object",
       "properties": {
@@ -646,7 +653,7 @@
             "string",
             "null"
           ],
-          "description": "For an Excel file: \"Sheet1\", \"A1:F40\" or \"Sheet1!A1:F40\". Null shows every sheet from its first row."
+          "description": "For a workbook: \"Sheet1\", \"A1:F40\" or \"Sheet1!A1:F40\". Null shows every sheet from its first row."
         }
       },
       "required": [

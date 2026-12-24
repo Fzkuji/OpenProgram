@@ -637,5 +637,9 @@ def public_record(record):
     return {**{key: record.get(key) for key in PUBLIC_FIELDS},
             "can_stop": record["status"] in LIVE,
             "display": command_display(record.get("command") or ""),
+            # The page a web preview serves (host/web_preview.py), once its server answers.
+            "page": (record.get("preview") or {}).get("url") or None,
             "progress": public(record.get("progress")),
+            # The images of a tool call's result, as files of the conversation.
+            "images": [{"path": image["path"], "mime": image["mime"]} for image in record.get("images") or ()],
             "last_line": record.get("last_line")}

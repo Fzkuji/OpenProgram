@@ -21,6 +21,7 @@ from .session_agent import _db_agent_id
 from .context_usage import _record_context_usage
 from .attachments import _persist_attachments_async
 from .attachments import _attachments_for_dispatch
+from .attachments import files_of_this_computer
 from .message_input import MessageRefused
 from .message_input import _title_from_text
 from .message_input import _pasted_text_elements
@@ -680,6 +681,13 @@ async def _persist_turn_attachments(_s, req: _ChatRequest, msg_id: str) -> None:
                 req.session_id, attachments, req.text,
             )
             attachments = await asyncio.to_thread(_attachments_for_dispatch, attachments)
+        except BaseException:
+            await run_for_conversation(
+                req.session_id, _s._release_run_reservation, req.session_id, msg_id)
+            raise
+    elif "@json" in req.text:
+        try:
+            req.text = await asyncio.to_thread(files_of_this_computer, req.session_id, req.text)
         except BaseException:
             await run_for_conversation(
                 req.session_id, _s._release_run_reservation, req.session_id, msg_id)

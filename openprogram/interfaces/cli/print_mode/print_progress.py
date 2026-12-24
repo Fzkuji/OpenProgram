@@ -379,10 +379,13 @@ class Progress:
             return 0
 
     def failed(self, message: str, *, kind: str | None = None) -> None:
+        from openprogram.interfaces.cli.print_mode import print_turn
+
         text, hint = failure(message, kind=kind or self.run.error_reason, model=self.run.model)
         if not hint and "log in" in text.lower():
             hint = "openprogram providers status"
-        self._close_with(f"{self.pen.mark('failed')} Failed after {terminal.clock(time.monotonic() - self.started)}: {self.pen.plain(text)}", hint)
+        self._close_with(f"{self.pen.mark('failed')} Failed after {terminal.clock(time.monotonic() - self.started)}: {self.pen.plain(text)}", hint,
+                         note=print_turn.limit_line(self.run))
 
     def no_model(self) -> None:
         self._close_with(f"{self.pen.mark('failed')} No model is set up yet.", "openprogram setup",
@@ -400,7 +403,7 @@ class Progress:
         if self.files:
             names = ", ".join(_short_path(path) for path in self.files[:3]) + (", …" if len(self.files) > 3 else "")
             line += self.pen.plain(f" {len(self.files)} file{'s were' if len(self.files) > 1 else ' was'} already changed: {names}")
-        more = f'openprogram -p "go on" --resume {short_id(self.run.session_id)}' if self.run.execution_id else ""
+        more = f'openprogram -p "go on" --resume {short_id(self.run.session_id)}' if self.run.execution_id and not self.run.private else ""
         self._close_with(line, note=message, more=more and f"{self.pen.dim('Go on:')} {self.pen.bold(more)}")
 
     def _close_with(self, line: str, *hints: str, note: str = "", more: str = "") -> None:

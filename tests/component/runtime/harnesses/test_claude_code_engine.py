@@ -419,3 +419,36 @@ def test_a_turn_refused_for_its_sign_in_is_followed_by_one_on_the_key(claude, mo
     (text, _, _), _, _ = _run(_request(msg="m2"))
     assert text == "ok" and [launch["key"] for launch in claude.launches()] == [False, True]
     assert _probes(claude) - accounts_asked == 2
+
+
+def test_openprograms_tools_are_called_over_the_engines_own_connection(claude, monkeypatch):
+    from openprogram.runtime.harnesses import host_tools
+    ran = []
+
+    async def execute(_id, arguments, _cancel, _update):
+        ran.append(arguments)
+        return SimpleNamespace(content=[SimpleNamespace(type="text", text="No preview runs.")], is_error=False)
+
+    tool = SimpleNamespace(name="project_preview", description="d", execute=execute, parameters={"type": "object"})
+    monkeypatch.setattr(host_tools, "_tool", lambda _name: tool)
+
+    def message(number, method, **params):
+        return {"ask": {"subtype": "mcp_message", "server_name": host_tools.SERVER,
+                        "message": {"jsonrpc": "2.0", "id": number, "method": method, "params": params}}}
+
+    claude.script([[
+        message(1, "initialize", protocolVersion="2025-06-18"), message(2, "tools/list"),
+        {"ask": {"subtype": "can_use_tool", "tool_name": f"mcp__{host_tools.SERVER}__project_preview",
+                 "input": {"action": "status"}}},
+        message(3, "tools/call", name="project_preview", arguments={"action": "status"})]])
+    req = _request(mode="ask")
+    with host_tools.turn(req, "claude-code", on_event=lambda _f: None, cancel_event=None, execution_context=None):
+        _run(req)
+    answers = [m["response"]["response"] for m in claude.inputs() if m.get("type") == "control_response"]
+    opened, tools, allowed, called = answers
+    assert opened["mcp_response"]["result"]["serverInfo"]["name"] == host_tools.SERVER
+    assert [row["name"] for row in tools["mcp_response"]["result"]["tools"]] == ["project_preview"]
+    assert allowed["behavior"] == "allow" and ran == [{"action": "status"}]
+    assert called["mcp_response"]["result"]["content"][0]["text"] == "No preview runs."
+    argv = claude.launches()[0]["argv"]
+    assert json.loads(argv[argv.index("--mcp-config") + 1])["mcpServers"][host_tools.SERVER]["type"] == "sdk"

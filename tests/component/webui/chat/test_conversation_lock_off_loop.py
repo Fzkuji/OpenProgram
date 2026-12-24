@@ -563,11 +563,12 @@ def test_a_file_search_walks_the_folder_outside_the_conversation_lane(held, monk
     def lane_busy() -> int:
         return sum(lane.busy for (_, sid), lane in tuple(conversation_work._lanes.items()) if sid == SID)
 
-    def walk(cwd, needle, limit, max_scan):
+    def walk(folder, max_scan):
         lane_busy_during_walk.append(lane_busy())
-        return []
+        return file_search._Listing([])
 
-    monkeypatch.setattr(file_search, "_walk", walk)
+    monkeypatch.setattr(file_search, "_list_folder", walk)
+    monkeypatch.setattr(file_search, "_listings", {})
     endpoint = _route(file_search, "/api/file-search", "GET")
     # Work an earlier test left on this conversation's lane is not the walk's.
     before = lane_busy()

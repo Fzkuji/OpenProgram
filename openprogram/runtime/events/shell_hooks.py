@@ -4,16 +4,32 @@ The top-level ``hooks`` key in config.json (``state.settings`` setting
 ``hooks``) maps event type → list of ``{"command": str, "timeout": s?}``.
 An entry with ``"type": "http"`` or ``"type": "prompt"`` posts the event to
 a URL or has the model judge it instead (``hook_handlers.py``).
-:func:`install_config_hooks` reads it once at worker start and registers
+:func:`install_config_hooks` reads it at worker start and registers
 each command on the bus: gate-kind events get a synchronous shell gate,
-notify-kind events get a background runner. Config edits take effect on
-the next worker start.
+notify-kind events get a background runner. A running worker reads it again
+when config.json changes (``operations/worker/config_reloader.py``).
 
 Protocol (the Event arrives as JSON on the command's stdin):
 
 * gate — exit 0 allows; exit 2 denies with stderr as the reason; any other
-  exit code, and a timeout, is fail-open with a warning.
+  exit code, and a timeout, is fail-open with a warning. After a tool ran
+  (``tool.finished``) there is nothing left to deny: the reason is attached to
+  the result the model reads. What a command prints on ``turn.before`` and
+  ``session.context`` goes beside the message (:data:`PRINTS_CONTEXT`).
 * notify — runs on a daemon thread, exit code ignored, failures logged.
+
+An entry with ``"matcher": "Bash|Edit"`` runs only for the tools it names, by
+Claude Code's names or OpenProgram's (``claude_hooks.matches``). The command
+starts in the conversation's folder, which ``CLAUDE_PROJECT_DIR`` names, and
+reads Claude Code's input fields beside the event's own
+(``claude_hooks.hook_input``), so a hook written for Claude Code runs as it is.
+``"async": true`` runs the command of a gate event in the background; it then
+decides nothing. ``"if": "Bash(git *)"`` narrows a tool event to the calls the
+permission rule names. ``"enabled": false`` keeps an entry without running it,
+``"cwd"`` is the folder its command starts in, and ``"fail_closed": true``
+refuses the action when the command cannot run, times out or ends with another
+code. ``"cursor_event"`` marks a command written for Cursor
+(``cursor_hooks``).
 
 An entry may say which language its command is written in, as Claude Code
 hooks do: ``"shell": "bash"`` (the default) or ``"shell": "powershell"``.
@@ -102,6 +118,10 @@ def _scrub_hook_env(
     return clean
 
 DEFAULT_SHELL_TIMEOUT_S = 60
+#: Gate events that come after what they are about: a hook that cannot run there holds nothing back.
+AFTERWARDS = frozenset({"tool.finished", "tool.finished_with_error", "session.context"})
+#: Gate events where what a command prints is context for the model, without JSON around it.
+PRINTS_CONTEXT = frozenset({"turn.before", "session.context"})
 _MAX_HOOK_TIMEOUT_S = 300.0
 _MIN_HOOK_TIMEOUT_S = 0.1
 MAX_HOOK_OUTPUT_CHARS = 50_000
@@ -153,15 +173,21 @@ def submit_hook_notify(fn, label: str) -> bool:
         return False
 
 
-def _event_json(ev) -> str:
+def _event_json(ev, cursor_event: str = "") -> str:
+    from openprogram.runtime.events import claude_hooks, cursor_hooks
+    fields = cursor_hooks.hook_input(cursor_event, ev) if cursor_event else claude_hooks.hook_input(ev)
     return json.dumps(
-        {"id": ev.id, "ts": ev.ts, "type": ev.type, "origin": ev.origin,
+        {**fields, "id": ev.id, "ts": ev.ts, "type": ev.type, "origin": ev.origin,
          "payload": ev.payload, "metadata": ev.metadata},
         ensure_ascii=False, default=str,
     )
 
 
 SHELLS = ("bash", "powershell")
+#: The variable Claude Code names the conversation's folder in for a hook.
+_PROJECT_DIR = "CLAUDE_PROJECT_DIR"
+#: The same for a hook written for Cursor.
+_CURSOR_PROJECT_DIR = "CURSOR_PROJECT_DIR"
 FALLBACK_NOTICE = (
     "A hook written for bash ran in PowerShell, because this computer has no bash. "
     "Install Git for Windows, give the hook \"shell\": \"powershell\", or write it as "
@@ -232,10 +258,14 @@ def _placed_in_wsl(placed: Placed, extra_env: dict[str, str]) -> tuple[str, list
     from openprogram.host._platform.environment import windows_path_to_wsl
     from openprogram.host.sandbox import SandboxUnavailable
 
-    try:
-        folders = {name: windows_path_to_wsl(path) for name, path in extra_env.items()}
-    except RuntimeError as exc:
-        raise SandboxUnavailable(str(exc)) from exc
+    folders = {}
+    for name, path in extra_env.items():
+        try:
+            folders[name] = windows_path_to_wsl(path)
+        except RuntimeError as exc:
+            if name in (_PROJECT_DIR, _CURSOR_PROJECT_DIR):
+                continue  # The conversation's folder is told where it can be; the hook runs without it.
+            raise SandboxUnavailable(str(exc)) from exc
     exports = " ".join(f"{name}={shlex.quote(path)}" for name, path in folders.items())
     return (*placed(folders["CLAUDE_PLUGIN_ROOT"]), f"export {exports}\n")
 
@@ -283,8 +313,16 @@ def _run_hook(
     eff_trust = str(trust_level or "verified").strip().lower() or "verified"
     should_scrub = eff_sandbox != "off" or eff_trust != "verified"
 
+    from openprogram.runtime.events.claude_hooks import project_dir
+    folder = project_dir(ev) if ev is not None else ""
+    if folder:
+        extra_env = {**(extra_env or {}), _PROJECT_DIR: folder, _CURSOR_PROJECT_DIR: folder}
+        cwd = cwd or folder
     argv: str | list[str] = command
-    base_env = _scrub_hook_env(os.environ, extra_vars=extra_env) if should_scrub else None
+    if should_scrub:
+        base_env = _scrub_hook_env(os.environ, extra_vars=extra_env)
+    else:
+        base_env = {**os.environ, **extra_env} if extra_env else None
     use_shell, env = True, base_env
     added: tuple[str, ...] = ()
     flags = 0
@@ -396,19 +434,32 @@ def make_shell_gate(
     network_domains: tuple[str, ...] = (),
     cwd: str | None = None,
     extra_env: dict[str, str] | None = None,
+    cursor_event: str = "",
+    fail_closed: bool = False,
 ):
     """A gate function backed by a shell command.
 
     ``powershell_command`` is what a bash hook runs in PowerShell where the
     host has no bash, when its text differs there. ``placed`` gives a plugin
     hook's command for the sandbox of Windows, which names the plugin's folder
-    differently.
+    differently. ``cursor_event`` is the event of Cursor the command was
+    written for. ``fail_closed`` refuses what the command could not check.
     """
+    def not_checked(why: str) -> str | None:
+        return f"hook {command} {why}" if fail_closed else None
+
     def gate(ev):
+        from openprogram.runtime.events import cursor_hooks
+        from openprogram.runtime.events.hook_protocol import (
+            MAX_HOOK_CONTEXT_CHARS,
+            HookDirective,
+            parse_hook_json_output,
+            record_hook_directive,
+        )
         try:
             proc = _run_hook(
                 command,
-                _event_json(ev),
+                _event_json(ev, cursor_event),
                 timeout_s,
                 shell=shell,
                 args=args,
@@ -423,46 +474,42 @@ def make_shell_gate(
                 extra_env=extra_env,
             )
         except subprocess.TimeoutExpired:
-            _log.warning("shell gate timed out after %ss (fail-open): %s",
-                         timeout_s, command)
-            return None
+            _log.warning("shell gate timed out after %ss (%s): %s",
+                         timeout_s, "fail-closed" if fail_closed else "fail-open", command)
+            return not_checked(f"timed out after {timeout_s:g} seconds")
         except Exception as exc:  # noqa: BLE001 — broken hook fails open EXCEPT required sandbox denial
             from openprogram.host.sandbox import SandboxUnavailable
 
-            if isinstance(exc, SandboxUnavailable):
+            if isinstance(exc, SandboxUnavailable) and getattr(ev, "type", "") not in AFTERWARDS:
                 _log.warning("sandboxed shell gate blocked (fail-closed): %s: %s", command, exc)
                 return f"plugin hook blocked: OS sandbox required ({exc})"
-            _log.warning("shell gate failed to run (fail-open): %s: %s",
-                         command, exc)
-            return None
+            _log.warning("shell gate failed to run (%s): %s: %s",
+                         "fail-closed" if fail_closed else "fail-open", command, exc)
+            return not_checked(f"did not run: {exc}")
         if proc.returncode == 0:
-            from openprogram.runtime.events.hook_protocol import (
-                parse_hook_json_output,
-                record_hook_directive,
-            )
-
-            directive = parse_hook_json_output(proc.stdout or "", hook_name=command)
+            printed = proc.stdout or ""
+            directive = (cursor_hooks.directive(cursor_event, printed, command) if cursor_event
+                         else parse_hook_json_output(printed, hook_name=command))
+            if directive is None and not cursor_event and printed.strip() and getattr(ev, "type", "") in PRINTS_CONTEXT:
+                directive = HookDirective(
+                    additional_context=_truncate_hook_text(printed.strip(), MAX_HOOK_CONTEXT_CHARS), hook_name=command)
             if directive is not None:
                 record_hook_directive(ev, directive)
                 if directive.decision == "deny":
                     return directive.reason or f"denied by hook: {command}"
             return None
         if proc.returncode == 2:
-            from openprogram.runtime.events.hook_protocol import (
-                parse_hook_json_output,
-                record_hook_directive,
-            )
-
-            directive = parse_hook_json_output(proc.stdout or "", hook_name=command)
+            directive = (cursor_hooks.directive(cursor_event, proc.stdout or "", command) if cursor_event
+                         else parse_hook_json_output(proc.stdout or "", hook_name=command))
             if directive is not None:
                 record_hook_directive(ev, directive)
                 if directive.reason:
                     return _truncate_hook_text(directive.reason)
             reason = (proc.stderr or "").strip()
             return _truncate_hook_text(reason) if reason else f"denied by hook: {command}"
-        _log.warning("shell gate exited %s (fail-open): %s",
-                     proc.returncode, command)
-        return None
+        _log.warning("shell gate exited %s (%s): %s",
+                     proc.returncode, "fail-closed" if fail_closed else "fail-open", command)
+        return not_checked(f"ended with code {proc.returncode}")
 
     return gate
 
@@ -481,13 +528,14 @@ def make_shell_notifier(
     network_domains: tuple[str, ...] = (),
     cwd: str | None = None,
     extra_env: dict[str, str] | None = None,
+    cursor_event: str = "",
 ):
     """A notify subscriber backed by a shell command — never blocks the
     emitter."""
     bounded_timeout = clamp_hook_timeout(timeout_s)
 
     def notify(ev):
-        payload = _event_json(ev)
+        payload = _event_json(ev, cursor_event)
 
         def _run() -> None:
             try:
@@ -518,14 +566,30 @@ def make_shell_notifier(
     return notify
 
 
+def _cursor_event(entry: dict) -> str:
+    from openprogram.runtime.events.cursor_hooks import CURSOR_EVENTS
+
+    name = entry.get("cursor_event")
+    return name if isinstance(name, str) and name in CURSOR_EVENTS else ""
+
+
 def _wrap_entry_match(fn, entry: dict):
     match = entry.get("when") or entry.get("match")
-    if not isinstance(match, dict) or not match:
+    match = match if isinstance(match, dict) else {}
+    matcher = str(entry.get("matcher") or "")
+    condition = entry.get("if")
+    cursor_event = _cursor_event(entry)
+    if not match and not matcher and not condition and not cursor_event:
         return fn
+    from openprogram.runtime.events.claude_hooks import condition_holds, matches
+    from openprogram.runtime.events.cursor_hooks import LOOP_LIMIT, fits, spent
     from openprogram.runtime.events.rule_engine import matches_condition
 
     def _filtered(ev):
-        if not matches_condition(ev, match):
+        chosen = fits(cursor_event, matcher, ev) if cursor_event else matches(matcher, ev)
+        if chosen and cursor_event and spent(cursor_event, entry.get("loop_limit", LOOP_LIMIT), ev):
+            return None
+        if not chosen or not matches_condition(ev, match) or not condition_holds(condition, ev):
             return None
         return fn(ev)
 
@@ -535,6 +599,11 @@ def _wrap_entry_match(fn, entry: dict):
 _CONFIG_HOOK_UNSUBS: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
 _NON_WEAK_HOOK_UNSUBS: dict[int, list] = {}
 _CONFIG_HOOKS_LOCK = threading.Lock()
+
+
+def _entry_cwd(entry: dict) -> str | None:
+    folder = entry.get("cwd")
+    return os.path.expanduser(folder) if isinstance(folder, str) and folder.strip() else None
 
 
 def _parse_priority(entry: dict) -> int:
@@ -595,6 +664,8 @@ def _install_config_hooks_locked(bus, hooks_config: dict | None = None) -> int:
                          event_type, ", ".join(sorted(EVENTS)))
             continue
         for entry in entries or []:
+            if isinstance(entry, dict) and entry.get("enabled") is False:
+                continue
             if isinstance(entry, dict) and entry.get("type") in ("http", "prompt"):
                 from openprogram.runtime.events.hook_handlers import subscriber
                 made = subscriber(entry, spec.kind, f"hooks config: {event_type}")
@@ -637,10 +708,11 @@ def _install_config_hooks_locked(bus, hooks_config: dict | None = None) -> int:
                 hook_name = str(entry_dict.get("name") or command.strip().split()[0]).strip()
                 priority = _parse_priority(entry_dict)
                 fail_closed = bool(entry_dict.get("fail_closed", False))
-                gate_fn = _wrap_entry_match(
-                    make_shell_gate(command, timeout, shell=shell, args=args),
-                    entry_dict,
-                )
+                # A background command starts when the gate is asked, and answers nothing.
+                given = dict(shell=shell, args=args, cwd=_entry_cwd(entry_dict), cursor_event=_cursor_event(entry_dict))
+                made = (make_shell_notifier(command, timeout, **given) if entry_dict.get("async") is True
+                        else make_shell_gate(command, timeout, fail_closed=fail_closed, **given))
+                gate_fn = _wrap_entry_match(made, entry_dict)
                 unsub = _subscribe_gate(
                     bus, event_type, gate_fn,
                     name=hook_name, fail_closed=fail_closed, priority=priority,
@@ -649,7 +721,8 @@ def _install_config_hooks_locked(bus, hooks_config: dict | None = None) -> int:
                     new_unsubs.append(unsub)
             else:
                 notify_fn = _wrap_entry_match(
-                    make_shell_notifier(command, timeout, shell=shell, args=args),
+                    make_shell_notifier(command, timeout, shell=shell, args=args, cwd=_entry_cwd(entry_dict),
+                                        cursor_event=_cursor_event(entry_dict)),
                     entry_dict,
                 )
                 unsub = bus.subscribe(notify_fn, types={event_type})

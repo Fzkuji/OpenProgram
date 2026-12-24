@@ -38,5 +38,6 @@ def test_a_windows_trial_finds_the_system_tools(tmp_path, monkeypatch):
 
 def test_a_posix_trial_keeps_its_short_path(tmp_path):
     environment = _instance(tmp_path).environment(windows=False, environ={})
-    assert environment["PATH"].split(":")[1:] == ["/usr/bin", "/bin", "/usr/sbin", "/sbin"]
+    python = str(paths.base_python(_instance(tmp_path).layout.base(BASE)).parent)
+    assert environment["PATH"] == f"{python}:/usr/bin:/bin:/usr/sbin:/sbin"
     assert "SystemRoot" not in environment

@@ -54,13 +54,14 @@ and ``asyncio``.
 - **`locking.py`** — Advisory file locking with the POSIX ``fcntl.flock`` surface on every platform
 - **`own_browser.py`** — How a browser OpenProgram starts for itself is kept from the person's stored passwords
 - **`own_responsibility.py`** — Start a macOS process that answers for its own privacy grants
+- **`playing_programs.py`** — The programs on Windows that play sound or have opened a sound output
 - **`power.py`** — Optional idle-system-sleep assertion for active agent execution
 - **`process_exits.py`** — Learning that a process ended the moment it ends
 - **`process_launcher.py`** — Start an external command at a cost that does not depend on this process's memory
 - **`process_loopback_audio.py`** — What programs on Windows play, captured through WASAPI process loopback
 - **`process_ownership.py`** — Platform process ownership
 - **`processes.py`** — Platform processes
-- **`ripgrep.py`** — The ripgrep program (``rg``) the search tools run
+- **`ripgrep.py`** — The ripgrep program (``rg``) that the search tools run and that commands find on ``PATH``
 - **`runtime_layout.py`** — Where everything lives under ``<state>/runtime``, and whether we run from it
 - **`scheduled_task.py`** — What a Windows scheduled task runs, with a console that has no window
 - **`screen_capture_audio.py`** — Audio-only ScreenCaptureKit streams on macOS, and the WAV their samples become

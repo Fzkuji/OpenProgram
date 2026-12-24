@@ -66,6 +66,7 @@ def bash(command: str,
     """
     from openprogram.host.processes import current_owner
     from openprogram.state.store.snapshot.checkpoint.helpers import (
+        note_unrecorded_changes,
         prepare_bash_checkpoint,
         record_bash_mutations,
     )
@@ -112,7 +113,10 @@ def bash(command: str,
         still_running = bool((getattr(res, "details", None) or {}).get("running"))
         return res
     finally:
-        record_bash_mutations(chk_dir, pre_state, still_running=still_running)
+        if getattr(backend, "backend_id", "") in ("ssh", "wsl"):
+            note_unrecorded_changes("other_machine")
+        else:
+            record_bash_mutations(chk_dir, pre_state, still_running=still_running)
 
 
 def _run_session(command, workdir, yield_time_ms, tty, description=None, *, on_update=None, prepared=None):

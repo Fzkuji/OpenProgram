@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from openprogram.models.gateway import edit
+from tests.support.started_command import command_file
 
 
 @pytest.fixture
@@ -33,14 +34,6 @@ def home(tmp_path, monkeypatch):
         {"id": "openai/gpt-5", "name": "GPT-5", "provider": "openai", "thinking_levels": ["minimal", "low", "medium", "high"]},
     ])
     return tmp_path
-
-
-def _command(home: Path, name: str) -> None:
-    folder = home / "bin"
-    folder.mkdir(exist_ok=True)
-    path = folder / name
-    path.write_text("#!/bin/sh\n")
-    path.chmod(0o755)
 
 
 # Antigravity CLI
@@ -215,7 +208,7 @@ def test_antigravity_follows_explicit_agy_model_and_rejects_loop(home, monkeypat
     monkeypatch.setattr(antigravity, "admin_path", lambda: home / "no-admin.json")
     with pytest.raises(ValueError, match="Install Antigravity CLI"):
         agy.follow_model()
-    _command(home, "agy")
+    command_file(home / "bin", "agy")
     assert agy.follow_model() == ""
     engine.connect("antigravity", {"model": "openai/gpt-5"})
     with pytest.raises(ValueError, match="desktop gateway"):

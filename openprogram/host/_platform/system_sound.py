@@ -10,6 +10,7 @@ the App's runtime bundle, so the request names the App.
 On Windows (10 version 2004 and later) it comes from WASAPI process
 loopback, which hears every program on every output device
 (``process_loopback_audio``) and delivers silence while nothing plays. Windows asks for nothing.
+There one program can be recorded alone (``programs``, ``default_source(program)``).
 
 :class:`SystemAudio` is independent of both: a *source*
 pushes 16 kHz mono float32 sample buffers into it, and it cuts them into
@@ -22,7 +23,7 @@ partial chunk; ``cancel`` drops it.
 When the source cannot start, the capture reports ``unavailable`` with a
 reason: ``unsupported`` (another system, an older Windows, or PyObjC's
 ScreenCaptureKit is missing), ``permission`` (macOS refused the capture),
-or ``error``.
+``program`` (the chosen program has ended), or ``error``.
 """
 from __future__ import annotations
 
@@ -119,6 +120,27 @@ def support(platform: str | None = None) -> dict:
     return {"available": True, "reason": ""}
 
 
+ONE_PROGRAM_UNSUPPORTED = "The sound of one program alone is recorded on Windows 10 version 2004 or later."
+
+
+def programs() -> dict:
+    """The programs that can be recorded alone: ``{available, reason, programs: [{id, name, playing}], computer}``.
+
+    ``computer``: the sound of all programs together can be recorded here."""
+    supported = support()
+    if sys.platform != "win32" or not supported["available"]:
+        reason = supported["reason"] if sys.platform == "win32" else ONE_PROGRAM_UNSUPPORTED
+        return {"available": False, "reason": reason, "programs": [], "computer": supported["available"]}
+    from dataclasses import asdict
+
+    from openprogram.host._platform.playing_programs import list_programs
+    try:
+        return {"available": True, "reason": "", "programs": [asdict(program) for program in list_programs()], "computer": True}
+    except Exception as exc:  # noqa: BLE001 - the whole computer can still be recorded
+        _log.warning("the programs that play sound were not listed", exc_info=True)
+        return {"available": False, "reason": str(exc) or type(exc).__name__, "programs": [], "computer": True}
+
+
 class ScreenCaptureSource:
     """Everything the main display plays, through an audio-only ScreenCaptureKit stream."""
 
@@ -151,16 +173,24 @@ class ScreenCaptureSource:
 
 
 class ProcessLoopbackSource:
-    """Everything the computer plays on Windows."""
+    """Everything the computer plays on Windows, or only what ``program`` (an id of :func:`programs`) plays."""
 
-    def __init__(self):
+    def __init__(self, program: str = ""):
+        self._program = program
         self._stream = None
 
     def start(self, sink: Sink) -> None:
         if _windows_build() < WINDOWS_BUILD:
             raise Unavailable("unsupported", _UNSUPPORTED)
         from openprogram.host._platform.process_loopback_audio import ProcessLoopback
-        stream = ProcessLoopback(None, sink)
+        pid = None
+        if self._program:
+            from openprogram.host._platform.playing_programs import running
+            pid = running(self._program)
+            if pid is None:
+                # Never the whole computer instead: the choice was to leave the rest out.
+                raise Unavailable("program", "The chosen program is no longer running.")
+        stream = ProcessLoopback(pid, sink)
         stream.start()
         self._stream = stream
 
@@ -170,9 +200,11 @@ class ProcessLoopbackSource:
             stream.stop()
 
 
-def default_source() -> Source:
-    """The source the computer's sound is recorded from."""
-    return ProcessLoopbackSource() if sys.platform == "win32" else ScreenCaptureSource()
+def default_source(program: str = "") -> Source:
+    """The source the computer's sound is recorded from, or that of one program."""
+    if program and sys.platform != "win32":
+        raise Unavailable("unsupported", ONE_PROGRAM_UNSUPPORTED)
+    return ProcessLoopbackSource(program) if sys.platform == "win32" else ScreenCaptureSource()
 
 
 class SystemAudio:
@@ -297,4 +329,4 @@ class SystemAudio:
 
 
 __all__ = ["CHUNK_MS", "ProcessLoopbackSource", "RATE", "ScreenCaptureSource", "Source", "SystemAudio", "Unavailable", "classify",
-           "default_source"]
+           "default_source", "programs"]

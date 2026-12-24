@@ -2,6 +2,8 @@
 followed, when the platform source runs, and what each platform's event means."""
 from __future__ import annotations
 
+import sys
+
 import pytest
 
 from openprogram.host._platform import changes
@@ -152,6 +154,7 @@ def test_without_following_a_window_has_no_follows_mark(actions):
     assert "follows" not in window
 
 
+@pytest.mark.skipif(sys.platform != "darwin", reason="the event loop of macOS")
 def test_ax_event_loop_avoids_cf_file_descriptor_and_closes_without_race():
     import time
     from openprogram.programs.tools.computer_use.computer_use.desktop.macos import ax_events
@@ -170,6 +173,7 @@ def test_ax_event_loop_avoids_cf_file_descriptor_and_closes_without_race():
     assert time.monotonic() - t0 < 0.5, "close() right after start must not hang 2s"
 
 
+@pytest.mark.skipif(sys.platform != "darwin", reason="the event loop of macOS")
 def test_mac_window_events_locks_element_lookup_and_cleans_destroyed_and_exited_windows(monkeypatch):
     from types import SimpleNamespace
     from openprogram.programs.tools.computer_use.computer_use.desktop.embedding.follow import macos as mac_follow
@@ -245,6 +249,7 @@ def test_mac_window_events_locks_element_lookup_and_cleans_destroyed_and_exited_
     assert lock_entries == ["enter", "exit"]
 
 
+@pytest.mark.skipif(sys.platform != "darwin", reason="the event loop of macOS")
 def test_ax_event_loop_partial_startup_cleans_up_fds_without_leak(monkeypatch):
     import sys
     from types import SimpleNamespace

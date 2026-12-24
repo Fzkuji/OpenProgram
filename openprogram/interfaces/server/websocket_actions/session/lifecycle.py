@@ -5,7 +5,9 @@ import logging
 import asyncio
 import json
 import threading
+import uuid
 
+from openprogram.interfaces.server.server_runtime import private_chats
 from openprogram.state.store.session.conversation_work import run_for_conversation
 
 from .listing import handle_list_sessions
@@ -45,7 +47,10 @@ async def handle_delete_session(ws, cmd: dict):
     if "request_id" in cmd and not (request_id or "").strip():
         raise OperationError("invalid_request", scope="session")
     status = "failed"
-    if isinstance(session_id, str) and session_id.strip():
+    if cmd.get("unless_open") is True and isinstance(session_id, str) and private_chats.is_open(session_id, beside=ws):
+        # Its tab was closed in one window; another window still shows it.
+        status = "open"
+    elif isinstance(session_id, str) and session_id.strip():
         try:
             await delete_session_now(session_id)
         except Exception as exc:
@@ -67,6 +72,24 @@ async def handle_delete_session(ws, cmd: dict):
             _s._log("[delete_session] reply not delivered")
 
 
+async def handle_private_chats_open(ws, cmd: dict):
+    """The private chats this window has in a tab (``server_runtime.private_chats``)."""
+    private_chats.set_open(ws, cmd.get("session_ids"))
+
+
+async def end_pull_request_repairs(*session_ids: str) -> None:
+    """The automatic repair of a pull request ends with the conversation it runs in."""
+    def end() -> None:
+        from openprogram.operations.pull_request_repair import end_for_sessions
+
+        end_for_sessions(session_ids)
+
+    try:
+        await run_for_conversation(session_ids[0], end)
+    except Exception:
+        _log.warning("pull request repairs of deleted sessions not ended", exc_info=True)
+
+
 async def delete_session_now(session_id: str) -> None:
     """Delete a conversation in this Worker, for every surface that deletes.
 
@@ -76,10 +99,9 @@ async def delete_session_now(session_id: str) -> None:
     either way.
     """
     from openprogram.interfaces.server import server as _s
-    from openprogram.interfaces.server.server_runtime import private_chats
     from openprogram.runtime.context.session_database import default_db
 
-    def private_traces() -> tuple[list[str], list[tuple[str, str]]] | None:
+    def private_traces() -> tuple[list[str], list[private_chats.EngineSession]] | None:
         """What a private conversation leaves beside its own folder; None for any other."""
         if not private_chats.is_private(session_id):
             return None
@@ -114,6 +136,7 @@ async def delete_session_now(session_id: str) -> None:
             cleanup(session_id)
         except Exception:
             _log.warning("cleanup failed for deleted session %s", session_id, exc_info=True)
+    await end_pull_request_repairs(session_id)
     try:
         _s._broadcast(json.dumps({"type": "session_deleted", "session_id": session_id}))
     except Exception:
@@ -284,33 +307,59 @@ async def handle_predict_next_prompt(ws, cmd: dict):
     return task
 
 
+#: The side questions being answered, by connection and the page's own id of each; set to end one.
+_side_questions: dict[tuple[int, str], threading.Event] = {}
+
+
+def stop_side_questions(ws, question_id=None) -> None:
+    """End the side question ``question_id`` of this connection, or all of them when it closed."""
+    for (connection, asked), stop in list(_side_questions.items()):
+        if connection == id(ws) and question_id in (None, asked):
+            stop.set()
+
+
 async def handle_side_question(ws, cmd: dict):
     """Answer one question about a conversation beside whatever it runs.
 
     The answer goes to the asking page as ``side_question_answer`` with
-    ``text``, or ``error_code``: nothing is written to the conversation and
-    its turn is not interrupted. ``earlier`` holds the page's own earlier
-    side questions, ``[{"question", "answer"}]``, for a follow-up. Runs in
-    the background so the socket stays free.
+    ``text`` and the ``model`` that gave it, or ``error_code`` (for ``failed``
+    with the model asked last and the ``error_reason``): nothing is written to the conversation
+    and its turn is not interrupted. ``earlier`` holds the page's own earlier
+    side questions, ``[{"question", "answer"}]``, for a follow-up.
+    ``question_id`` is the page's id of this one: a frame with ``stop`` set to
+    it ends the request, as the end of the connection does. Runs in the
+    background so the socket stays free.
     """
     from openprogram.interfaces.server import server as _s
     from openprogram.runtime.conversation.turn_runtime import side_question
 
+    if isinstance(cmd.get("stop"), str):
+        stop_side_questions(ws, cmd["stop"])
+        return None
     session_id = cmd.get("session_id")
+    question_id = cmd.get("question_id") if isinstance(cmd.get("question_id"), str) else uuid.uuid4().hex
+    stop = _side_questions[(id(ws), question_id)] = threading.Event()
 
     async def run():
         reply: dict = {}
         try:
-            reply["text"] = await asyncio.wait_for(
-                asyncio.to_thread(side_question.answer, session_id, cmd.get("question"), cmd.get("earlier")),
+            reply["text"], reply["model"] = await asyncio.wait_for(
+                asyncio.to_thread(side_question.answer_by_model, session_id, cmd.get("question"), cmd.get("earlier"),
+                                  stopped=stop.is_set),
                 side_question.ANSWER_SECONDS)
         except side_question.SideQuestionError as exc:
             reply["error_code"] = exc.code
+            if exc.code == "failed":
+                _s._log(f"[side_question] {session_id}: {type(exc.__cause__).__name__}")
+                reply.update({key: value for key, value in (("model", exc.model), ("error_reason", exc.reason)) if value})
         except TimeoutError:
             reply["error_code"] = "timeout"
         except Exception as exc:
             _s._log(f"[side_question] {session_id}: {type(exc).__name__}")
             reply["error_code"] = "failed"
+        finally:
+            stop.set()      # after a timeout the request must not go on
+            _side_questions.pop((id(ws), question_id), None)
         try:
             await ws.send_text(json.dumps({
                 "type": "side_question_answer",

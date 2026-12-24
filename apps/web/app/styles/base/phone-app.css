@@ -65,6 +65,8 @@
   padding-top: calc(var(--f7-navbar-height) + var(--f7-safe-area-top));
 }
 :is(.phone-details-panel, .phone-route-body) > * { flex: 1; min-height: 0; }
+.phone-details-files:not([hidden]) { display: flex; flex-direction: column; }
+.phone-details-files > * { flex: 1; min-height: 0; }
 .phone-details-empty { padding: 32px 24px; text-align: center; color: var(--text-muted); font-size: 15px; }
 
 /* --- Rows' marks ------------------------------------------------------ */

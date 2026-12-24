@@ -409,17 +409,24 @@ export interface DesktopTerminalApi {
     shell?: string;
     cols: number;
     rows: number;
-  }): Promise<{ ok: boolean; error?: string; reused?: boolean; pid?: number; shell?: DesktopTerminalShell | null }>;
+  }): Promise<{ ok: boolean; error?: string; reused?: boolean; pid?: number; shell?: DesktopTerminalShell | null;
+    /** The folder it started in: the one asked for, or where its shell was before a restart. */
+    start_cwd?: string }>;
   write(id: string, data: string): void;
   resize(id: string, cols: number, rows: number): void;
   stop(id: string): void;
   /** Output kept from before the App restarted, oldest first. Absent in an
-   *  older App, like the three below. */
+   *  older App, like the ones below. */
   history?(id: string): Promise<{ ok: boolean; platform?: string; runs: DesktopTerminalRun[] }>;
   /** Stop keeping what this terminal wrote until now. */
   forget?(id: string): void;
-  shells?(): Promise<{ ok: boolean; shells: DesktopTerminalShell[]; default_shell: string | null }>;
+  shells?(): Promise<{ ok: boolean; shells: DesktopTerminalShell[]; default_shell: string | null;
+    /** The shell chosen for Claude Code; null where the system's is used. */
+    claude_shell?: string | null }>;
   setDefaultShell?(id: string): Promise<{ ok: boolean }>;
+  setClaudeShell?(id: string | null): Promise<{ ok: boolean }>;
+  /** Whether text and folder are kept for the next start; without a value the state. */
+  keepText?(keep?: boolean): Promise<{ ok: boolean; keep: boolean }>;
   onData(cb: (payload: {
     id: string;
     data: string;

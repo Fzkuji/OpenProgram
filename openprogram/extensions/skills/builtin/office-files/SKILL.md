@@ -1,6 +1,6 @@
 ---
 name: office-files
-description: Make, change or convert Word, Excel, PowerPoint and PDF files (.docx, .xlsx, .pptx, .pdf). Use it whenever the user wants a document, spreadsheet, slide deck or PDF as a file.
+description: Make, change or convert Word, Excel, PowerPoint and PDF files (.docx, .xlsx, .pptx, .pdf; old .doc, .xls, .ppt). Use it whenever the user wants a document, spreadsheet, slide deck or PDF as a file.
 category: documents
 version: 1
 ---
@@ -9,7 +9,7 @@ version: 1
 
 The scripts in `scripts/` need only Python's standard library, so nothing has to be installed. Work in this order:
 
-1. Read what the user gave you. `read` shows the text of .docx, .xlsx, .pptx and .pdf files; `cells="Sheet1!A1:F40"` picks a part of a workbook.
+1. Read what the user gave you. `read` shows the content of Word, Excel, PowerPoint, OpenDocument, RTF and PDF files, the formats of Office 97 to 2003 too; `cells="Sheet1!A1:F40"` picks a part of a workbook.
 2. Write the content first: the message, the sections, the real numbers. Never fill a gap with invented data; say what is missing.
 3. Generate the file into a temporary folder with the scripts below.
 4. Check it (see "Check the result"), correct it, and check again.
@@ -17,7 +17,7 @@ The scripts in `scripts/` need only Python's standard library, so nothing has to
 
 ## Run the scripts
 
-Use `execute_code`, whose Python is always present. `SKILL` is the directory reported with this text.
+Use `execute_code`, whose Python is always present. `SKILL` is the directory reported with this text. In a conversation on another machine (SSH, WSL, a container) the scripts were copied there and run there with its `python3`, and `write(file_path=..., source_path=...)` publishes a file of that machine or one the user attached.
 
 ```python
 import sys
@@ -67,7 +67,8 @@ book.save("sales.xlsx")
 - Numbers are numbers and dates are dates, never text. Percentages are fractions with a `%` format.
 - Every total, share and difference is a formula, so that the workbook follows a change of its data. Put assumptions in cells of their own with a label and refer to them.
 - One table per sheet, starting at A1, with one header row. Explanations go to a sheet "Notes".
-- The file holds no calculated values until a program opens it, so `read` shows a formula alone. Calculate important results yourself in Python and compare them with the PDF of the check.
+- `save` calculates the formulas it knows (arithmetic, comparisons, `SUM`, `SUMIFS`, `COUNTIF`, `AVERAGE`, `IF`, `IFERROR`, `ROUND`, `VLOOKUP`, `INDEX`, `MATCH`, `XLOOKUP`, dates, texts and others; the list is `formulas.FUNCTIONS`) and stores the results, which `read` then shows. A formula it does not know has no result until a program opens the file; `read` says so. Compare important results with your own calculation.
+- A formula is written in English with commas between the arguments. `save` refuses one that Excel could not read, and functions that fill several cells (`FILTER`, `UNIQUE`, `SORT`): write their results as values.
 
 ## PowerPoint
 
@@ -107,17 +108,25 @@ ooxml.replace("in.docx", "out.docx", {"word/document.xml": [("<w:t>2025</w:t>", 
 
 Each old text must occur exactly once; take more of the XML around it when it does not. Word splits a sentence into several `<w:r>` runs, so look at the XML before you replace. Text needs `&amp;`, `&lt;` and `&gt;`. In a workbook, shared texts are in `xl/sharedStrings.xml`, and one entry can serve many cells. Give the result a new name unless the user asked to overwrite the file.
 
+After a change in a workbook's cells `ooxml.replace` calculates its formulas again and stores the results, also those in charts. A formula it does not know, and one that uses its result, is left without a result until Excel or LibreOffice opens the file; `convert.modern("out.xlsx", "final.xlsx")` fills in all of them when one of the two is present. openpyxl stores no results at all: `recalculate.workbook("in.xlsx", "out.xlsx")` adds them and says how many formulas of how many have one.
+
+The old and foreign formats (.doc, .xls, .ppt, .rtf, .odt, .ods, .odp, .xlsb) are read-only here. To change such a file, make a new one of it first: `convert.modern("old.doc", "new.docx")`, also `.xlsx` and `.pptx`. It needs Microsoft Office or LibreOffice; without them, write a new file from what `read` shows and tell the user that the layout is new.
+
 ## Check the result
 
-1. `read` the new file: the order, the numbers, no placeholder text, no empty slide.
-2. Look at it:
+1. `check.problems("report.docx")` finds what would make Word, Excel or PowerPoint repair or refuse the file; an empty list means that nothing was found. Always run it after `ooxml.replace`.
+2. `read` the new file: the order, the numbers, no placeholder text, no empty slide.
+3. Look at it:
 
 ```python
-import convert
+import check, convert
+print(check.problems("report.docx"))
 convert.to_pdf("report.docx", "check.pdf")
 convert.pages("check.pdf", "check-pages")    # page-001.png ... ; look at each with the read tool
 ```
 
 Look for text that is cut off or overlaps, a table wider than its page, a heading alone at the foot of a page, a nearly empty last page, characters shown as boxes, and `#REF!` or `########` in cells. Correct them in the code and generate again.
 
-When neither Microsoft Office nor LibreOffice is there, the pages cannot be shown. Then tell the user that you checked the content but not the look.
+`pages` uses Windows or macOS itself, else Poppler, MuPDF, Ghostscript or a browser (Edge, Chrome, Chromium; about three seconds a page, so give `execute_code` a longer `timeout`). It also shows the pages of a scanned PDF that has no text.
+
+When neither Microsoft Office nor LibreOffice is there, a Word, Excel or PowerPoint file cannot be shown as pages. Then tell the user that you checked the content and the file's structure but not the look.

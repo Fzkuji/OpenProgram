@@ -285,6 +285,11 @@ def _execute_result(
 
     if not prompt:
         return ToolReturn(text="Error: `prompt` is required.", is_error=True)
+    from openprogram.models.providers.request_hygiene.raw_requests import LEFT_OUT, without_secrets
+    prompt, left_out = without_secrets(prompt)
+    if not prompt:
+        return ToolReturn(text="Error: the prompt held only a secret, which is not sent to an image service.",
+                          is_error=True)
 
     try:
         # An edit names a provider of the images API, which is no backend of its own.
@@ -318,7 +323,8 @@ def _execute_result(
 
     if there is not None:
         try:
-            return _saved_result(backend, images, len(sources), prompt, *_save_there(there, images, output_dir))
+            return _saved_result(backend, images, len(sources), prompt, *_save_there(there, images, output_dir),
+                                 note=LEFT_OUT if left_out else "")
         except Exception as e:
             return ToolReturn(text=f"Error: {backend.name} save failed: {type(e).__name__}: {e}", is_error=True)
 
@@ -341,11 +347,11 @@ def _execute_result(
         except Exception as e:
             return ToolReturn(text=f"Error: {backend.name} save failed at image {i}: {e}", is_error=True)
 
-    return _saved_result(backend, images, len(sources), prompt, out_dir, saved)
+    return _saved_result(backend, images, len(sources), prompt, out_dir, saved, note=LEFT_OUT if left_out else "")
 
 
 def _saved_result(backend: Any, images: list[GeneratedImage], sources: int, prompt: str,
-                  out_dir: Path | str, saved: list[Path] | list[str]) -> ToolReturn:
+                  out_dir: Path | str, saved: list[Path] | list[str], *, note: str = "") -> ToolReturn:
     drawn_by = images[0].extras.get("model") if sources or backend.name == "connected" else None
     how = f"edited {sources} image{'s' if sources != 1 else ''} with" if sources else "via"
     lines = [f"# image_generate ({how} {drawn_by or backend.name}, {len(saved)} image{'s' if len(saved) != 1 else ''})"]
@@ -355,6 +361,8 @@ def _saved_result(backend: Any, images: list[GeneratedImage], sources: int, prom
     lines.append("")
     for p in saved:
         lines.append(f"- {p}")
+    if note:
+        lines += ["", note]
     return ToolReturn(text="\n".join(lines))
 
 

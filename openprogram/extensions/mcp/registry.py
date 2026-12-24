@@ -33,8 +33,10 @@ from openprogram.runtime import program_host
 from . import background, tool_cache
 from .adapter import register_remote_tool
 from .client import MCPClient, available
-from .config import LOCAL, MCPServerConfig, load_configs, mask_secret_map
+from .config import DEFAULT_IDLE_MINUTES, LOCAL, MCPServerConfig, load_configs, mask_secret_map
 from .disclosure import shown_address, shown_argument
+from .oauth_flow import unattended
+from .scope import shown_projects
 
 _log = logging.getLogger(__name__)
 
@@ -128,6 +130,10 @@ def _status_dict(name: str, client: MCPClient) -> dict[str, Any]:
         "call_limit_seconds": cfg.call_limit_seconds,
         "always_load": cfg.always_load,
         "keep_running": cfg.keep_running,
+        "projects": shown_projects(cfg),
+        # What is configured, None for the default, and the time in force.
+        "idle_minutes": cfg.idle_minutes,
+        "idle_limit_minutes": cfg.idle_minutes or DEFAULT_IDLE_MINUTES,
         "ready": client.is_ready,
         # Not running, its tools listed: the first request starts it.
         "standby": bool(getattr(client, "standby", False)),
@@ -148,6 +154,7 @@ def _status_dict(name: str, client: MCPClient) -> dict[str, Any]:
     # is configured; values are presence + mask.
     if cfg.type == "local":
         out["command"] = [shown_argument(part) for part in cfg.command]
+        out["cwd"] = cfg.cwd
         out["env"] = mask_secret_map(cfg.env)
     else:
         out["url"] = shown_address(cfg.url)
@@ -212,7 +219,6 @@ async def load_mcp_servers() -> None:
             _loaded = True
             start_gen = _lifecycle_gen
 
-        from .oauth_flow import unattended
         attended = unattended.set(True)
         try:
             initial = load_configs(include_disabled=True)
@@ -271,23 +277,25 @@ async def shutdown_mcp_servers() -> None:
             _loaded = False
 
 
-async def add_server(cfg: MCPServerConfig, *, from_cache: bool = False) -> dict[str, Any]:
+async def add_server(cfg: MCPServerConfig, *, from_cache: bool = False, newly_added: bool = False) -> dict[str, Any]:
     """Spawn one new MCP server. Caller is expected to have already
     written the config to disk if it wants the server to come back
     after a worker restart. ``from_cache`` is for a server nobody connects by
     hand (a plugin's): one whose tools are known is listed without starting
-    it, and no browser opens for a sign-in.
+    it, and no browser opens for a sign-in. ``newly_added`` is for one the
+    user adds at this moment: cancelling its first sign-in
+    (:func:`cancel_sign_in`) takes it away again.
 
     Returns the status dict (success → ``ready=True``, failure →
     ``error`` populated and ``ready=False``). ``KeyError`` when the server
     was removed while it connected.
     """
-    from .oauth_flow import unattended
     attended = unattended.set(from_cache or unattended.get())
     try:
         if cfg.name in _clients:
+            await _end_calls(cfg.name, cfg)
             await _stop_and_unregister(cfg.name)
-        await _spawn_and_register(cfg, from_cache=from_cache)
+        await _spawn_and_register(cfg, from_cache=from_cache, newly_added=newly_added)
     finally:
         unattended.reset(attended)
     await _sync_prompts()
@@ -301,8 +309,30 @@ async def remove_server(name: str) -> bool:
     """
     if name not in _clients:
         return False
+    await _end_calls(name, None)
     await _stop_and_unregister(name)
     return True
+
+
+async def _end_calls(name: str, successor: Optional[MCPServerConfig]) -> None:
+    """End the background calls that cannot go on with ``successor``, what the
+    server is replaced by. A remote task goes on at its server and is followed
+    through the next connection (``background.server_connected``)."""
+    client = _clients[name]
+    if successor is None:
+        reason = "the MCP server was removed while this call ran"
+    elif not successor.enabled:
+        reason = "the MCP server was switched off while this call ran"
+    elif client.config.type == LOCAL or successor.type == LOCAL:
+        reason = "the MCP server was restarted while this call ran"
+    elif client.config.url != successor.url:
+        reason = "the address of the MCP server was changed while this call ran"
+    else:
+        return
+    try:
+        await background.end_calls(client, reason)
+    except Exception:  # noqa: BLE001 - the calls end with the connection
+        _log.warning("background calls of server '%s' were not ended", name, exc_info=True)
 
 
 async def restart_server(name: str,
@@ -322,12 +352,70 @@ async def restart_server(name: str,
         if cfg is None:
             raise KeyError(name)
     if name in _clients:
+        await _end_calls(name, cfg)
         await _stop_and_unregister(name)
     await _spawn_and_register(cfg)
     await _sync_prompts()
     if new_cfg is not None and _clients[name].config is not new_cfg:
         raise KeyError(name)
     return _status_dict(cfg.name, _clients[cfg.name])
+
+
+def answer_sign_in(name: str, address: str) -> None:
+    """Finish the sign-in ``name`` waits for with the address the user's browser
+    ended on. ``KeyError`` for an unknown server, ``ValueError`` with the reason
+    when the address is no answer to it."""
+    _clients[name].answer_sign_in(address)
+
+
+async def sign_in_again(name: str) -> dict[str, Any]:
+    """Sign in to ``name`` anew, also with another account. The sign-in of a
+    connected server stays valid until then: it is used again when the new one
+    is cancelled (:func:`cancel_sign_in`) or refused, and ``sign_in_error``
+    says why. ``KeyError`` for an unknown server, and when it was cancelled."""
+    from .token_storage import FileTokenStorage, sign_in_identity
+
+    client = _clients.get(name)
+    storage = FileTokenStorage(name)
+    was_connected = client is not None and client.is_ready
+    if was_connected:
+        await asyncio.to_thread(storage.set_aside, *sign_in_identity(client.config))
+    else:
+        await asyncio.to_thread(storage.clear)
+    status = await restart_server(name, new_cfg=client.config if client is not None else None)
+    refused = _clients[name].error_detail
+    if not was_connected or status["ready"] or not refused:
+        return status
+    attended = unattended.set(True)
+    try:
+        return {**await restart_server(name), "sign_in_error": refused}
+    finally:
+        unattended.reset(attended)
+
+
+def cancels_to_removal(name: str) -> bool:
+    """Whether cancelling what ``name`` waits for takes the server away: it was
+    added for this connection and was never connected. One with a client the
+    user registered stays, since its maker may show the secret only once."""
+    client = _clients.get(name)
+    if client is None or not client.newly_added or client.is_ready:
+        return False
+    return not (client.config.oauth and client.config.oauth.client_id)
+
+
+async def cancel_sign_in(name: str) -> dict[str, Any]:
+    """Stop waiting for the connection of ``name``: back to what is configured
+    and to the sign-in from before, connected if that needs nobody. ``KeyError`` for an unknown server."""
+    client = _clients[name]
+    if client.is_ready:
+        return _status_dict(name, client)
+    configured = await asyncio.to_thread(load_configs, include_disabled=True)
+    cfg = next((c for c in configured if c.name == name), None)
+    attended = unattended.set(True)
+    try:
+        return await restart_server(name, new_cfg=cfg or client.config)
+    finally:
+        unattended.reset(attended)
 
 
 def _sync_client_tools(name: str, client: MCPClient) -> list[str]:
@@ -348,7 +436,9 @@ def _sync_client_tools(name: str, client: MCPClient) -> list[str]:
                 host.unregister(tname, reason=f"MCP server '{name}' removed tool '{tname}'")
         _registered_tool_names[name] = updated
         setattr(client, "_last_synced_generation", getattr(client, "_session_generation", 0))
+    client.newly_added = False
     tool_cache.save(client)
+    background.server_connected(client)
     return updated
 
 
@@ -360,16 +450,17 @@ def resync_server_tools(name: str) -> list[str]:
     return _sync_client_tools(name, client)
 
 
-async def _spawn_and_register(cfg: MCPServerConfig, *, from_cache: bool = False) -> None:
+async def _spawn_and_register(cfg: MCPServerConfig, *, from_cache: bool = False, newly_added: bool = False) -> None:
     """Internal helper — spawn + register tools + log."""
     try:
-        await _spawn(cfg, from_cache=from_cache)
+        await _spawn(cfg, from_cache=from_cache, newly_added=newly_added)
     finally:
         signal("mcp", cfg.name)
 
 
-async def _spawn(cfg: MCPServerConfig, *, from_cache: bool = False) -> None:
+async def _spawn(cfg: MCPServerConfig, *, from_cache: bool = False, newly_added: bool = False) -> None:
     client = MCPClient(cfg)
+    client.newly_added = newly_added
     # Pending clients must remain visible to management and shutdown.
     _clients[cfg.name] = client
     _registered_tool_names.setdefault(cfg.name, [])
@@ -412,7 +503,8 @@ async def _spawn(cfg: MCPServerConfig, *, from_cache: bool = False) -> None:
 
 
 async def stop_idle_servers(max_idle_s: float) -> list[str]:
-    """Stop the local servers unused for at least ``max_idle_s``; their names.
+    """Stop the local servers unused for at least ``max_idle_s``, or for the
+    ``idle_minutes`` of their entry; their names.
 
     Their tools stay registered and the next request starts them again. A
     server is stopped on the loop that holds its connection, whichever loop
@@ -423,7 +515,8 @@ async def stop_idle_servers(max_idle_s: float) -> list[str]:
         if client.config.type != LOCAL or client.config.keep_running:
             continue
         try:
-            if await client.rest(max(0.0, float(max_idle_s))):
+            limit = float(max_idle_s) if client.config.idle_minutes is None else client.config.idle_minutes * 60.0
+            if await client.rest(max(0.0, limit)):
                 stopped.append(name)
         except Exception:  # noqa: BLE001 - one server must not keep the others running
             _log.warning("idle server '%s' was not stopped", name, exc_info=True)

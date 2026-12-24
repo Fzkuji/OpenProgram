@@ -109,6 +109,11 @@ def _failed(run, message: str) -> None:
         progress.failed(message)
     else:
         print(message if message.startswith("[error]") else f"[error] {message}", file=sys.stderr)
+        from openprogram.interfaces.cli.print_mode import print_turn
+
+        limit = print_turn.limit_line(run) if run is not None else ""
+        if limit:
+            print(limit, file=sys.stderr)
 
 
 def _cancelled(run, message: str = "") -> None:
@@ -152,7 +157,7 @@ def _print_oneshot_via_worker(endpoint, session_id: str, text: str, *,
                               run=None, effort: str | None = None,
                               permission_mode: str | None = None,
                               branch_id: str | None = None, stream=None,
-                              no_web: bool = False) -> None:
+                              no_web: bool = False, private: bool = False) -> None:
     """Run one ``--print`` turn on the worker and print what came back.
 
     The reply prints as text, or as one JSON line when a response format
@@ -251,6 +256,7 @@ def _print_oneshot_via_worker(endpoint, session_id: str, text: str, *,
             on_notice=_on_notice if stream is None and progress is None else None,
             # The record names the Worker's version, whatever then happens.
             on_server=_on_server,
+            **({"private": True} if private else {}),
         )
     except WorkerTurnStopped as stop:
         _print_turn.hold_signals()
@@ -636,7 +642,7 @@ def _run_oneshot_held(session_id: str | None, text: str, *, new_session: bool,
                       permission_mode: str | None = None, continue_last: bool = False,
                       new_session_id: str | None = None, at: str | None = None,
                       no_project_binding: bool = False, no_web: bool = False,
-                      wait_timeout: float | None = None) -> None:
+                      wait_timeout: float | None = None, private: bool = False) -> None:
     from openprogram.interfaces.cli.print_mode import print_events, print_progress
     from openprogram.interfaces.cli.print_mode import print_turn as _print_turn
     from openprogram.interfaces.cli.print_mode.print_session import PrintSessionError, resolve_target
@@ -645,7 +651,7 @@ def _run_oneshot_held(session_id: str | None, text: str, *, new_session: bool,
     fmt = output_format or "text"
     run = _print_turn.PrintRun(session_id=session_id or "", model=model, effort=effort,
                                permission_mode=permission_mode,
-                               output_format=fmt, no_web=no_web)
+                               output_format=fmt, no_web=no_web, private=private)
     stream = (print_events.Stream(partial=include_partial_messages)
               if fmt == "stream-json" else None)
     run.progress = print_progress.for_run(run, answer=response_format is None)
@@ -732,7 +738,7 @@ def _run_oneshot_held(session_id: str | None, text: str, *, new_session: bool,
                     endpoint, session_id, text, response_format=response_format,
                     model=model, project_id=project_id, run=run, effort=effort,
                     permission_mode=permission_mode, branch_id=target.branch_id,
-                    stream=stream, no_web=no_web,
+                    stream=stream, no_web=no_web, **({"private": True} if private else {}),
                 )
                 return
             run.transport = _print_turn.TRANSPORT_IN_PROCESS
@@ -759,6 +765,9 @@ def _run_oneshot_held(session_id: str | None, text: str, *, new_session: bool,
         with contextlib.nullcontext() if leaving else _print_turn.signals_noted():
             _finish_output(run, stream, usage_file=usage_file,
                            transcript_file=transcript_file)
+            if private:
+                from openprogram.interfaces.cli.print_mode import print_private
+                print_private.end(run)
         if leaving:
             _print_turn.leave_stopped(
                 run, _print_turn.print_stop.stopped_exit_code(run.stopped_by) if stopped else 1)
@@ -828,6 +837,7 @@ def run_cli_chat(oneshot: str | None = None,
                  response_format=None,
                  no_alt_screen: bool = False,
                  screen_reader: bool = False,
+                 private: bool = False,
                  model: str | None = None,
                  usage_file: str | None = None,
                  transcript_file: str | None = None,
@@ -843,7 +853,8 @@ def run_cli_chat(oneshot: str | None = None,
 
     ``resume`` picks up a prior session id under the current default
     agent instead of starting a fresh one. ``print_options`` are the other
-    ``--print`` options (``_run_oneshot_held``).
+    ``--print`` options (``_run_oneshot_held``). ``private`` starts the TUI
+    with a private chat; a ``--print`` call deletes its conversation at its end.
 
     ``tui`` defaults True on every platform. Ink performs a real raw-input
     capability check at startup; unsupported terminals fall back to Rich.
@@ -854,7 +865,8 @@ def run_cli_chat(oneshot: str | None = None,
         _run_oneshot(
             resume, oneshot, new_session=not resume,
             response_format=response_format, model=model, usage_file=usage_file,
-            transcript_file=transcript_file, effort=effort, **print_options,
+            transcript_file=transcript_file, effort=effort,
+            **({"private": True} if private else {}), **print_options,
         )
         return
 
@@ -881,6 +893,7 @@ def run_cli_chat(oneshot: str | None = None,
                 session_id=resume,
                 no_alt_screen=no_alt_screen,
                 screen_reader=screen_reader,
+                private=private,
             )
             return
         except Exception as e:  # noqa: BLE001
@@ -899,8 +912,11 @@ def run_cli_chat(oneshot: str | None = None,
             console = Console()
             console.print(
                 f"[yellow]TUI failed to start ({type(e).__name__}: {e}); "
-                f"falling back to REPL.[/]"
+                + ("a private chat needs it.[/]" if private else "falling back to REPL.[/]")
             )
+            if private:
+                # The plain chat writes its conversation to disk.
+                sys.exit(1)
 
     if console is None:
         from rich.console import Console

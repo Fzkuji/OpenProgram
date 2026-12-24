@@ -4,8 +4,10 @@ Endpoints:
   GET  /api/voice/status      engine choice, what ``auto`` resolves to, and
                               which engines are usable on this computer
                               (``speech`` names the engine that reads aloud)
-  POST /api/voice/transcribe  body = one recorded phrase as WAV → {text}
-  POST /api/voice/speak       {text} → MP3 by the engine of ``tts.provider``
+  POST /api/voice/transcribe  body = one recorded phrase as WAV → {text}, or
+                              {error, code, service} saying why there is none
+  POST /api/voice/speak       {text} → MP3 by the engine of ``tts.provider``, or
+                              {error, code, service} saying why there is none
 
 The engines live in :mod:`openprogram.interfaces.speech.speech_to_text` and
 :mod:`openprogram.interfaces.speech.text_to_speech`.
@@ -35,10 +37,10 @@ def register(app):
     @app.post("/api/voice/speak")
     def api_voice_speak(body: SpeakRequest):
         from openprogram.interfaces.speech import text_to_speech
-        audio = text_to_speech.synthesize(body.text)
-        if not audio:
-            return JSONResponse({"error": "The text-to-speech engine gave no audio. Check it in Settings > Voice."},
-                                status_code=422)
+        try:
+            audio = text_to_speech.audio(body.text)
+        except text_to_speech.SpeechError as exc:
+            return JSONResponse({"error": str(exc), "code": exc.code, "service": exc.service}, status_code=422)
         return Response(audio, media_type="audio/mpeg", headers={"Cache-Control": "no-store"})
 
     @app.post("/api/voice/transcribe")
@@ -46,10 +48,10 @@ def register(app):
         from openprogram.interfaces.speech import speech_to_text as voice
         audio = await request.body()
         if len(audio) > voice.MAX_AUDIO_BYTES:
-            return JSONResponse({"error": "The recording is too long to transcribe in one piece."},
-                                status_code=413)
+            return JSONResponse({"error": "The recording is too long to transcribe in one piece.",
+                                 "code": "too_long", "service": ""}, status_code=413)
         try:
             result = await asyncio.to_thread(voice.transcribe, audio)
         except voice.VoiceError as exc:
-            return JSONResponse({"error": str(exc)}, status_code=422)
+            return JSONResponse({"error": str(exc), "code": exc.code, "service": exc.service}, status_code=422)
         return JSONResponse(result)

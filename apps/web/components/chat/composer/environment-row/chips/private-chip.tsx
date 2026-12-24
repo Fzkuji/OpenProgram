@@ -1,54 +1,31 @@
 "use client";
 
-import { useSyncExternalStore } from "react";
-
 import { SolarIcon } from "@/components/solar-icons";
 import { Button } from "@/components/ui/button";
 import { HoverTip, TipBody } from "@/components/ui/tooltip";
-import { deleteAttachments } from "@/components/chat/composer/attach/attach-idb";
-import { privateChats, setPrivateChat, subscribePrivateChats } from "@/lib/chat/private-chats";
-import { updateSessionDraftState } from "@/lib/chat/send/session-draft-persistence";
 import { useTouchPhone } from "@/lib/layout/phone";
 import { useTranslation } from "@/lib/i18n";
-import { useSessionStore } from "@/lib/session-store";
-import { privateChatTitle } from "@/lib/session-store/conversation-summary";
-import { useCenterTabs } from "@/lib/tabs/center-tabs-store";
 import { deleteSessionAndRefocus } from "@/lib/tabs/navigation/open-session";
-import { useBoundChat } from "../../../top-bar/bound-chat";
-
-const NO_CHATS: ReadonlySet<string> = new Set();
+import { usePrivateChat } from "../../state/use-private-chat";
 
 /** In a new chat, turns it into a private one and back. In a private chat it
  *  is the mark that says so, and ends the chat. */
 export function PrivateChip() {
   const { text } = useTranslation();
-  const { sessionId, chatKey } = useBoundChat();
-  const on = useSyncExternalStore(subscribePrivateChats, privateChats, () => NO_CHATS).has(chatKey ?? "");
-  const written = useSessionStore((s) => !!sessionId || (!!chatKey && (s.messageOrder[chatKey]?.length ?? 0) > 0));
-  // A phone shows one chat at a time and has no tab to close it with.
+  const { chatKey, on, written, toggle, detail: what } = usePrivateChat();
+  // On a touch phone the switch is a row of the chat's settings (phone-composer-bar.tsx).
   const phone = useTouchPhone();
   if (!chatKey || (!on && (written || phone))) return null;
   const key = chatKey;
-
-  function toggle() {
-    setPrivateChat(key, !on);
-    useCenterTabs.getState().renameSessionTab(key, on ? "" : privateChatTitle());
-    if (on) return;
-    // What the browser kept of the unsent message.
-    updateSessionDraftState((state) => state);
-    void deleteAttachments(key);
-  }
-
-  const what = text(
-    "Not in the list, search, memory, titles, exports or backups. Closing it deletes the conversation and its files.",
-    "不进入会话列表、搜索、记忆、标题、导出和备份。关闭后删除这个会话和它的文件。",
-  );
   if (written) {
     return (
       <HoverTip label={<TipBody title={text("End this private chat and delete it", "结束并删除这个私密对话")} detail={what} />}>
         <Button type="button" variant="elevated" size="sm" className="status-badge" data-private-chip="on"
           aria-label={text("Private chat. End and delete it", "私密对话。结束并删除")}
-          onClick={() => { void deleteSessionAndRefocus(key); }}>
+          onClick={() => {
+            // The phone goes back to its list, not to another chat.
+            void deleteSessionAndRefocus(key, phone ? () => { setTimeout(() => window.history.replaceState(null, "", "/chats"), 0); } : undefined);
+          }}>
           <SolarIcon name="ghost" size={16} fit="fill" aria-hidden="true" />
           <span className="badge-short">{text("Private chat", "私密对话")}</span>
           <SolarIcon name="close-circle" size={16} fit="fill" className="text-text-muted" aria-hidden="true" />

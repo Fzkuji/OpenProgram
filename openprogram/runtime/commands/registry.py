@@ -129,6 +129,20 @@ def _resync(source: str) -> None:
         _log.warning("command source %s not synced", source, exc_info=True)
 
 
+def _of_project(spec: CommandSpec, project: Any) -> bool:
+    """Whether a prompt of an MCP server is for the conversations of the project in folder ``project``."""
+    limited = (spec.raw.extras or {}).get("_mcp_projects") if spec.raw else None
+    if not limited:
+        return True
+    if project is None:
+        return False
+    from openprogram.state.store.project import project_store
+
+    folder = Path(project).resolve()
+    known = (project_store.get_project(ident) for ident in limited)
+    return any(entry is not None and entry.path and Path(entry.path).expanduser().resolve() == folder for entry in known)
+
+
 def _with_project(project: Any) -> tuple[dict[str, dict[str, CommandSpec]], dict[str, dict[str, str]]]:
     """The buckets and aliases of every source, with what ``project`` adds."""
     _ensure_loaded()
@@ -137,6 +151,7 @@ def _with_project(project: Any) -> tuple[dict[str, dict[str, CommandSpec]], dict
             _resync(source)
         buckets = {source: dict(_buckets.get(source, {})) for source in SOURCE_ORDER}
         aliases = {source: dict(_aliases.get(source, {})) for source in SOURCE_ORDER}
+    buckets["mcp"] = {name: spec for name, spec in buckets["mcp"].items() if _of_project(spec, project)}
     if project is None:
         return buckets, aliases
     added = [_file_spec(item) for item in load_project(Path(project))]
@@ -280,6 +295,7 @@ def register_shared_builtins() -> None:
         )
 
     from .directory_references import references_builtin_handler
+    from .hooks import hooks_builtin_handler
     from .keybindings import keybindings_builtin_handler
     from .terminal_setup import terminal_setup_handler
     from .usage_report import usage_builtin_handler
@@ -300,6 +316,9 @@ def register_shared_builtins() -> None:
         ("references", references_builtin_handler,
          "list, add or remove the folders @name mentions refer to",
          "[add NAME FOLDER [--writable] | remove NAME | refresh NAME]"),
+        ("hooks", hooks_builtin_handler,
+         "list the commands that run at an event, switch one on or off, or remove it",
+         "[on N | off N | remove N]"),
         ("vim", vim_builtin_handler,
          "turn Vim keybindings for the message input on or off", "[on|off]"),
         ("keybindings", keybindings_builtin_handler,
@@ -368,6 +387,7 @@ async def sync_mcp_prompts(clients: Any) -> None:
                 extras={
                     "_mcp_server": server_name,
                     "_mcp_prompt": remote_name,
+                    "_mcp_projects": list(getattr(client.config, "projects", None) or ()),
                 },
             )
             register_external(

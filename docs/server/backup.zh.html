@@ -24,6 +24,7 @@
 <tr><th scope="row">查看已有备份</th><td><code translate="no">openprogram backup list</code></td></tr>
 <tr><th scope="row">查看恢复会覆盖什么</th><td><code translate="no">openprogram backup restore &lt;name&gt; --dry-run</code></td></tr>
 <tr><th scope="row">恢复</th><td><code translate="no">openprogram backup restore &lt;name&gt;</code><span class="arg"><code translate="no">-y</code> 跳过确认</span></td></tr>
+<tr><th scope="row">在<a href="../interfaces/tui.zh.html">终端聊天</a>里</th><td><code translate="no">/backup</code>：创建、恢复、删除</td></tr>
 <tr><th scope="row">只保留最新 N 个</th><td><code translate="no">openprogram backup prune --keep 5</code><span class="arg">默认 5，小于 1 被拒绝。只有自动备份会自动清理</span></td></tr>
 </tbody>
 </table>
@@ -46,7 +47,7 @@
 <tr><th scope="row"><code translate="no">programs/</code>、<code translate="no">workflow_archives/</code>、<code translate="no">recordings/</code></th><td>已安装和你自己的程序及应用保存的内容（包括会议）、归档的 Workflow、录制的演示</td></tr>
 <tr><th scope="row"><code translate="no">scheduler/</code>、<code translate="no">always_on/</code>、<code translate="no">memory-spaces/</code></th><td>定时任务、常驻 Agent、按 Agent 保存的记忆</td></tr>
 <tr><th scope="row"><code translate="no">conversations/</code></th><td>每个对话：记录和它引用的文件取自同一时刻，然后是旁边的其他文件。归档时有人写入的对话也完整归档，写入方不等待，也不丢失内容。见<a href="../reference/design/runtime/session/conversation-record.zh.html#copies">对话记录</a></td></tr>
-<tr><th scope="row"><code translate="no">project-file-history/</code>、<code translate="no">imports/</code></th><td>文档的历史版本；尚未转换的对话由哪些外部会话导入</td></tr>
+<tr><th scope="row"><code translate="no">project-file-history/</code>、<code translate="no">imports/</code></th><td>文档的历史版本；每次<a href="../reference/session-import.zh.html#setup">从其他应用导入</a>时带入和替换的内容；尚未转换的对话由哪些外部会话导入</td></tr>
 <tr><th scope="row"><code translate="no">output-styles/</code>、<code translate="no">plugin-trust.json</code>、<code translate="no">plugins-enabled.json</code>、<code translate="no">AGENTS.md</code></th><td>输出风格、插件信任与启用状态、对所有项目生效的指令</td></tr>
 </tbody>
 </table>

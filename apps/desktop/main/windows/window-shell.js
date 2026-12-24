@@ -1,24 +1,63 @@
 "use strict";
-// The App's own switches in Windows: a window kept above the others, and the
-// App started when the user signs in. Elsewhere neither is offered.
+// The App's own switches in Windows: a window kept above the others, the App
+// started when the user signs in, and its entries in the Explorer menu
+// (explorer-menu.js). Elsewhere none is offered.
+
+const fs = require("node:fs");
+const path = require("node:path");
+
+const PINS_NAME = "window-pins.json";
+const MAX_PINS = 40;
+
+/** The windows that are kept above the others, by their id, which a window
+ * has again when it is reopened. */
+function createWindowPins({ filePath, fileSystem = fs }) {
+  let ids = [];
+  try {
+    const stored = JSON.parse(fileSystem.readFileSync(filePath, "utf8")).windows;
+    if (Array.isArray(stored)) ids = stored.filter((id) => typeof id === "string").slice(-MAX_PINS);
+  } catch { /* none was pinned */ }
+  return {
+    has: (id) => Boolean(id) && ids.includes(id),
+    set(id, pinned) {
+      if (!id || ids.includes(id) === pinned) return;
+      ids = pinned ? [...ids, id].slice(-MAX_PINS) : ids.filter((other) => other !== id);
+      try {
+        fileSystem.mkdirSync(path.dirname(filePath), { recursive: true });
+        fileSystem.writeFileSync(filePath, `${JSON.stringify({ windows: ids })}\n`, "utf8");
+      } catch { /* the pin then lasts as long as the window */ }
+    },
+  };
+}
 
 // The value under HKCU\Software\Microsoft\Windows\CurrentVersion\Run; the
 // uninstaller (build/installer.nsh) removes the one of this name.
 const LOGIN_ITEM_NAME = "OpenProgram";
 
 /**
- * `appDocumentWindow(event)` is the window whose own App page sent the event.
+ * `appDocumentWindow(event)` is the window whose own App page sent the event,
+ * `windowId(win)` the id it keeps when it is opened again.
  * The development App and a source checkout are never started at sign-in.
  */
-function registerWindowShellIpc({ ipcMain, app, appDocumentWindow, development = false, platform = process.platform }) {
+function registerWindowShellIpc({ ipcMain, app, appDocumentWindow, windowId = () => null, pins = null, explorerMenu = null,
+  development = false, platform = process.platform }) {
   const windows = platform === "win32";
   const startsAtLogin = windows && app.isPackaged && !development;
 
-  // Asked without a value it answers the state; the pin lasts as long as the window.
+  /** Give a window that opens again the pin it had. */
+  const restorePin = (win) => {
+    if (!win.isDestroyed?.() && !win.isAlwaysOnTop() && pins?.has(windowId(win))) win.setAlwaysOnTop(true);
+  };
+  if (windows && pins) app.on("browser-window-created", (_event, win) => win.once("show", () => restorePin(win)));
+
+  // Asked without a value it answers the state.
   ipcMain.handle("window:pin", (event, pinned) => {
     const win = appDocumentWindow(event);
     if (!windows || !win) return false;
-    if (typeof pinned === "boolean") win.setAlwaysOnTop(pinned);
+    if (typeof pinned === "boolean") {
+      win.setAlwaysOnTop(pinned);
+      pins?.set(windowId(win), pinned);
+    } else restorePin(win);
     return win.isAlwaysOnTop();
   });
 
@@ -33,6 +72,12 @@ function registerWindowShellIpc({ ipcMain, app, appDocumentWindow, development =
     }
     return atLogin();
   });
+
+  // null: this App has no entries in the Explorer menu.
+  ipcMain.handle("app:explorer-menu", (event, enabled) => {
+    if (!explorerMenu || !appDocumentWindow(event)) return null;
+    return typeof enabled === "boolean" ? explorerMenu.set(enabled) : explorerMenu.state();
+  });
 }
 
-module.exports = { LOGIN_ITEM_NAME, registerWindowShellIpc };
+module.exports = { LOGIN_ITEM_NAME, PINS_NAME, createWindowPins, registerWindowShellIpc };

@@ -169,10 +169,25 @@ def turn_attachments(final_text: str, tool_calls: list[dict] | None, req,
     produced: list[dict] = []
     if started_at is not None and _may_attach_produced(req):
         produced = produced_files(final_text, tool_calls, session_id, started_at)
+        produced += [e for e in _result_images(req) if all(e["path"] != p["path"] for p in produced)]
     text = with_attachments(final_text, tool_calls, session_id, produced)
     paths = attached_paths(tool_calls, session_id)
     paths += [e["path"] for e in produced if e["path"] not in paths]
     return text, paths
+
+
+def _result_images(req) -> list[dict]:
+    """The images of the background tool call this turn answers: nothing else
+    in the chat shows them (``process_notices.py``)."""
+    if getattr(req, "source", None) != "process_exit":
+        return []
+    entries = []
+    for item in getattr(req, "attachments", None) or []:
+        path = Path(str(item.get("path") or "")) if isinstance(item, dict) and item.get("path") else None
+        if path is not None and path.is_file():
+            entries.append({"name": f"image{len(entries) + 1}{path.suffix}", "path": str(path),
+                            "size": path.stat().st_size})
+    return entries
 
 
 def _may_attach_produced(req) -> bool:
@@ -197,9 +212,9 @@ def _may_attach_produced(req) -> bool:
 #: server.key``), and a key named in a reply must never go out unasked.
 _BINARY_DELIVERABLES = frozenset({
     # office and documents
-    ".pptx", ".ppt", ".potx", ".odp",
-    ".docx", ".doc", ".dotx", ".odt", ".rtf", ".pages", ".epub",
-    ".xlsx", ".xls", ".xlsm", ".ods", ".numbers",
+    ".pptx", ".ppt", ".potx", ".ppsx", ".pptm", ".odp",
+    ".docx", ".doc", ".dotx", ".docm", ".odt", ".rtf", ".pages", ".epub",
+    ".xlsx", ".xls", ".xltx", ".xlsm", ".xlsb", ".ods", ".numbers",
     ".pdf",
     # images, audio, video
     ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".tif", ".tiff", ".heic",

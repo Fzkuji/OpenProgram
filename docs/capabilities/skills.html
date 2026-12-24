@@ -32,13 +32,16 @@ The body is free-form markdown: procedures, rule checklists, examples...</code><
 <p>In a terminal, run <code translate="no">openprogram skills trust &lt;name&gt;</code> in the project's folder. When the file changes, for example after a pull, the skill waits for your trust again. Files beside <code translate="no">SKILL.md</code> are not checked.</p>
 <h3 id="built-in-skills">Built-in skill: Office files</h3>
 <p><code translate="no">office-files</code> makes Word, Excel, PowerPoint and PDF files: ask for a report, a workbook, a slide deck or a PDF. Its scripts need no installation. They write Word headings, lists, tables and page numbers; Excel formulas, number formats and charts; PowerPoint layouts, charts and speaker notes.</p>
+<p>A workbook holds the calculated results of the common functions, also after a change in one you already have. A formula with another function gets its result when Excel or LibreOffice opens the file, and a formula that Excel could not read is refused with the reason.</p>
+<p>When the conversation works on an SSH host, in a WSL distribution or in a container, the skill's files are copied there (<code translate="no">~/.cache/openprogram/skills</code>) and run with the <code translate="no">python3</code> of that machine; the programs of the table are needed there too.</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">For</th><th scope="col">Needs on the computer</th></tr></thead>
 <tbody>
 <tr><th scope="row">.docx, .xlsx, .pptx</th><td>Nothing else</td></tr>
 <tr><th scope="row">PDF of an Office file</th><td>Microsoft Office on Windows, or LibreOffice</td></tr>
 <tr><th scope="row">PDF of a designed page</th><td>Edge, Chrome or Chromium</td></tr>
-<tr><th scope="row">Pictures of the pages, for the agent to check the look</th><td>Windows, or <code translate="no">pdftoppm</code> (Poppler) elsewhere</td></tr>
+<tr><th scope="row">Pictures of the pages, for the agent to check the look</th><td>Nothing else on Windows and macOS. On Linux Poppler, MuPDF, Ghostscript, or Edge, Chrome or Chromium</td></tr>
+<tr><th scope="row">A new .docx, .xlsx or .pptx of an old or OpenDocument file, to change it</th><td>Microsoft Office on Windows, or LibreOffice</td></tr>
 </tbody></table>
 <p>Switch it off on the <strong>Skills</strong> page. To replace it, make a skill of your own with the same name.</p>
 <h2 id="use-a-skill-in-chat">Use in chat</h2>

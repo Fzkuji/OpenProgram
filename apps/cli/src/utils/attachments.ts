@@ -1,15 +1,15 @@
 /**
- * Images and PDFs attached from the terminal.
+ * Images, PDFs and Office files attached from the terminal.
  *
  * Three ways in, as in Claude Code and Codex: paste (or drag, which
- * terminals deliver as a pasted path) the path of an image or PDF; type
+ * terminals deliver as a pasted path) the path of such a file; type
  * `@path` to one and send; or press the image-paste key to take an
  * image from the clipboard. The input shows a short placeholder such as
  * `[Image #1]`; deleting it drops the attachment. On send each
  * placeholder becomes the same `[attachment: name (ext, N KB) …]`
  * marker the web composer writes, so the server stores and shows it the
- * same way: an image goes as bytes for the model, a PDF on disk goes as
- * its path for the agent's `pdf` tool (the Electron composer's rule).
+ * same way: an image goes as bytes for the model, a PDF or an Office file
+ * goes as its path for the agent's `read` tool (the Electron composer's rule).
  */
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'fs';
 import { homedir, tmpdir } from 'os';
@@ -26,15 +26,38 @@ export const IMAGE_TYPES: Record<string, string> = {
   webp: 'image/webp',
 };
 export const PDF_TYPE = 'application/pdf';
+/** Documents, workbooks and presentations the agent's `read` tool opens (programs/tools/files/_office.py),
+ *  without the suffixes other kinds of file have too (`.dot`, `.pot`, `.pps`). */
+const OFFICE_TYPES: Record<string, string> = {
+  docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  doc: 'application/msword', xls: 'application/vnd.ms-excel', ppt: 'application/vnd.ms-powerpoint',
+  odt: 'application/vnd.oasis.opendocument.text', ods: 'application/vnd.oasis.opendocument.spreadsheet',
+  odp: 'application/vnd.oasis.opendocument.presentation', rtf: 'application/rtf',
+  docm: 'application/vnd.ms-word.document.macroEnabled.12', xlsm: 'application/vnd.ms-excel.sheet.macroEnabled.12',
+  pptm: 'application/vnd.ms-powerpoint.presentation.macroEnabled.12',
+  xlsb: 'application/vnd.ms-excel.sheet.binary.macroEnabled.12',
+  dotx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.template',
+  xltx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.template',
+  potx: 'application/vnd.openxmlformats-officedocument.presentationml.template',
+  ppsx: 'application/vnd.openxmlformats-officedocument.presentationml.slideshow',
+  dotm: 'application/vnd.ms-word.template.macroEnabled.12', xltm: 'application/vnd.ms-excel.template.macroEnabled.12',
+  potm: 'application/vnd.ms-powerpoint.template.macroEnabled.12', ppsm: 'application/vnd.ms-powerpoint.slideshow.macroEnabled.12',
+  ott: 'application/vnd.oasis.opendocument.text-template', ots: 'application/vnd.oasis.opendocument.spreadsheet-template',
+  otp: 'application/vnd.oasis.opendocument.presentation-template',
+};
 
 /** The server's own cap for a stored attachment (attachments.MAX_ATTACH_MB);
  *  it scales an image to what the model sees. */
 export const MAX_FILE_BYTES = 32 * 1024 * 1024;
 
+export type AttachmentKind = 'image' | 'pdf' | 'office';
+
 export interface PendingAttachment {
-  /** `[Image #1]`, `[PDF #2]` — the text the input shows. */
+  /** `[Image #1]`, `[PDF #2]`, `[File #3]` — the text the input shows. */
   label: string;
-  kind: 'image' | 'pdf';
+  kind: AttachmentKind;
   filename: string;
   mediaType: string;
   sizeBytes: number;
@@ -46,10 +69,11 @@ export interface PendingAttachment {
 
 const extOf = (name: string): string => extname(name).slice(1).toLowerCase();
 
-export function attachableKind(path: string): 'image' | 'pdf' | null {
+export function attachableKind(path: string): AttachmentKind | null {
   const ext = extOf(path);
-  if (IMAGE_TYPES[ext]) return 'image';
+  if (Object.hasOwn(IMAGE_TYPES, ext)) return 'image';
   if (ext === 'pdf') return 'pdf';
+  if (Object.hasOwn(OFFICE_TYPES, ext)) return 'office';
   return null;
 }
 
@@ -108,8 +132,8 @@ export function pathTokens(text: string, platform: NodeJS.Platform = process.pla
 }
 
 /**
- * The files a paste names, when every token is an existing image or
- * PDF; otherwise null and the paste stays text.
+ * The files a paste names, when every token is an existing image, PDF or
+ * Office file; otherwise null and the paste stays text.
  */
 export function pastedAttachmentPaths(
   text: string,
@@ -132,7 +156,8 @@ export function pastedAttachmentPaths(
   return paths;
 }
 
-const labelFor = (kind: 'image' | 'pdf', n: number) => (kind === 'image' ? `[Image #${n}]` : `[PDF #${n}]`);
+const LABELS: Record<AttachmentKind, string> = { image: 'Image', pdf: 'PDF', office: 'File' };
+const labelFor = (kind: AttachmentKind, n: number) => `[${LABELS[kind]} #${n}]`;
 
 export function nextAttachmentNumber(existing: PendingAttachment[]): number {
   let max = 0;
@@ -176,7 +201,7 @@ export function attachmentFromPath(
 ): PendingAttachment | { error: string } {
   const kind = attachableKind(path);
   const filename = basename(path);
-  if (!kind) return { error: `${filename}: only images and PDFs can be attached` };
+  if (!kind) return { error: `${filename}: only images, PDFs and Office files can be attached` };
   let size: number;
   try {
     size = fs.size(path);
@@ -188,11 +213,11 @@ export function attachmentFromPath(
     label: labelFor(kind, number),
     kind,
     filename,
-    mediaType: kind === 'image' ? IMAGE_TYPES[extOf(path)]! : PDF_TYPE,
+    mediaType: kind === 'image' ? IMAGE_TYPES[extOf(path)]! : kind === 'pdf' ? PDF_TYPE : OFFICE_TYPES[extOf(path)]!,
     sizeBytes: size,
     path,
   };
-  if (kind === 'pdf') return base;
+  if (kind !== 'image') return base;
   try {
     return { ...base, data: fs.read(path).toString('base64') };
   } catch {
@@ -251,7 +276,7 @@ export function buildOutgoing(
   return { text: out, attachments: payload };
 }
 
-/** `@path` tokens in a message that name an image or PDF on disk. */
+/** `@path` tokens in a message that name an image, PDF or Office file on disk. */
 export function mentionedAttachmentPaths(
   text: string,
   exists: (path: string) => boolean = existsSync,

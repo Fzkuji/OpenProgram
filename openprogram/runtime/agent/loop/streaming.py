@@ -375,6 +375,20 @@ def _build_request_context(
     return request.model_copy(update={"messages": list(llm_messages)})
 
 
+def _with_backups(backups: list, fallbacks: list) -> list:
+    """Auto's backups, then the person's fallback models that are not among them."""
+    known = {(model.provider, model.id) for model in backups}
+    return [*backups, *(model for model in fallbacks if (model.provider, model.id) not in known)]
+
+
+def _keep_answering(config: AgentLoopConfig, final_message: AssistantMessage, tried: list) -> None:
+    """After a switch in a turn on Auto, its later requests start with the model that answered."""
+    if not config.backup_models or not final_message.failover or final_message.stop_reason in ("error", "aborted"):
+        return
+    answered = (final_message.provider, final_message.model)
+    config.answering_model = next((model for model in tried if (model.provider, model.id) == answered), None)
+
+
 def _compatible_fallback_models(
     config: AgentLoopConfig,
     context: AgentContext,
@@ -460,19 +474,23 @@ def _build_stream_dispatch(
         try:
             import os as _os
             from openprogram.models.providers.failures.failover import (
+                another_pick_helps,
                 failover_stream_fn,
                 resolve_fallback_models,
+                should_failover,
             )
 
             fallbacks = _compatible_fallback_models(
                 config, context, structured_plan,
-                resolve_fallback_models(config.model),
+                _with_backups(config.backup_models, resolve_fallback_models(config.model)),
                 resolve_api_provider_snapshot,
                 dispatch_snapshots,
             )
             dispatch_models.extend(fallbacks)
             if fallbacks:
-                fn = failover_stream_fn(fn, fallbacks)
+                fn = failover_stream_fn(
+                    fn, fallbacks, switches=another_pick_helps if config.backup_models else should_failover,
+                    start=next((model for model in fallbacks if model is config.answering_model), None))
                 if _os.environ.get("OPENPROGRAM_DEBUG_PROVIDER", "").strip().lower() in ("1", "true", "yes"):
                     _log.info(
                         "provider failover candidates=%s",
@@ -1056,6 +1074,7 @@ async def _stream_in_conversation(
                         structured_plan=structured_plan, partial_message=partial_message,
                         added_partial=added_partial, anchor=anchor,
                     )
+                    _keep_answering(config, final_msg, dispatch_models)
                     if (
                         cached_hit is None
                         and cache_ctx is not None

@@ -333,6 +333,8 @@ def register(app):
             })
         rows.sort(key=lambda r: r["total_tokens"], reverse=True)
 
+        from openprogram.models.usage.event import call_kind_name
+
         kind_rows = []
         for r in by_kind:
             kind = r.keys.get("call_kind") or "direct"
@@ -340,6 +342,7 @@ def register(app):
             display = f"{kind}:{label}" if label else kind
             kind_rows.append({
                 "kind": display,
+                "name": {"en": call_kind_name(display), "zh": call_kind_name(display, 1)},
                 "input_tokens": r.input_tokens,
                 "output_tokens": r.output_tokens,
                 "total_tokens": r.total_tokens,
@@ -378,6 +381,8 @@ def register(app):
             "by_model": rows,
             "by_kind": kind_rows,
             "by_label": label_rows,
+            "kind_names": {kind: {"en": call_kind_name(kind), "zh": call_kind_name(kind, 1)}
+                           for kind in {str(r.keys.get("call_kind") or "direct") for r in by_kind}},
         })
 
     # Sync, as the summary: a scan of the ledger off the event loop.

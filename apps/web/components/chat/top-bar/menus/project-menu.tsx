@@ -619,7 +619,8 @@ export function ProjectBadge({
       return;
     }
     const created = await wsRequest<{ ok: boolean; project?: Project | null; error?: string | null }>(
-      "create_project", { path, session_id: "" }, "project_created",
+      "create_project", { path, session_id: "", ...(gitMachine ? { machine_id: gitMachine } : {}) }, "project_created",
+      undefined, 30_000,
     );
     if (!created?.ok || !created.project?.id) {
       throw new Error(created?.error ?? text("Couldn't open this worktree as a project.", "无法把该 worktree 作为项目打开。"));

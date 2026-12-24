@@ -488,7 +488,7 @@ import openprogram.interfaces.speech  # noqa: E402,F401
 
 _FILE_REQUEST_ACTIONS = frozenset({
     "project_file_tree", "project_file_search", "project_file_read",
-    "project_file_info", "project_folder_size",
+    "project_text_search", "project_file_info", "project_folder_size",
     "project_file_operation_status",
     "project_file_write", "project_file_create", "project_file_rename",
     "project_file_copy", "project_file_delete", "project_file_reveal",
@@ -1757,6 +1757,10 @@ def create_app(*, owner_auth=None, port: int = 18100):
     # Settings > Import: the setup of other agents on this computer.
     from openprogram.interfaces.server.routes.settings import app_import as _routes_app_import
     _routes_app_import.register(app)
+
+    # Secrets hidden from model providers: the chat's list, Settings > Model Services > Behavior.
+    from openprogram.interfaces.server.routes.settings import request_redaction as _routes_request_redaction
+    _routes_request_redaction.register(app)
 
     # Keyboard shortcuts: the keybindings.json the terminal UI reads too.
     from openprogram.interfaces.server.routes.settings import keybindings as _routes_keybindings

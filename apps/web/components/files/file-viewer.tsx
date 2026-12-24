@@ -44,6 +44,7 @@ const MermaidPreview = lazy(() => import("./preview/mermaid-preview").then((modu
 const LatexPreview = lazy(() => import("./preview/latex-preview").then((module) => ({ default: module.LatexPreview })));
 const DiffPreview = lazy(() => import("./preview/diff-preview").then((module) => ({ default: module.DiffPreview })));
 const ModelPreview = lazy(() => import("./preview/model-preview").then((module) => ({ default: module.ModelPreview })));
+const OfficeFallbackPreview = lazy(() => import("./preview/office-fallback-preview").then((module) => ({ default: module.OfficeFallbackPreview })));
 const WorkbenchPreview = lazy(() => import("@/components/workbench/workbench-preview").then((module) => ({ default: module.WorkbenchPreview })));
 
 /** The images `image_generate` can work from. */
@@ -76,6 +77,7 @@ export function FileViewer({
   abs = false,
   sessionId,
   mdRendered = true,
+  line,
   sectionNavigation,
   draft,
   onDraftChange,
@@ -96,6 +98,9 @@ export function FileViewer({
   sessionId?: string;
   /** Markdown & rich-text files: true → rendered preview, false → source/editor. */
   mdRendered?: boolean;
+  /** Text files: opens the source at this line. The file is then a working
+   *  file, whose lines move, so it is read again rather than from memory. */
+  line?: number;
   sectionNavigation?: FileSectionNavigation;
   /** The pane's editor buffer. When set (together with onDraftChange)
    *  the text body renders as the editable gutter+textarea and — for
@@ -127,6 +132,11 @@ export function FileViewer({
     : rawFileUrl(projectId, path);
   const sourceUrl = blobUrl ?? rawUrl;
 
+  if (line !== undefined) {
+    // The source at a line, also of a file with a picture of its own (SVG).
+    return <TextViewer projectId={projectId} path={path} abs={abs} sessionId={sessionId} richFormat={null} rendered={false}
+      line={line} downloadUrl={sourceUrl} />;
+  }
   if (!inArchive && format.archive) {
     return (
       <Suspense fallback={<div className={styles.viewerHint} />}>
@@ -154,6 +164,16 @@ export function FileViewer({
           {format.preview === "pdf"
             ? <PdfPreview key={sourceUrl} sourceUrl={sourceUrl} path={path} hideDownload={inDocumentWindow} />
             : <LayeredImagePreview key={sourceUrl} sourceUrl={sourceUrl} path={path} hideDownload={inDocumentWindow} />}
+        </Suspense>
+      </div>
+    );
+  }
+  if (format.preview === "office") {
+    return (
+      <div className={`${previewStyles.preview} overflow-auto`}>
+        <Suspense fallback={null}>
+          {sourceBlob ? <OfficeFallbackPreview bytes={sourceBlob} name={path} />
+            : <OfficeFallbackPreview identity={abs ? { kind: "attachment", sessionId: sessionId ?? "", path, readOnly: true } : { kind: "project", projectId, path }} />}
         </Suspense>
       </div>
     );
@@ -201,6 +221,7 @@ function TextViewer({
   sessionId,
   richFormat,
   rendered,
+  line,
   inDocumentWindow = false,
   sectionNavigation,
   draft,
@@ -216,6 +237,7 @@ function TextViewer({
   sessionId?: string;
   richFormat: ReturnType<typeof describeFileFormat>["richFormat"];
   rendered: boolean;
+  line?: number;
   inDocumentWindow?: boolean;
   sectionNavigation?: FileSectionNavigation;
   draft?: string;
@@ -225,8 +247,9 @@ function TextViewer({
 }) {
   const { text } = useTranslation();
   const attachmentKey = abs ? `${sessionId ?? ""}\n${path}` : null;
+  const fresh = line !== undefined;
   const [loadedData, setData] = useState<FileReadResult | null>(
-    () => (attachmentKey ? attachmentReads.get(attachmentKey) ?? null : null),
+    () => (attachmentKey && !fresh ? attachmentReads.get(attachmentKey) ?? null : null),
   );
   const data = snapshot ?? loadedData;
   // A read that fails is asked again, quietly, with backoff; the viewer
@@ -256,7 +279,7 @@ function TextViewer({
     if (abs) {
       // An attachment is immutable in practice: one read already held is
       // shown at once and not asked for again.
-      const held = attachmentKey ? attachmentReads.get(attachmentKey) : undefined;
+      const held = attachmentKey && !fresh ? attachmentReads.get(attachmentKey) : undefined;
       if (held) {
         setData(held);
         onLoadedRef.current?.(held);
@@ -311,7 +334,7 @@ function TextViewer({
       clearTimeout(timer);
       controller.abort();
     };
-  }, [projectId, path, abs, sessionId, snapshot, attachmentKey, retry, readKey]);
+  }, [projectId, path, abs, sessionId, snapshot, attachmentKey, retry, readKey, fresh]);
 
   if (!data) return <div className={styles.viewerHint} />;
 
@@ -342,7 +365,7 @@ function TextViewer({
   }
 
   const activeText = draft ?? data.content;
-  const fallback = <NumberedCode content={activeText} path={path} />;
+  const fallback = <NumberedCode content={activeText} path={path} line={line} />;
 
   if (rendered && richFormat) {
     switch (richFormat) {
@@ -424,7 +447,7 @@ function TextViewer({
           {text("Truncated at 1 MB", "已在 1 MB 处截断")}
         </div>
       ) : null}
-      <NumberedCode content={data.content} path={path} />
+      <NumberedCode content={data.content} path={path} line={line} />
     </div>
   );
 }

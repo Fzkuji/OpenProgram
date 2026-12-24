@@ -124,6 +124,7 @@ def test_optional_access_does_not_block_installation(monkeypatch):
 
 def test_windows_never_assumes_administrator_means_access(monkeypatch):
     monkeypatch.setattr(system_access.platform, 'system', lambda: 'Windows')
+    monkeypatch.setattr(system_access, '_windows_desktop_status', lambda: ('unknown', 'The desktop did not answer.', ''))
     row = system_access.report()['capabilities'][0]
     assert row['status'] == 'unknown'
     assert not row['can_request']
@@ -329,7 +330,7 @@ def test_desktop_grants_found_once_are_not_probed_again_under_the_same_record(mo
     assert len(probes) == 5
 
 
-def test_required_access_state_waits_when_screen_recording_restart_required(monkeypatch):
+def test_required_access_state_waits_when_screen_recording_restart_required(monkeypatch, targets):
     monkeypatch.setattr(system_access.platform, 'system', lambda: 'Darwin')
     monkeypatch.setattr(system_access, '_in_process_screen_recording_granted', lambda: False)
     monkeypatch.setattr(system_access, '_native_probe', lambda: {
@@ -346,7 +347,7 @@ def test_required_access_state_waits_when_screen_recording_restart_required(monk
     assert state['required_capabilities'] == ['screen_recording']
 
 
-def test_missing_access_error_reports_restart_required_without_false_ungranted_claim(monkeypatch):
+def test_missing_access_error_reports_restart_required_without_false_ungranted_claim(monkeypatch, targets):
     monkeypatch.setattr(system_access.platform, 'system', lambda: 'Darwin')
     monkeypatch.setattr(system_access, '_in_process_screen_recording_granted', lambda: False)
     monkeypatch.setattr(system_access, '_native_probe', lambda: {
@@ -398,6 +399,7 @@ def test_windows_privacy_status_and_setup_rows(monkeypatch):
     assert 'camera' in setup['remaining_capabilities']
 
 
+@pytest.mark.skipif(sys.platform == 'win32', reason='the device files of Linux')
 def test_linux_media_status_probes(monkeypatch):
     monkeypatch.setattr(system_access.platform, 'system', lambda: 'Linux')
     monkeypatch.setenv('DISPLAY', ':0')

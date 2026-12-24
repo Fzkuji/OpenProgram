@@ -1,11 +1,12 @@
 "use client";
 
 /**
- * Settings → Import, first section: MCP servers, skills, commands,
- * instructions, memories and settings of the other agents on this computer
- * (/api/app-import), with the conversations not imported yet, brought over
- * in one step. What is new is ticked; secrets are named and copied only
- * where the person ticks them.
+ * Settings → Import, first section: the setup of the other agents on this
+ * computer (/api/app-import) and what the folders of projects hold for them,
+ * with the conversations not imported yet, brought over in one step. What is
+ * new or changed is ticked; secrets are named and copied only where the
+ * person ticks them. Each item has a preview (import-item-row.tsx), and an
+ * import is reported and can be undone (import-history.tsx).
  */
 import { ChevronRight } from "lucide-react";
 import { useEffect, useId, useState } from "react";
@@ -19,52 +20,14 @@ import { useTranslation } from "@/lib/i18n";
 import { jsonFetch } from "@/lib/net/fetch-client";
 import { refreshSettings, revalidateSettings, useSettingsData } from "@/lib/prefs/settings-cache";
 import {
-  byApp, IMPORT_KINDS, isChosen, offersSecrets,
-  type ImportItem, type ImportNote, type ImportOutcome, type ImportScan,
+  byApp, IMPORT_KINDS, isChosen, offersSecrets, type ImportGroup, type ImportOutcome, type ImportScan,
 } from "@/lib/settings/app-import";
-import { APP_IMPORT_URL, SETTINGS_URL } from "@/lib/settings/settings-urls";
+import { APP_IMPORT_HISTORY_URL, APP_IMPORT_URL, SETTINGS_URL } from "@/lib/settings/settings-urls";
 import { cn } from "@/lib/utils";
 import { SettingsSection } from "../settings-ui";
-
-type Text = (en: string, zh: string) => string;
-
-function title(item: ImportItem, text: Text): string {
-  if (item.kind !== "setting") return item.name;
-  switch (item.detail) {
-    case "output_style": return text(`Output style: ${item.name}`, `输出风格：${item.name}`);
-    case "active_output_style": return text(`Use the output style ${item.name}`, `使用输出风格 ${item.name}`);
-    case "vim_mode": return text("Vim mode in the message box", "消息输入框的 Vim 模式");
-    case "permission_deny": return text("Commands and tools never allowed", "始终禁止的命令和工具");
-    case "permission_ask": return text("Commands and tools to ask about", "需要询问的命令和工具");
-    case "permission_allow": return text("Commands and tools allowed without asking", "无需询问即可运行的命令和工具");
-    default: return item.name;
-  }
-}
-
-function detail(item: ImportItem, text: Text): string {
-  if (item.kind === "setting") return "";
-  if (item.kind === "memory") return text(`${item.detail} memories`, `${item.detail} 条记忆`);
-  return item.detail;
-}
-
-function noteText(note: ImportNote, text: Text): string {
-  switch (note.code) {
-    case "renamed": return text(`Another one has this name here. Added as ${note.name}.`, `这里已有同名的另一项，将以 ${note.name} 添加。`);
-    case "changed": return text("Changed since the last import. Replaces that copy in AGENTS.md.", "上次导入后有改动，将替换 AGENTS.md 中的那份副本。");
-    case "replaces": return text(`Replaces the present value: ${note.value}.`, `将替换当前的值：${note.value}。`);
-    case "one_folder": return text(`Was only for ${note.folder}. Here it is for every project.`, `原来只用于 ${note.folder}，在这里用于所有项目。`);
-    case "cwd": return text(`Was started in ${note.folder}. Here it starts in OpenProgram's own folder.`, `原来在 ${note.folder} 中启动，在这里从 OpenProgram 自己的文件夹启动。`);
-    case "off": return text("Switched off there, and here.", "在原应用中已停用，在这里也停用。");
-    case "sign_in": return text("If it needs a sign-in, set its authentication to OAuth on the MCP page.", "如果需要登录，请在 MCP 页面把身份验证设为 OAuth。");
-    case "size": return text(`AGENTS.md grows to ${note.kilobytes} KB. ${note.limit} KB of all instructions reach the model.`, `AGENTS.md 将增至 ${note.kilobytes} KB，所有指令合计只有 ${note.limit} KB 会发给模型。`);
-    case "rules": {
-      const rules = note.rules.join(", ");
-      return note.left_out
-        ? text(`${rules}. Not copied: ${note.left_out} for other tools.`, `${rules}。未复制：${note.left_out} 条针对其他工具的规则。`)
-        : rules;
-    }
-  }
-}
+import { ImportHistory, ImportReport, useImportUndo } from "./import-history";
+import { ItemRow } from "./import-item-row";
+import { failureText, leftOutText } from "./import-words";
 
 export interface PendingConversations {
   app: string;
@@ -75,10 +38,14 @@ export interface PendingConversations {
 export function ImportSetupSection({
   conversations,
   importConversations,
+  refreshConversations = () => {},
 }: {
   /** The conversations not imported yet, by app. */
   conversations: PendingConversations[];
-  importConversations: (paths: string[]) => Promise<void>;
+  /** Imports them and answers with the sessions it made. */
+  importConversations: (paths: string[]) => Promise<string[]>;
+  /** Looks for conversations again, after an undo. */
+  refreshConversations?: () => Promise<void> | void;
 }) {
   const { text } = useTranslation();
   const scan = useSettingsData<ImportScan>(APP_IMPORT_URL);
@@ -87,9 +54,11 @@ export function ImportSetupSection({
   const [chats, setChats] = useState<Record<string, boolean>>({});
   const [failed, setFailed] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
+  const [outcome, setOutcome] = useState<{ answer: ImportOutcome; conversations: number } | null>(null);
+  const { undo, undoing } = useImportUndo(refreshConversations);
 
   // The other apps change their files on their own: look again on every visit.
-  useEffect(() => { void revalidateSettings(APP_IMPORT_URL); }, []);
+  useEffect(() => { void revalidateSettings(APP_IMPORT_URL); void revalidateSettings(APP_IMPORT_HISTORY_URL); }, []);
 
   if (!scan) {
     return (
@@ -101,7 +70,7 @@ export function ImportSetupSection({
 
   const groups = byApp(scan.items);
   for (const { app, label, paths } of conversations) {
-    if (paths.length && !groups.some((g) => g.app === app)) groups.push({ app, label, items: [] });
+    if (paths.length && !groups.some((g) => g.key === app)) groups.push({ key: app, app, label, folder: "", items: [] });
   }
   const chosen = scan.items.filter((item) => isChosen(item, picks));
   const chosenChats = conversations.filter(({ app, paths }) => chats[app] && paths.length);
@@ -113,19 +82,22 @@ export function ImportSetupSection({
     setFailed({});
     try {
       // First: they register the projects whose memories follow.
-      if (chatPaths.length) await importConversations(chatPaths);
-      if (chosen.length) {
-        const { results } = await jsonFetch<ImportOutcome>(APP_IMPORT_URL, {
+      const sessions = chatPaths.length ? await importConversations(chatPaths) : [];
+      if (chosen.length || sessions.length) {
+        const answer = await jsonFetch<ImportOutcome>(APP_IMPORT_URL, {
           method: "POST",
           body: JSON.stringify({
             items: chosen.map((item) => item.id),
             with_secrets: chosen.filter((item) => offersSecrets(item) && secrets[item.id]).map((item) => item.id),
+            conversations: sessions,
           }),
         });
-        const added = results.filter((r) => r.status === "added").length;
+        const { results } = answer;
+        setOutcome({ answer, conversations: sessions.length });
+        const added = results.filter((r) => r.status === "added" || r.status === "updated").length;
         const errors = results.filter((r) => r.status === "failed");
-        setFailed(Object.fromEntries(errors.map((r) => [r.id, r.error ?? ""])));
-        showToast(errors.length
+        setFailed(Object.fromEntries(errors.map((r) => [r.id, failureText(r, text)])));
+        if (results.length) showToast(errors.length
           ? text(`Imported ${added}. ${errors.length} failed.`, `已导入 ${added} 项，${errors.length} 项失败。`)
           : text(`Imported ${added}`, `已导入 ${added} 项`), errors.length ? { tone: "warn" } : {});
       }
@@ -135,17 +107,19 @@ export function ImportSetupSection({
     } catch {
       showToast(text("Couldn't import. Try again.", "导入失败，请重试。"), { tone: "error" });
     } finally {
-      await Promise.all([refreshSettings(APP_IMPORT_URL), refreshSettings(SETTINGS_URL)]);
+      await Promise.all([APP_IMPORT_URL, APP_IMPORT_HISTORY_URL, SETTINGS_URL].map(refreshSettings));
       setBusy(false);
     }
   }
 
   return (
+    <>
+    {outcome ? <ImportReport outcome={outcome.answer} conversations={outcome.conversations} undo={undo} undoing={undoing} onClose={() => setOutcome(null)} /> : null}
     <SettingsSection
       title={text("Setup of other apps", "其他应用的配置")}
       description={text(
-        "MCP servers, skills, commands, instructions, memories and settings from Claude Code, Codex, Cursor, Antigravity and Hermes. They are copied; the other apps' files are not changed.",
-        "Claude Code、Codex、Cursor、Antigravity 和 Hermes 的 MCP 服务器、技能、命令、指令、记忆和设置。只复制，不改动其他应用的文件。",
+        "MCP servers, skills, commands, plugins, hooks, instructions, memories and settings from Claude Code, Claude Desktop, Codex, Cursor, Antigravity and Hermes, and what the folders of your projects hold for them. They are copied; the other apps' files are not changed.",
+        "Claude Code、Claude Desktop、Codex、Cursor、Antigravity 和 Hermes 的 MCP 服务器、技能、命令、插件、hook、指令、记忆和设置，以及你的项目文件夹里供它们使用的内容。只复制，不改动其他应用的文件。",
       )}
       action={count || busy ? (
         <Button disabled={busy} onClick={() => void bringOver()}>
@@ -154,15 +128,14 @@ export function ImportSetupSection({
       ) : null}
     >
       {groups.map((group) => {
-        const pending = conversations.find(({ app }) => app === group.app)?.paths ?? [];
+        const pending = conversations.find(({ app }) => app === group.key)?.paths ?? [];
         return (
           <AppGroup
-            key={group.app}
-            label={group.label}
-            items={group.items}
+            key={group.key}
+            group={group}
             conversations={pending.length}
-            chats={Boolean(chats[group.app])}
-            onChats={(on) => setChats((c) => ({ ...c, [group.app]: on }))}
+            chats={Boolean(chats[group.key])}
+            onChats={(on) => setChats((c) => ({ ...c, [group.key]: on }))}
             picks={picks}
             onPick={(ids, on) => setPicks((p) => ({ ...p, ...Object.fromEntries(ids.map((id) => [id, on])) }))}
             secrets={secrets}
@@ -177,22 +150,28 @@ export function ImportSetupSection({
           {text("Nothing to bring over was found on this computer.", "这台电脑上没有找到可以导入的配置。")}
         </p>
       )}
-      {scan.unreadable.map(({ app, path }) => (
+      {scan.unreadable.map(({ app, app_label, path }) => (
         <p key={app + path} className="py-3 text-fs-base text-text-muted">
           {path
             ? text(`Couldn't read ${path}.`, `无法读取 ${path}。`)
-            : text(`Couldn't read all of ${app}.`, `无法完整读取 ${app}。`)}
+            : text(`Couldn't read all of ${app_label}.`, `无法完整读取 ${app_label}。`)}
+        </p>
+      ))}
+      {scan.left_out.map((row) => (
+        <p key={row.app + row.reason} className="py-3 text-fs-base text-text-muted">
+          {leftOutText(row, row.app_label, text)}
         </p>
       ))}
     </SettingsSection>
+    <ImportHistory undo={undo} undoing={undoing} />
+    </>
   );
 }
 
 function AppGroup({
-  label, items, conversations, chats, onChats, picks, onPick, secrets, onSecrets, failed, busy,
+  group: { label, items, folder }, conversations, chats, onChats, picks, onPick, secrets, onSecrets, failed, busy,
 }: {
-  label: string;
-  items: ImportItem[];
+  group: ImportGroup;
   conversations: number;
   chats: boolean;
   onChats: (on: boolean) => void;
@@ -235,7 +214,9 @@ function AppGroup({
           onClick={() => setOpen(!open)}
         >
           <span className="flex min-w-0 items-baseline gap-2">
-            <span className="text-text-primary">{label}</span>
+            <span className="shrink-0 text-text-primary" title={folder || undefined}>
+              {folder ? text(`Project ${label}`, `项目 ${label}`) : label}
+            </span>
             <span className="truncate text-fs-xs text-text-muted">{counts}</span>
           </span>
           <ChevronRight className={cn("op-disclosure-chev", open && "rotate-90")} aria-hidden="true" />
@@ -243,6 +224,11 @@ function AppGroup({
       </div>
       <MotionDrawer open={open} id={drawer}>
         <div className="flex flex-col gap-4 py-3 pl-7">
+          {folder ? (
+            <p className="text-fs-xs text-text-muted [overflow-wrap:anywhere]">
+              {text(`Used only in the conversations of ${folder}.`, `仅用于 ${folder} 的对话。`)}
+            </p>
+          ) : null}
           {conversations ? (
             <label className="flex items-center gap-3 text-fs-base text-text-primary">
               <Checkbox checked={chats} disabled={busy} onCheckedChange={(on) => onChats(on === true)} />
@@ -271,76 +257,6 @@ function AppGroup({
           })}
         </div>
       </MotionDrawer>
-    </div>
-  );
-}
-
-function ItemRow({
-  item, chosen, onPick, withSecrets, onSecrets, error, busy,
-}: {
-  item: ImportItem;
-  chosen: boolean;
-  onPick: (on: boolean) => void;
-  withSecrets: boolean;
-  onSecrets: (on: boolean) => void;
-  error?: string;
-  busy: boolean;
-}) {
-  const { text } = useTranslation();
-  const present = item.state === "present";
-  const names = item.secrets.join(", ");
-  const lines = present ? [] : [
-    ...item.notes.map((note) => noteText(note, text)),
-    ...(item.same_as ? [text(`The same as in ${item.same_as}.`, `与 ${item.same_as} 中的相同。`)] : []),
-    ...(item.missing.length
-      ? [text(
-        `Added switched off: ${item.missing.join(", ")} has no value on this computer.`,
-        `将以停用状态添加：${item.missing.join("、")} 在这台电脑上没有值。`,
-      )]
-      : []),
-    ...(names && item.kind === "memory"
-      ? [text(`Left out as a secret: ${names}.`, `作为密钥不复制：${names}。`)]
-      : []),
-  ];
-  return (
-    <div className="flex flex-col gap-1">
-      <label className="flex items-start gap-3">
-        <Checkbox
-          className="mt-0.5"
-          checked={chosen}
-          disabled={busy || present}
-          onCheckedChange={(on) => onPick(on === true)}
-        />
-        <span className="flex min-w-0 flex-1 flex-col gap-0.5" title={item.source}>
-          <span className={cn("truncate text-fs-base", present ? "text-text-muted" : "text-text-primary")}>
-            {title(item, text)}
-          </span>
-          {detail(item, text) ? (
-            <span className="truncate text-fs-xs text-text-muted">{detail(item, text)}</span>
-          ) : null}
-          {lines.map((line) => <span key={line} className="text-fs-xs text-text-muted">{line}</span>)}
-        </span>
-        {present ? <span className="shrink-0 text-fs-xs text-text-muted">{text("Already here", "已在这里")}</span> : null}
-      </label>
-      {offersSecrets(item) && chosen ? (
-        <label className="flex items-start gap-3 pl-7 text-fs-xs text-text-muted">
-          <Checkbox checked={withSecrets} disabled={busy} onCheckedChange={(on) => onSecrets(on === true)} />
-          {item.kind === "mcp"
-            ? text(
-              `Also copy the secret: ${names}. Without it the server is added switched off.`,
-              `同时复制密钥：${names}。不复制时，服务器以停用状态添加。`,
-            )
-            : text(
-              `Also copy the secret in: ${names}. Without it the place is marked [secret removed].`,
-              `同时复制其中的密钥：${names}。不复制时，该处标为 [secret removed]。`,
-            )}
-        </label>
-      ) : null}
-      {error !== undefined ? (
-        <p role="alert" className="pl-7 text-fs-xs text-destructive">
-          {text(`Not imported: ${error}`, `未导入：${error}`)}
-        </p>
-      ) : null}
     </div>
   );
 }

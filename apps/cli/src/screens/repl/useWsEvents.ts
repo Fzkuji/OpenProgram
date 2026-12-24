@@ -31,6 +31,7 @@ import { isControlError } from '../../commands/controlRequests.js';
 import { changedTask } from './wsHandlers/streamingHelpers.js';
 import { handleChannelTurn } from './wsHandlers/handleChannelTurn.js';
 import type { TranscriptRows } from './transcriptRows.js';
+import { isAuto } from '../../../../web/lib/models/auto-model.ts';
 import { applyListFrame, type ConversationList } from './conversationList.js';
 import { decisionFromFrame, enqueueDecision } from './questionDecision.js';
 import type { SettingRow } from '../../components/SettingsPanel.js';
@@ -78,7 +79,6 @@ export interface WsEventsCtx {
   setModel: React.Dispatch<React.SetStateAction<string | undefined>>;
   setAgent: React.Dispatch<React.SetStateAction<string | undefined>>;
   setAgentsList: React.Dispatch<React.SetStateAction<AgentInfo[]>>;
-  setModelsList: React.Dispatch<React.SetStateAction<string[]>>;
   setSettingsRows: React.Dispatch<React.SetStateAction<SettingRow[]>>;
   setJobsList: React.Dispatch<React.SetStateAction<JobRow[]>>;
   setSelectedJob: React.Dispatch<React.SetStateAction<JobRow | null>>;
@@ -95,6 +95,8 @@ export interface WsEventsCtx {
   setConversationTitle: React.Dispatch<React.SetStateAction<string | undefined>>;
   setConnState: React.Dispatch<React.SetStateAction<ConnectionState>>;
   setThinkingEffort: React.Dispatch<React.SetStateAction<ThinkingEffort>>;
+  /** The conversation shown is a private chat. */
+  learnPrivate: (sessionId: string) => void;
   restorePermission: (data: Extract<WsEnvelope, { type: 'session_loaded' }>['data']) => void;
   setSearchResults: React.Dispatch<React.SetStateAction<SearchResultRow[]>>;
   setContextSearchQuery: React.Dispatch<React.SetStateAction<string>>;
@@ -134,6 +136,8 @@ interface LoadedSession extends TranscriptPage {
   restart_undecided?: boolean;
   title?: string;
   provider_info?: { model?: string };
+  /** Its row as in the list of conversations. */
+  summary?: { private?: boolean };
   settings?: {
     thinking_effort?: ThinkingEffort | null;
     permission_mode?: PermissionMode | null;
@@ -709,10 +713,6 @@ export function useWsEvents(ctx: WsEventsCtx) {
           c.agentSetRef.current = true;
           c.setAgent(ev.data.agent.id);
         }
-      } else if (ev.type === 'models_list') {
-        const list = ev.data?.models ?? [];
-        c.setModelsList(list);
-        if (ev.data?.current) c.setModel(ev.data.current);
       } else if (ev.type === 'settings') {
         c.setSettingsRows(((ev as { data?: SettingRow[] }).data) ?? []);
       } else if (ev.type === 'setting_result') {
@@ -935,10 +935,12 @@ export function useWsEvents(ctx: WsEventsCtx) {
         }
 
         restoreTranscript(c, { ...data, ...whole }, asked);
+        if (data.summary?.private) c.learnPrivate(data.id);
       } else if (ev.type === 'model_switched') {
         if (ev.data?.model) c.setModel(ev.data.model);
         c.pushSystem(
-          `Switched model → ${ev.data?.provider ?? '?'}:${ev.data?.model ?? '?'}`,
+          isAuto(ev.data?.provider) ? 'Switched to Auto: one of your enabled models is picked for each message.'
+            : `Switched model → ${ev.data?.provider ?? '?'}:${ev.data?.model ?? '?'}`,
         );
       } else if (ev.type === 'agents_list') {
         const list = ev.data as AgentInfo[];
@@ -982,7 +984,9 @@ export function useWsEvents(ctx: WsEventsCtx) {
         // reconnect replay doesn't double-add) and surface the queue
         // head in the input slot as the `question` picker. Mirrors the
         // web composer's enqueueDecision (use-ws.ts).
-        const decision = decisionFromFrame(ev.data);
+        // Every client gets it: another conversation's is asked there, and
+        // reading that conversation brings it again.
+        const decision = ev.data?.session_id && ev.data.session_id !== c.conversationId ? null : decisionFromFrame(ev.data);
         if (decision) {
           c.setPendingDecisions((arr) => enqueueDecision(arr, decision));
           c.setPickerKind('question');

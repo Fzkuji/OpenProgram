@@ -39,7 +39,12 @@ export function voiceStatus(body: unknown): string | null {
     || (body.resolved_model !== undefined && !field(body.resolved_model))) return null;
   const resolved = body.resolved_engine ?? 'unavailable';
   const model = body.resolved_model || body.model || '-';
-  return 'Voice engine: ' + body.engine + ' (resolved: ' + resolved + ')\nLanguage: ' + body.language + '  Model: ' + model;
+  // Absent from an older Worker.
+  const reader = row(body.speech) && label(body.speech.provider) ? body.speech.provider : '';
+  const aloud = reader === 'none' ? 'the system voice of the App and the browser' : reader;
+  return 'Voice engine: ' + body.engine + ' (resolved: ' + resolved + ')\nLanguage: ' + body.language + '  Model: ' + model
+    + (aloud ? '\nReplies are read aloud with ' + aloud + '.' : '')
+    + '\nTalk with the assistant in the App or the browser; this terminal does not open the microphone.';
 }
 
 export function taskRows(body: unknown): string[][] | null {

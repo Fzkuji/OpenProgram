@@ -1,7 +1,10 @@
-// Folders and files opened with "Open with OpenProgram" in the Explorer menu
+// Folders and files opened with "Open with OpenProgram" in the Explorer menu,
+// or from Finder on a Mac
 // (apps/desktop/main/windows/open-path.js). Each starts a new chat: a folder
-// as its project, a file in the project that holds it, or else in its own
-// folder, with the file open beside the chat and named in the message box.
+// as its project, a file in the project that holds it, with the file open
+// beside the chat and named in the message box. A file outside every project
+// opens in a chat without one: only that file becomes readable, and its folder
+// does not become a project.
 // The Explorer also shows the folders of a WSL distribution
 // (`\\wsl.localhost\Ubuntu\home\me`): where that distribution is one of the
 // devices, the chat's project is the folder there, not a second one on this
@@ -11,6 +14,7 @@ import { queueComposerPrompt } from "@/lib/chat/composer-inbox";
 import { openLocalFile } from "@/lib/files/open-local-file";
 import { showToast } from "@/lib/format-utils/toast";
 import { translateText } from "@/lib/i18n";
+import { jsonFetch } from "@/lib/net/fetch-client";
 import { LOCAL_ID, ensureMachines, environmentMachines, projectMachineId, useMachines, wslDistribution } from "@/lib/machines/store";
 import { getSocket } from "@/lib/net/ws/socket";
 import { wsRequest } from "@/lib/net/ws/ws-request";
@@ -35,13 +39,6 @@ export function pathInside(root: string, path: string): string | null {
   const windows = /^([A-Za-z]:|\/\/)/.test(full);
   const starts = windows ? full.toLowerCase().startsWith(base.toLowerCase()) : full.startsWith(base);
   return starts && full.length > base.length ? full.slice(base.length) : null;
-}
-
-/** The folder a file is in; a drive keeps the separator of its root. */
-export function folderOf(path: string): string {
-  const cut = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
-  const folder = path.slice(0, cut);
-  return !folder || /^[A-Za-z]:$/.test(folder) ? path.slice(0, cut + 1) : folder;
 }
 
 /** The device a path is on, and its path there: this computer, or the WSL
@@ -101,23 +98,26 @@ export async function openPathFromSystem(target: OpenPathPayload): Promise<void>
       const list = await listSessionProjects<{ session_id?: string | null; projects?: OpenedProject[] }>(null);
       project = projectHolding(list?.projects ?? [], place.path, place.machineId);
     }
-    const added = project === null;
-    project ??= await addProject(target.kind === "file" ? folderOf(place.path) : place.path, place.machineId);
+    if (target.kind === "folder") project = await addProject(place.path, place.machineId);
+    // Read by this computer, also a file of a distribution through its network folder.
+    const loose = target.kind === "file" && !project
+      ? (await jsonFetch<{ path: string }>("/api/files/opened", { method: "POST", body: JSON.stringify({ path: target.path }) })).path
+      : null;
     const draftId = openNewChat({ fresh: true });
-    useSessionStore.getState().setPendingProject(draftId, project.id);
+    if (project) useSessionStore.getState().setPendingProject(draftId, project.id);
     window.dispatchEvent(new Event("project-changed"));
     if (target.kind === "file") {
-      // The new project's folder is the file's, even where the worker spells it another way (a link).
-      const relative = pathInside(project.path, place.path)
-        ?? (added && !project.is_default ? place.path.split(/[\\/]/).pop()! : null);
-      const named = relative ?? place.path;
+      const relative = project ? pathInside(project.path, place.path) : null;
+      const named = relative ?? loose ?? place.path;
       // As the message box writes a mention: quoted when the path has a space.
       queueComposerPrompt(draftId, { text: /\s/.test(named) ? `@"${named}" ` : `@${named} `, autoSend: false });
-      openLocalFile(relative === null ? place.path : `${project.path.replace(/[\\/]+$/, "")}/${relative}`, draftId, project);
+      openLocalFile(project && relative !== null ? `${project.path.replace(/[\\/]+$/, "")}/${relative}` : named, draftId, project);
     }
     showCenterSurface();
   } catch (error) {
-    const reason = error instanceof Error ? error.message : String(error);
+    const reason = target.kind === "file" && (error as { status?: number } | null)?.status === 404
+      ? translateText("it is not a file OpenProgram can read", "OpenProgram 无法读取该文件")
+      : error instanceof Error ? error.message : String(error);
     showToast(
       `${translateText(`Couldn't open ${target.path}`, `无法打开 ${target.path}`)}${reason ? `: ${reason}` : ""}`,
       { tone: "error" },

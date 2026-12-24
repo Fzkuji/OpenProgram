@@ -3,7 +3,8 @@
 :func:`target` says where the user is and what is selected there, before the
 box records. :func:`insert` types one line as Unicode key events, and pastes
 text with line breaks, where a typed Return could send a message or run a
-command. The clipboard gets its content back afterwards.
+command. The clipboard gets its content back afterwards. A program that does
+not read the text after Ctrl+V took nothing, which the answer says.
 
 Nothing is typed into a password field, into a program with higher privileges
 than this one, or where the focus is a control that takes no text. A focus that
@@ -16,12 +17,12 @@ import contextlib
 import ctypes
 import struct
 import time
-from typing import Any
+from typing import Any, Callable
 
 from ..cross_platform.base import ComputerUseError, NotDispatched
 from . import front_window, win32
-from .clipboard import _set_clipboard
 from .delivery import refuse_higher_privilege
+from .paste_offer import PasteOffer
 from .send_input import _INPUT, _Forward, _send, _send_key
 
 #: How long a program may take to answer what has the focus: before recording, and before the text is written.
@@ -31,6 +32,8 @@ LOAD_SECONDS = 2.0
 FOCUS_SECONDS = 1.5
 #: How long the keys of the shortcut may stay down: typed text would combine with them.
 RELEASE_SECONDS = 3.0
+#: How long a program may take to read the text after Ctrl+V.
+PASTE_SECONDS = 2.0
 MAX_TEXT_CHARS = 100_000
 
 # A Windows Terminal pane is of the type "text" and takes typing.
@@ -127,6 +130,22 @@ def target() -> dict[str, Any]:
             "selection_too_long": too_long, "refused": refused}
 
 
+_NAMED_KEYS = {"space": 0x20, "tab": 0x09, "enter": 0x0D, "return": 0x0D, "backspace": 0x08, "delete": 0x2E,
+               "insert": 0x2D, "escape": 0x1B, "esc": 0x1B, "home": 0x24, "end": 0x23, "pageup": 0x21,
+               "pagedown": 0x22, "left": 0x25, "up": 0x26, "right": 0x27, "down": 0x28, "plus": 0xBB,
+               **{f"f{number}": 0x6F + number for number in range(1, 25)}}
+
+
+def key_state(key: str) -> Callable[[], bool] | None:
+    """A reading of whether ``key``, the last part of an Electron accelerator, is held down; None for another key."""
+    name = key.strip().lower()
+    code = _NAMED_KEYS.get(name, 0)
+    if not code and len(name) == 1:
+        scanned = win32._user32().VkKeyScanW(name)
+        code = scanned & 0xFF if scanned != -1 else 0
+    return (lambda: bool(win32._user32().GetAsyncKeyState(code) & 0x8000)) if code else None
+
+
 def _keys_released(seconds: float) -> bool:
     until = time.monotonic() + seconds
     while any(win32._user32().GetAsyncKeyState(vk) & 0x8000 for vk in _MODIFIERS):
@@ -201,23 +220,25 @@ def _restore_clipboard(saved: list[tuple[int, bytes]]) -> None:
         user32.CloseClipboard()
 
 
-def _paste(text: str) -> None:
-    user32 = win32._user32()
-    saved = _saved_clipboard()
-    _set_clipboard(text.replace("\n", "\r\n"), None)
-    written = user32.GetClipboardSequenceNumber()
+def _press_paste() -> None:
+    _send_key(0x11, False)
     try:
-        _send_key(0x11, False)
-        try:
-            _send_key(ord("V"), False)
-            _send_key(ord("V"), True)
-        finally:
-            _send_key(0x11, True)
-        time.sleep(0.5)  # the program reads the clipboard after the key arrives
+        _send_key(ord("V"), False)
+        _send_key(ord("V"), True)
     finally:
-        # Something the user copied meanwhile stays.
-        if user32.GetClipboardSequenceNumber() == written:
-            _restore_clipboard(saved)
+        _send_key(0x11, True)
+
+
+def _paste(text: str, press: Callable[[], None] = _press_paste) -> bool:
+    """Paste ``text`` and give the clipboard its content back; False when no program read the text."""
+    saved = _saved_clipboard()
+    with PasteOffer(text.replace("\n", "\r\n")) as offer:
+        try:
+            return offer.taken(press, PASTE_SECONDS)
+        finally:
+            # Something the user copied meanwhile stays.
+            if offer.owned:
+                _restore_clipboard(saved)
 
 
 def insert(text: str, *, window: int = 0, selection: str = "", paste: bool = False) -> dict[str, Any]:
@@ -256,7 +277,8 @@ def insert(text: str, *, window: int = 0, selection: str = "", paste: bool = Fal
             return refused("no-window")
         try:
             if paste or "\n" in text:
-                _paste(text)
+                if not _paste(text):
+                    return refused("not-pasted")
             else:
                 _type(text)
         except ComputerUseError:
@@ -264,4 +286,4 @@ def insert(text: str, *, window: int = 0, selection: str = "", paste: bool = Fal
     return {"inserted": True, "reason": ""}
 
 
-__all__ = ["insert", "refusal", "target"]
+__all__ = ["insert", "key_state", "refusal", "target"]

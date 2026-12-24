@@ -431,6 +431,8 @@ class SessionsOperations:
                 return
             execution_facts.forget_session_runs(session_id)
             if not self._explicit_root:
+                from openprogram.state.secrets import hidden
+                hidden.forget_session(session_id)
                 # The shadow repositories live beside the default store only.
                 try:
                     from openprogram.state.store.shadow_git.store import release_session

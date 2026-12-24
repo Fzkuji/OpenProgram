@@ -21,6 +21,7 @@ import { setCachedSettings, useSettingsData } from "@/lib/prefs/settings-cache";
 import { SETTINGS_URL } from "@/lib/settings/settings-urls";
 import type { SettingRow } from "@/lib/settings/system-page-queries";
 import { cn } from "@/lib/utils";
+import { AutoModels } from "../providers/auto-models";
 import { SettingsRow, SettingsSection } from "../settings-ui";
 
 /** What saving one setting answers. */
@@ -91,7 +92,7 @@ export function SchemaSettings({
         <SettingsRow
           key={r.key}
           stacked={isJsonField(r)}
-          label={text(r.label, r.label_zh || r.label)}
+          label={labelOf(r, text)}
           description={<Description row={r} status={status[r.key]} />}
         >
           <Control row={r} onSave={save} />
@@ -99,6 +100,13 @@ export function SchemaSettings({
       ))}
     </SettingsSection>
   );
+}
+
+/** The stored list names what is left out; its switches here show what may be used. */
+function labelOf(row: SettingRow, text: ReturnType<typeof useTranslation>["text"]): string {
+  return row.key === "auto_model.exclude"
+    ? text("Models Auto may use", "自动可以使用的模型")
+    : text(row.label, row.label_zh || row.label);
 }
 
 function isJsonField(row: SettingRow): boolean {
@@ -117,7 +125,12 @@ function Description({ row, status }: { row: SettingRow; status?: string }) {
   const { text } = useTranslation();
   const note = status || (row.apply === "next_start" ? text("Takes effect on next start", "下次启动后生效") : "");
   const tone = status?.startsWith("✗") ? "text-danger-soft" : status ? "text-accent-green" : "";
-  const help = normalizeSchemaHelp(text(row.help ?? "", row.help_zh || row.help || ""));
+  const help = row.key === "auto_model.exclude"
+    ? text(
+      "Auto picks one of these for each message, by how demanding it is, and goes on to another when one fails before it writes anything. The class comes from the price. A model you enable later may be used too.",
+      "“自动”按消息的复杂程度从这里为每条消息选一个；选中的模型在写出内容之前失败时，改由另一个回答。等级按价格划分。以后启用的模型默认也可以使用。",
+    )
+    : normalizeSchemaHelp(text(row.help ?? "", row.help_zh || row.help || ""));
   return (
     <>
       {renderInlineCode(help)}
@@ -126,7 +139,7 @@ function Description({ row, status }: { row: SettingRow; status?: string }) {
   );
 }
 
-function Control({ row, onSave }: { row: SettingRow; onSave: (k: string, v: unknown) => void }) {
+function Control({ row, onSave }: { row: SettingRow; onSave: (k: string, v: unknown) => void | Promise<void> }) {
   const { text } = useTranslation();
   if (row.widget === "status") {
     const ok = !!row.value;
@@ -160,6 +173,9 @@ function Control({ row, onSave }: { row: SettingRow; onSave: (k: string, v: unkn
         })}
       />
     );
+  }
+  if (row.key === "auto_model.exclude") {
+    return <AutoModels excluded={row.value} onSave={(refs) => onSave(row.key, refs)} />;
   }
   if (isJsonField(row)) {
     const initial = row.value === null || row.value === undefined

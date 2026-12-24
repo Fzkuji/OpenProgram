@@ -21,6 +21,7 @@ export const providerFrames: FrameHandlers = {
         const qc = getQueryClient();
         qc.invalidateQueries({ queryKey: ["models-enabled"] });
         qc.invalidateQueries({ queryKey: ["harnesses"] });
+        qc.invalidateQueries({ queryKey: ["acp-agents"] });
       });
     }
   },

@@ -8,6 +8,33 @@ import { tuiStateDir } from './stateDir.js';
 const SCHEMA_VERSION = 1;
 const NEW_KEY = '__new__';
 
+/** What is typed in a private chat stays in this process: its drafts are not written to the file. */
+const privateSessions = new Set<string>();
+let isNewChatPrivate = false;
+const privateDrafts = new Map<string, string>();
+
+export function keepDraftsInMemory(sessionId: string): void { privateSessions.add(sessionId); }
+/** Whether the chat without a first message is a private one. */
+export function setNewChatPrivate(on: boolean): void {
+  isNewChatPrivate = on;
+  for (const key of [...privateDrafts.keys()]) if (!sessionOf(key)) privateDrafts.delete(key);
+}
+
+/** The conversation of a draft key: the id itself, or the first of `[id, branch]`. */
+function sessionOf(key: string): string | null {
+  if (key === NEW_KEY) return null;
+  try {
+    const parsed: unknown = JSON.parse(key);
+    if (Array.isArray(parsed)) return typeof parsed[0] === 'string' ? parsed[0] : null;
+  } catch { /* a bare id */ }
+  return key;
+}
+
+const isPrivateKey = (key: string): boolean => {
+  const session = sessionOf(key);
+  return session ? privateSessions.has(session) : isNewChatPrivate;
+};
+
 interface DraftBlob {
   v: number;
   drafts: Record<string, string>;
@@ -44,6 +71,7 @@ function write(blob: DraftBlob): void {
  *  when ``sessionId`` is undefined / null). Empty string if none. */
 export function getDraft(sessionId: string | null | undefined): string {
   const key = sessionId || NEW_KEY;
+  if (isPrivateKey(key)) return privateDrafts.get(key) ?? '';
   return read().drafts[key] ?? '';
 }
 
@@ -52,6 +80,11 @@ export function getDraft(sessionId: string | null | undefined): string {
 export function setDraft(sessionId: string | null | undefined,
                          value: string): void {
   const key = sessionId || NEW_KEY;
+  if (isPrivateKey(key)) {
+    if (value) privateDrafts.set(key, value);
+    else privateDrafts.delete(key);
+    return;
+  }
   const blob = read();
   if (value) {
     blob.drafts[key] = value;

@@ -253,7 +253,8 @@ def write_file(path: str, s: str, mode: int) -> None:
         with os.fdopen(fd, "wb") as f:
             f.write(to_bytes(s))
         os.chmod(tmp, mode)
-        from openprogram.host._platform.filesystem import replace_file
+        from openprogram.host._platform.filesystem import keep_access, replace_file
+        keep_access(path, tmp)
         replace_file(tmp, path)
     except BaseException:
         try:

@@ -22,7 +22,7 @@ the things its menu can do:
   source checkout's files. A folder inside the repository opens as
   that folder of the new worktree.
 * :func:`create_pull_request` — push the current branch and open a PR
-  with ``gh pr create --fill``. Requires the GitHub CLI, signed in.
+  with ``gh pr create``. Requires the GitHub CLI, signed in.
 
 Everything git answers is read on demand; nothing of it is cached or
 polled: a file can change without the index, HEAD or a ref changing, so
@@ -34,9 +34,8 @@ contends with the user's own git commands.
 
 A folder on a machine that keeps its own files (an SSH host, a WSL
 distribution) is read by the git there: inside :func:`on_machine` every git
-command goes through the machine's shell. Its status, its branches and a
-switch of branch in place work so. Worktrees and pull requests are for this
-computer's folders; ``remote`` in such a status says so.
+command, and ``gh``, goes through the machine's shell, with that machine's
+Git settings and its sign-in to GitHub. ``remote`` in such a status says so.
 """
 from __future__ import annotations
 
@@ -55,6 +54,7 @@ from typing import Any, Callable, Iterator, NamedTuple, Optional
 
 from openprogram.host._platform.process_ownership import run_with_deadline
 from openprogram.state.files.git_long_paths import LONG_PATH_OPTIONS, keep_long_paths
+from openprogram.state.worktree.github_problems import problem_of, refusal_text
 
 _GIT_TIMEOUT = 10
 #: The commands that compare every tracked file, on a busy machine.
@@ -65,11 +65,19 @@ _PR_CACHE_TTL_S = 30.0
 _GH_CACHE_TTL_S = 60.0
 _worktree_lock = threading.Lock()
 _cache_lock = threading.Lock()
-_pr_cache: dict[tuple[str, str], tuple[float, Optional[dict[str, Any]]]] = {}
+_pr_cache: dict[tuple[str, str], tuple[float, "dict[str, Any] | FolderGitError | None"]] = {}
 _gh_cache: tuple[float, Any, Optional[str]] = (0.0, None, None)
+#: Where the installers of ``gh`` put it, for a Worker whose ``PATH`` is from
+#: before the installation or, on macOS, has no Homebrew.
+_GH_PLACES = tuple(
+    str(Path(os.environ[name], "GitHub CLI", "gh.exe")) for name in ("ProgramFiles", "ProgramFiles(x86)")
+    if os.environ.get(name)
+) if sys.platform == "win32" else ("/opt/homebrew/bin/gh", "/usr/local/bin/gh")
 
 
 def _which_gh() -> Optional[str]:
+    if _machine_shell.get() is not None:
+        return _gh_there()
     global _gh_cache
     fn = shutil.which
     now = time.monotonic()
@@ -77,9 +85,34 @@ def _which_gh() -> Optional[str]:
         expires_at, cached_fn, cached = _gh_cache
         if cached_fn is fn and now < expires_at:
             return cached
-    found = fn("gh")
+    found = fn("gh") or next((place for place in _GH_PLACES if os.path.isfile(place)), None)
     with _cache_lock:
-        _gh_cache = (now + _GH_CACHE_TTL_S, fn, found)
+        # Looked for again at once where it is missing: the person may be installing it.
+        _gh_cache = (now + (_GH_CACHE_TTL_S if found else 0.0), fn, found)
+    return found
+
+
+#: The shell command that prints where a machine has ``gh``; a command over SSH has no login ``PATH``.
+_FIND_GH = ('PATH="$PATH:/opt/homebrew/bin:/usr/local/bin:/home/linuxbrew/.linuxbrew/bin:/snap/bin:$HOME/.local/bin"; '
+            "command -v gh")
+_gh_on_machines: dict[str, tuple[float, str]] = {}
+
+
+def _gh_there() -> Optional[str]:
+    """``gh`` on the machine of :func:`on_machine`."""
+    shell, key = _machine_shell.get(), _place_key("")
+    assert shell is not None
+    kept = _gh_on_machines.get(key)
+    if kept is not None and time.monotonic() < kept[0]:
+        return kept[1]
+    try:
+        code, out, _err = shell(_FIND_GH, None, _GIT_TIMEOUT)
+    except ConnectionError as exc:
+        raise _GitTimeout() from exc
+    found = out.decode("utf-8", "replace").strip()
+    if code or not found.startswith("/"):
+        return None
+    _gh_on_machines[key] = (time.monotonic() + _GH_CACHE_TTL_S, found)
     return found
 
 
@@ -87,8 +120,9 @@ def gh_asks_keychain() -> bool:
     """Whether ``gh`` would look for its token in macOS' keychain.
 
     It does for every host its ``hosts.yml`` has no ``oauth_token`` of, unless
-    the environment has one. Only the file and the environment are looked at."""
-    if sys.platform != "darwin":
+    the environment has one. Only the file and the environment are looked at.
+    On another machine ``gh`` has nobody to ask, so it does not."""
+    if sys.platform != "darwin" or _machine_shell.get() is not None:
         return False
     import yaml
     folder = os.environ.get("GH_CONFIG_DIR") or os.path.join(
@@ -106,7 +140,7 @@ def gh_asks_keychain() -> bool:
 
 def _invalidate_pr_cache(root: str, branch: str) -> None:
     with _cache_lock:
-        _pr_cache.pop((root, branch), None)
+        _pr_cache.pop((_place_key(root), branch), None)
 
 
 class FolderGitError(ValueError):
@@ -115,7 +149,8 @@ class FolderGitError(ValueError):
     ``code`` names a refusal the UI handles specially (``"overwrite"``:
     the switch would clobber uncommitted changes, ``files`` lists them;
     ``"stash_conflict"``: carried changes did not apply cleanly and stay
-    in the stash). ``detail`` is git's own output for the fine print.
+    in the stash; the codes of :mod:`.github_problems` for what ``gh`` or
+    GitHub refused). ``detail`` is git's own output for the fine print.
     """
 
     def __init__(
@@ -142,19 +177,30 @@ class FolderGitError(ValueError):
         return out
 
 
+def gh_missing() -> FolderGitError:
+    return FolderGitError("the GitHub CLI (gh) is not installed", code="gh_missing")
+
+
+def gh_refusal(proc: "subprocess.CompletedProcess[str]", what: str = "gh") -> FolderGitError:
+    """What a command that asked GitHub refused, with its reason as ``code``."""
+    said = refusal_text(proc.stderr) or refusal_text(proc.stdout)
+    return FolderGitError(said or f"{what} failed", code=problem_of(said, proc.returncode))
+
+
 class _GitTimeout(FolderGitError):
     """A read git did not finish. It says nothing about the folder, least of
     all that it is not a repository."""
 
     def __init__(self) -> None:
-        super().__init__("git did not answer in time")
+        super().__init__("git did not answer in time", code="git_timeout")
 
 
 def _env() -> dict[str, str]:
     env = dict(os.environ)
     env["GIT_OPTIONAL_LOCKS"] = "0"
     env["GIT_TERMINAL_PROMPT"] = "0"
-    env.setdefault("LC_ALL", "C")
+    # What git refuses is recognised by its English words, whatever language the person has set.
+    env["LC_ALL"] = "C"
     return env
 
 
@@ -162,42 +208,56 @@ def _env() -> dict[str, str]:
 #: a machine's shell, as ``host.machines.remote.RemoteFS.run`` is.
 MachineShell = Callable[[str, "bytes | None", float], "tuple[int, bytes, bytes]"]
 _machine_shell: ContextVar[Optional[MachineShell]] = ContextVar("folder_git_machine_shell", default=None)
+#: The id of that machine, or "".
+_machine_name: ContextVar[str] = ContextVar("folder_git_machine_name", default="")
 
 
 @contextlib.contextmanager
-def on_machine(shell: Optional[MachineShell]) -> Iterator[None]:
-    """Run git through ``shell`` in this block; None is this computer."""
-    token = _machine_shell.set(shell)
+def on_machine(shell: Optional[MachineShell], name: str = "") -> Iterator[None]:
+    """Run git through ``shell`` in this block; None is this computer. ``name`` tells machines apart."""
+    token, name_token = _machine_shell.set(shell), _machine_name.set(name)
     try:
         yield
     finally:
+        _machine_name.reset(name_token)
         _machine_shell.reset(token)
 
 
-def _run_there(shell: MachineShell, argv: list[str], timeout: float) -> subprocess.CompletedProcess[str]:
+def machine_name() -> str:
+    """The id of the machine git runs on in this block; "" for this computer."""
+    return _machine_name.get()
+
+
+def _place_key(root: str) -> str:
+    """``root`` told apart from the same path on another machine."""
+    return f"{_machine_name.get()}\0{root}"
+
+
+def _run_there(
+    shell: MachineShell, argv: list[str], timeout: float, cwd: str | None = None, data: str | None = None,
+) -> subprocess.CompletedProcess[str]:
     # 127 and 255 mean a failed connection to the caller's shell; here they are git's.
-    command = ("GIT_OPTIONAL_LOCKS=0 GIT_TERMINAL_PROMPT=0 LC_ALL=C; export GIT_OPTIONAL_LOCKS GIT_TERMINAL_PROMPT LC_ALL\n"
-               f"{shlex.join(argv)}\nc=$?; case $c in 127|255) exit 1;; esac; exit $c")
+    enter = f"cd -- {shlex.quote(cwd)} || exit 1\n" if cwd else ""
+    command = ("GIT_OPTIONAL_LOCKS=0 GIT_TERMINAL_PROMPT=0 GH_PROMPT_DISABLED=1 LC_ALL=C; "
+               "export GIT_OPTIONAL_LOCKS GIT_TERMINAL_PROMPT GH_PROMPT_DISABLED LC_ALL\n"
+               f"{enter}{shlex.join(argv)}\nc=$?; case $c in 127|255) exit 1;; esac; exit $c")
     try:
-        code, out, err = shell(command, None, timeout)
+        code, out, err = shell(command, None if data is None else data.encode("utf-8"), timeout)
     except ConnectionError as exc:
         # Like a git that does not answer: it says nothing about the folder.
         raise subprocess.TimeoutExpired(argv, timeout) from exc
     return subprocess.CompletedProcess(argv, code, out.decode("utf-8", "replace"), err.decode("utf-8", "replace"))
 
 
-def _refuse_on_machine(what: str) -> None:
-    if _machine_shell.get() is not None:
-        raise FolderGitError(f"{what} is only for folders on this computer; ask the agent to do it there")
-
-
-def _run(argv: list[str], timeout: float, cwd: str | None = None) -> subprocess.CompletedProcess[str]:
+def _run(argv: list[str], timeout: float, cwd: str | None = None,
+         data: str | None = None) -> subprocess.CompletedProcess[str]:
+    """``argv`` where the folder is, with ``data`` as its standard input."""
     shell = _machine_shell.get()
     if shell is not None:
-        return _run_there(shell, argv, timeout)
+        return _run_there(shell, argv, timeout, cwd, data)
     return run_with_deadline(
         argv, cwd=cwd, text=True, encoding="utf-8", errors="replace",
-        timeout=timeout, env=_env(),
+        timeout=timeout, env=_env(), **({} if data is None else {"input": data}),
     )
 
 
@@ -241,7 +301,7 @@ def _folder(path: object) -> str:
     if not p.is_absolute():
         raise FolderGitError("the folder path must be absolute")
     if not p.is_dir():
-        raise FolderGitError("the folder does not exist")
+        raise FolderGitError("the folder does not exist", code="folder_missing")
     return str(p)
 
 
@@ -417,14 +477,34 @@ def _worktrees(root: str) -> list[dict[str, Any]]:
     return rows
 
 
+def _folders_in(checkouts: list[str], prefix: str) -> list[str]:
+    """The folder at ``prefix`` in each of the checkouts of the repository, or
+    a checkout's top where its branch has no such folder."""
+    shell = _machine_shell.get()
+    if shell is None:
+        folders = [Path(checkout, prefix) for checkout in checkouts]
+        return [str(folder) if prefix and folder.is_dir() else checkout
+                for folder, checkout in zip(folders, checkouts)]
+    if not prefix or not checkouts:
+        return checkouts
+    folders = [str(PurePosixPath(checkout, prefix)) for checkout in checkouts]
+    try:
+        _code, out, _err = shell("\n".join(f"[ -d {shlex.quote(folder)} ] && echo 1 || echo 0" for folder in folders),
+                                 None, _GIT_TIMEOUT)
+    except ConnectionError:
+        return checkouts
+    there = out.split()
+    return [folder if index < len(there) and there[index] == b"1" else checkouts[index]
+            for index, folder in enumerate(folders)]
+
+
 def _folder_in(checkout: str, prefix: str) -> str:
-    """The folder at ``prefix`` in another checkout of the repository, or
-    that checkout's top where its branch has no such folder."""
-    folder = Path(checkout, prefix)
-    return str(folder) if prefix and folder.is_dir() else checkout
+    return _folders_in([checkout], prefix)[0]
 
 
 def _same_path(a: str, b: str) -> bool:
+    if _machine_shell.get() is not None:
+        return PurePosixPath(a) == PurePosixPath(b)  # git names both by their real path
     try:
         return Path(a).resolve() == Path(b).resolve()
     except OSError:
@@ -454,35 +534,54 @@ def _branches(root: str) -> list[str]:
 
 
 def _open_pr(root: str, branch: str) -> Optional[dict[str, Any]]:
+    """The branch's pull request, or None when it has none.
+
+    Raises when GitHub was not asked or did not answer: that says nothing
+    about the pull request.
+    """
     gh = _which_gh()
     if not gh:
-        return None
-    key = (root, branch)
+        raise gh_missing()
+    key = (_place_key(root), branch)
     now = time.monotonic()
     with _cache_lock:
         entry = _pr_cache.get(key)
-        if entry is not None and now < entry[0]:
-            return entry[1]
-    pr: Optional[dict[str, Any]] = None
+    if entry is None or now >= entry[0]:
+        found: dict[str, Any] | FolderGitError | None
+        try:
+            found = _ask_for_pr(gh, root, branch)
+        except FolderGitError as exc:
+            found = exc
+        entry = (now + _PR_CACHE_TTL_S, found)
+        with _cache_lock:
+            _pr_cache[key] = entry
+    if isinstance(entry[1], FolderGitError):
+        raise entry[1]
+    return entry[1]
+
+
+def _ask_for_pr(gh: str, root: str, branch: str) -> Optional[dict[str, Any]]:
+    import json
     try:
         proc = _run(
             [gh, "pr", "view", branch, "--json", "number,url,state,title,isDraft,statusCheckRollup"], 8, cwd=root)
-    except (OSError, subprocess.TimeoutExpired):
-        with _cache_lock:
-            _pr_cache[key] = (now + _PR_CACHE_TTL_S, None)
+    except subprocess.TimeoutExpired as exc:
+        raise FolderGitError("GitHub did not answer in time", code="gh_offline") from exc
+    except OSError as exc:
+        raise FolderGitError(str(exc)) from exc
+    if proc.returncode:
+        refused = gh_refusal(proc)
+        if refused.code == "pull_not_found":
+            return None
+        raise refused
+    try:
+        data = json.loads(proc.stdout)
+    except ValueError:
         return None
-    if not proc.returncode:
-        import json
-        try:
-            data = json.loads(proc.stdout)
-        except ValueError:
-            data = None
-        if isinstance(data, dict) and data.get("url"):
-            pr = {k: data.get(k) for k in ("number", "url", "state", "title", "isDraft")}
-            pr["checks"] = _checks_summary(data.get("statusCheckRollup"))
-    with _cache_lock:
-        _pr_cache[key] = (now + _PR_CACHE_TTL_S, pr)
-    return pr
+    if not isinstance(data, dict) or not data.get("url"):
+        return None
+    return {**{k: data.get(k) for k in ("number", "url", "state", "title", "isDraft")},
+            "checks": _checks_summary(data.get("statusCheckRollup"))}
 
 
 _PASSED = {"SUCCESS", "NEUTRAL", "SKIPPED"}
@@ -538,7 +637,6 @@ def open_pull_request(path: object, branch: object) -> Optional[dict[str, Any]]:
     takes a URL or a number there, which would read a pull request of any
     repository the owner can see.
     """
-    _refuse_on_machine("looking up a pull request")
     root = _require_repo(path)
     name = branch.strip() if isinstance(branch, str) else ""
     if not name or name.startswith("-"):
@@ -611,16 +709,21 @@ def _status(folder: str, *, include_branches: bool, include_pr: bool, summary: b
     }
     if remote:
         status["remote"] = True
-    elif not summary:
-        status["worktrees"] = [{**row, "folder": _folder_in(row["path"], prefix)} for row in _worktrees(root)]
+    if not summary:
+        rows = _worktrees(root)
+        folders = _folders_in([row["path"] for row in rows], prefix)
+        status["worktrees"] = [{**row, "folder": folder} for row, folder in zip(rows, folders)]
         status["default_branch"] = _default_branch(root)
         status["has_remote"] = _has_remote(root)
         status["gh_available"] = _which_gh() is not None
         status["gh_asks_keychain"] = status["gh_available"] and gh_asks_keychain()
     if include_branches:
         status["branches"] = _branches(root)
-    if include_pr and not remote and info["branch"] and status.get("has_remote"):
-        status["pr"] = _open_pr(root, info["branch"])
+    if include_pr and info["branch"] and status.get("has_remote"):
+        try:
+            status["pr"] = _open_pr(root, info["branch"])
+        except FolderGitError:
+            status["pr"] = None
     return status
 
 
@@ -636,7 +739,7 @@ def _check_branch_name(root: str, branch: object) -> str:
 def _require_place(path: object) -> _Place:
     place = _place(_folder(path))
     if not place:
-        raise FolderGitError("the folder is not inside a Git repository")
+        raise FolderGitError("the folder is not inside a Git repository", code="not_a_repository")
     return place
 
 
@@ -714,8 +817,28 @@ def switch_branch(
 
 def default_worktree_path(root: str, branch: str) -> str:
     slug = re.sub(r"[^A-Za-z0-9._-]+", "-", branch).strip("-.") or "worktree"
-    source = Path(root)
+    source = (PurePosixPath if _machine_shell.get() is not None else Path)(root)
     return str(source.parent / f"{source.name}-worktrees" / slug)
+
+
+def _make_room(target: str) -> None:
+    """Create the folder ``target`` goes in; :class:`FolderGitError` when ``target`` is there."""
+    shell = _machine_shell.get()
+    if shell is None:
+        path = Path(target)
+        if path.exists():
+            raise FolderGitError(f"{target} already exists")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        return
+    quoted, parent = shlex.quote(target), shlex.quote(str(PurePosixPath(target).parent))
+    try:
+        code, _out, err = shell(f"[ ! -e {quoted} ] || exit 3; mkdir -p -- {parent}", None, _GIT_TIMEOUT)
+    except ConnectionError as exc:
+        raise FolderGitError(str(exc)) from exc
+    if code == 3:
+        raise FolderGitError(f"{target} already exists")
+    if code:
+        raise FolderGitError(err.decode("utf-8", "replace").strip() or f"{target} cannot be created")
 
 
 def create_worktree(path: object, branch: object) -> dict[str, Any]:
@@ -726,64 +849,88 @@ def create_worktree(path: object, branch: object) -> dict[str, Any]:
     Returns the status of the folder that opens in it: the one at the same
     place as ``path`` (:func:`_folder_in`).
     """
-    _refuse_on_machine("creating a worktree")
     place = _require_place(path)
     root, prefix = place.root, place.prefix
     name = _check_branch_name(root, branch)
     for row in _worktrees(root):
         if row.get("branch") == name:
             raise FolderGitError(f"branch {name!r} is already checked out at {row['path']}")
-    target = Path(default_worktree_path(root, name))
+    target = default_worktree_path(root, name)
     with _worktree_lock:
-        if target.exists():
-            raise FolderGitError(f"{target} already exists")
-        target.parent.mkdir(parents=True, exist_ok=True)
+        _make_room(target)
         exists = _git(root, "show-ref", "--verify", "--quiet", f"refs/heads/{name}")[0] == 0
         if exists:
-            _git_ok(root, "worktree", "add", "--", str(target), name, timeout=120)
+            _git_ok(root, "worktree", "add", "--", target, name, timeout=120)
         else:
-            _git_ok(root, "worktree", "add", "-b", name, "--", str(target), "HEAD", timeout=120)
-        keep_long_paths(str(target), lambda *args: _git(str(target), *args)[:2])
-    return folder_status(_folder_in(str(target), prefix))
+            _git_ok(root, "worktree", "add", "-b", name, "--", target, "HEAD", timeout=120)
+        if _machine_shell.get() is None:
+            keep_long_paths(target, lambda *args: _git(target, *args)[:2])
+    return folder_status(_folder_in(target, prefix))
 
 
-def create_pull_request(path: object, *, base: object = None) -> dict[str, Any]:
+def _push_owner(root: str) -> Optional[str]:
+    """The GitHub account or organization ``origin`` belongs to."""
+    code, out, _err = _read(root, "remote", "get-url", "origin")
+    found = re.search(r"[/:]([^/:]+)/[^/]+?/?$", out.strip()) if code == 0 else None
+    return found.group(1) if found else None
+
+
+def create_pull_request(
+    path: object, *, base: object = None, title: object = None, body: object = None, draft: bool = False,
+    repository_owner: str | None = None,
+) -> dict[str, Any]:
     """Push the current branch and open a pull request for it.
 
-    Only committed work is included; the PR title and body come from the
-    commits (``gh pr create --fill``). Returns ``{"url", "number"?}``.
+    Only committed work is included. Without ``title`` the title and text
+    come from the commits (``gh pr create --fill``). ``repository_owner`` is
+    the owner of the repository the pull request goes to: when ``origin`` is a
+    fork of it, the branch is named with the fork's owner. Returns ``{"url",
+    "number", "existing"}``.
     """
-    _refuse_on_machine("creating a pull request")
     root = _require_repo(path)
-    gh = shutil.which("gh")
+    gh = _which_gh()
     if not gh:
-        raise FolderGitError("the GitHub CLI (gh) is not installed")
+        raise gh_missing()
+    if title is not None and (not isinstance(title, str) or not title.strip()):
+        raise FolderGitError("the pull request needs a title")
     status = folder_status(root, include_pr=True)
     if status.get("error"):
         raise FolderGitError(status["error"])
     branch = status.get("branch")
     if not branch:
-        raise FolderGitError("check out a branch first; HEAD is detached")
+        raise FolderGitError("check out a branch first; HEAD is detached", code="no_branch")
     if status.get("pr") and str(status["pr"].get("state", "")).upper() == "OPEN":
         return {"url": status["pr"]["url"], "number": status["pr"].get("number"), "existing": True}
     if not status.get("has_remote"):
-        raise FolderGitError("this repository has no 'origin' remote")
+        raise FolderGitError("this repository has no 'origin' remote", code="no_remote")
     target = base.strip() if isinstance(base, str) and base.strip() else status.get("default_branch")
     if not target:
         raise FolderGitError("couldn't determine the base branch")
+    target = _check_branch_name(root, target)
     if branch == target:
-        raise FolderGitError(f"you're on {target}; switch to a feature branch first")
+        raise FolderGitError(f"you're on {target}; switch to a feature branch first", code="no_commits")
     code, out, _ = _git(root, "rev-list", "--count", f"origin/{target}..HEAD")
     if code == 0 and out.strip() == "0":
-        raise FolderGitError(f"no commits ahead of {target}; commit your changes first")
-    _git_ok(root, "push", "-u", "origin", "HEAD", timeout=_NETWORK_TIMEOUT)
+        raise FolderGitError(f"no commits ahead of {target}; commit your changes first", code="no_commits")
+    code, _out, err = _git(root, "push", "-u", "origin", "HEAD", timeout=_NETWORK_TIMEOUT)
+    if code:
+        raise FolderGitError(err or "git push failed", code=problem_of(err))
+    fork = _push_owner(root) if repository_owner else None
+    head = f"{fork}:{branch}" if fork and fork.lower() != str(repository_owner).lower() else branch
+    # The text goes through stdin: it can be longer than a Windows command line.
+    text = str(body or "") if title is not None else None
     try:
         proc = _run(
-            [gh, "pr", "create", "--fill", "--head", branch, "--base", target], _NETWORK_TIMEOUT, cwd=root)
-    except (OSError, subprocess.TimeoutExpired) as exc:
+            [gh, "pr", "create", *(["--fill"] if title is None else ["--title", " ".join(title.split()), "--body-file", "-"]),
+             "--head", head, "--base", target, *(["--draft"] if draft else [])],
+            _NETWORK_TIMEOUT, cwd=root, data=text,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise FolderGitError("GitHub did not answer in time", code="gh_offline") from exc
+    except OSError as exc:
         raise FolderGitError(str(exc)) from exc
     if proc.returncode:
-        raise FolderGitError(proc.stderr.strip() or "gh pr create failed")
+        raise gh_refusal(proc, "gh pr create")
     urls = re.findall(r"https?://\S+", proc.stdout)
     if not urls:
         raise FolderGitError("gh did not report the pull request URL")

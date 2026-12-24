@@ -5,10 +5,13 @@ import importlib
 import os
 import subprocess
 import sys
+import threading
+import time
 
 import pytest
 
 from openprogram.host._platform.ripgrep import ripgrep
+from openprogram.host.cancellation import Cancelled, cancel_scope
 
 grep = importlib.import_module("openprogram.programs.tools.files.grep")
 needs_rg = pytest.mark.skipif(not ripgrep(), reason="ripgrep is not installed")
@@ -115,7 +118,9 @@ def test_a_file_that_cannot_be_opened_does_not_take_the_other_matches(tmp_path, 
         found, note = _search(grep._run_rg, tmp_path, mode)
         assert found.startswith(str(tmp_path / "a.txt"))
         assert note.startswith("[Some files could not be searched, the first: ") and "held.db" in note
-        assert _search(grep._run_rg, tmp_path, mode, pattern="nowhere")[0].startswith("Error: rg exited 2: ")
+        nothing, note = _search(grep._run_rg, tmp_path, mode, pattern="nowhere")
+        assert nothing == "No matches" and note.startswith("[Some files could not be searched, the first: ")
+        assert grep.matching_lines(str(tmp_path), "nowhere") == ([], False, ("UNREADABLE",))
     finally:
         if file is not None:
             file.close()
@@ -126,7 +131,44 @@ def test_a_failed_search_is_reported_and_a_slow_one_ends(tmp_path, monkeypatch):
     (tmp_path / "a").write_text("hit\n")
     assert _search(grep._run_rg, tmp_path, pattern="(")[0].startswith("Error: rg exited 2: ")
     popen = subprocess.Popen
-    monkeypatch.setattr(grep, "_RG_TIMEOUT_SECONDS", 0.2)
+    monkeypatch.setattr(grep, "_SEARCH_SECONDS", 0.2)
     monkeypatch.setattr(grep.subprocess, "Popen", lambda _command, **options: popen(
         [sys.executable, "-c", "import time; time.sleep(30)"], **options))
-    assert _search(grep._run_rg, tmp_path)[0].startswith("Error: rg timed out after 0.2s")
+    assert _search(grep._run_rg, tmp_path)[0].startswith("Error: The search stopped after 0.2 seconds")
+    # What it had printed until then is shown.
+    monkeypatch.setattr(grep.subprocess, "Popen", lambda _command, **options: popen(
+        [sys.executable, "-u", "-c", "import sys, time; sys.stdout.write('a\\0'); time.sleep(30)"], **options))
+    monkeypatch.setattr(grep, "_SEARCH_SECONDS", 3)
+    found = _search(grep._run_rg, tmp_path, "files_with_matches")
+    assert found[0].endswith("a") and found[1].startswith("[The search stopped after 3 seconds; ")
+
+
+@pytest.mark.parametrize("program", [pytest.param("rg", marks=needs_rg), "walk"])
+def test_the_stop_button_ends_a_search(tmp_path, monkeypatch, program):
+    (tmp_path / "a").write_text("hit\n")
+    stop = threading.Event()
+    popen = subprocess.Popen
+    if program == "rg":
+        monkeypatch.setattr(grep.subprocess, "Popen", lambda _command, **options: popen(
+            [sys.executable, "-c", "import time; time.sleep(30)"], **options))
+        threading.Timer(0.3, stop.set).start()
+    else:
+        stop.set()
+    run = grep._run_rg if program == "rg" else grep._run_python_fallback
+    started = time.monotonic()
+    with cancel_scope(stop), pytest.raises(Cancelled):
+        run("hit", str(tmp_path), None, "content", False)
+    assert time.monotonic() - started < 15
+
+
+def test_the_walk_says_when_it_stopped_early(tmp_path, monkeypatch):
+    (tmp_path / "a").write_text("hit\n")
+    monkeypatch.setattr(grep, "_SEARCH_SECONDS", -1)
+    assert "before it had read every file" in grep._run_python_fallback("hit", str(tmp_path), None, "content", False)
+    monkeypatch.setattr(grep, "ripgrep", lambda: None)
+    assert grep.matching_lines(str(tmp_path), "hit") == ([], False, ("TIMEOUT",))
+
+
+def test_a_form_feed_ends_no_line_of_the_walk(tmp_path):
+    (tmp_path / "a").write_bytes(b"one\x0cstill one\r\nhit\r\n")
+    assert _search(grep._run_python_fallback, tmp_path, "content") == [f"{tmp_path / 'a'}:2:hit"]

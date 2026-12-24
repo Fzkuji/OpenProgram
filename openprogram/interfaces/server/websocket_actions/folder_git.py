@@ -13,9 +13,11 @@ request to it; only a page from before ``git_folder_pull_request`` asks so.
 
     in   {"action": "git_folder_pull_request", "path": "/abs", "branch": "name", "asked"?: true}
     out  {"type": "git_folder_pull_request",
-          "data": {"path", "branch", "pr": {...} | null, "asks_keychain"?: true}}
+          "data": {"path", "branch", "pr": {...} | null, "asks_keychain"?: true, "problem"?: {"error", "code"?}}}
 
-``asked`` says that the person asked for it. Without it nothing is looked up
+``problem`` is why GitHub was not asked or did not answer; ``pr`` then says
+nothing. ``pr.repair`` is the state of its automatic repair, where that is on or ended
+without success. ``asked`` says that the person asked for it. Without it nothing is looked up
 where ``gh`` would take its token from macOS' keychain (``asks_keychain``).
 
     in   {"action": "git_switch_branch", "path": "/abs",
@@ -30,13 +32,16 @@ every refusal frame may carry them.
     out  {"type": "git_worktree_created",
           "data": {"path", "ok", "worktree"?: <status of the folder to open in it>, "error"?}}
 
-    in   {"action": "git_create_pr", "path": "/abs", "base"?: "main"}
+    in   {"action": "git_create_pr", "path": "/abs", "base"?: "main",
+          "title"?: str, "body"?: str, "draft"?: bool}
     out  {"type": "git_pr_created",
           "data": {"path", "ok", "url"?, "number"?, "existing"?, "error"?}}
 
+Without ``title`` the title and text come from the commits.
+
 Every request may carry ``machine_id``: the folder is then one on that machine,
-read by the git there when the machine keeps its own files (an SSH host, a WSL
-distribution). ``status`` and ``switch`` work there; the others are refused.
+read and changed by the git and the ``gh`` there when the machine keeps its own
+files (an SSH host, a WSL distribution). ``verified`` is for this computer's folders.
 
 The logic lives in :mod:`openprogram.state.worktree.folder_git`; this module
 only moves it off the event loop (:mod:`.git_reads`) and frames the replies.
@@ -66,15 +71,9 @@ def _there(cmd: dict, call):
         return call
 
     def run():
-        from openprogram.host.machines import get_environment
-        from openprogram.host.machines.remote import RefusedFS, RemoteFS
-        from openprogram.state.worktree import folder_git
+        from openprogram.host.machines.git_folders import where_folder_is
 
-        machine = get_environment(machine_id)
-        if machine is not None and not machine.remote_files:
-            return call()  # it mounts this computer's folders
-        fs = RemoteFS(machine) if machine is not None else RefusedFS(f"machine {machine_id!r} runs no commands")
-        with folder_git.on_machine(fs.run):
+        with where_folder_is(machine_id):
             return call()
 
     return run
@@ -107,9 +106,15 @@ async def handle_git_folder_pull_request(ws, cmd: dict) -> None:
         if not asked and folder_git.gh_asks_keychain():
             return {"pr": None, "asks_keychain": True}
         try:
-            return {"pr": folder_git.open_pull_request(path, branch)}
-        except folder_git.FolderGitError:
-            return {"pr": None}
+            pr = folder_git.open_pull_request(path, branch)
+        except folder_git.FolderGitError as exc:
+            return {"pr": None, "problem": exc.as_dict()}
+        if pr and pr.get("number"):
+            from openprogram.operations import pull_request_repair
+            repair = pull_request_repair.status(pr["url"], pr["number"])
+            if repair["status"] != "off":
+                pr = {**pr, "repair": repair}
+        return {"pr": pr}
 
     found = await shared_git_read(("pull_request", _machine_id(cmd), str(path), str(branch), asked), f"{path}\x00github",
                                   _there(cmd, read))
@@ -181,6 +186,15 @@ def _worktree_allowed_for_authority(wt: Any, auth: dict[str, Any] | None) -> boo
     return True
 
 
+def _create_pull_request(cmd: dict) -> dict[str, Any]:
+    from openprogram.state.worktree import folder_git, pull_requests
+
+    if cmd.get("title") is None:
+        return folder_git.create_pull_request(cmd.get("path"), base=cmd.get("base"))
+    return pull_requests.create(cmd.get("path"), title=cmd.get("title"), body=cmd.get("body"),
+                                base=cmd.get("base"), draft=cmd.get("draft") is True)
+
+
 async def handle_git_create_pr(ws, cmd: dict) -> None:
     from openprogram.runtime.verification.gates import (
         open_verified_worktree_pr,
@@ -196,6 +210,12 @@ async def handle_git_create_pr(ws, cmd: dict) -> None:
         or os.environ.get("OPENPROGRAM_VERIFIED_PR_GATE", "").strip().lower()
         in {"1", "true", "yes", "on"}
     )
+    if verified and _machine_id(cmd):
+        # The gates run the project's checks in a folder of this computer.
+        await _reply(ws, "git_pr_created", {
+            "path": path, "ok": False, "code": "verification_failed",
+            "error": "the checks before a pull request run only for folders on this computer"})
+        return
     if verified:
         worktree_id = cmd.get("worktree_id")
         if isinstance(worktree_id, str) and worktree_id.strip():
@@ -288,14 +308,12 @@ async def handle_git_create_pr(ws, cmd: dict) -> None:
                 )
                 return
             await _mutation(ws, cmd, "git_pr_created", lambda: {
-                **folder_git.create_pull_request(cmd.get("path"), base=cmd.get("base")),
+                **_create_pull_request(cmd),
                 "verification": preflight,
             }, network=True)
             return
 
-    await _mutation(ws, cmd, "git_pr_created", lambda: folder_git.create_pull_request(
-        cmd.get("path"), base=cmd.get("base"),
-    ), network=True)
+    await _mutation(ws, cmd, "git_pr_created", lambda: _create_pull_request(cmd), network=True)
 
 
 ACTIONS = {

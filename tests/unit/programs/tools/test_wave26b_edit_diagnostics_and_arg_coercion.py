@@ -123,7 +123,7 @@ def test_edit_ambiguous_reports_exact_and_normalized_line_numbers(worktree):
             "new_string": "x = 2\n",
         },
     )
-    assert f"occurs 2 times in {ws_file} (at lines 1, 3) after normalizing trailing whitespace" in out_norm
+    assert f"occurs 2 times in {ws_file} (at lines 1, 3) after normalizing line endings and trailing whitespace" in out_norm
 
     # Deterministic guarantee: plan_edit itself never fuzzy-applies.
     assert plan_edit("def f(a, b):\n    pass\n", "def f(a, c):\n    pass", "x").status == "not_found"
@@ -191,6 +191,7 @@ def test_remote_and_mesh_edit_include_closest_match_and_ambiguous_lines():
     @dataclass
     class _Machine:
         id: str = "ssh-fake-node"
+        method: str = "ssh"
 
     class _FakeRemoteFS:
         machine = _Machine()

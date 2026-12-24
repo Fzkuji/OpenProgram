@@ -85,6 +85,8 @@ export interface ChatSubmitOptions {
   dispatchFunction: FunctionDispatcher;
   /** Where `@path` mentions resolve: this chat's working directory. */
   mentionScope?: MentionScope | null;
+  /** `/voice`: start or end the voice conversation of a chat. */
+  toggleVoice?: (chat: string) => void;
 }
 
 /** Where a message typed during a run goes: `steer` adds it to the current
@@ -169,6 +171,7 @@ export function useChatSubmit({
   fastSupported,
   dispatchFunction,
   mentionScope = null,
+  toggleVoice,
 }: ChatSubmitOptions) {
   const owner = activeChatKey ?? currentSessionId;
   // Lets the server's answer to a returned send take its copy out again.
@@ -292,6 +295,7 @@ export function useChatSubmit({
       busy: isRunning || Boolean(openDecisionFor(owner)),
       sendChat: sendSlashChat,
       sendCommand: sendSlashCommand,
+      toggleVoice: () => { if (owner) toggleVoice?.(owner); },
       ...(own ? { setInput: (value: string) => addToDraft(owner, value) } : {}),
     });
     if (!outcome) return false;
@@ -303,7 +307,7 @@ export function useChatSubmit({
     if (outcome === "ran" || outcome === "filled") setHistoryIndex(-1);
     slash.close();
     return true;
-  }, [activeChatKey, currentSessionId, slash, isRunning, sendSlashChat, sendSlashCommand, setComposerInputFor, setHistoryIndex]);
+  }, [activeChatKey, currentSessionId, slash, isRunning, sendSlashChat, sendSlashCommand, setComposerInputFor, setHistoryIndex, toggleVoice]);
 
   /** Send the draft, or `own` in its place. False when nothing was sent and
    *  `own` is still the caller's to keep; the draft then stays in its box. */

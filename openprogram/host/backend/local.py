@@ -14,6 +14,7 @@ import os
 import shlex
 import subprocess
 from dataclasses import replace
+from functools import lru_cache
 from typing import Any
 
 from openprogram.host.backend.base import Backend, RunResult, decode_maybe
@@ -25,6 +26,18 @@ from openprogram.host._platform import command_shell
 from openprogram.host._platform.terminal import git_bash_invocation, powershell_invocation
 
 log = logging.getLogger(__name__)
+
+
+@lru_cache(maxsize=1)
+def offer_bundled_programs() -> None:
+    """Put the programs OpenProgram brings for commands on ``PATH``, once in this process."""
+    from openprogram.host._platform.ripgrep import offer_bundled_ripgrep
+    from openprogram.state.paths import get_state_dir
+
+    try:
+        offer_bundled_ripgrep(get_state_dir() / "cache" / "commands")
+    except OSError as exc:
+        log.warning("commands do not find the bundled ripgrep: %s", exc)
 
 
 def _invocation(command: str, cwd: str | None = None, *,
@@ -47,6 +60,7 @@ def _invocation(command: str, cwd: str | None = None, *,
     ``refuse`` — silently running the command unprotected is how a
     security setting turns into a placebo.
     """
+    offer_bundled_programs()
     if policy is None:
         policy = _sandbox.resolve_policy()
     from openprogram.host.sandbox.recoverable_delete import (

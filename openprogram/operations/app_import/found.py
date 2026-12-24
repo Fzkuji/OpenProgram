@@ -10,14 +10,19 @@ from openprogram.state.store.session.external_import.model import (
     AGENT_LABELS, ANTIGRAVITY, CLAUDE_CODE, CODEX, CURSOR, HERMES,
 )
 
-APPS = {app: AGENT_LABELS[app] for app in (CLAUDE_CODE, CODEX, CURSOR, ANTIGRAVITY, HERMES)}
+CLAUDE_DESKTOP = "claude-desktop"
+#: What the folders of projects hold for whichever agent works there.
+PROJECTS = "projects"
+APPS = {CLAUDE_CODE: AGENT_LABELS[CLAUDE_CODE], CLAUDE_DESKTOP: "Claude Desktop",
+        **{app: AGENT_LABELS[app] for app in (CODEX, CURSOR, ANTIGRAVITY, HERMES)}, PROJECTS: "Projects"}
 
-MCP, SKILL, COMMAND = "mcp", "skill", "command"
-INSTRUCTIONS, MEMORY, SETTING = "instructions", "memory", "setting"
-KINDS = (MCP, SKILL, COMMAND, INSTRUCTIONS, MEMORY, SETTING)
+MCP, SKILL, COMMAND, PLUGIN, HOOK = "mcp", "skill", "command", "plugin", "hook"
+INSTRUCTIONS, RULE_FILE, MEMORY, SETTING = "instructions", "rule_file", "memory", "setting"
+KINDS = (MCP, SKILL, COMMAND, PLUGIN, HOOK, INSTRUCTIONS, RULE_FILE, MEMORY, SETTING)
 
-#: Not here yet; here already; its name is taken here by something else.
-NEW, PRESENT, TAKEN = "new", "present", "taken"
+#: Not here yet; here already; its name is taken here by something else;
+#: brought over before and changed there since.
+NEW, PRESENT, TAKEN, UPDATE = "new", "present", "taken", "update"
 
 #: Stands for a secret that is not copied.
 SECRET_PLACEHOLDER = "[secret removed]"
@@ -52,6 +57,8 @@ class Found:
     target: str = ""
     #: The app whose copy of the same thing is listed before this one.
     same_as: str = ""
+    #: The folder of the project it is for; "" for every project.
+    folder: str = ""
 
     @property
     def id(self) -> str:
@@ -62,9 +69,18 @@ class Found:
             "id": self.id, "app": self.app, "app_label": APPS[self.app], "kind": self.kind,
             "name": self.name, "source": self.source, "detail": self.detail,
             "secrets": self.secrets, "missing": self.missing, "notes": self.notes,
-            "state": self.state, "target": self.target, "same_as": self.same_as,
-            "suggested": self.suggested and self.state == NEW and not self.same_as,
+            "state": self.state, "target": self.target, "same_as": self.same_as, "folder": self.folder,
+            "suggested": self.suggested and self.state in (NEW, UPDATE) and not self.same_as,
         }
+
+
+class NotImported(ValueError):
+    """Why an item was not copied. ``code`` and ``values`` let a client say it in its own language."""
+
+    def __init__(self, code: str, text: str, **values: str) -> None:
+        super().__init__(text)
+        self.code = code
+        self.values = values
 
 
 def without_secrets(text: str) -> tuple[str, list[str]]:

@@ -394,7 +394,8 @@ def _target_hits_openprogram(
 
     op_root = (repo_root / "openprogram").resolve() if repo_root is not None else None
     candidate = Path(cleaned)
-    if candidate.is_absolute():
+    # A path without a drive is absolute too: Git Bash writes those on Windows.
+    if candidate.is_absolute() or posix.startswith("/"):
         try:
             resolved = candidate.resolve()
         except OSError:
@@ -407,8 +408,8 @@ def _target_hits_openprogram(
         # they actually point inside ``repo_root / "openprogram"``. Other external
         # absolute ``openprogram/...`` paths (worktrees, alt copies, synthetic
         # ``/repo/openprogram/...`` in tests) remain flagged.
-        temp_prefixes = ("/tmp", "/private/tmp", "/var/folders", tempfile.gettempdir())
-        resolved_temp_prefixes = tuple(str(Path(pref).resolve()) for pref in temp_prefixes)
+        temp_prefixes = ("/tmp", "/private/tmp", "/var/folders", Path(tempfile.gettempdir()).as_posix())
+        resolved_temp_prefixes = tuple(Path(pref).resolve().as_posix() for pref in temp_prefixes)
         posix_resolved = resolved.as_posix()
         if any(
             posix == pref or posix.startswith(pref + "/")

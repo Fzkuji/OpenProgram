@@ -109,6 +109,11 @@ class ChannelLink(Protocol):
     def flatten_tables(self, text: str) -> str:
         """``text`` with each Markdown table written one line per row."""
 
+    def limit_line(self, view: dict[str, Any]) -> str:
+        """Whether and when a conversation that a usage limit ended goes on, as the chat says it
+        (``view`` as ``limit_continuation.view`` gives it, or with the state ``ended`` for a
+        continued turn that failed for another reason)."""
+
 
 _link: ChannelLink | Any | None = None
 
@@ -187,9 +192,14 @@ def flatten_tables(text: str) -> str:
     return str(require().flatten_tables(text))
 
 
+def limit_line(view: dict[str, Any]) -> str:
+    return str(require().limit_line(view))
+
+
 __all__ = [
     "ChannelLink", "ChannelTurn", "ChannelsUnavailable", "ReplyDelivery", "SendOutcome",
     "register", "unregister", "current", "require",
     "send_message", "post_message", "account_ids", "peer_bindings",
     "active_turn", "take_send", "sends_per_turn", "owner_peer", "open_reply", "flatten_tables",
+    "limit_line",
 ]

@@ -15,14 +15,18 @@ import {
   Code2,
   Cpu,
   FolderKanban,
+  GitPullRequest,
   History,
+  Import,
   MessageSquare,
   MessageSquarePlus,
+  Mic,
   Pin,
   Plug,
   Puzzle,
   Settings,
   ShieldCheck,
+  Workflow,
   type LucideProps,
 } from "lucide-react";
 import {
@@ -47,6 +51,7 @@ import { channelBrand } from "@/lib/channels/channel-brands";
 import { agentName } from "@/lib/models/harnesses";
 import { desktopBridge } from "@/lib/desktop/desktop-bridge";
 import { openReportProblem } from "@/lib/support/report-problem";
+import { pullRequestsOpener } from "@/components/chat/top-bar/chips/git-chip-registry";
 import { useTranslation } from "@/lib/i18n";
 import { navigate } from "@/lib/nav/navigate";
 import { useSessionStore, type AgenticFunction } from "@/lib/session-store";
@@ -347,12 +352,14 @@ export function CommandPaletteDialog({ onClose }: { onClose: () => void }) {
     [functions, search],
   );
 
+  const activeChatKey = useSessionStore((s) => s.activeChatKey);
+  const openPulls = pullRequestsOpener(activeChatKey ?? null);
   const pages: Array<{ id: string; label: string; path: string; icon: Icon; keywords?: string[]; open?: () => void }> = useMemo(
     () => [
       { id: "agents", label: t("nav.agents"), path: "/agents", icon: Bot },
       { id: "programs", label: text("Programs", "程序"), path: "/programs", icon: Code2, keywords: ["programs", "程序"] },
       { id: "skills", label: t("nav.skills"), path: "/skills", icon: Cpu },
-      { id: "mcp", label: "MCP", path: "/mcp", icon: Plug, keywords: ["mcp"] },
+      { id: "mcp", label: "MCP", path: "/mcp", icon: Plug, keywords: ["mcp", "connect", "services", "gmail", "calendar", "drive", "slack", "microsoft 365", "notion", "github", "连接", "服务", "邮件", "日历"] },
       { id: "plugins", label: text("Plugins", "插件"), path: "/plugins", icon: Puzzle, keywords: ["plugins", "插件"] },
       { id: "applications", label: text("Applications", "应用"), path: "/applications", icon: Blocks },
       { id: "projects", label: t("nav.projects"), path: "/projects", icon: FolderKanban },
@@ -360,11 +367,15 @@ export function CommandPaletteDialog({ onClose }: { onClose: () => void }) {
       { id: "memory", label: t("nav.memory"), path: "/memory", icon: Brain },
       { id: "tasks", label: t("nav.tasks"), path: "/tasks", icon: CalendarDays },
       { id: "permissions", label: `${t("settings.title")} · ${t("settings.tab.permissions")}`, path: "/settings/permissions", icon: ShieldCheck, keywords: ["permissions", "access", "accessibility", "screen recording", "权限", "屏幕录制", "辅助功能"] },
+      { id: "voice", label: `${t("settings.title")} · ${t("settings.tab.voice")}`, path: "/settings/voice", icon: Mic, keywords: ["voice", "microphone", "dictation", "read aloud", "speech", "语音", "麦克风", "听写", "朗读"] },
       { id: "backup", label: `${t("settings.title")} · ${t("settings.tab.backup")}`, path: "/settings/backup", icon: ArchiveRestore, keywords: ["backup", "restore", "备份", "恢复"] },
+      { id: "import", label: `${t("settings.title")} · ${t("settings.tab.import")}`, path: "/settings/import", icon: Import, keywords: ["import", "claude code", "codex", "cursor", "导入"] },
+      { id: "hooks", label: `${t("settings.title")} · ${t("settings.tab.hooks")}`, path: "/settings/hooks", icon: Workflow, keywords: ["hooks", "events", "automation", "事件", "自动运行"] },
       { id: "settings", label: t("settings.title"), path: "/settings/general", icon: Settings },
       { id: "report-problem", label: text("Report a problem", "报告问题"), path: "", icon: Bug, keywords: ["bug", "feedback", "diagnostics", "反馈", "诊断"], open: openReportProblem },
+      ...(openPulls ? [{ id: "pull-requests", label: text("Pull requests of this repository", "此仓库的拉取请求"), path: "", icon: GitPullRequest, keywords: ["pull requests", "github", "review", "merge", "pr", "拉取请求", "合并", "审阅"], open: openPulls }] : []),
     ],
-    [t, text],
+    [t, text, openPulls],
   );
 
   const allMatchedNewSession = matchesPaletteTokens(

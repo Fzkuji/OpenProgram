@@ -17,7 +17,8 @@ bearer it sends, ``owner_auth``):
   for one of OpenProgram's models (a ``provider/model`` id) is served as any
   other gateway turn;
 * a turn for one of ChatGPT's own models goes on to OpenAI's backend
-  (:data:`CODEX_BASE`) as Codex sent it (:func:`relay_turn`), on the
+  (:data:`CODEX_BASE`) as Codex sent it but for the secrets request
+  redaction hides (:func:`relay_masked`, :func:`relay_turn`), on the
   account Codex is signed in to, or, that one spent, the next of its
   accounts in turn with room (``codex_accounts.turn_order``), with that
   account's access token in place of what it carried; one the backend turns
@@ -240,6 +241,7 @@ def _turn_of(headers: Mapping[str, str], body: bytes) -> tuple[str, bool]:
     user's (In turn moves on there) rather than going on after a tool call."""
     try:
         encoding = next((v for k, v in headers.items() if k.lower() == "content-encoding"), "")
+        from ..masking import decoded
         data = json.loads(decoded(body, encoding) or b"{}")
     except Exception:  # noqa: BLE001 - not read: no model, a turn of its own
         return "", True
@@ -249,6 +251,25 @@ def _turn_of(headers: Mapping[str, str], body: bytes) -> tuple[str, bool]:
     last = items[-1] if items and isinstance(items[-1], dict) else {}
     new_turn = not items or (last.get("role") == "user" and last.get("type", "message") == "message")
     return str(data.get("model") or ""), new_turn
+
+
+async def relay_masked(method: str, rest: str, query: str, headers: Mapping[str, str], body: bytes,
+                       sign: Optional[SignIn] = None) -> Upstream:
+    """A request passed on with its keys, tokens and passwords as placeholders
+    and the reply with the real values (``masking.py``), as Codex sent it when
+    there are none or request redaction is off: a turn on Codex's accounts in
+    turn (:func:`relay_turn`), any other request on ``sign``."""
+    from ..masking import masked_bytes, restored_bytes
+    path = "/" + rest.strip("/")
+    body, headers, vault = await masked_bytes(body, headers, "codex", note="responses" if path == "/responses" else "",
+                                              keep=path == "/responses/compact")
+    upstream = await (relay_turn(method, rest, query, headers, body) if sign is None
+                      else relay(method, rest, query, headers, body, sign))
+    if vault is None:
+        return upstream
+    kind = next((value for name, value in upstream.headers.items() if name.lower() == "content-type"), "")
+    kept = {name: value for name, value in upstream.headers.items() if name.lower() != "content-length"}
+    return Upstream(upstream.status, kept, restored_bytes(upstream.body, kind, vault))
 
 
 async def relay_turn(method: str, rest: str, query: str, headers: Mapping[str, str], body: bytes) -> Upstream:
@@ -302,24 +323,6 @@ async def relay_turn(method: str, rest: str, query: str, headers: Mapping[str, s
     if last is None:
         raise GatewayError(401, "unauthorized", "none of Codex's ChatGPT accounts can be used now; sign in again")
     return last
-
-
-def decoded(body: bytes, encoding: str) -> bytes:
-    """A request body as JSON bytes: Codex sends a ChatGPT turn zstd-compressed
-    (``request_compression.py``)."""
-    encoding = (encoding or "").strip().lower()
-    if encoding in ("", "identity"):
-        return body
-    if encoding == "zstd":
-        import zstandard
-        return zstandard.ZstdDecompressor().decompressobj().decompress(body)
-    if encoding == "gzip":
-        import gzip
-        return gzip.decompress(body)
-    if encoding in ("deflate", "br"):
-        import zlib
-        return zlib.decompress(body)
-    raise ValueError(f"a body in {encoding!r} is not one the gateway reads")
 
 
 # The model list (magpie codexModels, codexMerged, CodexDesktopCatalog)

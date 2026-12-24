@@ -68,6 +68,7 @@ def _write_mcp_config(home_dir: Path, servers: dict[str, dict]) -> Path:
 
 def _setup_clean_home(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
     monkeypatch.delenv("OPENPROGRAM_PROFILE", raising=False)
     monkeypatch.delenv("OPENPROGRAM_DATA_DIR", raising=False)
     return tmp_path

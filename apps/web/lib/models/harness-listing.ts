@@ -7,7 +7,7 @@
 import { wsRequest } from "@/lib/net/ws/ws-request";
 import { jsonFetch } from "@/lib/net/fetch-client";
 import { useSessionStore } from "@/lib/session-store";
-import type { Harness } from "./harnesses";
+import { MachineListingError, rememberAddedNames, type Harness } from "./harnesses";
 
 export { harnessQueryKey } from "./harnesses";
 
@@ -23,21 +23,65 @@ function messagesFirst(sessionId: string): Promise<void> {
   });
 }
 
-/** The harnesses on the machine `sessionId` runs on (this computer without one). */
-export async function listHarnesses(sessionId: string | null): Promise<Harness[]> {
+interface Listing {
+  harnesses?: Harness[];
+  machine_error?: string;
+  machine_error_code?: string;
+  machine_name?: string;
+}
+
+/** The project's machine was removed, is switched off, or carries no program's streams. */
+function refused(reply: Listing): void {
+  if (reply.machine_error) throw new MachineListingError(reply.machine_error, reply.machine_error_code, reply.machine_name);
+}
+
+/** The harnesses on the machine `sessionId` runs on (this computer without one).
+ *  `projectId` names the project when its folder is on a WSL distribution or an
+ *  SSH host: a new chat has no session that says so. */
+export async function listHarnesses(sessionId: string | null, projectId?: string): Promise<Harness[]> {
   if (sessionId) await messagesFirst(sessionId);
-  const reply = await wsRequest<{ harnesses?: Harness[] }>(
-    "list_harnesses", sessionId ? { session_id: sessionId } : {}, "harnesses_list",
-    // Reading Codex starts its app-server once: allow it the seconds that take.
-    { requestId: true }, 30000,
+  const reply = await wsRequest<Listing>(
+    "list_harnesses", chatOf(sessionId, projectId), "harnesses_list",
+    // Reading Codex starts its app-server once: allow it the seconds that take,
+    // and each reading of another machine a connection.
+    { requestId: true }, projectId ? 90_000 : 30_000,
   );
-  if (reply?.harnesses) return reply.harnesses.map(normalized);
-  const read = await jsonFetch<{ harnesses?: Harness[] }>("/api/harnesses");
-  return (read.harnesses ?? []).map(normalized);
+  if (reply) refused(reply);
+  if (reply?.harnesses) return listed(reply.harnesses);
+  const read = await jsonFetch<Listing>(
+    `/api/harnesses${projectId ? `?project_id=${encodeURIComponent(projectId)}` : ""}`,
+  );
+  refused(read);
+  return listed(read.harnesses ?? []);
+}
+
+function listed(rows: Harness[]): Harness[] {
+  rememberAddedNames(rows);
+  return rows.map(normalized);
+}
+
+function chatOf(sessionId: string | null, projectId?: string) {
+  return { ...(sessionId ? { session_id: sessionId } : {}), ...(projectId ? { project_id: projectId } : {}) };
 }
 
 function normalized(harness: Harness): Harness {
   return { ...harness, models: harness.models ?? [], agents: harness.agents ?? [] };
+}
+
+/** Ask an ACP agent on the machine `sessionId` runs on whether it is signed in and which
+ *  models it has. No message is sent to it; it is started for as long as that takes. */
+export async function checkHarness(sessionId: string | null, harness: string, projectId?: string): Promise<Harness | undefined> {
+  const reply = await wsRequest<{ harness?: Harness }>(
+    "check_harness", { harness, ...chatOf(sessionId, projectId) }, "harness_checked",
+    { requestId: true }, 150_000,
+  );
+  // With no socket only this computer's own agents can be asked.
+  if (!reply && projectId) return undefined;
+  return checked(reply ?? await jsonFetch<{ harness?: Harness }>(`/api/harnesses/${encodeURIComponent(harness)}/check`, { method: "POST" }));
+}
+
+function checked(reply: { harness?: Harness }): Harness | undefined {
+  return reply.harness ? normalized(reply.harness) : undefined;
 }
 
 export interface HarnessUpdate {

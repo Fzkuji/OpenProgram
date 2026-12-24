@@ -56,10 +56,12 @@ Design: docs/reference/design/integrations/computer-use/machines-and-targets.htm
 ## Files in this directory
 
 - **`check.py`** — Reachability checks: one quick round trip to a machine
+- **`git_folders.py`** — Git and ``gh`` for a folder on another machine
 - **`here.py`** — Whether an address reaches this computer
 - **`kinds.py`** — Connection methods: how a device is reached
 - **`peer.py`** — Another OpenProgram: a machine reached through its own Worker
 - **`remote.py`** — File access on a machine whose shell keeps files there (``Shell.remote_files`` in ``host.backend``)
+- **`search.py`** — Finding files and text on a machine that keeps its own files, through its shell
 - **`shells.py`** — The connection methods commands run through, ``ssh``, ``wsl`` and ``docker``, as machine kinds
 - **`status.py`** — Connection state of each machine: what the project picker, the sidebar and the composer show beside its icon
 

@@ -9,8 +9,9 @@ of two shapes:
 * Claude Code's ``hooks/hooks.json``: ``{"hooks": {"PreToolUse":
   [{"matcher": "Bash|Write", "hooks": [{"type": "command", "command":
   "${CLAUDE_PLUGIN_ROOT}/check.sh"}]}]}}``. Its events map onto bus events
-  (:data:`CLAUDE_EVENTS`); ``matcher`` is a regular expression over the
-  tool name; ``${CLAUDE_PLUGIN_ROOT}`` is the plugin directory.
+  (:data:`CLAUDE_EVENTS`); ``matcher`` names tools as Claude Code does or as
+  OpenProgram does (``runtime/events/claude_hooks.py``);
+  ``${CLAUDE_PLUGIN_ROOT}`` is the plugin directory.
 
 Each command follows the protocol of ``events/shell_hooks.py`` (the event
 as JSON on stdin; on a gate event exit 2 denies with stderr as the reason)
@@ -41,23 +42,10 @@ import sys
 from dataclasses import dataclass, field, replace
 from typing import Any
 
+from openprogram.runtime.events.claude_hooks import CLAUDE_EVENTS, condition_holds, matches
 from openprogram.runtime.events.registry import EVENTS
 
 _log = logging.getLogger(__name__)
-
-#: Claude Code hook events and the bus events they subscribe to.
-CLAUDE_EVENTS: dict[str, str] = {
-    "PreToolUse": "tool.before",
-    "PostToolUse": "tool.after",
-    "PostToolUseFailure": "tool.failed",
-    "UserPromptSubmit": "chat.before_send",
-    "Stop": "turn.stop",
-    "SessionStart": "session.start",
-    "SubagentStart": "subagent.start",
-    "SubagentStop": "subagent.stop",
-    "PreCompact": "context.pre_compact",
-    "Notification": "notification.emit",
-}
 
 
 @dataclass(frozen=True)
@@ -68,6 +56,8 @@ class CommandHook:
     command: str
     timeout: float = 60.0
     matcher: str = ""
+    # A permission rule the call has to be one of, as ``if`` in the manifest.
+    condition: str = ""
     entry: dict = field(default_factory=dict, compare=False, hash=False)
     shell: str = "bash"
     args: tuple[str, ...] | None = None
@@ -226,8 +216,8 @@ def command_hooks(value: Any, root: str = "") -> list[CommandHook]:
                 if not isinstance(item, dict):
                     continue
                 if item.get("type") in ("http", "prompt"):
-                    found.append(CommandHook(bus_event, "", _timeout(item),
-                                             str(entry.get("matcher") or ""), dict(item)))
+                    found.append(CommandHook(bus_event, "", _timeout(item), str(entry.get("matcher") or ""),
+                                             condition=str(item.get("if") or ""), entry=dict(item)))
                     continue
                 if item.get("type", "command") != "command":
                     continue
@@ -250,30 +240,15 @@ def command_hooks(value: Any, root: str = "") -> list[CommandHook]:
                     in_powershell = _powershell_plugin_root(command, root, call=False)
                     command, _ = hook.placed(root)
                 found.append(replace(hook, command=command, timeout=_timeout(item),
-                                     matcher=str(entry.get("matcher") or ""), shell=shell,
+                                     matcher=str(entry.get("matcher") or ""),
+                                     condition=str(item.get("if") or ""), shell=shell,
                                      args=None if args is None else tuple(args),
                                      powershell_command=in_powershell))
     return found
 
 
 def _matches(hook: CommandHook, event) -> bool:
-    if not hook.matcher or hook.matcher == "*":
-        return True
-    payload = getattr(event, "payload", None) or {}
-    ev_type = str(getattr(event, "type", "") or hook.event or "")
-    if ev_type.startswith("subagent."):
-        target = str(payload.get("agent") or "")
-    elif ev_type == "notification.emit":
-        target = str(payload.get("level") or payload.get("title") or "")
-    elif ev_type == "context.pre_compact":
-        # Claude Code's PreCompact matchers name the trigger: manual or auto.
-        target = str(payload.get("trigger") or "")
-    else:
-        target = str(payload.get("tool") or "")
-    try:
-        return re.fullmatch(hook.matcher, target) is not None
-    except re.error:
-        return hook.matcher == target
+    return matches(hook.matcher, event) and condition_holds(hook.condition, event)
 
 
 def _community_hook_cwd() -> str:
@@ -344,9 +319,14 @@ def mount(ctx, hook: CommandHook) -> str:
                 f"To run them without a sandbox, set {ctx.name} to verified in {paths.trust_file()} "
                 "and reload the plugin")
     plugin_root = str(getattr(ctx, "root", "") or "").strip()
-    w_roots = () if level == "community" else ((plugin_root,) if plugin_root else ())
+    # What it keeps across updates is its own to write, also in the sandbox.
+    data = str(paths.data_dir(ctx.name)) if plugin_root else ""
+    if data:
+        os.makedirs(data, exist_ok=True)
+    w_roots = tuple(filter(None, (data, plugin_root if level != "community" else "")))
     hook_cwd = _community_hook_cwd() if level == "community" else (plugin_root or None)
-    extra_env = {"CLAUDE_PLUGIN_ROOT": plugin_root, "PLUGIN_ROOT": plugin_root} if plugin_root else None
+    extra_env = {"CLAUDE_PLUGIN_ROOT": plugin_root, "PLUGIN_ROOT": plugin_root,
+                 "CLAUDE_PLUGIN_DATA": data} if plugin_root else None
     args = None if hook.args is None else list(hook.args)
     if kind == "gate":
         gate = make_shell_gate(

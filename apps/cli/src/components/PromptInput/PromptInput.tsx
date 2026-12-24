@@ -3,7 +3,7 @@ import { Box, Text, useDeclaredCursor, useInput } from '../../runtime/index';
 import { PromptInputHelpMenu } from './PromptInputHelpMenu.js';
 import { FileMenu } from './FileMenu.js';
 import { allSlashCommands, SlashCommand } from '../../commands/registry.js';
-import { fileCompletions, findAtToken, FileMatch } from '../../utils/fileCompletions.js';
+import { conversationFiles, fileCompletions, findAtToken, FileMatch, FoundFiles, mentionText } from '../../utils/fileCompletions.js';
 import { usePanelWidth } from '../../utils/useTerminalWidth.js';
 import { useColors } from '../../theme/ThemeProvider.js';
 import type { ColorTheme } from '../../theme/themes.js';
@@ -37,7 +37,7 @@ import {
 } from '../../utils/vim.js';
 
 export interface PromptInputProps {
-  /** Send now; `attachments` are the images and PDFs whose placeholder
+  /** Send now; `attachments` are the images and files whose placeholder
    *  is still in the text. */
   onSubmit: (text: string, attachments?: PendingAttachment[]) => void;
   /** Enter while busy: hold the message until the turn ends. */
@@ -71,6 +71,8 @@ export interface PromptInputProps {
   /** Conversation and branch. Text persists, attachment bytes stay in this REPL. */
   draftKey?: string | null;
   drafts?: EditorDrafts;
+  /** The conversation, whose folder `@` lists files of. */
+  conversationId?: string;
   /** Vim keybindings (the `editor.vim_mode` setting, utils/vim.ts). */
   vim?: boolean;
 }
@@ -82,7 +84,9 @@ export const filterCommands = (filter: string): SlashCommand[] => {
   const needle = filter.replace(/^\//, '').trimStart().split(/\s/, 1)[0].toLowerCase();
   const commands = allSlashCommands();
   if (!needle) return commands;
-  return commands.filter((c) => c.name.toLowerCase().includes(needle));
+  // Enter runs the first one, so the command typed whole comes before those that only contain it.
+  const rank = ({ name }: SlashCommand) => (name.toLowerCase() === needle ? 0 : name.toLowerCase().startsWith(needle) ? 1 : 2);
+  return commands.filter((c) => c.name.toLowerCase().includes(needle)).sort((a, b) => rank(a) - rank(b));
 };
 
 const visibleInput = (text: string): string => text.replace(/\n/g, '↵ ');
@@ -280,6 +284,7 @@ export const PromptInput: React.FC<PromptInputProps> = ({
   onShowShortcuts,
   draftKey,
   drafts,
+  conversationId,
   onQueue,
   queued = [],
   onTakeQueued,
@@ -355,14 +360,28 @@ export const PromptInput: React.FC<PromptInputProps> = ({
   // Detect an "@partial" token before the cursor — when present we open
   // the file completion menu and drive it with ↑↓/tab/enter.
   const atToken = useMemo(() => findAtToken(value, cursor), [value, cursor]);
-  const fileMatches = useMemo<FileMatch[]>(() => {
-    if (!atToken) return [];
+  const partial = atToken?.partial;
+  const ownFiles = useMemo<FileMatch[]>(() => {
+    if (partial === undefined || conversationId) return [];
     try {
-      return fileCompletions(atToken.partial);
+      return fileCompletions(partial);
     } catch {
       return [];
     }
-  }, [atToken]);
+  }, [partial, conversationId]);
+  const [answered, setAnswered] = useState<FoundFiles & { partial: string } | null>(null);
+  useEffect(() => {
+    if (partial === undefined || !conversationId) return;
+    const asked = new AbortController();
+    const timer = setTimeout(() => {
+      void conversationFiles(partial, conversationId, asked.signal).then((found) => {
+        if (!asked.signal.aborted) setAnswered({ partial, ...found });
+      });
+    }, 60);
+    return () => { clearTimeout(timer); asked.abort(); };
+  }, [partial, conversationId]);
+  const searchingFiles = partial !== undefined && !!conversationId && answered?.partial !== partial;
+  const fileMatches = conversationId ? (partial === undefined ? [] : answered?.matches ?? []) : ownFiles;
   const [fileIndex, setFileIndex] = useState(0);
   useEffect(() => {
     if (fileIndex >= fileMatches.length) setFileIndex(0);
@@ -635,10 +654,11 @@ export const PromptInput: React.FC<PromptInputProps> = ({
         return;
       }
       if ((key.tab && !key.shift) || key.return) {
+        if (searchingFiles) return; // The list still answers the letters before the last one.
         const pick = fileMatches[fileIndex]!;
         const before = currentValue.slice(0, atToken.start);
         const after = currentValue.slice(currentCursor);
-        const insertText = `@${pick.path}${pick.isDir ? '/' : ''} `;
+        const insertText = mentionText(pick);
         const next = before + insertText + after;
         replaceInput(next, before.length + insertText.length);
         return;
@@ -820,8 +840,9 @@ export const PromptInput: React.FC<PromptInputProps> = ({
 
   return (
     <Box flexDirection="column" width={width} flexShrink={0}>
-      {inFileMode ? (
-        <FileMenu items={fileMatches} selectedIndex={fileIndex} />
+      {inFileMode || partial ? (
+        <FileMenu items={fileMatches} selectedIndex={fileIndex} searching={searchingFiles}
+          problem={conversationId && !searchingFiles ? answered?.problem : undefined} />
       ) : inSlashMode ? (
         <PromptInputHelpMenu items={matches} selectedIndex={menuIndex} />
       ) : null}

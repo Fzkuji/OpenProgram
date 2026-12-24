@@ -8,12 +8,15 @@ import { GROUP_LABEL, MENU_NOTE, MENU_NOTE_ERROR, MENU_PANEL, MENU_SEPARATOR, it
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { HoverTip, TipBody } from "@/components/ui/tooltip";
 import { desktopBridge } from "@/lib/desktop/bridge/bridge-api";
+import { chooseAction } from "@/components/ui/confirm-dialog";
 import {
-  openWebPreview, reachesPreviews, readWebPreviews, startWebPreview, type FoundPreview, type WebPreview,
+  followKeptDrafts, openWebPreview, previewErrorText, reachesPreviews, readWebPreviews, startWebPreview, stopWithDraft,
+  type FoundPreview, type WebPreview,
 } from "@/lib/execution/web-preview";
 import { useTranslation } from "@/lib/i18n";
 import { stopProcess } from "@/lib/net/execution/process-client";
 import { useChanged } from "@/lib/net/ws/changes";
+import { useSessionStore } from "@/lib/session-store";
 import { cn } from "@/lib/utils";
 import { useBoundChat } from "../../../top-bar/bound-chat";
 
@@ -24,11 +27,17 @@ const RUNNING = new Set(["starting", "ready"]);
 /** Serves the conversation's web project and shows its page beside the chat.
  *  The menu lists the commands found in the project (`.claude/launch.json`,
  *  package scripts and the servers of other frameworks); a click starts one,
- *  another shows or stops it. Previews the Agent started are the same ones.
+ *  another shows or stops it. What a project still has to install is
+ *  installed first, once the user agrees. Previews the Agent started are the
+ *  same ones, and those of a chat that was not sent yet become the
+ *  conversation's with its first message.
  *  Drawn only for a project that has such a command. */
 export function PreviewChip() {
   const { text } = useTranslation();
-  const { sessionId } = useBoundChat();
+  const { sessionId: conversationId, chatKey } = useBoundChat();
+  // A draft's key is the id its conversation gets.
+  const sessionId = conversationId ?? (chatKey?.startsWith("local_") ? chatKey : null);
+  const projectId = useSessionStore((s) => (!conversationId && chatKey ? s.pendingProjectsByChat[chatKey] ?? null : null));
   const [found, setFound] = useState<FoundPreview[]>([]);
   const [previews, setPreviews] = useState<WebPreview[]>([]);
   const [open, setOpen] = useState(false);
@@ -41,7 +50,7 @@ export function PreviewChip() {
 
   const refresh = useCallback(async (find: boolean) => {
     if (!sessionId) return;
-    const read = await readWebPreviews(sessionId, find);
+    const read = await readWebPreviews(sessionId, find, projectId);
     if (shown.current !== sessionId) return;
     if (read.found) setFound(read.found);
     setPreviews(read.previews);
@@ -53,7 +62,7 @@ export function PreviewChip() {
       setOpen(false);
       openWebPreview(sessionId, ready);
     } else setOpen(true);
-  }, [sessionId]);
+  }, [sessionId, projectId]);
 
   useEffect(() => {
     setFound([]);
@@ -77,6 +86,11 @@ export function PreviewChip() {
     return () => clearInterval(timer);
   }, [starting, refresh]);
 
+  useEffect(followKeptDrafts, []);
+  useEffect(() => {
+    if (!conversationId && sessionId && running.length) stopWithDraft(sessionId);
+  }, [conversationId, sessionId, running.length]);
+
   useEffect(() => {
     const close = () => setOpen(false);
     window.addEventListener("topbar-close-menus", close);
@@ -90,11 +104,25 @@ export function PreviewChip() {
     setBusy(key);
     setError(null);
     try { await work(); await refresh(false); }
-    catch (failure) { setError(failure instanceof Error ? failure.message : String(failure)); setOpen(true); }
+    catch (failure) { setError(previewErrorText(failure, text)); setOpen(true); }
     finally { setBusy(null); }
   };
   const start = (item: FoundPreview) => act(item.name, async () => {
-    const { preview } = await startWebPreview(sessionId, item.name);
+    let install = false;
+    if (item.install) {
+      const answer = await chooseAction({
+        title: text("Install the project's dependencies first?", "先安装项目的依赖？"),
+        description: text(
+          `They are not installed. “${item.install}” downloads the packages that ${item.install_from || "the project"} lists, for ${item.folder}. You can stop it from this menu.`,
+          `依赖尚未安装。“${item.install}”会为 ${item.folder} 下载 ${item.install_from || "项目"} 中列出的软件包。可以在此菜单中停止。`,
+        ),
+        confirmLabel: text("Install and start", "安装并启动"),
+        alternateLabel: text("Start without installing", "不安装直接启动"),
+      });
+      if (answer === "cancel") return;
+      install = answer === "confirm";
+    }
+    const { preview } = await startWebPreview(sessionId, item.name, { projectId, install });
     awaited.current = preview.id;
     setPreviews((rows) => [preview, ...rows.filter((row) => row.id !== preview.id)]);
   });
@@ -109,7 +137,8 @@ export function PreviewChip() {
   };
 
   const active = running[0];
-  const label = starting ? text("Starting…", "启动中…") : active ? text("Previewing", "预览中") : text("Preview", "预览");
+  const label = starting ? previews.some((item) => item.status === "starting" && item.installs)
+    ? text("Installing…", "安装中…") : text("Starting…", "启动中…") : active ? text("Previewing", "预览中") : text("Preview", "预览");
   const failed = previews.filter((item) => item.status === "failed");
   const startable = found.filter((item) => !running.some((row) => row.name === item.name && row.folder === item.folder));
   const row = (disabled: boolean) => cn(itemCls(false), disabled && "pointer-events-none opacity-50");
@@ -141,7 +170,9 @@ export function PreviewChip() {
                   </button>
                 ) : <div className={cn(MENU_NOTE, "whitespace-normal")}>{text(
                   `${item.url} opens on the computer OpenProgram runs on.`, `${item.url} 只能在运行 OpenProgram 的电脑上打开。`)}</div>
-              ) : <div className={cn(MENU_NOTE, "whitespace-normal")}>{item.last_line || text("Waiting for the server to answer…", "正在等待服务器响应…")}</div>}
+              ) : <div className={cn(MENU_NOTE, "whitespace-normal")}>{item.last_line || (item.installs
+                ? text("Installing the dependencies, then starting the server…", "正在安装依赖，然后启动服务器…")
+                : text("Waiting for the server to answer…", "正在等待服务器响应…"))}</div>}
               <button type="button" className={cn(row(Boolean(busy)), "w-full text-left")} onClick={() => void stop(item)}>
                 <SolarIcon name="stop" size={16} fit="fill" aria-hidden="true" />
                 <span className="min-w-0 flex-1 truncate">{text("Stop the server", "停止服务器")}</span>
@@ -164,7 +195,9 @@ export function PreviewChip() {
               <div key={item.id} className={cn(MENU_NOTE, MENU_NOTE_ERROR, "whitespace-normal")} role="alert">
                 {text(`${item.name} ended (exit code ${item.exit_code ?? "?"})`, `${item.name} 已退出（退出码 ${item.exit_code ?? "?"}）`)}
                 {item.last_line ? `: ${item.last_line}` : ""}
-                {install ? text(` Its dependencies are not installed; run ${install} first.`, ` 依赖尚未安装，请先运行 ${install}。`) : ""}
+                {install && !item.installs ? text(
+                  ` Its dependencies are not installed (${install}); start it again to install them.`,
+                  ` 依赖尚未安装（${install}），再次启动即可安装。`) : ""}
               </div>
             );
           })}

@@ -47,6 +47,12 @@ class GeminiCliEngine:
 
     def run_turn(self, *, req, history, on_event, cancel_event, assistant_msg_id,
                  ordered_blocks_out, execution_context) -> tuple[str, dict, list[dict]]:
+        from openprogram.runtime.harnesses.acp.engine import machine_engine
+        there = machine_engine(HARNESS_ID, req)
+        if there is not None:
+            return there.run_turn(req=req, history=history, on_event=on_event, cancel_event=cancel_event,
+                                  assistant_msg_id=assistant_msg_id, ordered_blocks_out=ordered_blocks_out,
+                                  execution_context=execution_context)
         return GeminiTurn(
             req=req, history=history or [], on_event=on_event, cancel_event=cancel_event,
             assistant_msg_id=assistant_msg_id or f"{req.user_msg_id}_reply",

@@ -28,6 +28,7 @@ registerHooks({
     if (url.endsWith('/components/ui/tooltip.tsx')) source = 'export const HoverTip=({children})=>children; export const TipBody=()=>null;';
     if (url.endsWith('/lib/session-store/index.ts')) source = 'export const useSessionStore=sel=>sel(globalThis.gitStore);useSessionStore.getState=()=>globalThis.gitStore;';
     if (url.endsWith('/lib/net/ws/ws-request.ts')) source = 'export const wsRequest=(...args)=>globalThis.gitRequest(...args);';
+    if (url.endsWith('/pull-requests/pull-requests-dialog.tsx')) source = 'export const PullRequestsDialog=(p)=>{(globalThis.gitPulls??=[]).push(p);return null;};';
     if (source) return { format: 'module', source, shortCircuit: true };
     if (url.endsWith('.tsx')) {
       return { format: 'module', shortCircuit: true, source: ts.transpileModule(readFileSync(fileURLToPath(url), 'utf8'), { compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText };
@@ -98,7 +99,7 @@ test('folders outside git render nothing', async () => {
 test('a dirty folder opens branches in a worktree; review and the agent hand-off still work', async () => {
   const calls = setup(() => STATUS);
   const { host, unmount } = await mount([h(GitChip, { path: '/repo', order: 0, onUseFolder: () => {} })]);
-  const row = (label) => [...host.querySelectorAll('div')].find((el) => el.textContent.startsWith(label) && el.className.includes('cursor-pointer'));
+  const row = (label) => [...host.querySelectorAll('button')].find((el) => el.textContent.startsWith(label) && el.className.includes('cursor-pointer'));
   assert.match(host.textContent, /opens in a new worktree/, 'uncommitted changes send branches to a worktree');
   assert.deepEqual([...host.querySelectorAll('.git-menu-branches .menu-tag')].map((t) => t.textContent), ['current']);
   assert.doesNotMatch(host.textContent, /Work in/, 'no separate worktree section');
@@ -115,16 +116,35 @@ test('a dirty folder opens branches in a worktree; review and the agent hand-off
 test("the changed files of a working folder open that folder's changes", async () => {
   setup(() => STATUS);
   const { host, unmount } = await mount([h(GitChip, { path: '/library', order: 1 })]);
-  const row = [...host.querySelectorAll('div')].find((el) => el.textContent.startsWith('2 uncommitted files') && el.className.includes('cursor-pointer'));
+  const row = [...host.querySelectorAll('button')].find((el) => el.textContent.startsWith('2 uncommitted files') && el.className.includes('cursor-pointer'));
   await act(async () => row.dispatchEvent(new Event('click', { bubbles: true })));
   assert.deepEqual(globalThis.gitReviews, [['s1', undefined, 'unstaged', undefined, '/library']]);
+  await unmount();
+});
+
+test('the menu is used with the keyboard: rows are buttons, and the arrow keys go through them', async () => {
+  setup(() => ({ ...STATUS, branch: 'main', branches: ['main', 'feature'] }));
+  const { host, unmount } = await mount([h(GitChip, { key: 'a', path: '/repo', order: 0 })]);
+  const stops = [...host.querySelectorAll('.git-menu button, .git-menu input')];
+  assert.ok(stops.length >= 5 && host.querySelectorAll('.git-menu div.menu-row').length === 0);
+  let focused = null;
+  for (const stop of stops) stop.focus = () => { focused = stop; };
+  const press = (from, key) => act(async () => { from.dispatchEvent(Object.assign(new Event('keydown', { bubbles: true, cancelable: true }), { key })); });
+  await press(host.querySelector('.git-menu-input'), 'ArrowDown');
+  assert.equal(focused.textContent.startsWith('main'), true);
+  await press(focused, 'ArrowDown');
+  assert.equal(focused.textContent, 'feature');
+  await press(focused, 'ArrowUp');
+  assert.equal(focused.getAttribute('aria-current'), 'true');
+  const create = stops.find((el) => el.textContent.startsWith('Create pull request'));
+  assert.equal(create.getAttribute('aria-disabled'), 'true', 'on the default branch, and still reachable');
   await unmount();
 });
 
 test('a clean folder switches in place', async () => {
   const calls = setup(() => ({ ...STATUS, changes: { files: 0, untracked: 0, conflicts: 0, insertions: 0, deletions: 0 } }));
   const { host, unmount } = await mount([h(GitChip, { path: '/repo', order: 0, onUseFolder: () => {} })]);
-  const row = (label) => [...host.querySelectorAll('div')].find((el) => el.textContent.startsWith(label) && el.className.includes('cursor-pointer'));
+  const row = (label) => [...host.querySelectorAll('button')].find((el) => el.textContent.startsWith(label) && el.className.includes('cursor-pointer'));
   assert.doesNotMatch(host.textContent, /opens in a new worktree/);
   assert.deepEqual([...host.querySelectorAll('.git-menu-branches .menu-tag')].map((t) => t.textContent), ['current']);
   await act(async () => row('main').dispatchEvent(new Event('click', { bubbles: true })));
@@ -140,7 +160,7 @@ test('a branch checked out in another worktree opens this same folder there', as
     { path: '/repo-worktrees/main', folder: '/repo-worktrees/main/pkg', branch: 'main', is_main: false, is_current: false },
   ] }));
   const { host, unmount } = await mount([h(GitChip, { path: '/repo/pkg', order: 0, onUseFolder: (path) => { used.push(path); } })]);
-  const row = (label) => [...host.querySelectorAll('div')].find((el) => el.textContent.startsWith(label) && el.className.includes('cursor-pointer'));
+  const row = (label) => [...host.querySelectorAll('button')].find((el) => el.textContent.startsWith(label) && el.className.includes('cursor-pointer'));
   assert.match(row('main').getAttribute('data-tip'), /opens \/repo-worktrees\/main\/pkg$/, 'the tip names the folder that opens');
   await act(async () => row('main').dispatchEvent(new Event('click', { bubbles: true })));
   const input = host.querySelector('.git-menu-input');
@@ -155,7 +175,7 @@ test('a branch checked out in another worktree opens this same folder there', as
 test('changes elsewhere in the checkout are named apart, and still send a branch to a worktree', async () => {
   const calls = setup(() => ({ ...STATUS, changes: { files: 0, untracked: 0, conflicts: 0, insertions: 0, deletions: 0, outside: 2 } }));
   const { host, unmount } = await mount([h(GitChip, { path: '/repo/pkg', order: 0, onUseFolder: () => {} })]);
-  const row = (label) => [...host.querySelectorAll('div')].find((el) => el.textContent.startsWith(label) && el.className.includes('cursor-pointer'));
+  const row = (label) => [...host.querySelectorAll('button')].find((el) => el.textContent.startsWith(label) && el.className.includes('cursor-pointer'));
   assert.equal(host.querySelector('.git-seg-badge'), null, 'the pill counts its own folder');
   assert.match(host.textContent, /2 uncommitted files outside this folder/);
   assert.doesNotMatch(host.textContent, /No uncommitted changes/);
@@ -183,7 +203,7 @@ test('a refused switch names the files and offers the worktree or carry routes',
     return inner(action, payload);
   })(globalThis.gitRequest);
   const { host, unmount } = await mount([h(GitChip, { path: '/repo', order: 0, onUseFolder: () => {} })]);
-  const row = (label) => [...host.querySelectorAll('div')].find((el) => el.textContent.startsWith(label) && el.className.includes('cursor-pointer'));
+  const row = (label) => [...host.querySelectorAll('button')].find((el) => el.textContent.startsWith(label) && el.className.includes('cursor-pointer'));
   await act(async () => row('main').dispatchEvent(new Event('click', { bubbles: true })));
   const card = host.querySelector('.git-menu-error');
   assert.match(card.querySelector('.git-menu-error-title').textContent, /Can't switch to main: 1 file/);
@@ -224,12 +244,64 @@ test('an open pull request shows its checks and hands failing ones to the agent'
   };
   setup(() => ({ ...STATUS, pr }));
   const { host, unmount } = await mount([h(GitChip, { path: '/repo', order: 0, onUseFolder: () => {} })]);
-  const row = (label) => [...host.querySelectorAll('div')].find((el) => el.textContent.startsWith(label) && el.className.includes('cursor-pointer'));
+  const row = (label) => [...host.querySelectorAll('button')].find((el) => el.textContent.startsWith(label) && el.className.includes('cursor-pointer'));
   assert.ok(row('View pull request #14'));
   assert.equal(host.querySelector('.git-menu-note[aria-live="polite"]')?.textContent, 'Checks: 7 failing · 13 passed');
   await act(async () => row('Fix failing checks with the agent').dispatchEvent(new Event('click', { bubbles: true })));
   assert.match(globalThis.gitDraft, /^Pull request #14 \(https:\/\/github\.com\/o\/r\/pull\/14\) has failing CI checks: integration, windows-core/);
   assert.match(globalThis.gitDraft, /browser\. Read their logs with gh/);
+  await unmount();
+});
+
+test('the pull request rows open the window where they say, also without gh', async () => {
+  let opened = 0;
+  const at = async (status, label) => {
+    globalThis.gitPulls = [];
+    const path = `/window-${opened += 1}`; // the chip keeps what it read of a folder
+    setup(() => ({ ...STATUS, root: path, changes: { files: 0, untracked: 0, conflicts: 0, insertions: 0, deletions: 0 }, ...status }));
+    const { host, unmount } = await mount([h(GitChip, { path, order: 0 })]);
+    const row = [...host.querySelectorAll('button')].find((el) => el.textContent.startsWith(label) && el.className.includes('cursor-pointer'));
+    assert.ok(row, label);
+    await act(async () => row.dispatchEvent(new Event('click', { bubbles: true })));
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 20)));
+    await unmount();
+    return globalThis.gitPulls.at(-1)?.start;
+  };
+  assert.equal(await at({}, 'All pull requests'), 'list');
+  assert.equal(await at({ gh_available: false }, 'All pull requests'), 'list', 'the window says that gh is missing');
+  assert.equal(await at({ gh_available: false }, 'Create pull request'), 'new');
+  assert.equal(await at({ pr: { number: 14, url: 'u', state: 'OPEN' } }, 'View pull request #14'), 14);
+});
+
+test('the command palette opens the pull requests of the active chat', async () => {
+  const { pullRequestsOpener } = await import('../../components/chat/top-bar/chips/git-chip-registry.ts');
+  assert.equal(pullRequestsOpener('s1'), null, 'no folder with a repository is shown');
+  setup(() => ({ ...STATUS, root: '/palette' }));
+  globalThis.gitPulls = [];
+  const { unmount } = await mount([h(GitChip, { path: '/palette', order: 0 })]);
+  await act(async () => pullRequestsOpener('s1')());
+  await act(async () => new Promise((resolve) => setTimeout(resolve, 20)));
+  assert.equal(globalThis.gitPulls.at(-1).start, 'list');
+  await unmount();
+  assert.equal(pullRequestsOpener('s1'), null);
+});
+
+test('the menu says when GitHub could not be asked, and how the repair stands', async () => {
+  setup(() => ({ ...STATUS, root: '/repair', pr: { number: 3, url: 'u', state: 'OPEN', repair: { on: true, attempts: 1, max_attempts: 3 } } }));
+  let { host, unmount } = await mount([h(GitChip, { path: '/repair', order: 0 })]);
+  assert.match(host.textContent, /Automatic repair is on · 1 of 3 attempts/);
+  await unmount();
+  setup(() => STATUS);
+  globalThis.gitRequest = async (action, payload) => {
+    if (action === 'git_folder_pull_request') return { ...payload, pr: null, problem: { error: 'x', code: 'gh_offline' } };
+    const status = { ...STATUS, root: '/offline', path: '/offline' };
+    return { path: '/offline', status: payload.include_branches ? status : summary(status) };
+  };
+  ({ host, unmount } = await mount([h(GitChip, { path: '/offline', order: 0 })]));
+  const seg = host.querySelector('button.git-seg');
+  const props = Object.keys(seg).find((key) => key.startsWith('__reactProps'));
+  await act(async () => seg[props].onPointerEnter()); await act(async () => {});
+  assert.match(host.textContent, /Pull request not looked up: GitHub did not answer/);
   await unmount();
 });
 
@@ -268,7 +340,7 @@ test("the menu's facts and the pull request are read apart from the pill's", asy
   const read = Object.keys(seg()).find((key) => key.startsWith('__reactProps'));
   await act(async () => seg()[read].onPointerEnter()); await act(async () => {});
   assert.deepEqual(calls[2], ['git_folder_pull_request', { path: '/apart', branch: 'feature' }]);
-  assert.equal(host.querySelectorAll('.git-menu-branches > div').length, 2, 'the branches show before GitHub answers');
+  assert.equal(host.querySelectorAll('.git-menu-branches > button').length, 2, 'the branches show before GitHub answers');
   assert.match(host.textContent, /Create pull request/);
   await focus(); // a read of the pill while GitHub is still asked
   await act(async () => answerPr());
@@ -278,7 +350,7 @@ test("the menu's facts and the pull request are read apart from the pill's", asy
   assert.match(seg().textContent, /feature/, 'a read git could not finish leaves what was shown');
   failing = false; await focus();
   assert.match(host.textContent, /View pull request #9/, "the pill's read keeps the menu's facts");
-  assert.equal(host.querySelectorAll('.git-menu-branches > div').length, 2);
+  assert.equal(host.querySelectorAll('.git-menu-branches > button').length, 2);
 
   branch = 'main'; await focus();
   assert.match(seg().textContent, /main/);
@@ -297,7 +369,7 @@ test("a switch shows the branch the checkout is on, whatever its reply says", as
     return { path: payload.path, ...reply };
   };
   const { host, unmount } = await mount([h(GitChip, { path: '/moved', order: 0 })]);
-  const row = (label) => [...host.querySelectorAll('div')].find((el) => el.textContent.startsWith(label) && el.className.includes('cursor-pointer'));
+  const row = (label) => [...host.querySelectorAll('button')].find((el) => el.textContent.startsWith(label) && el.className.includes('cursor-pointer'));
   const go = async (name) => { await act(async () => row(name).dispatchEvent(new Event('click', { bubbles: true }))); await act(async () => {}); };
   const label = () => host.querySelector('.git-seg-label').textContent;
 
@@ -330,24 +402,29 @@ test("gh runs only as the person asks where it would read the macOS keychain", a
   await act(async () => window.dispatchEvent(new Event('focus'))); await act(async () => {});
   assert.deepEqual([...new Set(calls.map(([action]) => action))], ['git_folder_status']);
   assert.match(host.textContent, /reads its sign-in from the macOS keychain/);
-  const row = [...host.querySelectorAll('div')].find((el) => el.textContent.startsWith('Look up this branch') && el.className.includes('cursor-pointer'));
+  const row = [...host.querySelectorAll('button')].find((el) => el.textContent.startsWith('Look up this branch') && el.className.includes('cursor-pointer'));
   await act(async () => row.dispatchEvent(new Event('click', { bubbles: true }))); await act(async () => {});
   assert.deepEqual(calls.at(-1), ['git_folder_pull_request', { path: '/kept', branch: 'feature', asked: true }]);
   assert.match(host.textContent, /View pull request #9/);
   await unmount();
 });
 
-test('a folder on another machine is read there: branches switch in place, no worktrees or pull requests', async () => {
-  const { worktrees, default_branch, has_remote, gh_available, ...summary } = STATUS;
-  const calls = setup(() => ({ ...summary, remote: true }));
-  const { host, unmount } = await mount([
-    h(GitChip, { key: 'a', path: '/home/me/app', machineId: 'ubuntu', order: 0, onUseFolder: () => {} }),
-  ]);
-  assert.deepEqual(calls[0], ['git_folder_status', { path: '/home/me/app', machine_id: 'ubuntu', include_branches: false }]);
-  assert.doesNotMatch(host.textContent, /Create pull request|worktree/);
-  const main = [...host.querySelectorAll('.git-menu-branches > div')].find((row) => row.textContent === 'main');
-  await act(async () => { main.dispatchEvent(new window.Event('click', { bubbles: true })); });
-  const switched = calls.find(([action]) => action === 'git_switch_branch');
-  assert.deepEqual(switched[1], { path: '/home/me/app', machine_id: 'ubuntu', branch: 'main', create: false, carry: false });
-  await unmount();
+test('a folder on another machine is read and changed there: branches, worktrees and pull requests', async () => {
+  for (const files of [0, 2]) {
+    const there = { path: `/home/me/app${files}`, machine_id: 'ubuntu' };
+    const status = { ...STATUS, remote: true, has_remote: true, gh_available: true, default_branch: 'main', changes: { ...STATUS.changes, files } };
+    const calls = setup(() => status);
+    const { host, unmount } = await mount([
+      h(GitChip, { key: 'a', path: there.path, machineId: 'ubuntu', order: 0, onUseFolder: () => {} }),
+    ]);
+    assert.deepEqual(calls[0], ['git_folder_status', { ...there, include_branches: false }]);
+    assert.match(host.textContent, /pull request/);
+    const main = [...host.querySelectorAll('.git-menu-branches > button')].find((row) => row.textContent === 'main');
+    await act(async () => { main.dispatchEvent(new window.Event('click', { bubbles: true })); });
+    // Uncommitted changes there stay where they are, as they do here.
+    const [, request] = calls.find(([action]) => action === (files ? 'git_create_worktree' : 'git_switch_branch'));
+    assert.deepEqual(request, files ? { ...there, branch: 'main' } : { ...there, branch: 'main', create: false, carry: false });
+    assert.ok(calls.every(([, payload]) => payload.machine_id === 'ubuntu'));
+    await unmount();
+  }
 });

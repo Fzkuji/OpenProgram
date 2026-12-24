@@ -6,6 +6,8 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { ARGS, EDITORS, candidates, createEditorService, editorEnvironment, registerEditorIpc } = require("../main/files/open-in-editor");
+const { customArguments, describeCustomEditor, splitCommand } = require("../main/files/custom-editor");
+const { findBundles, parseRegistry } = require("../main/files/editor-registry");
 const { registerOpenFileIpc } = require("../main/files/open-default");
 
 const byId = (id) => EDITORS.find((editor) => editor.id === id);
@@ -16,11 +18,11 @@ const WINDOWS_ENV = {
 const windows = { platform: "win32", env: WINDOWS_ENV, home: "C:\\Users\\me", path: path.win32 };
 
 /** A service on a computer that has the given files and folders. */
-function computer(present, { dirs = {}, target = {}, prefs = {} } = {}) {
+function computer(present, { dirs = {}, target = {}, prefs = {}, execFile = null, now } = {}) {
   const started = [];
   const service = createEditorService({
     ...windows,
-    prefsPath: "prefs",
+    prefsPath: "prefs", execFile, ...(now ? { now } : {}),
     fs: {
       promises: {
         stat: async (file) => {
@@ -108,6 +110,109 @@ test("a folder goes to an editor that opens folders", async () => {
   assert.deepEqual([started[0].program, started[0].args], [CODE, ["C:\\w"]]);
 });
 
+const REGISTRY = [
+  "", "HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\App Paths\\notepad++.exe",
+  "    (Default)    REG_SZ    E:\\Portable\\NPP\\notepad++.exe", "    Path    REG_SZ    E:\\Portable\\NPP", "",
+  "HKEY_LOCAL_MACHINE\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{A}",
+  "    DisplayName    REG_SZ    Visual Studio Code", "    InstallLocation    REG_SZ    D:\\\u8F6F\u4EF6\\Code\\",
+  "    NoModify    REG_DWORD    0x1", "",
+  "HKEY_LOCAL_MACHINE\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Cursor",
+  '    DisplayIcon    REG_SZ    "F:\\apps\\cursor\\Cursor.exe",0', "    InstallLocation    REG_SZ    ", "",
+].join("\r\n");
+/** The registry's text as `reg` writes it on a computer whose language is Chinese (GBK). */
+const GBK = Buffer.concat(REGISTRY.split("\u8F6F\u4EF6").flatMap((part, index) =>
+  [...(index ? [Buffer.from([0xc8, 0xed, 0xbc, 0xfe])] : []), Buffer.from(part)]));
+
+test("editors in other folders are found through the registry, which is only read", async () => {
+  const chinese = "D:\\\u8F6F\u4EF6\\Code\\Code.exe";
+  const seen = parseRegistry(GBK);
+  assert.ok(seen.programs.includes("F:\\apps\\cursor\\Cursor.exe"));
+  assert.ok(seen.folders.includes("D:\\\u8F6F\u4EF6\\Code\\"));
+  const calls = [];
+  let clock = 0;
+  const { service } = computer([chinese, "F:\\apps\\cursor\\Cursor.exe", "E:\\Portable\\NPP\\notepad++.exe"], {
+    now: () => clock,
+    execFile: (program, args, options, done) => { calls.push([program, args[0], options.windowsHide]); done(calls.length === 1 ? null : new Error("no key"), calls.length === 1 ? GBK : ""); },
+  });
+  assert.deepEqual((await service.list()).editors.map((editor) => editor.id), ["vscode", "cursor", "notepadpp"]);
+  assert.ok(calls.every((call) => call[0] === "C:\\Windows\\System32\\reg.exe" && call[1] === "query" && call[2]));
+  const asked = calls.length;
+  clock = 60_000;
+  await service.list();
+  assert.equal(calls.length, asked, "the answer is kept for some minutes");
+});
+
+test("a renamed App on a Mac is found through its bundle identifier", async () => {
+  const bundles = await findBundles(["com.microsoft.VSCode", "com.microsoft.VSCodeInsiders"], {
+    path: path.posix, fs: { promises: { readFile: async (file) => {
+      if (file.startsWith("/Users/me/Dev/Insiders")) return Buffer.from("<string>com.microsoft.VSCodeInsiders</string>");
+      if (file.startsWith("/Volumes")) return Buffer.from("bplist00 com.microsoft.VSCode\0");
+      throw new Error("ENOENT");
+    } } },
+    execFileImpl: (program, _args, _options, done) => {
+      assert.equal(program, "/usr/bin/mdfind");
+      done(null, "/Volumes/Tools/Code.app\n/Users/me/Dev/Insiders.app\n/gone.app\n");
+    },
+  });
+  assert.deepEqual(bundles, [{ bundle: "/Volumes/Tools/Code.app", id: "com.microsoft.VSCode" },
+    { bundle: "/Users/me/Dev/Insiders.app", id: "com.microsoft.VSCodeInsiders" }]);
+  const found = candidates(byId("vscode"), { platform: "darwin", env: {}, home: "/Users/me", path: path.posix, bundles });
+  assert.equal(found.at(-1), "/Volumes/Tools/Code.app/Contents/Resources/app/bin/code");
+  for (const editor of EDITORS.filter((entry) => entry.mac.length)) assert.ok(editor.bundles?.length, editor.id);
+});
+
+test("a command line is split into words, and the position goes where it says", () => {
+  assert.deepEqual(splitCommand('"C:\\My Tools\\ed.exe" -l{line} "{file}"', "win32"), ["C:\\My Tools\\ed.exe", "-l{line}", "{file}"]);
+  assert.deepEqual(splitCommand("'/opt/my ed' a\\ b \"c\\\"d\"", "linux"), ["/opt/my ed", "a b", 'c"d']);
+  assert.equal(splitCommand('ed "open', "win32"), null);
+  assert.deepEqual(customArguments(["+{line}", "{file}"], "/w/$(x) a", 7, 0), ["+7", "/w/$(x) a"]);
+  assert.deepEqual(customArguments(["-n"], "/w/a", 0, 0), ["-n", "/w/a"], "the file comes last where the command does not say");
+  assert.deepEqual(customArguments(["{file}:{line}:{column}"], "/w/{line}", 0, 0), ["/w/{line}:1:1"]);
+});
+
+test("the user's own editor is checked, used, kept and removed", async () => {
+  const program = "D:\\ed\\helix.exe";
+  const { service, started, prefs } = computer([CODE, program, "D:\\Tools\\VS Code\\bin\\micro.exe"],
+    { target: { "C:\\w\\a.py": "file", "C:\\w": "folder" } });
+  for (const [value, error] of [[{ name: "", command: program }, "name_missing"], [{ name: "x", command: " " }, "command_missing"],
+    [{ name: "x", command: '"D:\\ed' }, "quote_open"], [{ name: "x", command: "D:\\ed\\run.cmd {file}" }, "batch_file"],
+    [{ name: "x", command: "D:\\gone.exe" }, "program_not_found"], [{ name: "x", command: "bin\\micro" }, "program_not_found"]]) {
+    assert.deepEqual([(await service.setCustom(value)).ok, (await service.setCustom(value)).error], [false, error]);
+  }
+  assert.equal(prefs.text, undefined);
+  const saved = await service.setCustom({ name: " Helix ", command: `${program} {file}:{line}` });
+  assert.equal(saved.ok, true); assert.equal(saved.current, "custom");
+  assert.deepEqual(saved.custom, { name: "Helix", command: `${program} {file}:{line}` });
+  assert.deepEqual(saved.editors.map((editor) => editor.name), ["VS Code", "Helix"]);
+  assert.equal(await service.open("C:\\w\\a.py", { line: 9 }), true);
+  assert.deepEqual([started[0].program, started[0].args, started[0].options.shell], [program, ["C:\\w\\a.py:9"], false]);
+  assert.equal((await service.setCustom({ name: "Micro", command: "micro {file}" })).ok, true, "a name on PATH");
+  assert.equal(await service.open("C:\\w"), true);
+  assert.deepEqual([started[1].program, started[1].args], ["D:\\Tools\\VS Code\\bin\\micro.exe", ["C:\\w"]]);
+  await service.choose("vscode");
+  assert.equal((await service.list()).custom.name, "Micro", "another choice keeps it");
+  const removed = await service.setCustom(null);
+  assert.deepEqual([removed.custom, removed.current, removed.editors.length], [null, "vscode", 1]);
+});
+
+test("a command may name its program by a variable, the home folder, or a Mac's App", async () => {
+  const on = (platform, present) => ({ platform, env: { LocalAppData: "D:\\Local" }, home: "/Users/me",
+    path: platform === "win32" ? path.win32 : path.posix, isFile: async (file) => present.includes(file) });
+  const ask = async (command, place) => {
+    const { editor, error } = await describeCustomEditor({ name: "Mine", command }, place);
+    return error || [editor.program, ...customArguments(editor.words, "/w/a b.py", 7, 0)];
+  };
+  assert.deepEqual(await ask("%LOCALAPPDATA%\\ed\\ed.exe +{line} {file}", on("win32", ["D:\\Local\\ed\\ed.exe"])),
+    ["D:\\Local\\ed\\ed.exe", "+7", "/w/a b.py"]);
+  assert.equal(await ask("%NONE%\\ed.exe", on("win32", [])), "program_not_found");
+  assert.deepEqual(await ask("~/bin/ed", on("linux", ["/Users/me/bin/ed"])), ["/Users/me/bin/ed", "/w/a b.py"]);
+  const mac = on("darwin", ["/Applications/My Ed.app/Contents/Info.plist"]);
+  assert.deepEqual(await ask('"/Applications/My Ed.app" {file}', mac), ["/usr/bin/open", "-a", "/Applications/My Ed.app", "/w/a b.py"]);
+  assert.deepEqual(await ask('"/Applications/My Ed.app" --line {line} {file}', mac),
+    ["/usr/bin/open", "-n", "-a", "/Applications/My Ed.app", "--args", "--line", "7", "/w/a b.py"]);
+  assert.equal(await ask("/Applications/Gone.app", mac), "program_not_found");
+});
+
 test("nothing starts for a missing or relative path, or an editor that is not there", async () => {
   const { service, started } = computer([CODE], { target: { "C:\\w\\a.py": "file" } });
   assert.equal(await service.open("C:\\w\\gone.py"), false);
@@ -170,6 +275,8 @@ test("the handlers answer only the window's own page", async () => {
   });
   assert.equal(await handlers.get("editors:list")({ sender: page }), "list");
   assert.equal(await handlers.get("editors:open")({ sender: {} }, "/w/a.py"), false);
+  assert.equal((await handlers.get("editors:set-custom")({ sender: {} }, { name: "x", command: "x" })).ok, false);
+  assert.equal(await handlers.get("editors:pick-program")({ sender: {} }), null);
   assert.equal(await handlers.get("editors:open")({ sender: page }, "/w/a.py", null), true);
   assert.deepEqual(opened, [["/w/a.py", {}]]);
 });

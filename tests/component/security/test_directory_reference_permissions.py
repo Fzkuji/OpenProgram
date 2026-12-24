@@ -125,9 +125,9 @@ def client(tmp_path, monkeypatch):
 def test_at_name_suggests_the_reference_and_searches_inside_it(client, docs):
     references.add_reference("docs", str(docs))
     names = client.get("/api/file-search", params={"q": "do"}).json()["matches"]
-    assert names[0] == {"path": "docs", "is_dir": True}
+    assert names[0] == {"path": "docs", "is_dir": True, "reference": True}
     inside = client.get("/api/file-search", params={"q": "docs/auth"}).json()
-    assert inside["matches"] == [{"path": "docs/api/auth.md", "is_dir": False}]
+    assert inside["matches"] == [{"path": "docs/api/auth.md", "is_dir": False, "reference": True}]
 
 
 def test_at_name_path_resolves_to_the_absolute_file(client, docs):

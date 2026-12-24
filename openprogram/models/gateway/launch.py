@@ -96,17 +96,19 @@ def proxy_for(base_url: str, environ: dict[str, str] | None = None) -> tuple[str
     return "", ""
 
 
-def codex_launch(model_ref: str) -> tuple[list[str], dict[str, str]]:
-    """Extra ``codex app-server`` arguments and environment for ``model_ref``."""
+def codex_launch(model_ref: str, *, base_url: str = "") -> tuple[list[str], dict[str, str]]:
+    """Extra ``codex app-server`` arguments and environment for ``model_ref``. ``base_url`` is the
+    gateway's address where Codex does not reach it at this computer's own."""
     from .address import openai_base_url
     from .keys import gateway_key
+    address = base_url or openai_base_url()
     model = strip_ref(model_ref)
     if "/" not in model:
         raise ValueError(f"not an OpenProgram model ref: {model_ref!r}")
     overrides: list[tuple[str, object]] = [
         ("model_provider", PROVIDER_ID),
         (f"{PROVIDER_TABLE}.name", "OpenProgram"),
-        (f"{PROVIDER_TABLE}.base_url", openai_base_url()),
+        (f"{PROVIDER_TABLE}.base_url", address),
         (f"{PROVIDER_TABLE}.wire_api", "responses"),
         (f"{PROVIDER_TABLE}.env_key", KEY_ENV),
         ("model", model),
@@ -119,5 +121,6 @@ def codex_launch(model_ref: str) -> tuple[list[str], dict[str, str]]:
     args: list[str] = []
     for key, value in overrides:
         args += ["-c", f"{key}={toml_value(value)}"]
-    return args, {KEY_ENV: gateway_key(), **direct_env(openai_base_url())}
+    # One on another machine has an environment of its own: its proxy is not this process's.
+    return args, {KEY_ENV: gateway_key(), **({} if base_url else direct_env(address))}
 

@@ -48,7 +48,7 @@ import "framework7/css/bundle";
 const installFramework7 = Framework7.use.bind(Framework7);
 installFramework7(Framework7React);
 
-const DETAILS_PAGES: DetailsPage[] = ["changes", "files", "activity", "resources", "step"];
+const DETAILS_PAGES: DetailsPage[] = ["changes", "pulls", "files", "activity", "resources", "step"];
 
 type RouteProps = { f7route: { url: string } };
 

@@ -35,6 +35,14 @@ BYTE_ORDER_MARKS = (
     (codecs.BOM_UTF16_BE, "utf-16-be"),
 )
 
+#: What bytes that are not UTF-8 look like, as a regular expression of ripgrep: a byte that
+#: never occurs, a character that is too short or too long, or written in a form UTF-8 forbids.
+NOT_UTF_8 = (
+    r"(?-u:[\xC0\xC1\xF5-\xFF]|\xE0[\x80-\x9F]|\xED[\xA0-\xBF]|\xF0[\x80-\x8F]|\xF4[\x90-\xBF]"
+    r"|(?:^|[\x00-\x7F])[\x80-\xBF]|[\xC2-\xDF][\x80-\xBF]{2}|[\xE0-\xEF][\x80-\xBF]{3}|[\xF0-\xF4][\x80-\xBF]{4}"
+    r"|(?:[\xC2-\xDF]|[\xE0-\xEF][\x80-\xBF]?|[\xF0-\xF4][\x80-\xBF]{0,2})(?:[^\x80-\xBF]|$))"
+)
+
 _PEP263_ENCODING_RE = re.compile(rb"^[ \t\f]*#.*?coding[:=][ \t]*([-\w.]+)", re.MULTILINE)
 _XML_ENCODING_RE = re.compile(rb"""<\?xml[^>]+encoding=["']([-\w.]+)["']""", re.IGNORECASE)
 _META_CHARSET_RE = re.compile(rb"""<meta[^>]+charset=["']?([-\w.]+)["']?""", re.IGNORECASE)

@@ -304,8 +304,6 @@ def run_tts_section() -> int:
         "none",
         "openai",
         "elevenlabs",
-        "edge-tts",
-        "playht",
     ]
     picked = _choose_one("TTS provider:", providers, cur_prov)
     if picked is None:
@@ -314,11 +312,10 @@ def run_tts_section() -> int:
 
     entry: dict[str, Any] = {"provider": picked}
     prompted_key: tuple[str, str] | None = None
-    if picked in ("openai", "elevenlabs", "playht"):
+    if picked in ("openai", "elevenlabs"):
         env_map = {
             "openai": "OPENAI_API_KEY",
             "elevenlabs": "ELEVENLABS_API_KEY",
-            "playht": "PLAYHT_API_KEY",
         }
         entry["api_key_env"] = env_map[picked]
         from openprogram.models.auth.services import key_for_env_var
@@ -337,6 +334,6 @@ def run_tts_section() -> int:
     update_config(update)
     print(f"TTS: {picked}")
     if picked != "none":
-        print("[info] Runtime hookup for spoken replies is not wired yet; "
-              "the choice is stored for when it lands.")
+        print("The terminal's plain chat reads each reply aloud with it. In the App and the browser, the speaker "
+              "button under a reply does.")
     return 0

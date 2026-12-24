@@ -265,6 +265,13 @@ class TurnRequest:
     # counts only while ``message_id`` is this turn's: a later turn may be
     # admitted from a copy of this request.
     limit_continuation: Optional[dict[str, Any]] = None
+    # What Auto chose for this message, while the turn runs
+    # (``session_model.settle_auto_model``): ``{"tier", "why", "backups"}``.
+    # Not a setting a caller gives: a request taken up again chooses again.
+    auto_choice: Optional[dict[str, Any]] = None
+    # The models that failed before the reply started and the one that
+    # answered instead, ``{"tried": [{"model", "reason"}], "answered"}``.
+    model_switch: Optional[dict[str, Any]] = None
 
     def __post_init__(self) -> None:
         if self.profile_snapshot is not None:

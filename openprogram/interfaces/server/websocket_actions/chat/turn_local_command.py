@@ -29,6 +29,14 @@ def _resolve_local_command(text: str, session_id: str):
     return local_commands.resolve(text, session_id)
 
 
+def _is_scoped(ws) -> bool:
+    """Whether the socket belongs to someone else than the owner."""
+    from openprogram.state.authority import is_scoped_principal
+
+    state = (getattr(ws, "scope", None) or {}).get("state")
+    return is_scoped_principal(state.get("authority") if isinstance(state, dict) else None)
+
+
 async def _validate_local_surface(ws, surface_ref: dict | None, session_id: str):
     """The Page context a local command may run against.
 
@@ -171,6 +179,7 @@ async def _run_local_command(ws, req: _ChatRequest) -> bool:
     # The command runs on the branch it was sent on.
     _outcome = await run_admission(
         session_id, local_commands.run, _local_res, session_id, branch_id=req.side_branch_id,
+        scoped=_is_scoped(ws),
     )
     _out = {"text": _outcome.text, "invoke": _outcome.invoke, "send_text": _outcome.send_text}
     _reply_text = str(_out.get("text") or "")

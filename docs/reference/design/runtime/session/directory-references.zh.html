@@ -53,7 +53,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">项</th><th scope="col">状态</th></tr></thead>
 <tbody>
-<tr><th scope="row">TUI 的 <code translate="no">@</code> 菜单</th><td>自己遍历本地磁盘，还不列出引用；在那里手写 <code translate="no">@name/path</code> 通过系统那一行生效</td></tr>
+<tr><th scope="row">TUI 的 <code translate="no">@</code> 菜单</th><td>在会话里向 Worker 查询，会列出引用；第一条消息之前自己列出终端所在文件夹，不含引用。手写 <code translate="no">@name/path</code> 通过系统那一行生效</td></tr>
 <tr><th scope="row">Shell 命令</th><td>只由沙箱检查。沙箱可写根目录里的只读引用只对文件工具受保护</td></tr>
 <tr><th scope="row">自动更新</th><td>没有；<code translate="no">refresh</code> 需要手动执行</td></tr>
 </tbody>

@@ -8,6 +8,7 @@
 <tr><th scope="row"><code translate="no">openprogram</code></th><td>先问用终端界面还是 Web 界面</td></tr>
 <tr><th scope="row"><code translate="no">openprogram tui --no-alt-screen</code></th><td>内联模式，保留终端滚动记录</td></tr>
 <tr><th scope="row"><code translate="no">openprogram tui --screen-reader</code></th><td>内联模式，无鼠标跟踪</td></tr>
+<tr><th scope="row"><code translate="no">openprogram tui --private</code></th><td>以<a href="#private-chat">私密对话</a>开始</td></tr>
 <tr><th scope="row"><code translate="no">openprogram --resume &lt;id&gt;</code></th><td>打开过去的会话；id 来自 <code translate="no">openprogram sessions list</code></td></tr>
 </tbody>
 </table>
@@ -30,9 +31,11 @@
 <tr><th scope="row"><code translate="no">Ctrl+W</code></th><td>删除前一个词</td></tr>
 <tr><th scope="row"><code translate="no">Ctrl+R</code></th><td>搜索已保存的上下文</td></tr>
 <tr><th scope="row"><code translate="no">Shift+Tab</code></th><td>循环权限模式：Bypass permissions、Auto、Manual、Plan</td></tr>
+<tr><th scope="row">出现批准请求时的 <code translate="no">↑</code> <code translate="no">↓</code> <code translate="no">Enter</code></th><td>允许一次、在本会话允许或在本项目始终允许（以请求提供的选项为准），或者拒绝。输入文字会拒绝请求，并作为理由发给智能体；<code translate="no">Esc</code> 拒绝。其他会话的请求在那个会话里显示</td></tr>
 <tr><th scope="row"><code translate="no">Ctrl+K</code></th><td>命令面板，含全部斜杠命令</td></tr>
 <tr><th scope="row"><code translate="no">Ctrl+O</code></th><td>完整显示工具输出，再按一次折叠</td></tr>
-<tr><th scope="row"><code translate="no">Ctrl+V</code>（Windows 上 <code translate="no">Alt+V</code>）</th><td>附加剪贴板里的图片。粘贴或拖入图片、PDF 的路径，或发送指向它们的 <code translate="no">@path</code>，也会附加文件；删掉 <code translate="no">[Image #1]</code> 占位符即取消</td></tr>
+<tr><th scope="row"><code translate="no">@</code></th><td>会话所在文件夹里的文件和文件夹；第一条消息之前是终端所在的文件夹。<code translate="no">↑</code> <code translate="no">↓</code> 选择，<code translate="no">Enter</code> 或 <code translate="no">Tab</code> 插入。选中文件夹后可继续输入路径；含空格的路径写作 <code translate="no">@"My Notes/a.md"</code>。文件夹过大或过慢而未能全部列出，或其所在机器无法连接时，菜单会说明。<a href="../capabilities/tools.zh.html#files-and-code">不列出忽略的文件</a></td></tr>
+<tr><th scope="row"><code translate="no">Ctrl+V</code>（Windows 上 <code translate="no">Alt+V</code>）</th><td>附加剪贴板里的图片。粘贴或拖入图片、PDF 或 Office 文件的路径，或发送指向它们的 <code translate="no">@path</code>，也会附加文件；删掉 <code translate="no">[Image #1]</code> 占位符即取消</td></tr>
 <tr><th scope="row"><code translate="no">PageUp</code> <code translate="no">PageDown</code>、<code translate="no">Ctrl+U</code> <code translate="no">Ctrl+D</code></th><td>按页、按半页滚动</td></tr>
 <tr><th scope="row"><code translate="no">Home</code> <code translate="no">End</code></th><td>顶部、底部</td></tr>
 </tbody>
@@ -43,7 +46,7 @@
 <thead class="sr"><tr><th scope="col">命令</th><th scope="col">操作</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">/help</code> <code translate="no">/keybindings</code></th><td>命令列表；快捷键列表，按 Enter 改键</td></tr>
-<tr><th scope="row"><code translate="no">/model</code> <code translate="no">/fetch-models</code></th><td>切换模型、重新拉取模型列表</td></tr>
+<tr><th scope="row"><code translate="no">/model</code> <code translate="no">/fetch-models</code></th><td>选择<a href="../models/README.zh.html#auto">自动</a>，或任一供应商已启用的模型。<code translate="no">/model auto</code> 和 <code translate="no">/model provider/model</code> 直接切换。由其他智能体运行的对话列出该智能体的模型。<code translate="no">/fetch-models &lt;provider&gt;</code> 重新拉取模型列表</td></tr>
 <tr><th scope="row"><code translate="no">/effort</code></th><td><a href="../models/thinking-effort.html">思考强度</a></td></tr>
 <tr><th scope="row"><code translate="no">/style</code></th><td>输出风格</td></tr>
 <tr><th scope="row"><code translate="no">/vim [on|off]</code></th><td><a href="vim-mode.zh.html">输入框的 Vim 按键</a>，这里和网页输入框都生效</td></tr>
@@ -52,14 +55,25 @@
 <tr><th scope="row"><code translate="no">/permissions</code> <code translate="no">/sandbox</code></th><td>权限配置、沙箱</td></tr>
 <tr><th scope="row"><code translate="no">/login &lt;provider&gt;</code> <code translate="no">/logout</code></th><td><a href="../models/auth.html">Provider 登录与登出</a></td></tr>
 <tr><th scope="row"><code translate="no">/agents</code> <code translate="no">/agent</code></th><td>管理、切换 Agent</td></tr>
+<tr><th scope="row"><code translate="no">/btw 问题</code></th><td><a href="web.zh.html#side-question">旁支提问</a>，轮次运行时也可以用。回答显示在输入框的位置，不写入会话；可在那里继续追问，<code translate="no">Esc</code> 关闭，<code translate="no">Ctrl+Y</code> 复制回答，<code translate="no">Ctrl+L</code> 清空，<code translate="no">Ctrl+X</code> 停止正在等待的提问，<code translate="no">Ctrl+R</code> 重新提问没有得到回答的问题。在回答到达前关闭时，回答到达后对话记录里会提示；单独输入 <code translate="no">/btw</code> 查看之前的问答</td></tr>
+<tr><th scope="row"><code translate="no">/private</code></th><td>新建<a href="#private-chat">私密对话</a></td></tr>
+<tr><th scope="row"><code translate="no">/continue</code> <code translate="no">/continue cancel</code></th><td><a href="../models/providers.zh.html">用量限制</a>中断回复后，输入框上方的一行写明会话何时自动继续。<code translate="no">/continue cancel</code> 取消自动继续；<code translate="no">/continue</code> 重新要求自动继续，限制已重置时立即继续</td></tr>
+<tr><th scope="row"><code translate="no">/running</code></th><td>会话在后台运行的命令和 MCP 调用，含用时和进度。按 Enter 查看输出或停止。底栏显示数量</td></tr>
+<tr><th scope="row"><code translate="no">/preview</code></th><td>启动、打开或停止项目的<a href="desktop.zh.html">网页预览</a>，对话中需已有消息</td></tr>
+<tr><th scope="row"><code translate="no">/pr</code> <code translate="no">/pr 12</code></th><td>项目的 PR，或其中一个：改动、检查、审阅评论、自动修复未通过的检查、冲突、草稿状态、合并、关闭和重新打开。需要 GitHub CLI</td></tr>
 <tr><th scope="row"><code translate="no">/jobs</code></th><td>后台 Job 状态</td></tr>
 <tr><th scope="row"><code translate="no">/steer</code></th><td>当前执行支持转向时，提交一条在下一个安全点应用的指令。</td></tr>
 <tr><th scope="row"><code translate="no">/fork</code> <code translate="no">/retry</code></th><td>从检查点分支或重试执行</td></tr>
-<tr><th scope="row"><code translate="no">/mcp</code> <code translate="no">/memory</code></th><td>与 Web UI 对应页面相同的数据</td></tr>
+<tr><th scope="row"><code translate="no">/mcp</code> <code translate="no">/mcp connect</code></th><td><a href="../capabilities/mcp.zh.html">MCP 服务器</a>及其状态；连接服务。服务器等待登录时显示登录页面的地址。<code translate="no">/mcp finish NAME</code> 完成在其他电脑的浏览器中进行的登录，<code translate="no">/mcp cancel NAME</code> 停止等待。<code translate="no">/mcp edit NAME project NAME</code> 把服务器限定给一个项目（<code translate="no">all</code> 表示所有项目），<code translate="no">cwd FOLDER</code> 设置它的启动文件夹</td></tr>
+<tr><th scope="row"><code translate="no">/memory</code></th><td>与 Web UI 对应页面相同的数据</td></tr>
+<tr><th scope="row"><code translate="no">/redaction</code></th><td>这个会话里没有发给模型服务商的<a href="../models/providers.zh.html#redacting-secrets-in-requests">密钥</a>；<code translate="no">show ID once|project|always</code> 让模型看到其中一个，<code translate="no">hide ID</code> 重新隐去</td></tr>
 <tr><th scope="row"><code translate="no">/cost</code></th><td>与 <code translate="no">/usage</code> 相同</td></tr>
 <tr><th scope="row"><code translate="no">/usage [DAYS]</code></th><td>查看 token 和调用次数的总计、计费和套餐内用量的费用，以及最多五行模型明细。指定正数天数可限定统计时段。</td></tr>
 <tr><th scope="row"><code translate="no">/references</code></th><td>列出、添加或删除 <code translate="no">@name</code> 指向的文件夹（<a href="../capabilities/references.zh.html">引用</a>）</td></tr>
 <tr><th scope="row"><code translate="no">/security-review</code> <code translate="no">/commit-push-pr</code></th><td>让智能体审查改动里的安全漏洞，或提交、推送并开 PR</td></tr>
+<tr><th scope="row"><code translate="no">/pull-requests [all|mine|review|closed] [words]</code> <code translate="no">/pull-requests N</code> <code translate="no">/pull-requests N repair on|off</code> <code translate="no">/pull-requests N ready|draft|close|reopen</code></th><td>列出仓库中打开的拉取请求，显示其中一个的检查和审阅评论，在此对话中开关它的自动修复，标记为可以审阅、转为草稿、关闭或重新打开（<a href="web.zh.html#pull-requests">拉取请求</a>）</td></tr>
+<tr><th scope="row"><code translate="no">/import</code> <code translate="no">/backup</code></th><td>导入<a href="../reference/session-import.zh.html">其他智能体应用</a>的配置：<code translate="no">Space</code> 勾选一项，<code translate="no">→</code> 显示它的内容；用 <code translate="no">/import undo</code> 撤销；创建、恢复或删除<a href="../server/backup.zh.html">备份</a>。恢复会重启 OpenProgram，终端重新连接后说明结果</td></tr>
+<tr><th scope="row"><code translate="no">/hooks</code> <code translate="no">/hooks on|off|remove N</code></th><td>列出在对话事件中运行的 <a href="../capabilities/hooks.zh.html">hook</a>，启用、停用或移除其中一个</td></tr>
 <tr><th scope="row"><code translate="no">/export</code> <code translate="no">/copy</code></th><td>导出会话、复制回复</td></tr>
 <tr><th scope="row"><code translate="no">/config</code> <code translate="no">/theme</code> <code translate="no">/bell</code></th><td>设置、主题、提示音</td></tr>
 <tr><th scope="row"><code translate="no">/doctor</code></th><td>健康检查</td></tr>
@@ -70,6 +84,31 @@
 </tbody>
 </table>
 <p class="note">完整列表以 <code translate="no">/help</code> 为准。补全菜单还列出统一命令注册表，和 Web 输入框一样：Skill、MCP prompt、插件命令，以及 <code translate="no">~/.openprogram/commands/</code> 或 <code translate="no">&lt;project&gt;/.openprogram/commands/</code> 下的 Markdown 文件（YAML frontmatter 可选）。运行时把展开后的正文作为消息发送。</p>
+<h2 id="private-chat">私密对话</h2>
+<p><a href="web.zh.html#private-chat">私密对话</a>不保存在任何地方。用 <code translate="no">/private</code> 或 <code translate="no">openprogram tui --private</code> 新建；底栏显示 <code translate="no">private</code>。</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">主题</th><th scope="col">行为</th></tr></thead>
+<tbody>
+<tr><th scope="row">结束</th><td><code translate="no">/new</code>、<code translate="no">/resume</code>、<code translate="no">/delete</code>，或离开终端聊天，包括关闭窗口。OpenProgram 删除对话和它的文件，终端会说明</td></tr>
+<tr><th scope="row">连不上 OpenProgram</th><td>终端说明删除未得到确认。OpenProgram 最迟在下次启动五分钟后，或最后一条消息 24 小时后删除它。终端开着时，OpenProgram 重启不会结束对话</td></tr>
+<tr><th scope="row">输入的内容</th><td>不写入输入历史，也不写入保存的草稿</td></tr>
+<tr><th scope="row"><code translate="no">/rename</code> <code translate="no">/export</code></th><td>拒绝执行；<code translate="no">/copy</code> 可用</td></tr>
+<tr><th scope="row">在 App 里新建的</th><td>用 id 打开时这里也有标记。在终端里离开不会删除它</td></tr>
+<tr><th scope="row">脚本里的单次提问</th><td><code translate="no">openprogram --print &quot;…&quot; --private</code> 在写出回答后删除它的会话</td></tr>
+<tr><th scope="row">不支持完整输入的终端</th><td>纯文本聊天会保存对话，因此 <code translate="no">--private</code> 会停止，而不是改用纯文本聊天</td></tr>
+</tbody>
+</table>
+<h2 id="elsewhere">终端里没有的功能</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">功能</th><th scope="col">原因和替代方式</th></tr></thead>
+<tbody>
+<tr><th scope="row">听写、语音对话、会议</th><td>需要 App 的麦克风和窗口。终端或系统有自己的听写功能</td></tr>
+<tr><th scope="row">在编辑器中打开、终端标签页、桌面图标和 Quick Entry</th><td>属于桌面 App。在终端里，shell 和编辑器就在旁边</td></tr>
+<tr><th scope="row">网站规则</th><td>关于网站的询问可以在这里回答；规则列表在 Web UI 的设置里（<code translate="no">/web</code>）</td></tr>
+<tr><th scope="row">报告问题</th><td><code translate="no">openprogram diagnostics</code> 生成同样的文件</td></tr>
+<tr><th scope="row">撰写审阅评论</th><td><code translate="no">/pr</code> 显示评论，并可让智能体处理；自己撰写请用 <code translate="no">gh</code>、App 或 GitHub</td></tr>
+</tbody>
+</table>
 <details>
 <summary>在你的终端里用 Shift+Enter</summary>
 <table class="stack fixed">

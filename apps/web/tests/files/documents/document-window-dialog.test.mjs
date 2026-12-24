@@ -154,8 +154,8 @@ test("BROW-02: PNG conversion opens controlled radix-nova Dialog (Cancel elevate
   delete globalThis.__pngConvertCalls;
 });
 
-test("BROW-04: OfficeSurface hides its editor host when fallbackIdentity is active", () => {
+test("BROW-04: OfficeSurface hides its editor host while the content is shown in its place", () => {
   const src = readFileSync(new URL("../../../components/files/surfaces/office-surface.tsx", import.meta.url), "utf8");
-  assert.match(src, /hidden=\{Boolean\(fallbackIdentity\)\}/, "Office host div must be hidden when fallback preview is active");
-  assert.match(src, /display:\s*fallbackIdentity\s*\?\s*"none"/, "Office host sets display:none when fallback preview is active");
+  assert.match(src, /hidden=\{withContent\}/, "Office host div must be hidden when the content stands in for the editor");
+  assert.match(src, /display:\s*withContent\s*\?\s*"none"/, "Office host sets display:none when the content stands in for the editor");
 });

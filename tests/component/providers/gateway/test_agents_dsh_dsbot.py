@@ -10,6 +10,7 @@ import pytest
 import yaml
 
 from openprogram.models.gateway import edit
+from tests.support.private_files import assert_owner_only
 
 MODELS = [
     {"id": "deepseek/pro", "name": "pro · DeepSeek", "provider": "deepseek", "context_window": 1000000,
@@ -90,7 +91,7 @@ def test_custom_provider_beside_the_users_own(home) -> None:
     assert edit.load("dotenv", (home / ".env").read_text()) == {"OPENPROGRAM_GATEWAY_KEY": token_for("dsh")}
     creds = home / ".credentials.yaml"
     assert edit.load("yaml", creds.read_text()) == {"version": 1, "refs": {"OPENPROGRAM_GATEWAY_KEY": token_for("dsh")}}
-    assert creds.stat().st_mode & 0o077 == 0
+    assert_owner_only(creds)
     settings = edit.load("yaml", (home / "settings.yaml").read_text())
     assert set(settings["llm-pi-ai"]["providers"]) == {"openprogram", "openprogram-responses"}
     assert engine.status("dsh")["config"]["applied"]
@@ -463,8 +464,8 @@ def test_imported_settings_kept_and_key_store_owner_only(home) -> None:
     engine.connect("dsh", {"model": "deepseek/pro"})
     kept = home / "settings.yaml.imported.kept"
     assert kept.read_text() == "llm-deepseek:\n  thinking: enabled\n"
-    assert kept.stat().st_mode & 0o077 == 0 and creds.stat().st_mode & 0o077 == 0
-    assert (home / "settings.yaml").stat().st_mode & 0o077 == 0
+    for path in (kept, creds, home / "settings.yaml"):
+        assert_owner_only(path)
     engine.disconnect("dsh")
     assert kept.exists()
 

@@ -132,6 +132,10 @@ class Runtime(HistoryOperations, QuestionsOperations, ExecutionOperations, Provi
 
         self.provider_id: Optional[str] = None
 
+        #: The models that answer when ``api_model``, which Auto chose for the turn, fails
+        #: (``AgentLoopConfig.backup_models``).
+        self.backup_models: list = []
+
         # Resolve "provider:model_id" form against the pi-ai model registry.
         self.api_model = None
         if call is not None:

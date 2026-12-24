@@ -41,6 +41,7 @@ interface: ``openprogram.interfaces.mcp_server``.
 
 - **`adapter.py`** — Translate between MCP wire types and our AgentTool framework types
 - **`apps.py`** — MCP Apps: a tool's interactive HTML view, shown in the chat
+- **`authorization_servers.py`** — Where authorization servers of large makers differ from what the MCP SDK expects
 - **`background.py`** — Long MCP tool calls go on in the background of their conversation
 - **`client.py`** — Single MCP server client
 - **`config.py`** — Config schema + loader for MCP servers
@@ -53,6 +54,7 @@ interface: ``openprogram.interfaces.mcp_server``.
 - **`registry.py`** — Manager for the set of MCP servers attached to this worker
 - **`remote_hub.py`** — Another computer's OpenProgram's MCP hub, as a server of OpenProgram's MCP page
 - **`sampling.py`** — Sampling
+- **`scope.py`** — Which conversations a server of ``mcp_servers.json`` is there for
 - **`standalone.py`** — Standalone MCP client connections for scripts using ``openprogram.mcp``
 - **`token_storage.py`** — File-backed ``TokenStorage`` for the MCP SDK's ``OAuthClientProvider``,
 - **`tool_cache.py`** — What each local MCP server last listed, kept so that it need not run to be offered

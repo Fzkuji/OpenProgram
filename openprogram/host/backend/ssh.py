@@ -40,6 +40,11 @@ def _control_dir() -> str | None:
         return None
 
 
+def client() -> list[str]:
+    """The ``ssh`` to start. Tests put a stand-in here."""
+    return ["ssh"]
+
+
 class SshBackend(Backend):
     backend_id = "ssh"
 
@@ -84,7 +89,7 @@ class SshBackend(Backend):
                                   origin={"machine": self.machine_id or self.target})
 
     def _ssh_argv(self, command: str, cwd: str | None = None) -> list[str]:
-        return ["ssh", *self._options(), self.target, self._agent_command(command, cwd)]
+        return [*client(), *self._options(), self.target, self._agent_command(command, cwd)]
 
     def run(self, command: str, timeout: float,
             cwd: str | None = None) -> RunResult:
@@ -126,7 +131,7 @@ class SshBackend(Backend):
             return self._run_bytes(command, data, timeout)
 
     def _run_bytes(self, command: str, data: bytes | None, timeout: float) -> tuple[int, bytes, bytes]:
-        argv, script = long_command(["ssh", *self._options(), self.target, command])
+        argv, script = long_command([*client(), *self._options(), self.target, command])
         try:
             proc = subprocess.run(
                 argv,
@@ -141,8 +146,23 @@ class SshBackend(Backend):
         except FileNotFoundError:
             return 127, b"", b"ssh CLI not on PATH"
 
+    def program_client(self, command: str) -> tuple[list[str], dict[str, str] | None]:
+        # A connection of its own (``-S none``) that finds out within a minute that the host is gone:
+        # the shared one never asks, and a program that says nothing would be waited for.
+        return [*client(), "-T", "-S", "none", "-o", "ControlMaster=no", "-o", "BatchMode=yes",
+                "-o", "StrictHostKeyChecking=accept-new", "-o", "ConnectTimeout=20",
+                "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3",
+                self.target, f"exec sh -c {shlex.quote(command)}"], None
+
+    def marked(self, command: str) -> tuple[str, dict | None]:
+        from openprogram.host.backend.program import marked_command
+        run, end = marked_command(command)
+        argv, script = long_command([*client(), "-T", *self._options(), self.target, end])
+        return run, {"args": argv, "creationflags": no_window_creation_flags(),
+                     **({"_stdin": script.decode("utf-8")} if script is not None else {})}
+
     def spawn_spec(self, command: str, cwd: str | None = None) -> dict:
-        argv, script = long_command(["ssh", "-T", *self._options(), self.target,
+        argv, script = long_command([*client(), "-T", *self._options(), self.target,
                                      self._agent_command(command, cwd)])
         spec = {"args": argv, "creationflags": no_window_creation_flags()}
         if script is not None:

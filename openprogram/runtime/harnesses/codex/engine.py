@@ -18,6 +18,7 @@ from types import SimpleNamespace
 from typing import Any, Optional
 
 from openprogram.runtime.harnesses import handoff, split_ref, steering
+from openprogram.runtime.harnesses import machine as machines
 from openprogram.runtime.harnesses.codex import items as codex_items, rate_limits
 from openprogram.runtime.harnesses.codex.client import AppServer, AppServerError, pool
 
@@ -99,7 +100,7 @@ def _usage_limit_message(info: Any, message: str) -> str:
     return message
 
 
-def _raise_turn_error(error: Optional[dict], model: Optional[str], server: Any = None) -> None:
+def _raise_turn_error(error: Optional[dict], model: Optional[str], server: Any = None, machine: Any = None) -> None:
     from openprogram.models.providers.failures.errors import ErrorReason, LLMError
 
     error = error or {}
@@ -116,6 +117,8 @@ def _raise_turn_error(error: Optional[dict], model: Optional[str], server: Any =
     }.get(kind, ErrorReason.UNKNOWN)
     if reason == ErrorReason.AUTHENTICATION:
         message = f"Codex: {message}"  # names whose sign-in it is
+        if machine is not None:
+            message += f" Run `{machines.setup(machine, 'codex')['signIn']}` on {machine.name}."
     if kind == "usageLimitExceeded":
         failure = {**rate_limits.spent_plan(server, str(error.get("message") or "")), "codex_error": kind}
         raise LLMError(message=message, reason=reason, provider=PROVIDER, model=model, failure=failure)
@@ -146,7 +149,7 @@ class CodexEngine:
         ).run()
 
 
-def _launch_spec(model_id: Optional[str]) -> tuple[list[str], dict[str, str], Optional[str]]:
+def _launch_spec(model_id: Optional[str], machine: Any = None) -> tuple[list[str], dict[str, str], Optional[str]]:
     """Extra ``app-server`` arguments, environment, and the model id Codex is sent."""
     if not model_id or model_id.strip().lower() in _MODEL_DEFAULTS:
         return [], {}, None
@@ -158,7 +161,11 @@ def _launch_spec(model_id: Optional[str]) -> tuple[list[str], dict[str, str], Op
             raise AppServerError(
                 "Running OpenProgram's models in Codex needs the local model gateway, "
                 "which this version does not have yet.") from exc
-        args, env = codex_launch(reference)
+        if machine is None:
+            args, env = codex_launch(reference)
+        else:
+            from openprogram.models.gateway.address import openai_base_url
+            args, env = codex_launch(reference, base_url=machines.gateway_address(machine, openai_base_url()))
         return list(args), dict(env), reference
     return [], {}, model_id
 
@@ -180,7 +187,7 @@ def _fallback_session_cwd(
         from openprogram.runtime.context.session_database import default_db
 
         db = default_db()
-        records = handoff.read_records(db, session_id, PROVIDER)
+        records = handoff.read_records(db, session_id, PROVIDER, "")
         if isinstance(records, dict):
             if branch_id and isinstance(records.get(branch_id), dict):
                 candidates.append(records[branch_id].get("cwd"))
@@ -235,23 +242,40 @@ def _workdir_for(
     return resolved or os.path.expanduser("~")
 
 
-def _listed_model_for(req: Any, model_id: Optional[str]) -> Optional[dict]:
+def _there(machine: Any, model_id: Optional[str], cwd: str) -> dict[str, Any]:
+    """What the pool takes for a process on ``machine`` (``start_app_server``); nothing for this computer."""
+    if machine is None:
+        return {}
+    direct: tuple[str, ...] = ()
+    if str(model_id or "").startswith(GATEWAY_PREFIX):
+        from openprogram.models.gateway.address import openai_base_url
+        direct = (machines.host_of(machines.gateway_address(machine, openai_base_url())),)
+    return {"machine": machine, "cwd": cwd, "direct": direct}
+
+
+def _invalid(error: Exception, model_id: Optional[str]):
+    """The error of a turn whose Codex cannot run on its machine."""
+    from openprogram.models.providers.failures.errors import ErrorReason, LLMError
+    return LLMError(message=str(error), reason=ErrorReason.INVALID_REQUEST, provider=PROVIDER, model=model_id)
+
+
+def _listed_model_for(req: Any, model_id: Optional[str], machine: Any = None) -> Optional[dict]:
     """The listed model the turn runs: the branch's, or Codex's default one for Auto."""
     try:
         from openprogram.runtime.harnesses.models import cached_harness, harness_model
-        listed = harness_model(PROVIDER, model_id)
+        listed = harness_model(PROVIDER, model_id, machine)
         if listed is None and str(model_id or "").strip().lower() in _MODEL_DEFAULTS:
-            profile_model = _profile_model(req)
+            profile_model = _profile_model(req) if machine is None else None
             if profile_model:
                 return harness_model(PROVIDER, profile_model)
-            listed = next((m for m in (cached_harness(PROVIDER) or {}).get("models") or []
+            listed = next((m for m in (cached_harness(PROVIDER, machine) or {}).get("models") or []
                            if m.get("default")), None)
         return listed
     except Exception:  # noqa: BLE001 - an unread listing only loses the effort check
         return None
 
 
-def _agent_for(req: Any, listed: Optional[dict]) -> tuple[list[str], dict]:
+def _agent_for(req: Any, listed: Optional[dict], machine: Any = None) -> tuple[list[str], dict]:
     """The branch's Codex agent choice: launch arguments (a profile) and
     thread/turn parameters (a personality, for a model that takes one)."""
     from openprogram.runtime.harnesses import branch_setting
@@ -260,6 +284,8 @@ def _agent_for(req: Any, listed: Optional[dict]) -> tuple[list[str], dict]:
     args = ["-c", f"profile={json.dumps(value)}"] if kind == "profile" and value else []
     if listed is None or not listed.get("personality"):
         return args, {}
+    if machine is not None and not (kind == "personality" and value):
+        return args, {}  # its config.toml is on that machine, and says it to Codex there
     if args:
         return args, {"personality": _profile_personality(value) or _configured_personality()}
     if kind == "personality" and value:
@@ -307,6 +333,8 @@ class CodexTurn:
         self.last_error: Optional[dict] = None
         self.context_window = DEFAULT_CONTEXT_WINDOW
         self.server: Optional[AppServer] = None
+        #: The machine Codex runs on, or None for this computer (``harnesses.machine``).
+        self.machine = machines.of_turn(req, PROVIDER, self.model_id)
         self.thread_key = handoff.thread_key(req, history)
         self.pool_key = f"{req.session_id}:{self.thread_key}"
         self._record_cwd: Optional[str] = None
@@ -454,11 +482,17 @@ class CodexTurn:
 
     def _launch(self) -> tuple[list[str], dict[str, str], Optional[str]]:
         """Extra ``app-server`` arguments, environment, and the model id Codex is sent."""
-        return _launch_spec(self.model_id)
+        from openprogram.runtime.harnesses import host_tools
+        args, env, model = _launch_spec(self.model_id, self.machine)
+        access = host_tools.current()
+        if access is not None:
+            own_args, own_env = access.codex_launch()
+            args, env = [*args, *own_args], {**env, **own_env}
+        return args, env, model
 
     def _listed_model(self) -> Optional[dict]:
         """The listed model the turn runs: the branch's, or Codex's default one for Auto."""
-        return _listed_model_for(self.req, self.model_id)
+        return _listed_model_for(self.req, self.model_id, self.machine)
 
     def _supported_efforts(self) -> Optional[list[str]]:
         if str(self.model_id or "").startswith(GATEWAY_PREFIX):
@@ -487,7 +521,7 @@ class CodexTurn:
     def _agent(self) -> tuple[list[str], dict]:
         """The branch's Codex agent choice: launch arguments (a profile) and
         thread/turn parameters (a personality, for a model that takes one)."""
-        return _agent_for(self.req, self._listed_model())
+        return _agent_for(self.req, self._listed_model(), self.machine)
 
     def _thread(self, server: AppServer, fresh: bool, model: Optional[str], cwd: str,
                 settings: dict) -> Optional[str]:
@@ -496,7 +530,7 @@ class CodexTurn:
 
         db = default_db()
         key = self.thread_key
-        records = handoff.read_records(db, self.req.session_id, PROVIDER)
+        records = handoff.read_records(db, self.req.session_id, PROVIDER, machines.id_of(self.machine))
         plan = handoff.plan_thread(records, key, self.history, getattr(self.req, "user_text", None))
         own = records.get(key) if isinstance(records, dict) else None
         if (plan.action == "start" and isinstance(own, dict) and own.get("thread_id")
@@ -508,6 +542,10 @@ class CodexTurn:
                   "approvalsReviewer": settings["approvalsReviewer"], **settings.get("extra", {})}
         if model:
             common["model"] = model
+        if (db.get_session(self.req.session_id) or {}).get("private"):
+            # Codex's own memory neither reads into a private conversation nor learns from it.
+            common["config"] = {**(common.get("config") or {}), "memories.use_memories": False,
+                                "memories.generate_memories": False}
         loaded: set = server.__dict__.setdefault("loaded_threads", set())
         loaded_at: dict = server.__dict__.setdefault("loaded_at", {})
         note: Optional[str] = None
@@ -524,9 +562,9 @@ class CodexTurn:
                         raise
                 loaded.discard(thread_id)
             if fresh or thread_id not in loaded:
-                _match_provider(thread_id, model)
+                resumed = _resume_provider(self.machine, thread_id, model)
                 try:
-                    server.request("thread/resume", {"threadId": thread_id, "excludeTurns": True, **common})
+                    server.request("thread/resume", {"threadId": thread_id, "excludeTurns": True, **resumed, **common})
                 except AppServerError as exc:
                     if exc.exited:
                         raise
@@ -567,18 +605,23 @@ class CodexTurn:
         start_seen = self.base_seen if plan.action != "resume" or own_thread != thread_id else None
         self._record_cwd = cwd
         handoff.write_record(db, self.req.session_id, PROVIDER, key,
-                             {"thread_id": thread_id, "cwd": cwd, **({"seen": start_seen} if start_seen else {})})
+                             {"thread_id": thread_id, "cwd": cwd, **({"seen": start_seen} if start_seen else {}),
+                              **({"machine": self.machine.id} if self.machine is not None else {})})
         return note
 
     def _input(self, note: Optional[str]) -> list[dict]:
-        from openprogram.state.messages.attachment_markers import format_for_outside
         from openprogram.state.authority import render_outside_input
         image_entries: list[dict] = []
         for attachment in self.req.attachments or []:
+            if self.machine is not None:
+                url = _image_url(attachment)
+                if url:
+                    image_entries.append({"type": "image", "url": url})
+                continue
             path = _image_file(attachment, self.req.session_id)
             if path:
                 image_entries.append({"type": "localImage", "path": path})
-        raw_text = format_for_outside(self.req.user_text or "", strip_images=bool(image_entries))
+        raw_text = machines.message_text(self.req, self.machine, strip_images=bool(image_entries))
         # Anyone but the local owner goes in the speaker envelope; a failure here must
         # not send their words as the owner's, so it is not caught.
         text = handoff.with_outside_notes(self.req, render_outside_input(self.req, raw_text))
@@ -592,12 +635,21 @@ class CodexTurn:
     # -- the turn ---------------------------------------------------------
 
     def run(self) -> tuple[str, dict, list[dict]]:
-        extra_args, env, model = self._launch()
+        try:
+            extra_args, env, model = self._launch()
+        except machines.MachineAgentError as exc:
+            raise _invalid(exc, self.model_id) from exc
         agent_args, agent_params = self._agent()
         pool().wait_closed(self.pool_key, self.cancel_event)
         if self.cancel_event.is_set():
             return "", self.usage, self.tool_calls  # stopped before it started
-        server, fresh = pool().acquire(self.pool_key, extra_args=[*extra_args, *agent_args], env=env)
+        try:
+            server, fresh = pool().acquire(self.pool_key, extra_args=[*extra_args, *agent_args], env=env,
+                                           **_there(self.machine, self.model_id, self._cwd() if self.machine else ""))
+        except (AppServerError, machines.MachineAgentError) as exc:
+            if self.machine is None:
+                raise
+            raise _invalid(exc, self.model_id) from exc
         self.server = server
         unlisten = server.listen(self._listen)
         crashed = False
@@ -635,7 +687,7 @@ class CodexTurn:
                     break
                 status = completed.get("status")
                 if status == "failed":
-                    _raise_turn_error(completed.get("error") or self.last_error, self.model_id, server)
+                    _raise_turn_error(completed.get("error") or self.last_error, self.model_id, server, self.machine)
                 if status == "interrupted" or self.cancel_event.is_set() or not self.followups:
                     break
                 inputs = [entry for followup in self.followups for entry in followup]
@@ -679,7 +731,8 @@ class CodexTurn:
             from openprogram.runtime.context.session_database import default_db
             db = default_db()
             key = self.thread_key
-            own = list((handoff.read_records(db, self.req.session_id, PROVIDER).get(key) or {}).get("own_turns") or [])
+            records = handoff.read_records(db, self.req.session_id, PROVIDER, machines.id_of(self.machine))
+            own = list((records.get(key) or {}).get("own_turns") or [])
             own = (own + [t for t in self.turn_ids if t not in own])[-_OWN_TURNS_KEPT:]
             values: dict = {
                 "thread_id": self.thread_id,
@@ -967,7 +1020,11 @@ class CodexTurn:
                                     blocks=self.blocks, on_event=self.on_event):
             self.text_item = None
             entries = [{"type": "text", "text": steer.text}]
-            entries += [{"type": "localImage", "path": str(image["path"])} for image in steer.images]
+            if self.machine is None:
+                entries += [{"type": "localImage", "path": str(image["path"])} for image in steer.images]
+            else:
+                urls = (_image_url({**image, "type": "image"}) for image in steer.images)
+                entries += [{"type": "image", "url": url} for url in urls if url]
             try:
                 assert self.server is not None
                 self.server.request("turn/steer", {"threadId": self.thread_id,
@@ -1132,7 +1189,11 @@ class CodexCompaction:
         from openprogram.runtime.harnesses import branch_setting
 
         db = default_db()
-        records = handoff.read_records(db, self.session_id, PROVIDER)
+        try:
+            machine = machines.of_session(self.session_id)
+        except machines.MachineAgentError:
+            return None  # no Codex to ask: OpenProgram compacts the conversation itself
+        records = handoff.read_records(db, self.session_id, PROVIDER, machines.id_of(machine))
         plan = handoff.plan_thread(records, self.branch_id, self.history)
         if plan.action not in ("resume", "fork") or not plan.thread_id:
             return None
@@ -1143,10 +1204,10 @@ class CodexCompaction:
         started = time.time()
 
         try:
-            extra_args, env, model = _launch_spec(self.model_id)
-        except AppServerError as exc:
+            extra_args, env, model = _launch_spec(self.model_id, machine)
+        except (AppServerError, machines.MachineAgentError) as exc:
             return self._emit_failed(str(exc), cancelled=False, tokens_before=tokens_before, started=started)
-        agent_args, agent_params = _agent_for(self.req, _listed_model_for(self.req, self.model_id))
+        agent_args, agent_params = _agent_for(self.req, _listed_model_for(self.req, self.model_id, machine), machine)
         cwd = _workdir_for(self.session_id, self.branch_id)
         settings = permission_settings(branch_setting(self.req, "permission_mode"))
 
@@ -1157,7 +1218,13 @@ class CodexCompaction:
                 cancelled=True, tokens_before=tokens_before, started=started,
             )
 
-        server, fresh = pool().acquire(self.pool_key, extra_args=[*extra_args, *agent_args], env=env)
+        try:
+            server, fresh = pool().acquire(self.pool_key, extra_args=[*extra_args, *agent_args], env=env,
+                                           **_there(machine, self.model_id, cwd))
+        except (AppServerError, machines.MachineAgentError) as exc:
+            if machine is None:
+                raise
+            return self._emit_failed(str(exc), cancelled=False, tokens_before=tokens_before, started=started)
         self.server = server
         unlisten = server.listen(self._listen)
         crashed = False
@@ -1190,9 +1257,9 @@ class CodexCompaction:
                             raise
                     loaded.discard(thread_id)
                 if fresh or thread_id not in loaded:
-                    _match_provider(thread_id, model)
+                    resumed = _resume_provider(machine, thread_id, model)
                     try:
-                        server.request("thread/resume", {"threadId": thread_id, "excludeTurns": True, **common})
+                        server.request("thread/resume", {"threadId": thread_id, "excludeTurns": True, **resumed, **common})
                     except AppServerError as exc:
                         if exc.exited:
                             raise
@@ -1215,7 +1282,8 @@ class CodexCompaction:
                 base_seen = handoff.resumed_position(self.history, plan)
                 handoff.write_record(
                     db, self.session_id, PROVIDER, self.branch_id,
-                    {"thread_id": thread_id, **({"seen": base_seen} if base_seen else {})},
+                    {"thread_id": thread_id, **({"seen": base_seen} if base_seen else {}),
+                     **({"machine": machine.id} if machine is not None else {})},
                 )
 
             if thread_id not in loaded:
@@ -1369,6 +1437,24 @@ class CodexCompaction:
         }
 
 
+def _image_url(attachment: Any) -> Optional[str]:
+    """An attached image as a ``data:`` address, for a Codex that cannot open this computer's files."""
+    if not (isinstance(attachment, dict) and attachment.get("type") == "image"):
+        return None
+    import base64
+    import mimetypes
+    from pathlib import Path
+    data, media = attachment.get("data"), str(attachment.get("media_type") or "")
+    if not (isinstance(data, str) and data) and attachment.get("path"):
+        path = Path(str(attachment["path"]))
+        media = media or mimetypes.guess_type(path.name)[0] or ""
+        try:
+            data = base64.b64encode(path.read_bytes()).decode("ascii")
+        except OSError:
+            _log.warning("attached image %s not read", path)
+    return f"data:{media or 'image/png'};base64,{data}" if isinstance(data, str) and data else None
+
+
 def _image_file(attachment: Any, session_id: str) -> Optional[str]:
     """A local file Codex reads an attached image from: its own, or its data kept with
     the conversation's files."""
@@ -1393,6 +1479,19 @@ def _synced_since(records: dict, thread_id: str, since: float) -> bool:
     """A sync from the Codex app moved ``thread_id`` on after ``since``."""
     return any(isinstance(r, dict) and r.get("thread_id") == thread_id
                and float(r.get("synced_at") or 0) > since for r in (records or {}).values())
+
+
+def _resume_provider(machine: Any, thread_id: Optional[str], model: Optional[str]) -> dict[str, str]:
+    """Parameters for ``thread/resume`` that name the provider the turn runs on. The threads of this
+    computer are moved to it in their files; those of another machine are not touched, and one
+    Codex does not resume starts over with a handoff."""
+    if machine is None:
+        _match_provider(thread_id, model)
+        return {}
+    if model and "/" in str(model):
+        from openprogram.models.gateway.agents.codex import PROVIDER_ID
+        return {"modelProvider": PROVIDER_ID}
+    return {}
 
 
 def _match_provider(thread_id: Optional[str], model: Optional[str]) -> None:

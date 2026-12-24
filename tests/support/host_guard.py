@@ -232,8 +232,10 @@ class Guard:
             # ``.git`` turns that checkout bare).
             targets = [os.path.join(base, positional[-1])]
         elif sub == "clone":
-            # Reads its source; writes only the new directory.
-            targets = [os.path.join(base, positional[1])] if len(positional) > 1 else []
+            # Reads its source; writes only the new directory. ``--depth 1`` is no argument of either.
+            named = [a for before, a in zip(["", *sub_args], sub_args)
+                     if not a.startswith("-") and before not in _CLONE_OPTIONS_WITH_A_VALUE]
+            targets = [os.path.join(base, named[1])] if len(named) > 1 else []
         else:
             targets = [base]
         for target in targets:
@@ -256,6 +258,12 @@ class Guard:
                     probe = os.path.dirname(probe)
                 return True
         return False
+
+
+_CLONE_OPTIONS_WITH_A_VALUE = frozenset({
+    "--depth", "-b", "--branch", "-o", "--origin", "-c", "--config", "--reference", "--filter", "-j", "--jobs",
+    "--template", "--separate-git-dir", "--shallow-since", "--shallow-exclude", "-u", "--upload-pack",
+})
 
 
 def _runs_openprogram(name: str, argv: list[str]) -> bool:

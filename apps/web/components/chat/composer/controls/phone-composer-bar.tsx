@@ -35,18 +35,20 @@ import { ModelMark } from "@/components/chat/top-bar/chips/model-mark";
 import { useModelPicker } from "@/components/chat/top-bar/menus/agent-selector";
 import { AUTO, autoLabel, isAuto } from "@/lib/models/auto-model";
 import { useChatAgent } from "@/components/chat/top-bar/menus/agent-config-menu";
-import { harnessNote, useHarness, useHarnessAgents, useHarnessPick } from "@/components/chat/top-bar/menus/harness-menu";
+import { harnessNote, machineNote, useHarness, useHarnessAgents, useHarnessPick } from "@/components/chat/top-bar/menus/harness-menu";
 import { PhonePortal } from "@/components/phone/phone-portal";
 import { formatEffortLabel } from "@/lib/effort/effort-color";
 import { useTranslation } from "@/lib/i18n";
 import { haptic } from "@/lib/mobile/bridge";
 import { navigate } from "@/lib/nav/navigate";
 import { SolarIcon } from "@/components/solar-icons";
-import { OPENPROGRAM_HARNESS, harnessProvider, isHarnessProvider, listedModel, unavailable } from "@/lib/models/harnesses";
+import { OPENPROGRAM_HARNESS, canEdit, canSetUp, harnessProvider, isHarnessProvider, listedModel, unavailable } from "@/lib/models/harnesses";
+import { setSideQuestionsOpen, useSideQuestions } from "@/lib/chat/side-question";
 import { useScopedSessionId, useSessionScope } from "@/lib/session-store/session-scope";
 
 import { useThinkingEffort } from "./effort/use-thinking-effort";
 import { useBoundSetComposerSettings } from "../state/use-composer-settings";
+import { usePrivateChat } from "../state/use-private-chat";
 import { useSessionAgentSettings } from "../state/use-session-agent-settings";
 import { useModelAvailability } from "./toggles/use-model-availability";
 import { usePermissionMode } from "./toggles/use-permission-mode";
@@ -342,6 +344,8 @@ function PhoneSettingsRows({ model, permission, permissionLabel, showEffort, hea
   const pickHarness = useHarnessPick(harness, () => {});
   const harnessAgents = useHarnessAgents(harness, () => {});
   const models = useModelChoices(model);
+  const privateChat = usePrivateChat();
+  const askedAside = useSideQuestions((s) => (privateChat.sessionId && s.asked[privateChat.sessionId]?.length) || 0);
   const efforts = props.thinkingOptions.map((option) => ({ value: option.value, label: formatEffortLabel(option.value) }));
 
   return (
@@ -358,10 +362,16 @@ function PhoneSettingsRows({ model, permission, permissionLabel, showEffort, hea
             ...(harness.harnesses ?? []).map((h) => ({
               value: h.id,
               label: [h.label, harnessNote(h, text)].filter(Boolean).join(" · "),
-              disabled: !!unavailable(h),
+              disabled: !!unavailable(h) && !canSetUp(h) && !canEdit(h),
             })),
+            ...(harness.machine ? [{ value: "machine-note", label: machineNote(harness, text), disabled: true }] : []),
           ] }]}
-          onPick={(id) => void pickHarness(id, harness.harnesses?.find((h) => h.id === id))}
+          onPick={(id) => {
+            const entry = harness.harnesses?.find((h) => h.id === id);
+            // The commands for the chat's machine open over the chat, not over this popup.
+            if (entry && (canSetUp(entry) || canEdit(entry))) close();
+            void pickHarness(id, entry);
+          }}
         />
         <PickRow title={text("Model", "模型")} value={models.value} current={models.current} groups={models.groups} onPick={models.pick} />
         {/* More efforts than a segmented control holds: a row under the model. */}
@@ -433,7 +443,22 @@ function PhoneSettingsRows({ model, permission, permissionLabel, showEffort, hea
           "命令只能写入项目文件夹和一个临时文件夹。读取和网络不受限制。",
         ) : undefined} on={props.sandboxEnabled} flip={props.toggleSandbox} /> : null}
         <ToggleRow title={text("Unattended", "无人值守")} on={props.unattended} flip={props.toggleUnattended} />
+        {/* Before the first message; after it, the mark over the input box ends the chat. */}
+        {privateChat.chatKey && !privateChat.written ? (
+          <ToggleRow title={text("Private chat", "私密对话")} note={privateChat.detail} on={privateChat.on} flip={privateChat.toggle} />
+        ) : null}
       </List>
+      {privateChat.sessionId && !heading ? (
+        <List strong inset dividersIos>
+          <ListItem
+            link="#"
+            title={text("Ask on the side", "旁支提问")}
+            footer={text("The running task goes on and does not see the question or the answer.", "正在运行的任务不会停下，也看不到这个问题和回答。")}
+            after={askedAside ? String(askedAside) : undefined}
+            onClick={() => { close(); setSideQuestionsOpen(privateChat.sessionId!, true); }}
+          />
+        </List>
+      ) : null}
     </Page>
   );
 }

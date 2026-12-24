@@ -20,22 +20,28 @@ _TIMEOUT_SECONDS = 180
 EXIT_BLOCK = 2
 
 
+def _folder(text: str) -> Path:
+    """A folder as a shell line names it; Git Bash on Windows writes ``C:\\work`` as ``/c/work``."""
+    drive = re.fullmatch(r"/([A-Za-z])(/.*)?", text) if sys.platform == "win32" else None
+    return Path(f"{drive[1]}:{drive[2] or '/'}" if drive else text).expanduser()
+
+
 def gated_directory(command: str, cwd: str) -> Path | None:
     """Where a ``git commit`` or ``git merge`` in this shell line would run; None when there is none."""
-    here = Path(cwd)
+    here = _folder(cwd)
     for segment in _SEGMENTS.split(command):
         try:
             words = shlex.split(segment)
         except ValueError:
             continue
         if len(words) >= 2 and words[0] == "cd":
-            here = here / Path(words[1]).expanduser()
+            here = here / _folder(words[1])
         if not words or words[0] != "git":
             continue
         place, index = here, 1
         while index < len(words) and words[index] in {"-C", "-c"}:
             if words[index] == "-C":
-                place = place / Path(words[index + 1]).expanduser()
+                place = place / _folder(words[index + 1])
             index += 2
         rest = words[index:]
         if rest[:1] == ["commit"] or (rest[:1] == ["merge"] and not {"--abort", "--quit"} & set(rest)):
@@ -49,7 +55,7 @@ def _git(root: Path, *arguments: str) -> str | None:
 
 
 def _python(common: Path) -> str:
-    venv = common.parent / ".venv" / "bin" / "python"
+    venv = common.parent / ".venv" / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python")
     return str(venv) if venv.exists() else sys.executable
 
 

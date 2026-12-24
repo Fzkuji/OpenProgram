@@ -1155,6 +1155,8 @@ def run_foreground() -> int:
         return 1
     _serving_begins()
 
+    from openprogram.host.backend.local import offer_bundled_programs
+    offer_bundled_programs()  # Third-party agents and the terminal take this process's PATH.
     _execution_store_ready = _before_bind()
     from .lifecycle import clear_stop_request
     from openprogram.runtime.jobs import get_runner as get_job_runner

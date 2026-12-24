@@ -74,7 +74,7 @@ interface UntrustedSkill { name: string; description: string; source: string; pr
 /** POST /api/commands/invoke. */
 interface CommandInvokeReply { ok?: boolean; kind?: string; rendered?: unknown }
 
-type Submitter = Pick<SlashContext, "busy" | "sendChat" | "sendCommand">;
+type Submitter = Pick<SlashContext, "busy" | "sendChat" | "sendCommand" | "toggleVoice">;
 
 /** Commands available in the current execution engine: an external harness
  *  (Codex, Claude Code, …) runs tools in its own sandbox, so OpenProgram's

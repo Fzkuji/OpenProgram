@@ -184,6 +184,45 @@ def list_candidates(
     return rows
 
 
+def with_state(candidates: Iterable[Candidate], label: str, *, store=None) -> list[dict[str, Any]]:
+    """Conversations an agent named itself (over ACP), newest first, as :func:`list_candidates` answers."""
+    store = store or _default_store()
+    followed = Followed(store)
+    known: dict[str, dict[str, dict[str, Any]]] = {}
+    rows = []
+    for candidate in candidates:
+        entry = known.setdefault(candidate.agent, followed.all(candidate.agent)).get(candidate.source_id) or {}
+        state = _state(candidate, entry, store)
+        rows.append({**candidate.to_dict(), "title": remove_secret_values(candidate.title), "agent_label": label,
+                     "state": state, "session_id": entry.get("session_id") if state in ("imported", "updated") else None})
+    return sorted(rows, key=lambda row: row["updated_at"], reverse=True)
+
+
+def import_given(candidates: Iterable[Candidate], read: Callable[[Candidate], ExternalSession], *, store=None,
+                 agent_id: Optional[str] = None) -> list[dict[str, Any]]:
+    """Import conversations an agent named itself, each as ``read`` gives it whole; rows as
+    :func:`import_transcripts` answers."""
+    store = store or _default_store()
+    agent_id = agent_id or _default_agent_id()
+    results = []
+    for candidate in candidates:
+        try:
+            sessions: list[ExternalSession] = []
+
+            def news(entry: dict[str, Any], candidate: Candidate = candidate, sessions=sessions) -> News:
+                if not sessions:
+                    sessions.append(read(candidate))
+                return since(sessions[0], entry) or everything(sessions[0])
+
+            results.append(_import_one(store, candidate, agent_id, news))
+        except Wanted:
+            results.append({**_result(candidate), "status": "failed", "error": "another process is writing it"})
+        except Exception as exc:  # noqa: BLE001 - one that cannot be read must not stop the rest
+            _log.warning("import of %s %s failed", candidate.agent, candidate.source_id, exc_info=True)
+            results.append({**_result(candidate), "status": "failed", "error": remove_secret_values(str(exc))})
+    return results
+
+
 def _project_for(cwd: Optional[str]) -> Optional[str]:
     """The project of ``cwd``: the registered one whose folder is, or encloses, it, else a new one.
 

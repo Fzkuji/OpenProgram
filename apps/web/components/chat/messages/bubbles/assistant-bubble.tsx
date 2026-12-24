@@ -30,6 +30,8 @@ import { useMachineNames } from "@/lib/machines/store";
 import { AttachCard } from "../cards/attach-card";
 import { RetryStep, RetryStrip, RetryTag } from "../execution/retry-status";
 import { CredentialNotices } from "../execution/credential-notice";
+import { ModelSwitchNotice } from "../execution/model-switch-notice";
+import { autoRefusal } from "@/lib/models/auto-model";
 import { BackgroundExitStep } from "../execution/background-exit-step";
 import {
   ExecutionStrip,
@@ -250,7 +252,8 @@ export function errorHeadline(
     case "timeout":
       return text("The request timed out — try again.", "请求超时 —— 重试。");
     default:
-      return null; // invalid / unknown → show the raw message only
+      // invalid / unknown → the raw message only, unless Auto had no model to choose
+      return autoRefusal(msg.errorDetail || msg.content || "", text);
   }
 }
 
@@ -483,6 +486,7 @@ export function AssistantBubble({ msg: ownMsg, verdict, sessionIdOverride, embed
           <StepExpansionScope view={viewKey ?? bubbleSessionId} row={msg.id}>
           <BackgroundExitStep reply={msg} viewKey={bubbleView} sessionId={bubbleSessionId} />
           <CredentialNotices notices={msg.credentialNotices} />
+          <ModelSwitchNotice tried={msg.modelSwitch} modelRef={msg.modelRef} failed={msg.status === "error"} />
           {effBlocks ? (
             (() => {
 

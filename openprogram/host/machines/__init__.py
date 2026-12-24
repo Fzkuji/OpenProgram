@@ -81,7 +81,15 @@ _DEFAULT_PORTS = {"http": 80, "https": 443, "vnc": 5900, "ssh": 22}
 
 
 class MachineError(ValueError):
-    """A request names a machine that is invalid, missing, or cannot do what is asked of it."""
+    """A request names a machine that is invalid, missing, or cannot do what is asked of it.
+
+    ``code`` and ``machine`` (its name) are set where a client says the reason in its own language:
+    a project's machine that is ``removed``, ``switched_off`` or runs ``no_commands``."""
+
+    def __init__(self, message: str = "", *, code: str = "", machine: str = "") -> None:
+        super().__init__(message)
+        self.code = code
+        self.machine = machine
 
 
 @dataclass(frozen=True)
@@ -712,11 +720,12 @@ def _pinned(machine_id: str, owner: str) -> Machine:
     if machine is None:
         raise MachineError(
             f"{owner} is on machine {machine_id!r}, which no longer exists. "
-            "Add it back in Settings > Devices.")
+            "Add it back in Settings > Devices.", code="removed", machine=machine_id)
     if not usable_as_environment(machine):
         raise MachineError(
             f"{owner} is on machine {machine_id!r}, but {_not_an_environment(machine)}. "
-            "Change it in Settings > Devices.")
+            "Change it in Settings > Devices.",
+            code="no_commands" if machine.enabled else "switched_off", machine=machine.name)
     return machine
 
 

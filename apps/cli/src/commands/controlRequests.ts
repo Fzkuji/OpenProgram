@@ -57,6 +57,37 @@ export function viewReady(ctx: ControlContext, label: string): boolean {
   return currentView(ctx);
 }
 
+export type WorkerAnswer<T> = { ok: true; data: T } | { ok: false; reason: string; code: 'disconnected' | 'timeout' | 'refused' };
+
+/** One command and the frame of type `reply` that answers its `request_id`,
+ *  for a panel that shows the outcome itself. It belongs to the connection it
+ *  was sent on, not to the conversation shown. */
+export function askWorker<T>(client: BackendClient, command: WsRequest, reply: string, timeoutMs: number): Promise<WorkerAnswer<T>> {
+  return new Promise((resolve) => {
+    const request_id = prefix + randomUUID();
+    let offs: Array<() => void> = [];
+    const settle = (answer: WorkerAnswer<T>) => {
+      clearTimeout(timeout);
+      for (const off of offs) off();
+      offs = [];
+      resolve(answer);
+    };
+    const lost = () => settle({ ok: false, reason: 'not connected to OpenProgram', code: 'disconnected' });
+    const timeout = setTimeout(() => settle({ ok: false, reason: 'no answer in time', code: 'timeout' }), timeoutMs);
+    timeout.unref?.();
+    offs.push(client.on((frame) => {
+      const isError = isControlError(frame);
+      if (!isError && frame.type !== reply) return;
+      const data = (frame.type === 'error' ? frame : (frame as { data?: unknown }).data) as Record<string, unknown> | undefined;
+      if (data?.request_id !== request_id) return;
+      if (!isError) settle({ ok: true, data: data as T });
+      else settle({ ok: false, reason: String(data.error || data.code || data.message || 'request refused'), code: 'refused' });
+    }));
+    if (client.getState() !== 'connected' || !client.sendNow({ ...command, request_id } as WsRequest)) { lost(); return; }
+    offs.push(client.onState((state) => { if (state !== 'connected') lost(); }));
+  });
+}
+
 /** An operation is owned by its original connection and selection. Reads
  * and mutations alike need direct replies, never untagged broadcasts. */
 export function requestControl<C extends Command>(

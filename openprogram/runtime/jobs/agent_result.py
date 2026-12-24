@@ -13,7 +13,9 @@ it)::
     usage: 41 s · 12 tool calls · 38k tokens · $0.021
     </agent>
 
-``status`` is one of completed, failed, stopped, stalled. A stop carries a
+``status`` is one of completed, failed, stopped, stalled. A helper a usage
+limit ended says when the limit resets: nothing continues a helper by itself,
+so its caller starts it again or goes on without it. A stop carries a
 ``reason`` (``user``, ``timeout``, ``spend cap``). ``files`` appears only
 when the helper worked in its own worktree. ``usage`` is read from the
 usage ledger (tokens and cost of the model calls of the Job and of every
@@ -276,6 +278,26 @@ def agent_name(job: Job) -> str:
     return job.subject or job.id[:8]
 
 
+def limit_note(job: Job) -> str:
+    """When the usage limit that ended this helper resets, and what the caller can do."""
+    if job.status != JobStatus.ERRORED or not job.head_id:
+        return ""
+    try:
+        from openprogram.models.providers.failures.limit_reset import reset_time
+        from openprogram.runtime.context.session_database import default_db
+
+        rows = default_db().get_messages_by_id(job.parent_session_id, [job.head_id]) or []
+        found = reset_time(rows[0], time.time()) if rows else None
+    except Exception:
+        _log.debug("usage limit of job %s not read", job.id, exc_info=True)
+        return ""
+    if found is None:
+        return ""
+    at = time.strftime("%Y-%m-%d %H:%M %z", time.localtime(found[0]))
+    return (f"A usage limit ended this agent; it resets at {at}. It is not continued by itself: after the reset "
+            "send_message to it continues its work, or start it now with another model.")
+
+
 def render(
     job: Job,
     *,
@@ -301,6 +323,9 @@ def render(
         lines.append(clip_reply(text, job.id) or "(no reply)")
     if note:
         lines.append(note)
+    limit = limit_note(job) if body is None else ""
+    if limit:
+        lines.append(limit)
     files = files_line(job)
     if files:
         lines.append(files)

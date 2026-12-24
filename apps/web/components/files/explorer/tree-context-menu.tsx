@@ -30,6 +30,8 @@ export interface TreeContextMenuProps {
   editorTarget: EditorTarget | null;
   onInfo: () => void;
   onReveal?: () => void;
+  /** Folders: limits the search of the panel to this one. */
+  onSearchIn?: () => void;
   onNewFile: () => void;
   onNewFolder: () => void;
   onCopyPath: () => void;
@@ -51,6 +53,7 @@ export function TreeContextMenu(props: TreeContextMenuProps) {
       <ContextMenuItem onSelect={props.onInfo}><MenuRow glyph="info-circle" label={text("Get Info", "查看详细信息")} /></ContextMenuItem>
       {props.onReveal ? <ContextMenuItem onSelect={props.onReveal}><MenuRow glyph="folder-path-connect" label={props.revealLabel} /></ContextMenuItem> : null}
       {props.editorTarget ? <EditorContextItems {...props.editorTarget} /> : null}
+      {props.onSearchIn ? <ContextMenuItem onSelect={props.onSearchIn}><MenuRow glyph="magnifier" label={text("Search in Folder", "在文件夹中搜索")} /></ContextMenuItem> : null}
       <ContextMenuSeparator />
       <ContextMenuItem onSelect={props.onNewFile}><MenuRow glyph="document-add" label={text("New File", "新建文件")} /></ContextMenuItem>
       <ContextMenuItem onSelect={props.onNewFolder}><MenuRow glyph="add-folder" label={text("New Folder", "新建文件夹")} /></ContextMenuItem>

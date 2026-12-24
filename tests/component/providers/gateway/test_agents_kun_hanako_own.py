@@ -97,6 +97,7 @@ def test_kun_found_on_windows_before_its_data_folder(state, tmp_path, monkeypatc
     assert kun.agent().installed()
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="the folders and the execute bit of Linux programs")
 def test_kun_found_on_linux(state, tmp_path, monkeypatch) -> None:
     from openprogram.models.gateway.agents import desktop_apps
     monkeypatch.setenv("KUN_DATA_DIR", str(tmp_path / "nothing"))

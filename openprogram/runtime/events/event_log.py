@@ -58,10 +58,23 @@ _atexit_registered = False
 _queue_drop_warned = False
 
 
+#: Gates asked about what another line of the log holds already, and the fields left to that line.
+_ASKED_AGAIN = {
+    "tool.finished": ("args", "result_text"), "tool.finished_with_error": ("args", "error_text"),
+    "turn.before": ("text",),
+}
+
+
 def _serialize_event(ev, gate: dict | None = None) -> tuple[str, str]:
+    payload = ev.payload
+    if ev.type == "tool.after" and isinstance(payload, dict):
+        # The line of the call's tool.before holds its arguments.
+        payload = {key: value for key, value in payload.items() if key != "args"}
+    elif ev.type in _ASKED_AGAIN and isinstance(payload, dict):
+        payload = {key: value for key, value in payload.items() if key not in _ASKED_AGAIN[ev.type]}
     record = {
         "id": ev.id, "ts": ev.ts, "type": ev.type, "origin": ev.origin,
-        "payload": ev.payload, "metadata": ev.metadata,
+        "payload": payload, "metadata": ev.metadata,
     }
     if gate is not None:
         record["gate"] = gate

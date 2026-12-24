@@ -22,6 +22,9 @@ def test_only_the_owner_reads_and_imports(monkeypatch):
     client = _client(monkeypatch, owner=False)
     assert client.get("/api/app-import").status_code == 403
     assert client.post("/api/app-import", json={"items": ["a"]}).status_code == 403
+    assert client.post("/api/app-import/preview", json={"id": "a"}).status_code == 403
+    assert client.get("/api/app-import/history").status_code == 403
+    assert client.post("/api/app-import/undo", json={}).status_code == 403
 
 
 def test_the_choice_is_passed_on_and_new_servers_are_started(monkeypatch):
@@ -30,8 +33,8 @@ def test_the_choice_is_passed_on_and_new_servers_are_started(monkeypatch):
     async def start(names):
         started.extend(names)
 
-    def bring(items, with_secrets):
-        asked.append((items, with_secrets))
+    def bring(items, with_secrets, conversations):
+        asked.append((items, with_secrets, conversations))
         return {"results": [{"id": "a", "kind": "mcp", "status": "added", "target": "github"}], "servers": ["github"]}
 
     monkeypatch.setattr(routes, "_scan", lambda: {"items": [], "unreadable": []})
@@ -42,7 +45,76 @@ def test_the_choice_is_passed_on_and_new_servers_are_started(monkeypatch):
         answer = client.post("/api/app-import", json={"items": ["a", "b"], "with_secrets": ["b"]})
         assert answer.json()["servers"] == ["github"]
         client.get("/api/app-import")  # The start runs on the loop, beside the answer.
-    assert asked == [(["a", "b"], ["b"])] and started == ["github"]
+    assert asked == [(["a", "b"], ["b"], [])] and started == ["github"]
+
+
+def test_an_item_is_previewed_and_an_import_is_undone(monkeypatch):
+    from openprogram.operations import app_import
+
+    started, deleted = [], []
+
+    async def start(names):
+        started.extend(names)
+
+    async def delete(ids):
+        deleted.extend(ids)
+        return len(ids) - 1
+
+    def preview(ident):
+        if ident != "a":
+            raise LookupError(ident)
+        return {"id": ident, "parts": []}
+
+    def undo(run):
+        if run == "gone":
+            raise LookupError("there is no such import")
+        return {"run": run, "results": [], "servers": ["github"], "conversations": ["s1", "s2"], "conversations_kept": 1}
+
+    monkeypatch.setattr(app_import, "preview", preview)
+    monkeypatch.setattr(app_import, "history", lambda: [{"id": "r"}])
+    monkeypatch.setattr(app_import, "undo", undo)
+    monkeypatch.setattr(routes, "_start_servers", start)
+    monkeypatch.setattr(routes, "_delete_conversations", delete)
+    with _client(monkeypatch) as client:
+        assert client.post("/api/app-import/preview", json={"id": "a"}).json() == {"id": "a", "parts": []}
+        assert client.post("/api/app-import/preview", json={"id": "b"}).status_code == 404
+        assert client.post("/api/app-import/preview", json={}).status_code == 400
+        assert client.get("/api/app-import/history").json() == {"runs": [{"id": "r"}]}
+        answer = client.post("/api/app-import/undo", json={"run": "r"}).json()
+        assert answer["conversations_deleted"] == 1 and answer["conversations_kept"] == 2
+        assert client.post("/api/app-import/undo", json={"run": "gone"}).status_code == 404
+        client.get("/api/app-import/history")
+    assert started == ["github"] and deleted == ["s1", "s2"]
+
+
+def test_what_the_command_changed_is_loaded_into_the_worker(monkeypatch):
+    import asyncio
+
+    from openprogram.interfaces.server import server
+    from openprogram.operations import import_loading
+
+    started, deleted, told = [], [], []
+
+    async def start(names):
+        started.extend(names)
+
+    async def delete(ids):
+        deleted.extend(ids)
+
+    monkeypatch.setattr(routes, "_start_servers", start)
+    monkeypatch.setattr(routes, "_delete_conversations", delete)
+    monkeypatch.setattr(routes, "_announce", told.extend)
+    _client(monkeypatch)
+
+    async def serve():
+        monkeypatch.setattr(server, "_loop", asyncio.get_running_loop())
+        await asyncio.to_thread(import_loading.load, {
+            "results": [{"status": "undone", "kind": "mcp"}, {"status": "kept", "kind": "skill"}],
+            "servers": ["github"], "conversations": ["s1"]})
+        await asyncio.sleep(0.05)
+
+    asyncio.run(serve())
+    assert started == ["github"] and deleted == ["s1"] and told == [{"status": "undone", "kind": "mcp"}]
 
 
 def test_a_request_without_items_is_refused(monkeypatch):

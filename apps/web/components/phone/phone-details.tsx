@@ -2,8 +2,8 @@
 
 /**
  * A conversation's details on the phone, pushed over it: what the desktop
- * keeps in the right panel (changes, files, activity, resources), the way
- * it is shown, and what can be done to it (components/chat/pane/
+ * keeps in the right panel (changes, files, activity, resources), the
+ * pull requests of the folder's repository, the way it is shown, and what can be done to it (components/chat/pane/
  * session-actions-menu.tsx, the same actions as the chat pane's menu).
  * Each panel opens as a page of its own.
  */
@@ -12,7 +12,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { Copy, Link2, Pencil, Pin, PinOff, type LucideIcon } from "lucide-react";
 import { Block, BlockTitle, Button, List, ListButton, ListItem, Navbar, Page, Segmented } from "framework7-react";
 
-import { FileTabPane, PENDING_PANE, ReviewTabPane } from "@/components/app-core";
+import { PENDING_PANE, ReviewTabPane } from "@/components/app-core";
 import { useSessionActions } from "@/components/chat/pane/session-actions-menu";
 import { AgentMark } from "@/components/chat/top-bar/chips/model-mark";
 import { shellPart } from "@/components/shell-part";
@@ -22,17 +22,20 @@ import { autoRenameSession } from "@/lib/chat/session-auto-rename";
 import { copyConversation } from "@/lib/chat/copy-conversation";
 import { useCurrentProject } from "@/lib/files/files-shared";
 import { useTranslation } from "@/lib/i18n";
-import { projectFilesReadable, projectFolderHere, useMachines } from "@/lib/machines/store";
+import { useSessionStore } from "@/lib/session-store";
+import { findMachine, machineKeepsFiles, projectFilesReadable, projectFolderHere, projectMachineId, useMachines } from "@/lib/machines/store";
 import { agentName } from "@/lib/models/harnesses";
 import { wsRequest } from "@/lib/net/ws/ws-request";
 import { setSessionTranscriptView, type TranscriptView } from "@/lib/prefs/transcript-view";
 
 import { askDelete, askRename } from "./phone-dialogs";
-import { openDetails, type DetailsPage } from "./phone-nav";
+import { openDetails, openSessionWhenReady, type DetailsPage } from "./phone-nav";
 import { backTo } from "./phone-router";
 
 // What the details' rows open: read once the home screen has settled.
+const PullRequestsView = shellPart(() => import("@/components/chat/top-bar/pull-requests/pull-requests-view").then((m) => m.PullRequestsView), PENDING_PANE);
 const FileTree = shellPart(() => import("@/components/files/tree/file-tree").then((m) => m.FileTree), PENDING_PANE);
+const FileViewer = shellPart(() => import("@/components/files/file-viewer").then((m) => m.FileViewer), PENDING_PANE);
 const DetailPanel = shellPart(() => import("@/components/right-sidebar/detail-panel").then((m) => m.DetailPanel), PENDING_PANE);
 const RunningPanel = shellPart(() => import("@/components/right-sidebar/running/running-panel").then((m) => m.RunningPanel), PENDING_PANE);
 const SessionResourcesPanel = shellPart(() => import("@/components/session-resources/session-resources-panel").then((m) => m.SessionResourcesPanel), PENDING_PANE);
@@ -69,22 +72,47 @@ function Tile({ icon: Icon, label, onClick }: { icon: LucideIcon; label: string;
   );
 }
 
-/** The folder's uncommitted lines, for the Changes row (the git chip's
- *  light read). */
-function useChangedLines(path: string | undefined) {
-  const [lines, setLines] = useState<{ add: number; del: number } | null>(null);
+interface FolderGit { is_repo: boolean; root?: string; branch?: string | null; changes?: { insertions: number; deletions: number } }
+
+/** The folder's uncommitted lines, for the Changes row, and its branch (the
+ *  git chip's light read); null outside a repository, undefined until read. */
+function useFolderGit(path: string | undefined, machineId: string | undefined) {
+  const [git, setGit] = useState<{ path: string; status: FolderGit } | null>(null);
   useEffect(() => {
     if (!path) return;
     let live = true;
-    void wsRequest<{ path: string; status: { changes?: { insertions: number; deletions: number } } }>(
-      "git_folder_status", { path }, "git_folder_status",
-    ).then((data) => {
-      const changes = data?.status?.changes;
-      if (live && changes && (changes.insertions || changes.deletions)) setLines({ add: changes.insertions, del: changes.deletions });
-    });
-    return () => { live = false; };
-  }, [path]);
-  return lines;
+    const read = () => void wsRequest<{ path: string; status: FolderGit }>(
+      "git_folder_status", { path, ...(machineId ? { machine_id: machineId } : {}) }, "git_folder_status",
+    ).then((data) => { if (live && data?.status) setGit({ path, status: data.status }); });
+    read();
+    window.addEventListener("op:git-changed", read);
+    return () => { live = false; window.removeEventListener("op:git-changed", read); };
+  }, [path, machineId]);
+  if (!git || git.path !== path) return undefined;
+  return git.status.is_repo ? git.status : null;
+}
+
+const PullsTitle = ({ className, children }: { className?: string; children: ReactNode }) => <h2 className={`text-fs-md font-medium ${className ?? ""}`}>{children}</h2>;
+const PullsDescription = ({ className, children }: { className?: string; children: ReactNode }) => <p className={`text-text-muted ${className ?? ""}`}>{children}</p>;
+
+/** The git menu's pull request window, as a page. */
+function PullsPage({ path, machineId, git, sessionId }: { path: string; machineId?: string; git: FolderGit; sessionId: string }) {
+  return (
+    <div className="flex min-h-0 flex-col gap-[12px] px-4 pt-[8px] pb-[max(16px,env(safe-area-inset-bottom))] text-fs-base">
+      <PullRequestsView
+        path={path}
+        machineId={machineId}
+        root={git.root ?? null}
+        branch={git.branch ?? null}
+        sessionId={sessionId}
+        onDraft={(prompt) => { useSessionStore.getState().setComposerInputFor(sessionId, prompt); openSessionWhenReady(sessionId); }}
+        onChanged={() => window.dispatchEvent(new CustomEvent("op:git-changed", { detail: { root: git.root } }))}
+        onOpenSession={openSessionWhenReady}
+        Title={PullsTitle}
+        Description={PullsDescription}
+      />
+    </div>
+  );
 }
 
 export function PhoneDetails({ sessionId, page }: { sessionId: string; page: DetailsPage | null }) {
@@ -96,15 +124,21 @@ export function PhoneDetails({ sessionId, page }: { sessionId: string; page: Det
   const project = useCurrentProject({ sessionId, chatKey: sessionId });
   const filesReadable = useMachines((s) => projectFilesReadable(project, s.items));
   const [previewFile, setPreviewFile] = useState<string | null>(null);
+  const [previewLine, setPreviewLine] = useState<number>();
   const activePreviewFile = page === "files" ? previewFile : null;
   const title = (conv && displayTitle(conv as LegacyConv)) || text("New chat", "新对话");
-  // Read by the git of this computer.
+  // Read by the git of this computer, or of the machine that keeps the folder.
   const folderHere = useMachines((s) => projectFolderHere(project, s.items));
-  const lines = useChangedLines(page || !folderHere ? undefined : project?.path);
+  const machineId = projectMachineId(project);
+  const gitMachine = useMachines((s) => (!folderHere && machineKeepsFiles(findMachine(s.items, machineId)) ? machineId : undefined));
+  const gitReadable = folderHere || !!gitMachine;
+  const git = useFolderGit((page && page !== "pulls") || !gitReadable ? undefined : project?.path, gitMachine);
+  const lines = git?.changes && (git.changes.insertions || git.changes.deletions) ? git.changes : null;
 
   if (page) {
     const names: Record<DetailsPage, string> = {
       changes: text("Changes", "改动"),
+      pulls: text("Pull requests", "拉取请求"),
       files: activePreviewFile ? (activePreviewFile.split("/").pop() || text("Files", "文件")) : text("Files", "文件"),
       activity: text("Activity", "运行记录"),
       resources: text("Resources", "资源"),
@@ -123,16 +157,28 @@ export function PhoneDetails({ sessionId, page }: { sessionId: string; page: Det
         )}
         <div className="phone-details-panel" data-not-f7>
           {page === "changes" ? <ReviewTabPane sessionId={sessionId} initialScope="unstaged" /> : null}
+          {page === "pulls" ? (
+            !project?.path || !gitReadable ? (
+              <p className="phone-details-empty">{text("This chat has no project folder whose Git can be read", "这个对话没有可以读取 Git 的项目文件夹")}</p>
+            ) : git ? <PullsPage path={project.path} machineId={gitMachine} git={git} sessionId={sessionId} />
+              : git === null ? <p className="phone-details-empty">{text("This folder is not in a Git repository", "此文件夹不在 Git 仓库中")}</p> : PENDING_PANE
+          ) : null}
           {page === "files" ? (
             !project?.id ? (
               <p className="phone-details-empty">{text("This chat has no project folder", "这个对话没有绑定项目文件夹")}</p>
             ) : !filesReadable ? (
               <p className="phone-details-empty">{text("Files live on the remote machine", "文件位于远程机器上")}</p>
             ) : activePreviewFile ? (
-              <FileTabPane projectId={project.id} path={activePreviewFile} sessionId={sessionId} readOnly />
-            ) : (
-              <FileTree projectId={project.id} onOpenFile={setPreviewFile} />
-            )
+              // By project and relative path, which also reaches a project on another machine. It is shown, not edited.
+              <FileViewer key={`${activePreviewFile}:${previewLine ?? ""}`} projectId={project.id} path={activePreviewFile} line={previewLine} />
+            ) : null
+          ) : null}
+          {page === "files" && project?.id && filesReadable ? (
+            // It stays while a file is shown: Back returns to the same folders, or to what a search found.
+            <div className="phone-details-files" hidden={!!activePreviewFile}>
+              <FileTree projectId={project.id} active={!activePreviewFile}
+                onOpenFile={(path, line) => { setPreviewFile(path); setPreviewLine(line); }} />
+            </div>
           ) : null}
           {page === "activity" ? <RunningPanel sessionId={sessionId} active /> : null}
           {page === "resources" ? <SessionResourcesPanel sessionId={sessionId} active /> : null}
@@ -173,7 +219,8 @@ export function PhoneDetails({ sessionId, page }: { sessionId: string; page: Det
       </Block>
       <List strong inset dividersIos>
         <Row glyph="git-pull-request" tone="#34c759" label={text("Changes", "改动")} onClick={() => openDetails(sessionId, "changes")}
-          trail={lines ? <>+{lines.add} −{lines.del}</> : undefined} />
+          trail={lines ? <>+{lines.insertions} −{lines.deletions}</> : undefined} />
+        {git ? <Row glyph="git-branch" tone="#5856d6" label={text("Pull requests", "拉取请求")} onClick={() => openDetails(sessionId, "pulls")} /> : null}
         <Row glyph="folder-open" tone="#007aff" label={text("Files", "文件")} onClick={() => openDetails(sessionId, "files")} />
         <Row glyph="history" tone="#af52de" label={text("Activity", "运行记录")} onClick={() => openDetails(sessionId, "activity")} />
         <Row glyph="box" tone="#ff9500" label={text("Resources", "资源")} onClick={() => openDetails(sessionId, "resources")} />

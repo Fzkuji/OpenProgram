@@ -164,7 +164,7 @@ def _valid(action: str, p: dict, target: str, request: dict) -> bool:
         return _id(p.get("id"))
     if action == "import":
         results = p.get("results")
-        return _rows(results) and bool(results) and len(results) == len(request["paths"]) and all(
+        return _rows(results) and bool(results) and len(results) == len(request.get("paths") or request["ids"]) and all(
             row.get("status") in ("created", "appended", "unchanged", "empty", "failed") and
             isinstance(row.get("title"), str) and
             (row["status"] not in ("created", "appended") or type(row.get("turns_added")) is int)

@@ -34,7 +34,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Iterator
-from openprogram.host._platform.filesystem import deep_directory, filesystem_path, replace_file
+from openprogram.host._platform.filesystem import container_path, deep_directory, filesystem_path, replace_file
 from openprogram.host.sandbox import windows_entries
 
 
@@ -193,8 +193,8 @@ def trash_base() -> Path:
 def container_trash_dir(container: str) -> Path:
     """The folder on this computer a Docker container's trash lives in.
 
-    Mounted into the container at the same path, like the conversation's
-    folders, so it outlives the container being recreated.
+    Mounted into the container at the same path (``container_path`` on
+    Windows), like the conversation's folders, so it outlives the container being recreated.
     """
     return trash_base() / CONTAINERS_DIR / _safe_segment(container, "container")
 
@@ -636,7 +636,16 @@ def _run_entries(trash_base: Path):
         except OSError:
             continue
         for entry in entries:
+            if container:
+                entry = _entry_on_this_computer(entry, run)
             yield container, run, entry
+
+
+def _entry_on_this_computer(entry: dict[str, Any], run: Path) -> dict[str, Any]:
+    """A container's ``entry`` with the kept item's path as this computer has it."""
+    inside = f"{container_path(str(run))}/"
+    kept = str(entry.get("trash_path", ""))
+    return {**entry, "trash_path": str(run / kept[len(inside):])} if kept.startswith(inside) else entry
 
 
 def read_origin(run: Path) -> dict[str, Any]:

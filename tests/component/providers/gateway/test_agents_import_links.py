@@ -377,6 +377,7 @@ def test_open_lody_runs_its_desktop_entry(state, monkeypatch, tmp_path) -> None:
     assert opened[-1] == "lody://y" and len(started) == 1
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="desktop entries are Linux's, and /bin/sh is no path on Windows")
 def test_desktop_exec() -> None:
     from openprogram.models.gateway.agents.applink import desktop_exec
     sh = shutil.which("sh")

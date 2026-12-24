@@ -144,6 +144,16 @@ def execute(
         query = read_string_param(kw, "query", "q")
     if not query:
         return "Error: `query` is required."
+    from openprogram.models.providers.request_hygiene.raw_requests import LEFT_OUT, without_secrets
+    query, left_out = without_secrets(query)
+    if not query:
+        return "Error: the query held only a secret, which is not sent to a search engine."
+    answer = _answer(query, num_results, provider, combine, providers, **kw)
+    return f"{answer}\n\n{LEFT_OUT}" if left_out else answer
+
+
+def _answer(query: str, num_results: int, provider: str | None, combine: str | None, providers: list | None,
+            **kw: Any) -> str:
     num_results = read_int_param(kw, "num_results", "numResults", default=num_results) or num_results
     num_results = max(1, min(int(num_results), 25))
     provider = read_string_param(kw, "provider", "backend", default=provider)
@@ -201,6 +211,8 @@ def search(query: str, num_results: int = 8) -> tuple[str, list[SearchResult]]:
     """``(text, results)`` of an unpinned search: the saved default backend
     first, then every other available one by priority. ``text`` is what the
     tool answers with; ``LookupError`` says why nothing could search."""
+    from openprogram.models.providers.request_hygiene.raw_requests import without_secrets
+    query = without_secrets(query)[0] or "?"
     candidates = _fallback_order()
     if not candidates:
         registry.select()

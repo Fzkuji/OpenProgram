@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from openprogram.models.gateway import edit
+from tests.support.private_files import assert_owner_only
 
 MODELS = [
     {"id": "kimi/k2", "name": "K2", "provider": "kimi", "context_window": 262144, "max_tokens": 500000,
@@ -142,7 +143,7 @@ def test_goose_keeps_the_users_settings(home) -> None:
 
 def test_goose_detect_skips_go_goose(home) -> None:
     from openprogram.models.gateway.agents import goose
-    binary = _write(home / "bin" / "goose", "")
+    binary = _write(home / "bin" / ("goose.exe" if os.name == "nt" else "goose"), "")
     binary.write_bytes(b"\x7fELF....\xff Go buildinf:....")
     binary.chmod(0o755)
     assert not goose.agent().installed()
@@ -265,18 +266,29 @@ def test_vibe_from_nothing(home) -> None:
     assert not vibe.config_path().exists()
 
 
-def test_vibe_home_and_not_avibe(home, monkeypatch) -> None:
+def test_vibe_home_and_the_vibe_of_another_program(home, monkeypatch) -> None:
     from openprogram.models.gateway.agents import vibe
     monkeypatch.setenv("VIBE_HOME", "~/vibe-here")
     assert vibe.config_path() == home / "vibe-here" / "config.toml"
-    avibe = _write(home / "bin" / "vibe", "#!/bin/sh\n")
-    avibe.chmod(0o755)
-    real = _write(home / "avibe" / "bin" / "vibe", "#!/bin/sh\n")
-    real.chmod(0o755)
-    avibe.unlink()
-    os.symlink(real, home / "bin" / "vibe")
     monkeypatch.setattr(vibe, "_desktop", lambda: False)
-    assert vibe.avibe(str(home / "bin" / "vibe")) and not vibe.agent().installed()
+    if os.name == "nt":
+        # pip, pipx and uv put a program there that names the interpreter of
+        # the package's own environment, in UTF-8 or in UTF-16
+        command = home / "bin" / "vibe.exe"
+        command.parent.mkdir(exist_ok=True)
+        command.write_bytes(b"MZ\0#!C:\\tools\\mistral-vibe\\Scripts\\python.exe\r\nPK")
+        assert not vibe.avibe(str(command)) and vibe.agent().installed()
+        for program in (b"MZ\0#!C:\\tools\\Avibe-OS\\Scripts\\python.exe\r\nPK",
+                        b"MZ\0" + "C:\\tools\\avibe\\Scripts\\python.exe\0".encode("utf-16-le")):
+            command.write_bytes(program)
+            assert vibe.avibe(str(command)) and not vibe.agent().installed()
+    else:
+        real = _write(home / "avibe" / "bin" / "vibe", "#!/bin/sh\n")
+        real.chmod(0o755)
+        command = home / "bin" / "vibe"
+        command.parent.mkdir(exist_ok=True)
+        os.symlink(real, command)
+        assert vibe.avibe(str(command)) and not vibe.agent().installed()
     assert not vibe.avibe("/usr/local/bin/vibe")
     # Vibe Desktop alone, not opened yet, is Vibe
     monkeypatch.setattr(vibe, "_desktop", lambda: True)
@@ -334,7 +346,7 @@ def test_crush_effort_prices_and_telemetry(home) -> None:
             k2["cost_per_1m_out_cached"]) == (0.6, 2.5, 0.0, 0.15)
     assert "cost_per_1m_in" not in gpt
     # Crush keeps API keys in its data file: one OpenProgram made is the owner's alone
-    assert os.stat(crush.data_path()).st_mode & 0o777 == 0o600
+    assert_owner_only(crush.data_path())
     row = engine.status("crush")
     effort = [f for f in row["fields"] if f["key"] == "effort"][0]
     assert [o["value"] for o in effort["options"]] == ["low", "medium", "high"]

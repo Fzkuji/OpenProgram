@@ -126,3 +126,13 @@ test("ids of other windows and malformed tab names are refused", async (t) => {
   assert.equal((await f.call("terminal:shells")).ok, true);
   assert.deepEqual(f.call("terminal:set-default-shell", "/tmp/evil"), { ok: false });
 });
+
+test("closing a terminal of which only the folder was left deletes it", () => {
+  const fileSystem = disk(), directory = "/data/terminal-history";
+  createTerminalHistory({ directory, fileSystem }).save({ id: "t", text: "", cols: 80, rows: 24, folder: "/work", shell: "bash" });
+  const history = createTerminalHistory({ directory, fileSystem });
+  assert.deepEqual([history.read("t"), history.place("t")], [[], { folder: "/work", shell: "bash" }]);
+  history.forget("t");
+  assert.equal(history.place("t"), null);
+  assert.equal(fileSystem.files.size, 0);
+});

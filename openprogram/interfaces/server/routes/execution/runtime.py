@@ -344,6 +344,9 @@ def register(app):
             if head in known:
                 inferred_provider = head
                 bare_model = tail
+        from openprogram.models.auto_ref import AUTO, AUTO_REF
+        if explicit_provider is None and model == AUTO_REF:
+            inferred_provider = bare_model = AUTO
         target_provider = explicit_provider or inferred_provider
 
         async def _build_rt(provider: str):

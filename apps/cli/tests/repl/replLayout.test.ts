@@ -14,8 +14,8 @@ describe('REPL layout contract', () => {
     expect(source).toContain('<TranscriptViewport');
     expect(source).toContain('scrollRef={transcriptScrollRef}');
     expect(source).toContain('<Messages');
-    expect(source).toContain('welcome={pickerNode ? undefined : (stats ?? {})}');
-    expect(source).toContain('fillWelcome={committed.length === 0 && !streaming && !pickerNode}');
+    expect(source).toContain('welcome={pickerNode || panelNode ? undefined : (stats ?? {})}');
+    expect(source).toContain('fillWelcome={committed.length === 0 && !streaming && !pickerNode && !panelNode}');
     expect(source).not.toContain('onTranscriptScroll');
   });
 
@@ -40,6 +40,10 @@ describe('REPL layout contract', () => {
     expect(runtime).not.toContain('ERASE_SCROLLBACK');
   });
 
+  it('does not hold the shell after /quit for a request that still waits, such as a sign-in', () => {
+    expect(read('src/index.tsx')).toMatch(/client\.close\(\);[\s\S]*setTimeout\(\(\) => process\.exit\(\), \d+\)\.unref\(\)/);
+  });
+
   it('does not race Ink input with a pre-render terminal query', () => {
     const source = read('src/index.tsx');
 
@@ -59,8 +63,10 @@ describe('REPL layout contract', () => {
   it('uses conventional process exit codes for POSIX termination signals', () => {
     const source = read('src/index.tsx');
 
-    expect(source).toContain("process.once('SIGINT', () => process.exit(130))");
-    expect(source).toContain("process.once('SIGTERM', () => process.exit(143))");
+    expect(source).toContain("process.on('SIGINT', endWith(130))");
+    expect(source).toContain("process.on('SIGTERM', endWith(143))");
+    // Closing the terminal window ends a private chat as well.
+    expect(source).toContain("process.on('SIGHUP', endWith(129))");
   });
 
   it('closes the backend when rendering or waiting for exit fails', () => {

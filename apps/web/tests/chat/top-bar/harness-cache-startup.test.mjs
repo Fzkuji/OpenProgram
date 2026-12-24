@@ -13,6 +13,7 @@ installLoader({
   replace: {
     "/lib/models/harness-listing.ts": `
       export { harnessQueryKey } from "./harnesses.ts";
+      export async function checkHarness() { return undefined; }
       export async function listHarnesses(sessionId) {
         globalThis.__harnessListCalls.push(sessionId);
         return [{ id: "codex", provider: "codex-harness", label: "Codex", installed: true, models: [{ id: "gpt-5.4", label: "GPT-5.4", efforts: [] }], agents: [] }];

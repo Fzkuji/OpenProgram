@@ -103,6 +103,7 @@ const DICT = {
   "settings.tab.providers": { en: "Model Services", zh: "模型服务" },
   "settings.tab.usage": { en: "Token Usage", zh: "Token 用量" },
   "settings.tab.harnesses": { en: "Third-Party Clients", zh: "第三方客户端" },
+  "settings.tab.hooks": { en: "Hooks", zh: "Hook" },
   "settings.tab.import": { en: "Import", zh: "导入" },
   "settings.tab.backup": { en: "Backup", zh: "备份" },
   "settings.tab.search": { en: "Web Search", zh: "网页搜索" },

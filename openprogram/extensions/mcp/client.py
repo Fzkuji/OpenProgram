@@ -38,6 +38,7 @@ import threading
 import time
 from dataclasses import replace
 from typing import Any, Awaitable, Callable, Optional
+from urllib.parse import parse_qs, urlsplit
 
 from anyio import ClosedResourceError
 import httpx
@@ -49,6 +50,7 @@ from mcp.types import (
     CancelledNotificationParams,
     ClientNotification,
     InitializeRequest,
+    LATEST_PROTOCOL_VERSION,
     Tool,
 )
 from pydantic import AnyUrl, ValidationError
@@ -197,7 +199,7 @@ def available(client: Any) -> bool:
                 or getattr(client, "reconnecting", False))
 
 
-def _unreachable(exc: BaseException) -> bool:
+def unreachable(exc: BaseException) -> bool:
     """The request got no answer because there is no connection."""
     return isinstance(exc, MCPCallUnanswered) or str(exc).startswith("mcp_server_unavailable:")
 
@@ -514,6 +516,18 @@ class MCPClient:
         self.instructions: str = ""
         #: The page the user signs in on, while a sign-in waits for them.
         self.sign_in_url: Optional[str] = None
+        #: Takes the sign-in's answer while one waits (``answer_sign_in``).
+        self._sign_in_answer: Any = None
+        # The headers and sign-in of this connection's HTTP requests, the id
+        # of its session, and the sessions of former connections in which a
+        # task is asked for, by its id.
+        self._http_request_auth: tuple[dict[str, str], Any] | None = None
+        self._get_session_id: Optional[Callable[[], str | None]] = None
+        self._protocol_version: str | int | None = None
+        self._task_sessions: dict[str, ClientSession] = {}
+        #: Whether this connection is the first of a server just added, so that
+        #: cancelling its sign-in takes the server away again.
+        self.newly_added = False
         #: Set when the last sign-in asked for has ended; None before the first.
         self._sign_in_over: Optional[asyncio.Event] = None
         #: ``start`` waits for the connection. Later ones are the client's own.
@@ -754,6 +768,17 @@ class MCPClient:
         finally:
             ready.cancel()
             stopped.cancel()
+
+    def answer_sign_in(self, address: str) -> None:
+        """Finish the waiting sign-in with the address the user's browser ended
+        on: its redirect goes to this computer, which a browser on another one
+        does not reach. ``ValueError`` says why the address is no answer."""
+        from .oauth_flow import ALREADY_ENDED, answer_query
+
+        waiting = self._sign_in_answer
+        reason = ALREADY_ENDED if waiting is None else waiting.take(answer_query(address))
+        if reason:
+            raise ValueError(reason)
 
     def _announce(self) -> None:
         """Tell the open MCP pages this server's status changed."""
@@ -1070,9 +1095,25 @@ class MCPClient:
         from mcp.types import ClientRequest, GetTaskRequest, GetTaskRequestParams, GetTaskResult
 
         req = ClientRequest(GetTaskRequest(params=GetTaskRequestParams(taskId=str(task_id))))
-        return await self._run_with_reconnect(
-            lambda session: session.send_request(req, GetTaskResult),
-        )
+        return await self._ask_of_task(task_id, lambda session: session.send_request(req, GetTaskResult))
+
+    async def _ask_of_task(self, task_id: str, op_fn: Callable[[ClientSession], Any],
+                           limit: float | None = None) -> Any:
+        """One request about a task, in the session it is asked in at present."""
+        from mcp.shared.exceptions import McpError
+
+        kept = self._task_sessions.get(task_id)
+        if kept is None:
+            return await self._run_with_reconnect(op_fn, limit=limit)
+        try:
+            return await self._answer(kept, op_fn, float(limit or self.config.timeout_seconds), [])
+        except Exception as exc:  # noqa: BLE001
+            kind = _failure_kind(exc)
+            if kind == _REFUSED and isinstance(exc, McpError):
+                raise RuntimeError("the server has ended the session this task belongs to") from None
+            if kind == _ANSWERED and not isinstance(exc, httpx.HTTPError):
+                raise RuntimeError(_supervisor_error(self.config, exc)) from None
+            raise MCPCallUnanswered("the server gave no answer about the task") from None
 
     async def list_tasks(self, cursor: Optional[str] = None) -> Any:
         """List MCP 2025-11-25 server tasks visible to this session (``tasks/list``)."""
@@ -1084,14 +1125,51 @@ class MCPClient:
             lambda session: session.send_request(req, ListTasksResult),
         )
 
-    async def cancel_task(self, task_id: str) -> Any:
-        """Cancel an active MCP 2025-11-25 task (``tasks/cancel``)."""
+    async def cancel_task(self, task_id: str, *, session_id: str | None = None) -> Any:
+        """Cancel an active MCP 2025-11-25 task (``tasks/cancel``), created in ``session_id``."""
         from mcp.types import CancelTaskRequest, CancelTaskRequestParams, CancelTaskResult, ClientRequest
 
         req = ClientRequest(CancelTaskRequest(params=CancelTaskRequestParams(taskId=str(task_id))))
-        return await self._run_with_reconnect(
-            lambda session: session.send_request(req, CancelTaskResult),
-        )
+
+        async def cancel() -> Any:
+            return await self._ask_of_task(task_id, lambda session: session.send_request(req, CancelTaskResult))
+
+        try:
+            return await cancel()
+        except Exception as exc:  # noqa: BLE001
+            if unreachable(exc) or not self._is_former_session(session_id) or task_id in self._task_sessions:
+                raise
+        async with self._in_former_session(task_id, session_id):
+            return await cancel()
+
+    @property
+    def session_id(self) -> str | None:
+        """The id the server gave this connection's session; None without one."""
+        return self._get_session_id() if self._get_session_id is not None and self._session is not None else None
+
+    def _is_former_session(self, session_id: str | None) -> bool:
+        return bool(session_id) and self._http_request_auth is not None and session_id != self.session_id
+
+    @contextlib.asynccontextmanager
+    async def _in_former_session(self, task_id: str, session_id: str):
+        """Ask for ``task_id`` in the session that created it.
+
+        A server without accounts tells its clients apart by their session,
+        and a task is known in its own session alone. That session goes on at
+        the server when a connection ends, and its id continues it.
+        """
+        headers, auth = self._http_request_auth
+        managed = self._managed_http_client_factory()(
+            headers={**headers, "Mcp-Session-Id": session_id,
+                     "Mcp-Protocol-Version": str(self._protocol_version or LATEST_PROTOCOL_VERSION)},
+            auth=auth, timeout=self.config.timeout_seconds)
+        async with managed, _modern_streamable_http_client(self.config.url, http_client=managed) as (read, write, _id):
+            async with ClientSession(read, write) as session:
+                self._task_sessions[task_id] = session
+                try:
+                    yield
+                finally:
+                    del self._task_sessions[task_id]
 
     async def get_task_result(self, task_id: str, *, limit: float | None = None) -> CallToolResult:
         """The tool result of an MCP task (``tasks/result``); the server answers
@@ -1104,10 +1182,8 @@ class MCPClient:
         )
 
         req = ClientRequest(GetTaskPayloadRequest(params=GetTaskPayloadRequestParams(taskId=str(task_id))))
-        raw = await self._run_with_reconnect(
-            lambda session: session.send_request(req, GetTaskPayloadResult),
-            limit=limit,
-        )
+        raw = await self._ask_of_task(
+            task_id, lambda session: session.send_request(req, GetTaskPayloadResult), limit)
         dumped = raw.model_dump(by_alias=True, mode="json", exclude_none=True)
         return CallToolResult.model_validate(dumped)
 
@@ -1127,6 +1203,17 @@ class MCPClient:
         ``on_created`` is given the task's id, by which :meth:`follow_task`
         finds it again; ``on_status`` hears each state and its message.
         """
+        created = await self.start_tool_task(tool_name, arguments, ttl_ms=ttl_ms)
+        if on_created is not None:
+            on_created(created.taskId)
+        return await self.follow_task(
+            created.taskId, first=created, poll_interval_s=poll_interval_s, on_status=on_status,
+            timeout_s=timeout_s if timeout_s is not None else max(30.0, float(self.config.timeout_seconds)))
+
+    async def start_tool_task(
+        self, tool_name: str, arguments: Optional[dict] = None, *, ttl_ms: Optional[int] = None,
+    ) -> Any:
+        """Have the server run a tool as a task; the task as it was created."""
         from mcp.types import (
             CallToolRequest,
             CallToolRequestParams,
@@ -1152,11 +1239,7 @@ class MCPClient:
             repeatable=self._declared_repeatable(tool_name),
             limit=self.config.call_limit_seconds,
         )
-        if on_created is not None:
-            on_created(created.task.taskId)
-        return await self.follow_task(
-            created.task.taskId, first=created.task, poll_interval_s=poll_interval_s, on_status=on_status,
-            timeout_s=timeout_s if timeout_s is not None else max(30.0, float(self.config.timeout_seconds)))
+        return created.task
 
     async def follow_task(
         self,
@@ -1166,21 +1249,35 @@ class MCPClient:
         poll_interval_s: float = 0.5,
         timeout_s: float = math.inf,
         on_status: Optional[Callable[[str, Optional[str]], Awaitable[None]]] = None,
+        unreachable_s: float = _TASK_UNREACHABLE_SECONDS,
+        session_id: str | None = None,
     ) -> CallToolResult:
         """Poll the task ``task_id`` until it ends and give its result.
 
         ``first`` is what is known of it already. A server out of reach is
-        asked again for ``_TASK_UNREACHABLE_SECONDS``: the task goes on there.
+        asked again for ``unreachable_s``: the task goes on there. One that
+        does not know the task in this connection's session is asked in
+        ``session_id``, which created it.
         """
         self._followed_tasks += 1
         try:
-            return await self._until_task_ends(task_id, first, poll_interval_s, float(timeout_s), on_status)
+            if first is None and self._is_former_session(session_id):
+                try:
+                    first = await self.get_task(task_id)
+                except Exception as exc:  # noqa: BLE001
+                    if unreachable(exc):
+                        raise
+                    async with self._in_former_session(task_id, session_id):
+                        return await self._until_task_ends(
+                            task_id, None, poll_interval_s, float(timeout_s), on_status, unreachable_s)
+            return await self._until_task_ends(
+                task_id, first, poll_interval_s, float(timeout_s), on_status, unreachable_s)
         finally:
             self._followed_tasks -= 1
 
     async def _until_task_ends(
         self, task_id: str, first: Any, poll_interval_s: float, timeout_s: float,
-        on_status: Optional[Callable[[str, Optional[str]], Awaitable[None]]],
+        on_status: Optional[Callable[[str, Optional[str]], Awaitable[None]]], unreachable_s: float,
     ) -> CallToolResult:
         from mcp.types import TextContent
 
@@ -1207,7 +1304,7 @@ class MCPClient:
             except Exception as exc:  # noqa: BLE001
                 now = time.monotonic()
                 unreachable_since = now if unreachable_since is None else unreachable_since
-                if not _unreachable(exc) or now - unreachable_since > _TASK_UNREACHABLE_SECONDS:
+                if not unreachable(exc) or now - unreachable_since >= unreachable_s:
                     raise
 
         if status == "cancelled":
@@ -1259,8 +1356,9 @@ class MCPClient:
                 and (after_generation is None or self._session_generation > after_generation)
             ):
                 return
-            if self.error_kind in ("needs_reauth", "fatal"):
-                raise self._connection_failure()
+            if self.error_kind in ("needs_reauth", "fatal") or (
+                    self._shutdown.is_set() and not self._starts_on_request):
+                raise self._connection_failure()  # nobody makes this connection again
             rem = deadline - time.monotonic()
             if rem <= 0:
                 raise self._connection_failure("timeout")
@@ -1475,7 +1573,8 @@ class MCPClient:
         from openprogram.host.sandbox.network_policy import parse_domains
         from openprogram.host.sandbox.network_runner import DomainProxy
 
-        eff_mode = SANDBOX_REQUIRED if self.force_sandbox else self.config.sandbox
+        forced = self.force_sandbox and sandbox.unavailable_reason() is None
+        eff_mode = SANDBOX_REQUIRED if forced else self.config.sandbox
         proxy: DomainProxy | None = None
         proxy_port: int | None = None
         proxy_url: str | None = None
@@ -1562,13 +1661,18 @@ class MCPClient:
         """
         exe = str(cmd[0]) if cmd else ""
         if os.sep in exe or (os.altsep and os.altsep in exe):
-            path = exe if os.path.isabs(exe) else os.path.join(self.sandbox_cwd or os.getcwd(), exe)
+            path = exe if os.path.isabs(exe) else os.path.join(self._folder or os.getcwd(), exe)
             found = os.path.isfile(path) and os.access(path, os.X_OK)
         else:
             search = (self.config.env or {}).get("PATH") or os.environ.get("PATH")
             found = bool(exe) and shutil.which(exe, path=search) is not None
         if not found:
             raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), exe)
+
+    @property
+    def _folder(self) -> str | None:
+        """The folder a local server starts in; None is this process's own."""
+        return self.sandbox_cwd or self.config.cwd or None
 
     def _unsandboxed_local_parameters(self, sandbox_mod: Any) -> StdioServerParameters:
         cmd = self.config.command
@@ -1587,7 +1691,7 @@ class MCPClient:
             command=cmd[0],
             args=cmd[1:],
             env={**safe_base_env, **safe_cfg_env},
-            cwd=self.sandbox_cwd,
+            cwd=self._folder,
         )
 
     def _local_parameters(
@@ -1601,8 +1705,12 @@ class MCPClient:
         from openprogram.host.sandbox.network_policy import parse_domains
 
         cmd = self.config.command
+        if self._folder and not os.path.isdir(self._folder):
+            raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), self._folder)
         self._require_executable(cmd)
-        eff_mode = SANDBOX_REQUIRED if self.force_sandbox else self.config.sandbox
+        # A test runs in the sandbox where this computer has one, and otherwise as the saved server will.
+        forced = self.force_sandbox and sandbox.unavailable_reason() is None
+        eff_mode = SANDBOX_REQUIRED if forced else self.config.sandbox
         if eff_mode == SANDBOX_OFF and not self.config.network_domains:
             params = self._unsandboxed_local_parameters(sandbox)
             _log.info(
@@ -1616,7 +1724,7 @@ class MCPClient:
             if self.config.network_domains
             else None
         )
-        eff_cwd = self.sandbox_cwd or os.getcwd()
+        eff_cwd = self._folder or os.getcwd()
         extra_roots = list(self.config.writable_roots)
         if self.sandbox_cwd and self.sandbox_cwd not in extra_roots:
             extra_roots.append(self.sandbox_cwd)
@@ -1628,11 +1736,9 @@ class MCPClient:
         try:
             reason = sandbox.unavailable_reason()
             if reason is not None:
-                if self.force_sandbox:
-                    raise sandbox.SandboxUnavailable(f"a one-shot MCP test runs only in the sandbox: {reason}")
                 raise sandbox.SandboxUnavailable(f"MCP sandbox unavailable: {reason}")
 
-            if self.force_sandbox:
+            if forced:
                 base_policy = sandbox.resolve_policy(session_enabled=True) or sandbox.SandboxPolicy()
                 merged_roots = tuple(dict.fromkeys([*base_policy.writable_roots, *extra_roots]))
                 policy = replace(
@@ -1688,7 +1794,7 @@ class MCPClient:
                 self.config.env,
                 block_proxy_keys=bool(proxy_env),
             )
-            if self.force_sandbox:
+            if forced:
                 # A one-shot test gets only the variables the session's policy
                 # lets any sandboxed child have: no credentials from the form.
                 safe_config_env = sandbox.child_env(policy, safe_config_env)
@@ -1697,17 +1803,17 @@ class MCPClient:
                 command=args[0],
                 args=args[1:],
                 env=merged_env,
-                cwd=self.sandbox_cwd,
+                cwd=self._folder,
             )
             _log.info(
                 "'%s' local launch argv=%r env_keys=%s sandbox=%s",
                 self.config.name, cmd, sorted(self.config.env),
-                "forced" if self.force_sandbox else eff_mode,
+                "forced" if forced else eff_mode,
             )
             return params
         except sandbox.SandboxUnavailable as exc:
             self._last_local_used_proxy = False
-            if self.force_sandbox or eff_mode == SANDBOX_REQUIRED or parsed_domains is not None:
+            if eff_mode == SANDBOX_REQUIRED or parsed_domains is not None:
                 raise
             if not self._warned_sandbox_fallback:
                 self._warned_sandbox_fallback = True
@@ -1719,6 +1825,7 @@ class MCPClient:
 
     async def _run_http(self) -> None:
         headers, auth = await self._build_remote_auth()
+        self._http_request_auth = (headers, auth) if _modern_streamable_http_client is not None else None
         factory = self._managed_http_client_factory()
         if _modern_streamable_http_client is not None:
             managed = factory(
@@ -1730,7 +1837,7 @@ class MCPClient:
                 async with _modern_streamable_http_client(
                     self.config.url,
                     http_client=managed,
-                ) as (read, write, _get_session_id):
+                ) as (read, write, self._get_session_id):
                     await self._run_session(read, write)
             return
 
@@ -1878,6 +1985,7 @@ class MCPClient:
                 tools = await _every_page(session.list_tools, "tools")
             self.instructions = str(getattr(initialized, "instructions", None) or "").strip()
             self.serves_tasks = _serves_task_calls(getattr(initialized, "capabilities", None))
+            self._protocol_version = getattr(initialized, "protocolVersion", None)
             ended = getattr(session, "ended", None) or asyncio.Event()
             self._session_ended = ended
             self._connected_at = time.monotonic()
@@ -2004,12 +2112,14 @@ class MCPClient:
         if self.config.auth_kind == AUTH_OAUTH:
             from mcp.shared.auth import OAuthClientMetadata
 
+            from .authorization_servers import authorization_address
             from .oauth_flow import LocalhostCallback, _make_redirect_handler, unattended
             from .token_storage import (
                 FileTokenStorage,
                 PersistentOAuthProvider,
                 SignInEnded,
                 SignInNeeded,
+                sign_in_identity,
             )
 
             oauth_cfg = self.config.oauth
@@ -2026,6 +2136,10 @@ class MCPClient:
             client_id = cimd_url if (cimd_url.startswith("https://") and not raw_cid) else (raw_cid or None)
 
             storage = FileTokenStorage(self.config.name)
+            if unattended.get():
+                # Nobody finishes a sign-in now: the one from before it is used.
+                await asyncio.to_thread(storage.put_back)
+            await asyncio.to_thread(storage.keep_only_for, *sign_in_identity(self.config))
 
             # Resolve the callback port ONCE per supervisor lifetime.
             # The SDK reads redirect_uris[0] from client_metadata when
@@ -2046,7 +2160,8 @@ class MCPClient:
             if not port:
                 from .oauth_flow import _pick_free_port
                 port = _pick_free_port("127.0.0.1")
-            redirect_uri = f"http://127.0.0.1:{port}/callback"
+            host = oauth_cfg.redirect_host if oauth_cfg else "127.0.0.1"
+            redirect_uri = f"http://{host}:{port}/callback"
 
             client_metadata = OAuthClientMetadata(
                 client_name=client_name,
@@ -2066,26 +2181,34 @@ class MCPClient:
             # Awaited (not fire-and-forget) — the provider reads
             # storage on its first request, which can race a pending
             # task and dynamically register a client we already have.
-            if client_id and await storage.get_client_info() is None:
+            if client_id:
                 from mcp.shared.auth import OAuthClientInformationFull
                 is_cimd = str(client_id).startswith("https://")
-                await storage.set_client_info(
-                    OAuthClientInformationFull(
-                        client_id=client_id,
-                        client_secret=(
-                            None if is_cimd else (oauth_cfg.client_secret if oauth_cfg else None)
-                        ),
-                        redirect_uris=[redirect_uri],
+                secret = None if is_cimd or oauth_cfg is None else oauth_cfg.client_secret
+                known = await storage.get_client_info()
+                # Also when the user entered another secret or port.
+                if known is None or (known.client_secret, [str(uri) for uri in known.redirect_uris or ()]) != (
+                        secret, [redirect_uri]):
+                    await storage.set_client_info(
+                        OAuthClientInformationFull(
+                            client_id=client_id,
+                            client_secret=secret,
+                            token_endpoint_auth_method="client_secret_post" if secret else "none",
+                            redirect_uris=[redirect_uri],
+                        )
                     )
-                )
 
             sign_in_seconds = max(_SIGN_IN_SECONDS, self.config.timeout_seconds * 2 + 60)
             open_page = _make_redirect_handler(port)
+
+            waited_state: list[str | None] = [None]
 
             async def _redirect_handler(url: str) -> None:
                 if unattended.get() or not self._starting:
                     # A tool call, a reconnect or OpenProgram's own start: nobody waits for a page.
                     raise SignInNeeded(SignInNeeded.shown_reason)
+                url = authorization_address(url)
+                waited_state[0] = parse_qs(urlsplit(url).query).get("state", [None])[0]
                 await open_page(url)
                 self._sign_in_over = asyncio.Event()
                 self.sign_in_url = url.strip()
@@ -2093,6 +2216,8 @@ class MCPClient:
 
             async def _callback_handler() -> tuple[str, Optional[str]]:
                 cb = LocalhostCallback(port=port, timeout=sign_in_seconds)
+                cb.expected_state = waited_state[0]
+                self._sign_in_answer = cb
                 try:
                     await cb.start()
                     return await cb.wait()
@@ -2101,7 +2226,7 @@ class MCPClient:
                     # a retry would open the browser again by itself.
                     raise SignInEnded(exc) from exc
                 finally:
-                    self.sign_in_url = None
+                    self.sign_in_url = self._sign_in_answer = None
                     if self._sign_in_over is not None:
                         self._sign_in_over.set()
                     await cb.close()
@@ -2114,6 +2239,7 @@ class MCPClient:
                 callback_handler=_callback_handler,
                 timeout=sign_in_seconds,
                 send_elsewhere=self._send_sign_in_request,
+                sign_in_first=bool(client_id),
             )
             return headers, provider
 

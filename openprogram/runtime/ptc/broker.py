@@ -200,7 +200,8 @@ class PTCToolBroker:
         finally:
             self._at_work.remove(call)
         session_id = getattr(self._req, "session_id", None)
-        result = call.finish(screen(call.tool_call, answer, session_id=str(session_id) if session_id else None))
+        result = call.finish(await call.ask_after(
+            screen(call.tool_call, answer, session_id=str(session_id) if session_id else None)))
         call.report(result)
         return _payload(result, answer) if failure is None else _failure(failure, _bounded(text_of(result)))
 

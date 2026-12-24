@@ -190,6 +190,9 @@ def _cmd_sessions_import(paths, import_from="all", since_days=None, list_only=Fa
     """
     from openprogram.state.store.session import external_import as ext
 
+    if import_from not in ("all", *ext.AGENTS):
+        _import_from_acp_agent(import_from, paths, since_days, list_only, dry_run)
+        return
     agents = list(ext.AGENTS) if import_from == "all" else [import_from]
     since = time.time() - since_days * 86400 if since_days else None
     rows = ext.list_candidates(agents, since=since)
@@ -243,6 +246,50 @@ def _cmd_sessions_import(paths, import_from="all", since_days=None, list_only=Fa
             payload = _session_http(endpoint, "POST", "/api/sessions/import", {"agents": agents, "paths": batch})
             return payload["results"]
 
+    _import_batches(todo, run)
+
+
+def _import_from_acp_agent(harness, ids, since_days, list_only, dry_run):
+    """Import the conversations an ACP agent keeps itself, or list them; the agent is started for it."""
+    from openprogram.runtime.harnesses.acp import history
+
+    try:
+        rows = history.list_sessions(harness)
+    except history.HistoryError as exc:
+        hint = " `openprogram harnesses list` shows the IDs." if exc.code == "unknown_harness" else ""
+        print(f"{exc}{hint}", file=sys.stderr)
+        sys.exit(1)
+    if since_days:
+        rows = [r for r in rows if r["updated_at"] >= time.time() - since_days * 86400]
+    if ids:
+        for missing in sorted(set(ids) - {r["source_id"] for r in rows}):
+            print(f"[warn] not one of its conversations: {missing}", file=sys.stderr)
+        rows = [r for r in rows if r["source_id"] in ids]
+    pending = [r for r in rows if r["state"] in ("new", "updated")]
+    if list_only or dry_run:
+        shown = rows if list_only else pending
+        if not shown:
+            print("No conversations found." if list_only else "Nothing new to import.")
+            return
+        print(f"{len(shown)} conversation(s){'' if list_only else ' would be imported; nothing was'}:\n")
+        for r in shown:
+            day = time.strftime("%Y-%m-%d", time.localtime(r["updated_at"])) if r["updated_at"] else "-"
+            print(f"  [{r['state']:>8}] {day:<10}  {r['title'][:60]}  {r['source_id']}")
+        return
+    if not pending:
+        print("Nothing new to import.")
+        return
+    endpoint = _try_worker_endpoint()
+
+    def run(batch):
+        if endpoint is None:
+            return history.import_sessions(harness, batch)
+        return _session_http(endpoint, "POST", f"/api/harnesses/{harness}/sessions/import", {"ids": batch})["results"]
+    _import_batches([r["source_id"] for r in pending], run)
+
+
+def _import_batches(todo, run):
+    """Import ``todo`` a few at a time through ``run`` and say what became of each."""
     counts: dict[str, int] = {}
     for i in range(0, len(todo), _IMPORT_BATCH):
         for r in run(todo[i:i + _IMPORT_BATCH]):

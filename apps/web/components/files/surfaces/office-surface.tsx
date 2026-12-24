@@ -2,8 +2,10 @@
 
 import { FileText } from "lucide-react";
 import { useTranslation } from "@/lib/i18n";
+import { officeCapability } from "@/lib/documents/file-formats";
 import { fileName } from "@/lib/files/prose-file-paths";
 import { useEffectEvent } from "@/lib/hooks/use-effect-event";
+import { useAppRouter } from "@/lib/nav/use-app-router";
 import { useEffect, useRef, useState, lazy, Suspense } from "react";
 import type { DocumentController } from "@/lib/files/document/document-controller";
 import { createBoundOfficeEditor, IncompleteReadError, OFFICE_EDITOR_DISABLED, officeHostAvailability, type OfficeEditorInstance } from "@/lib/documents/office-editor";
@@ -14,17 +16,34 @@ import { Spinner } from "@/components/ui/spinner";
 import { cn } from "@/lib/utils";
 
 const OfficeFallbackPreview = lazy(() => import("../preview/office-fallback-preview").then((module) => ({ default: module.OfficeFallbackPreview })));
-const FALLBACK_OFFICE_EXT = /\.(docx|xlsx|pptx|odt|ods|odp)$/i;
 
 /** Toolbar actions are the app's raised buttons (Undo / Review). */
 const BUTTON = cn(buttonVariants({ variant: "elevated", size: "xs" }), styles.button);
 
-export function OfficeSurface({ controller, bytes, path, readOnly, mode }: {
+type OfficeSurfaceProps = {
   controller: DocumentController; bytes: Blob; path: string; readOnly: boolean; mode: "preview" | "edit";
-}) {
+  /** `bytes` are an earlier version, not what the path holds now. */
+  earlier?: boolean;
+};
+
+export function OfficeSurface(props: OfficeSurfaceProps) {
+  // The editor does not take these formats, so their content alone is shown.
+  return officeCapability(props.path) ? <OfficeEditorSurface {...props} /> : <div className="h-full overflow-auto"><OfficeContent {...props} /></div>;
+}
+
+/** What the file holds, read by the Worker; it works without ONLYOFFICE. */
+function OfficeContent({ controller, bytes, path, earlier }: Pick<OfficeSurfaceProps, "controller" | "bytes" | "path" | "earlier">) {
+  return <Suspense fallback={null}>
+    {/* Edits that wait to be saved are in the bytes and not on disk. */}
+    {earlier || !controller.identity || controller.hasLocalChanges?.() ? <OfficeFallbackPreview bytes={bytes} name={path} /> : <OfficeFallbackPreview identity={controller.identity} />}
+  </Suspense>;
+}
+
+function OfficeEditorSurface({ controller, bytes, path, readOnly, mode, earlier }: OfficeSurfaceProps) {
   const { text } = useTranslation();
+  const router = useAppRouter();
   const [needsInstall, setNeedsInstall] = useState(false);
-  // The ONLYOFFICE application is disabled: only the toolbar's download remains.
+  // The ONLYOFFICE application is disabled: the content alone is shown.
   const [disabled, setDisabled] = useState(false);
   const [installRequested, setInstallRequested] = useState(false);
   const [dismissed, setDismissed] = useState(false);
@@ -38,6 +57,7 @@ export function OfficeSurface({ controller, bytes, path, readOnly, mode }: {
   currentMode.current = mode;
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const [opened, setOpened] = useState(false);
   const [confirmedReadonly, setConfirmedReadonly] = useState(true);
   const wantReadonly = readOnly || mode === "preview";
   const busy = !error && (loading || confirmedReadonly !== wantReadonly);
@@ -50,6 +70,7 @@ export function OfficeSurface({ controller, bytes, path, readOnly, mode }: {
     let active = true;
     const abort = new AbortController();
     setError(null);
+    setOpened(false);
     setNeedsInstall(false);
     setDisabled(false);
     setLoading(true);
@@ -91,6 +112,7 @@ export function OfficeSurface({ controller, bytes, path, readOnly, mode }: {
           onError: (failure) => { if (active) setError(failure.message); } });
         if (!active) { await instance.destroy(); return; }
         editor.current = instance;
+        setOpened(true);
         instance.setReadonly(readOnly || currentMode.current === "preview");
         setLoading(false);
       } catch (failure) {
@@ -127,36 +149,51 @@ export function OfficeSurface({ controller, bytes, path, readOnly, mode }: {
     return () => { active = false; clearInterval(timer); };
   }, [installing, progressKey]);
   useEffect(() => { host.current?.toggleAttribute("inert", busy); }, [busy]);
-  const startupError = error !== null && editor.current === null;
-  const fallbackIdentity = (disabled || needsInstall) && FALLBACK_OFFICE_EXT.test(path) ? controller?.identity : undefined;
+  const startupError = error !== null && !opened;
+  // The Worker offers the editor only to the computer it runs on: a phone or another computer gets the content.
+  const elsewhere = startupError && /^local_\w+_required$/.test(error);
+  // Without the editor the content is shown below the bar that says why.
+  const withContent = disabled || needsInstall || startupError;
+  const content = <div className="min-h-0 flex-1 overflow-auto"><OfficeContent controller={controller} bytes={bytes} path={path} earlier={earlier} /></div>;
+  const bar = "flex flex-wrap items-center gap-2 border-b border-(--border-light) bg-(--bg-secondary) px-3 py-2 text-fs-xs";
   return <div className={`office-editor-surface relative flex h-full min-h-[320px] flex-col overflow-hidden`}>
-    <div ref={host} data-office-editor="true" aria-busy={busy} hidden={Boolean(fallbackIdentity)} className="min-h-0 flex-1"
-      style={{ display: fallbackIdentity ? "none" : undefined, visibility: loading || startupError || needsInstall || disabled ? "hidden" : "visible" }} />
+    <div ref={host} data-office-editor="true" aria-busy={busy} hidden={withContent} className="min-h-0 flex-1"
+      style={{ display: withContent ? "none" : undefined, visibility: loading ? "hidden" : "visible" }} />
     {error && !startupError && <div role="alert" className={`${styles.error} ${officeStyles.officeRuntimeError}`}>{error}</div>}
-    {disabled ? <div role="status" className={fallbackIdentity ? "flex min-h-0 flex-1 flex-col overflow-auto" : officeStyles.officeLoading}>
-      <div className={fallbackIdentity ? "flex flex-wrap items-center gap-2 border-b border-(--border-light) bg-(--bg-secondary) px-3 py-2 text-fs-xs" : "contents"}>
-        <FileText size={fallbackIdentity ? 16 : 28} strokeWidth={1.25} aria-hidden="true" />
+    {disabled ? <div className="flex min-h-0 flex-1 flex-col">
+      <div role="status" className={bar}>
+        <FileText size={16} strokeWidth={1.25} aria-hidden="true" />
         <span className={officeStyles.officeLoadingTitle}>{text("ONLYOFFICE is turned off", "ONLYOFFICE 已关闭")}</span>
-        <span className={officeStyles.officeLoadingDetail}>{text("Turn it on in Applications to open this file here. You can still download the original file.", "在“应用”中开启后即可在这里打开此文件。仍可下载原文件。")}</span>
+        <span className={officeStyles.officeLoadingDetail}>{text("Below is the content without its layout. Turn it on in Applications to see and edit the file as it is.", "下面显示不带版式的内容。在“应用”中开启后，可按原样查看和编辑此文件。")}</span>
+        <button type="button" className={BUTTON} onClick={() => router.push("/applications")}>{text("Open Applications", "打开“应用”")}</button>
       </div>
-      {fallbackIdentity ? <div className="min-h-0 flex-1 overflow-auto"><Suspense fallback={null}><OfficeFallbackPreview identity={fallbackIdentity} /></Suspense></div> : null}
-    </div> : needsInstall ? <div className={fallbackIdentity ? "flex min-h-0 flex-1 flex-col overflow-auto" : officeStyles.officeLoading}>
-      <div className={fallbackIdentity ? "flex flex-wrap items-center gap-2 border-b border-(--border-light) bg-(--bg-secondary) px-3 py-2 text-fs-xs" : "contents"}>
-        <FileText size={fallbackIdentity ? 16 : 28} strokeWidth={1.25} aria-hidden="true" />
+      {content}
+    </div> : needsInstall ? <div className="flex min-h-0 flex-1 flex-col">
+      <div className={bar}>
+        <FileText size={16} strokeWidth={1.25} aria-hidden="true" />
         <span className={officeStyles.officeLoadingTitle}>{text("Install Office document support", "安装 Office 文档支持")}</span>
-        <span className={officeStyles.officeLoadingDetail}>{text("Open presentations, documents and spreadsheets locally with ONLYOFFICE. Optional download: about 699 MiB. Your files stay on this device.", "使用 ONLYOFFICE 在本地打开演示文稿、文档和表格。可选下载约 699 MiB，文件在本机处理。")}</span>
+        <span className={officeStyles.officeLoadingDetail}>{text("Below is the content without its layout. ONLYOFFICE shows and edits the file as it is, on this device. Optional download: about 699 MiB.", "下面显示不带版式的内容。ONLYOFFICE 可在本机按原样查看和编辑此文件。可选下载约 699 MiB。")}</span>
         <a href="https://github.com/ONLYOFFICE/DocumentServer/blob/master/LICENSE.txt" target="_blank" rel="noreferrer" className={officeStyles.officeLoadingDetail}>{text("ONLYOFFICE license (AGPLv3)", "ONLYOFFICE 许可证（AGPLv3）")}</a>
         {dismissed ? <button type="button" className={BUTTON} onClick={() => setDismissed(false)}>{text("Installation options", "安装选项")}</button> : <div className="flex gap-[8px] mt-[4px]">
           <button type="button" className={BUTTON} onClick={() => setDismissed(true)}>{text("Cancel", "取消")}</button>
           <button type="button" className={BUTTON} onClick={() => setInstallRequested(true)}>{text("Install", "安装")}</button>
         </div>}
       </div>
-      {fallbackIdentity ? <div className="min-h-0 flex-1 overflow-auto"><Suspense fallback={null}><OfficeFallbackPreview identity={fallbackIdentity} /></Suspense></div> : null}
-    </div> : startupError ? <div role="alert" className={officeStyles.officeLoading}>
-      <FileText size={28} strokeWidth={1.25} aria-hidden="true" />
-      <span className={officeStyles.officeLoadingTitle}>{text("Unable to open document", "无法打开文档")}</span>
-      <span className={officeStyles.officeLoadingDetail}>{error}</span>
-      <button type="button" className={BUTTON} onClick={() => setAttempt(value => value + 1)}>{text("Retry", "重试")}</button>
+      {content}
+    </div> : elsewhere ? <div className="flex min-h-0 flex-1 flex-col">
+      <div role="status" className={bar}>
+        <FileText size={16} strokeWidth={1.25} aria-hidden="true" />
+        <span className={officeStyles.officeLoadingDetail}>{text("This is the content without its layout. The file can be edited on the computer that runs OpenProgram.", "这里显示不带版式的内容。可在运行 OpenProgram 的电脑上编辑此文件。")}</span>
+      </div>
+      {content}
+    </div> : startupError ? <div className="flex min-h-0 flex-1 flex-col">
+      <div role="alert" className={bar}>
+        <FileText size={16} strokeWidth={1.25} aria-hidden="true" />
+        <span className={officeStyles.officeLoadingTitle}>{text("The editor could not open this document. Below is its content without its layout.", "编辑器无法打开此文档。下面显示不带版式的内容。")}</span>
+        <span className={officeStyles.officeLoadingDetail}>{error}</span>
+        <button type="button" className={BUTTON} onClick={() => setAttempt(value => value + 1)}>{text("Retry", "重试")}</button>
+      </div>
+      {content}
     </div> : installing && <div role="status" className={officeStyles.officeLoading}>
       {/* The install the user asked for shows its progress; opening a
           document says nothing while it opens. */}

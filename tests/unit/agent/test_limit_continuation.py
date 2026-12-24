@@ -15,7 +15,7 @@ SID = "conversation"
 
 class _Db:
     def __init__(self):
-        self.session = {"id": SID, "branch_refs": {"main": {"head_id": "u1_reply"}}}
+        self.session = {"id": SID, "branch_refs": {"main": {"head_id": "u1_reply", "config": {}}}}
         self.rows = {}
         self.holding = "main"
 
@@ -44,6 +44,9 @@ class _Store:
 
     def get_agent_turn_input(self, execution_id):
         return {"kind": "chat", "request": dict(self._run(execution_id)[2])}
+
+    def get_job_agent_input(self, _execution_id):
+        return None
 
     def get_execution_input(self, execution_id):
         user = self._run(execution_id)[1]
@@ -80,12 +83,16 @@ def world(tmp_path, monkeypatch):
         async def activate(self, _admission):
             return None
 
-    state = SimpleNamespace(db=db, store=store, admitted=admitted, enabled=True, goal=None)
+    state = SimpleNamespace(db=db, store=store, admitted=admitted, enabled=True, goal=None, tasks=[])
     monkeypatch.setattr(limits, "_path", lambda: tmp_path / "limit_continuations.json")
     monkeypatch.setattr(limits, "enabled", lambda: state.enabled)
     monkeypatch.setattr(limits, "_broadcast", lambda *_: None)
     monkeypatch.setattr(limits, "_goal", lambda name, *a: getattr(state.goal, name)(*a) if state.goal else None)
     monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: db)
+    monkeypatch.setattr("openprogram.runtime.permissions.state.permission_state_from_row",
+                        lambda _sid, config: {"mode": config.get("permission_mode") or "ask"})
+    monkeypatch.setattr("openprogram.runtime.permissions.rule.load_merged_rules", lambda *_a, **_k: ["branch rules"])
+    monkeypatch.setattr("openprogram.runtime.scheduler_link.scheduled_tasks", lambda: state.tasks)
     monkeypatch.setattr(driver, "CanonicalAgentAdapter", Adapter)
     monkeypatch.setattr(run_control, "is_turn_running", lambda _sid: False)
     monkeypatch.setattr(run_control, "is_worker_stopping", lambda: False)
@@ -134,7 +141,6 @@ def test_a_rate_limit_continues_after_its_retry_after(world):
     ({"error_reason": "transport", "error_retry_after_s": 5}, {}, ExecutionStatus.FAILED),
     ({"error_reason": "rate_limit", "error_retry_after_s": 30 * 86400}, {}, ExecutionStatus.FAILED),
     ({"error_reason": "rate_limit", "error_retry_after_s": 60}, {"background": True}, ExecutionStatus.FAILED),
-    ({"error_reason": "rate_limit", "error_retry_after_s": 60}, {"source": "agent_spawn"}, ExecutionStatus.FAILED),
     ({"error_reason": "rate_limit", "error_retry_after_s": 60}, {}, ExecutionStatus.CANCELLED),
 ])
 def test_what_is_not_continued(world, row, request_fields, status):
@@ -176,6 +182,76 @@ def test_a_cancel_and_the_setting_keep_it_from_starting_and_asking_starts_it(wor
     assert limits.view(SID, other)["state"] == "off"
     limits.sweep(due + 60)
     assert len(world.admitted) == 1 and limits.view(SID, other)["state"] == "off"
+
+
+@pytest.mark.parametrize("request_fields, why", [
+    ({"source": "agent_spawn"}, "helper"),
+    ({"background": True, "speaker_id": "runtime/always_on"}, "check_in"),
+    ({"source": "cli"}, "one_shot"),
+])
+def test_a_turn_something_else_goes_on_with_says_so(world, request_fields, why):
+    reply = _limit(world, **request_fields)
+    seen = limits.view(SID, reply)
+    assert seen["state"] == limits.NOT_CONTINUED and seen["why"] == why and seen["resets_at"] > time.time()
+    assert limits.ask(SID, reply) == limits.cancel(SID, reply) == seen
+    limits.sweep(time.time() + 7200)
+    assert world.admitted == []
+
+
+def test_a_model_and_permission_chosen_meanwhile_are_taken_over(world):
+    config = {"provider_override": "openai", "model_override": "gpt", "thinking_effort": "high"}
+    world.db.session["branch_refs"]["main"]["config"] = config
+    record = {"values": {"model_override": "openai/gpt"}, "sources": {"model_override": "branch"}, "model": "openai/gpt"}
+    reply = _limit(world, model_override="openai/gpt", thinking_effort="low", permission_mode="auto",
+                   permission_rules=["own"], turn_settings=record)
+    config.update(provider_override="anthropic", model_override="claude", permission_mode="plan")
+    limits.sweep(limits.view(SID, reply)["continues_at"] + 1)
+    request = world.admitted[0]["payload"]["request"]
+    assert request["model_override"] == "anthropic/claude" == request["turn_settings"]["model"]
+    assert request["permission_mode"] == "plan" and request["permission_rules"] == ["branch rules"]
+    assert request["thinking_effort"] == "low", "the message's own effort; the branch's did not change"
+
+
+def test_a_scheduled_run_is_run_again_unless_its_task_ran_or_is_off(world):
+    task = {"scheduled_task": {"id": "t1", "title": "News"}, "source": "scheduler", "background": True,
+            "user_text": "Read the news", "history_override": [], "run_note": "Be short."}
+    world.tasks.append({"id": "t1", "enabled": True})
+    reply = _limit(world, **task)
+    due = limits.view(SID, reply)["continues_at"] + 1
+    limits.sweep(due)
+    request = world.admitted[0]["payload"]["request"]
+    assert request["user_text"] == "Read the news" and request["history_override"] == []
+    assert request["run_note"] == f"Be short.\n\n{limits.TASK_NOTE}" and request["scheduled_task"]["id"] == "t1"
+
+    second = _limit(world, execution_id="e2", user="u2", **task)
+    world.store.add("e3", "u3", "elsewhere", world.db, **task)
+    limits.sweep(due)
+    assert len(world.admitted) == 1 and limits.view(SID, second) is None
+    third = _limit(world, execution_id="e4", user="u4", **task)
+    world.tasks[0]["enabled"] = False
+    limits.sweep(due)
+    assert len(world.admitted) == 1 and limits.view(SID, third) is None
+
+
+def test_the_chat_channel_hears_how_a_continued_turn_ended(world, monkeypatch):
+    said = []
+    monkeypatch.setattr(limits, "_tell_channel", lambda _sid, shown: said.append(shown["state"]))
+    _limit(world)
+    assert said == [], "the dispatcher of the channel adds it to the error of the first turn"
+    _limit(world, execution_id="e2", user="u2", limit_continuation={"message_id": "u2", "count": 1})
+    _limit(world, execution_id="e3", user="u3", limit_continuation={"message_id": "u3", "count": 3})
+    run = world.store.add("e4", "u4", "root", world.db, limit_continuation={"message_id": "u4", "count": 1})
+    world.db.rows["u4_reply"] = {"id": "u4_reply", "error_reason": "auth"}
+    limits.turn_finished(world.store, run)
+    assert said == ["waiting", "stopped", "ended"]
+
+
+def test_a_surface_that_names_no_reply_gets_the_newest_one_the_conversation_did_not_leave(world):
+    assert limits.latest(SID) is None
+    reply = _limit(world)
+    assert limits.latest(SID)["reply_id"] == reply and limits.latest("other") is None
+    world.store.add("later", "u9", "u1_reply", world.db)
+    assert limits.latest(SID) is None, "a newer message took the conversation on"
 
 
 def test_another_conversation_cannot_change_it(world):
@@ -236,11 +312,12 @@ def test_a_start_that_keeps_failing_is_given_up(world, monkeypatch):
 def test_a_goal_goes_on_through_its_own_turn(world):
     resumed = []
     world.goal = SimpleNamespace(attempts=lambda _sid, _eid: 1,
-                                 resume=lambda sid, eid: resumed.append((sid, eid)) or True)
+                                 resume=lambda sid, eid, changed: resumed.append((sid, eid, changed)) or True)
     reply = _limit(world, goal_trigger=True)
     assert limits.view(SID, reply)["count"] == 1
+    world.db.session["branch_refs"]["main"]["config"] = {"thinking_effort": "high"}
     limits.sweep(limits.view(SID, reply)["continues_at"] + 1)
-    assert resumed == [(SID, "e1")] and world.admitted == []
+    assert resumed == [(SID, "e1", {"thinking_effort": "high"})] and world.admitted == []
 
 
 def test_the_chat_draws_no_message_for_it():

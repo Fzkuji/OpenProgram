@@ -8,8 +8,8 @@ import { useDesktopBridge } from "@/lib/desktop/use-desktop-bridge";
 import { useTranslation } from "@/lib/i18n";
 import styles from "./tab-strip.module.css";
 
-/** Keeps this window above the other windows until it is pressed again or the
- *  window closes. Shown where the desktop App offers it (Windows). */
+/** Keeps this window above the other windows until it is pressed again;
+ *  the App keeps the pin across a restart. Shown where the desktop App offers it (Windows). */
 export function WindowPin() {
   const { text } = useTranslation();
   const pinWindow = useDesktopBridge()?.pinWindow;

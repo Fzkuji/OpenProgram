@@ -5,9 +5,10 @@ const http = require("node:http");
 const { execFile } = require("node:child_process");
 const { prepareShellIntegration } = require("./terminal-shell-integration");
 const { createTerminalResourceManager } = require("./terminal-resource-manager");
-const { resolveTerminalCommand, resolveWslTerminalCommand, waitForTerminalPid, killWindowsProcessTree } = require("./terminal-command");
+const { resolveWslTerminalCommand, waitForTerminalPid, killWindowsProcessTree } = require("./terminal-command");
 const { createTerminalShells } = require("./terminal-shells");
 const { createTerminalHistory } = require("./terminal-history");
+const { withFolderReports } = require("./terminal-folder");
 
 const TAB_NAME = /^[a-z0-9-]{1,64}$/;
 
@@ -141,27 +142,46 @@ function registerTerminalResourceIpc({ ipcMain, app, contextForSender, origin, g
       if (Array.isArray(known)) killAll(known); else void known.then(killAll);
     },
     waitForPid: (pty, options) => platform === "win32" ? waitForPid(pty, options) : pty.pid,
+    platform,
+    processFolder(pty) {
+      if (platform !== "linux") return null;
+      try { return fileSystem.readlinkSync(`/proc/${pty.pid}/cwd`); } catch { return null; }
+    },
     resolveLaunch(request) {
+      const terminalEnv = { ...env, TERM: "xterm-256color", COLORTERM: "truecolor" };
+      const place = request.preset === "shell" ? request.place : null;
+      // A distribution's folder means nothing outside it.
+      const placeInWsl = (id) => (place?.shell === id && place.folder.startsWith("/") ? place.folder : null);
       if (request.wsl) {
+        const id = `wsl:${request.wsl}`, folder = placeInWsl(id) || request.cwd;
         // The folder is in the distribution: only its shell can look at it.
-        return { ...resolveWslTerminalCommand(request.preset, { distribution: request.wsl, folder: request.cwd },
+        return withFolderReports({ ...resolveWslTerminalCommand(request.preset, { distribution: request.wsl, folder },
           { platform, env, existsSync: fileSystem.existsSync }),
-          shell: { id: `wsl:${request.wsl}`, label: `WSL: ${request.wsl}` },
-          cwd: app.getPath("home"), startCwd: request.cwd || "~", env: { ...env, TERM: "xterm-256color", COLORTERM: "truecolor" },
-          integrationReason: "unsupported_launch" };
+          shell: { id, label: `WSL: ${request.wsl}` },
+          cwd: app.getPath("home"), startCwd: folder || "~", env: terminalEnv,
+          integrationReason: "unsupported_launch" }, platform);
       }
-      const cwd = fileSystem.realpathSync(request.cwd || app.getPath("home"));
+      let command = request.preset === "shell" ? shells.launch(request.shell) : shells.launchClaude();
+      const inWsl = command.shell?.id.startsWith("wsl:") ? placeInWsl(command.shell.id) : null;
+      if (inWsl) command = { ...shells.launchWslFolder(command.shell.id, inWsl), startCwd: inWsl };
+      const cwd = fileSystem.realpathSync((!inWsl && existingFolder(place)) || request.cwd || app.getPath("home"));
       if (!fileSystem.statSync(cwd).isDirectory()) throw Error("invalid_cwd");
-      const command = request.preset === "shell" ? shells.launch(request.shell)
-        : resolveTerminalCommand(request.preset, { platform, env, existsSync: fileSystem.existsSync });
-      return prepareShellIntegration({ ...command,
-        cwd, env: { ...env, TERM: "xterm-256color", COLORTERM: "truecolor" } }, { preset: request.preset, platform });
+      const launch = { ...command, cwd, env: terminalEnv };
+      // An Agent's own terminal ends with the App: nobody asks for its folder.
+      const reports = request.preset === "shell" && !request.id.startsWith("terminal-resource:");
+      return prepareShellIntegration(reports ? withFolderReports(launch, platform) : launch,
+        { preset: request.preset, platform });
     },
     emit(sender, kind, value) {
       if (sender.isDestroyed()) return;
       sender.send(kind === "data" ? "terminal:data" : "terminal:resource", value);
     },
   });
+  /** The folder a terminal was in before, on this computer and still there; else null. */
+  function existingFolder(place) {
+    if (!place || !(platform === "win32" ? /^[A-Za-z]:[\\/]/ : /^\//).test(place.folder)) return null;
+    try { return fileSystem.statSync(place.folder).isDirectory() ? place.folder : null; } catch { return null; }
+  }
   function owner(event) {
     const ctx = contextForSender(event);
     if (!ctx || event.sender !== ctx.win.webContents) return null;
@@ -198,7 +218,9 @@ function registerTerminalResourceIpc({ ipcMain, app, contextForSender, origin, g
     const cols = Number.isInteger(request.cols) ? Math.min(500, Math.max(20, request.cols)) : 80;
     const rows = Number.isInteger(request.rows) ? Math.min(200, Math.max(5, request.rows)) : 24;
     const shell = typeof request.shell === "string" ? request.shell : undefined;
-    const result = await manager.open({ id: request.id, preset, shell, cwd: request.cwd, wsl: request.wsl, shared: true, cols, rows }, event.sender);
+    // Where the shell of this terminal was last, in this run of the App or the one before.
+    const place = manager.lastPlace(request.id, event.sender) || history.place(request.id);
+    const result = await manager.open({ id: request.id, preset, shell, place, cwd: request.cwd, wsl: request.wsl, shared: true, cols, rows }, event.sender);
     if (result.ok && result.reused) {
       manager.human("resize", { terminal_id: request.id, generation: result.generation, cols, rows }, event.sender);
       // Reattaching a view does not launch or change the shell's cwd.
@@ -230,7 +252,17 @@ function registerTerminalResourceIpc({ ipcMain, app, contextForSender, origin, g
     return ctx && ownTerminal(ctx, id) ? { ok: true, platform, runs: history.read(id) } : { ok: false, runs: [] };
   });
   ipcMain.handle("terminal:shells", async (event) =>
-    owner(event) ? { ok: true, ...await shells.list() } : { ok: false, shells: [], default_shell: null });
+    owner(event) ? { ok: true, ...await shells.list() } : { ok: false, shells: [], default_shell: null, claude_shell: null });
+  ipcMain.handle("terminal:set-claude-shell", (event, id) => {
+    if (!owner(event)) return { ok: false };
+    try { return { ok: shells.setClaude(id ?? null) }; } catch { return { ok: false }; }
+  });
+  // Asked without a value it answers the state.
+  ipcMain.handle("terminal:keep-text", (event, keep) => {
+    if (!owner(event)) return { ok: false, keep: false };
+    const ok = typeof keep !== "boolean" || history.setKeeping(keep);
+    return { ok, keep: history.keeping() };
+  });
   ipcMain.handle("terminal:set-default-shell", (event, id) => {
     if (!owner(event)) return { ok: false };
     try { return { ok: shells.setDefault(id) }; } catch { return { ok: false }; }

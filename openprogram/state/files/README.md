@@ -6,9 +6,11 @@
 
 - **`frontmatter.py`** — Yaml-lite frontmatter of the markdown files the state directory keeps
 - **`git_long_paths.py`** — Worktrees whose files pass Windows' 260-character path limit
+- **`ignore_files.py`** — The ignore files a directory walk follows, read as ripgrep reads them
 - **`last_good.py`** — The last good generation of a JSON state file
 - **`patch_line_endings.py`** — Unified diffs for files whose lines end in CRLF
 - **`private.py`** — Owner-only files written whole and atomically, under a file lock
+- **`search_scope.py`** — Which files a search of a folder covers, the same with ripgrep and without it
 - **`text_encoding.py`** — The encoding of text a person or another program wrote
 - **`unchanged.py`** — What a file says, read again only after the file changed
 

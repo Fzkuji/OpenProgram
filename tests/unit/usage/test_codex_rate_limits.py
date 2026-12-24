@@ -1,6 +1,7 @@
 """Codex plan limits: read from its app-server, merged from its updates, stored for the usage page."""
 from __future__ import annotations
 
+import os
 import time
 
 import pytest
@@ -8,6 +9,9 @@ import pytest
 from openprogram.models.usage import harnesses as oa
 from openprogram.models.usage.harnesses.store import Store
 from openprogram.runtime.harnesses.codex import rate_limits as rl
+
+#: Two Codex homes, as this system writes an absolute path.
+ONE, TWO = os.path.abspath("/h/one"), os.path.abspath("/h/two")
 
 
 @pytest.fixture(autouse=True)
@@ -23,7 +27,7 @@ def _quota():
 
 
 class _Server:
-    def __init__(self, answer=None, error=None, home="/h/one"):
+    def __init__(self, answer=None, error=None, home=ONE):
         self.answer, self.error, self.calls = answer, error, []
         self.env = {"CODEX_HOME": home}
 
@@ -67,7 +71,7 @@ def _update(**snapshot):
 
 def test_a_sparse_update_keeps_the_windows_it_does_not_name():
     rl.read(_Server({"rateLimits": _SNAPSHOT}))
-    taken = rl.listener("/h/one")(_update(
+    taken = rl.listener(ONE)(_update(
         primary={"usedPercent": 30, "windowDurationMins": 300, "resetsAt": 4070908800},
         secondary=None,
     ))
@@ -78,8 +82,8 @@ def test_a_sparse_update_keeps_the_windows_it_does_not_name():
 
 
 def test_an_update_merges_only_into_its_own_codex_home():
-    rl.read(_Server({"rateLimits": _SNAPSHOT}, home="/h/one"))
-    rl.listener("/h/two")(_update(primary={"usedPercent": 70, "windowDurationMins": 300}))
+    rl.read(_Server({"rateLimits": _SNAPSHOT}, home=ONE))
+    rl.listener(TWO)(_update(primary={"usedPercent": 70, "windowDurationMins": 300}))
     (q,) = _quota()
     # The other home's sign-in has no weekly window of its own to borrow.
     assert [w["used_percent"] for w in q["windows"]] == [70.0]
@@ -87,14 +91,14 @@ def test_an_update_merges_only_into_its_own_codex_home():
 
 def test_another_limit_family_is_left_out():
     rl.read(_Server({"rateLimits": {**_SNAPSHOT, "limitId": "codex_bengalfox"}}))
-    rl.listener("/h/one")(_update(limitId="codex_other", primary={"usedPercent": 99, "windowDurationMins": 300}))
+    rl.listener(ONE)(_update(limitId="codex_other", primary={"usedPercent": 99, "windowDurationMins": 300}))
     assert _quota() == []
     rl.read(_Server({"rateLimits": {**_SNAPSHOT, "limitId": "codex"}}))
     assert [w["used_percent"] for w in _quota()[0]["windows"]] == [12.0, 40.5]
 
 
 def test_other_messages_pass_through_untouched():
-    assert rl.listener("/h/one")({"method": "turn/completed", "params": {}}) is False
+    assert rl.listener(ONE)({"method": "turn/completed", "params": {}}) is False
     assert _quota() == []
 
 

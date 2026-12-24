@@ -9,6 +9,7 @@ from fastapi import FastAPI
 from starlette.testclient import TestClient
 
 from openprogram.interfaces.server.owner_auth import OwnerAuthMiddleware, OwnerAuthState
+from tests.support.private_files import assert_owner_only
 
 
 @pytest.fixture
@@ -77,7 +78,7 @@ def test_gateway_key_survives_and_is_private(state_dir) -> None:
 
     first = gateway_key()
     assert gateway_key() == first and verify_gateway_key(first) and not verify_gateway_key(first + "x")
-    assert (state_dir / "gateway" / "key").stat().st_mode & 0o077 == 0
+    assert_owner_only(state_dir / "gateway" / "key")
 
 
 def test_codex_launch_overrides(state_dir, monkeypatch) -> None:

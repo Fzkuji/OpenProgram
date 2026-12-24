@@ -1,7 +1,7 @@
 // Floating Spotlight-style Quick Entry window (F1) opened from any app
 // via a system-wide shortcut or File -> Quick Entry. Captures the active
-// frontmost application context (macOS: AppleScript; Windows: the Worker,
-// which also reads the selected text), hosts /menu-overlay/quick-entry,
+// frontmost application context with the selected text (macOS: AppleScript;
+// Windows: the Worker), hosts /menu-overlay/quick-entry,
 // and delivers submitted prompts back to the chosen project or conversation.
 // On Windows a picture of that window goes along when the user asks for it.
 
@@ -29,6 +29,16 @@ const FRONT_APP_APPLESCRIPT = [
   '  return appName & tab & winTitle',
   "end tell",
 ].join("\n");
+
+// Asked apart from the program's name: a program that is slow to report its
+// selection, or reports none, does not cost the name.
+const SELECTION_APPLESCRIPT = [
+  'tell application "System Events"',
+  "  set frontProc to first application process whose frontmost is true",
+  '  return value of attribute "AXSelectedText" of (value of attribute "AXFocusedUIElement" of frontProc)',
+  "end tell",
+].join("\n");
+const MAX_SELECTION = 20_000;
 
 function isOwnAppName(name) {
   return /^(OpenProgram(\s+Dev)?|Electron)$/i.test((name || "").trim());
@@ -104,6 +114,25 @@ function createQuickEntry({
     if (platform !== "darwin" || typeof execFile !== "function") {
       return Promise.resolve(null);
     }
+    return Promise.all([captureMacWindow(), captureMacSelection()])
+      .then(([context, selection]) => (context && selection ? { ...context, selection } : context));
+  }
+
+  /** The text selected in the front program, or "" where it reports none. */
+  function captureMacSelection() {
+    return new Promise((resolve) => {
+      try {
+        execFile("osascript", ["-e", SELECTION_APPLESCRIPT], { timeout: CONTEXT_TIMEOUT_MS }, (err, stdout) => {
+          const selected = err ? "" : String(stdout || "").trim();
+          resolve(selected === "missing value" ? "" : selected.slice(0, MAX_SELECTION));
+        });
+      } catch (_err) {
+        resolve("");
+      }
+    });
+  }
+
+  function captureMacWindow() {
     return new Promise((resolve) => {
       try {
         execFile("osascript", ["-e", FRONT_APP_APPLESCRIPT], { timeout: CONTEXT_TIMEOUT_MS }, (err, stdout) => {

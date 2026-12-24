@@ -141,6 +141,7 @@ def _record_turn_end(ev, tally: _TurnTally, *, req, on_event, ordered_blocks_out
         )
     if getattr(msg, "stop_reason", None) == "error":
         _raise_provider_error(msg)
+    _note_switch(req, msg)
     text = _extract_text(msg)
     _add_response_text(tally, msg)
     if text:
@@ -193,6 +194,18 @@ def _record_turn_end(ev, tally: _TurnTally, *, req, on_event, ordered_blocks_out
     # called a tool, then kept narrating.
     if ordered_blocks_out is not None and msg is not None:
         _append_response_blocks(msg, tally, ordered_blocks_out)
+
+
+def _note_switch(req, msg) -> None:
+    """Keep which models failed before this response and which one wrote it, for the reply's row."""
+    tried = getattr(msg, "failover", None)
+    if not tried:
+        return
+    before = (getattr(req, "model_switch", None) or {}).get("tried") or []
+    now = [{"model": f"{item.get('provider')}/{item.get('model')}", "reason": str(item.get("reason") or "")}
+           for item in tried]
+    req.model_switch = {"tried": [*before, *(item for item in now if item not in before)],
+                        "answered": f"{msg.provider}/{msg.model}"}
 
 
 def _add_response_text(tally: _TurnTally, msg) -> None:

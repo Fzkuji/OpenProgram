@@ -28,7 +28,7 @@
 .item + .item { border-top: 1px solid var(--border); }
 .question { color: var(--text-secondary); white-space: pre-wrap; overflow-wrap: anywhere; }
 .waiting { display: flex; align-items: center; gap: 6px; margin-top: 6px; color: var(--text-muted); }
-.error { margin-top: 6px; color: var(--accent-red); }
+.error { color: var(--accent-red); }
 .ask {
   display: flex;
   align-items: flex-end;
@@ -37,7 +37,7 @@
   border-top: 1px solid var(--border);
 }
 
-/* Left of the Stop button, on the same line and of the same size. */
+/* Left of the Stop or Send button, on the same line and of the same size. */
 .button {
   position: absolute;
   top: var(--composer-action-top);
@@ -47,6 +47,10 @@
   height: var(--composer-action-size);
   border-radius: var(--radius-md);
   color: var(--text-secondary);
+}
+/* The voice conversation button has that place in an empty box. */
+:global([data-conversation-shown]) .button {
+  right: calc(var(--composer-action-inset) + 2 * var(--composer-action-size) + 2 * var(--composer-action-gap));
 }
 .button svg { width: 16px; height: 16px; }
 .button:hover { background: var(--composer-action-hover); color: var(--text-bright); }

@@ -25,6 +25,7 @@
 <tr><th scope="row"><code translate="no">--profile PROFILE</code></th><td>状态目录 <code translate="no">~/.openprogram-&lt;name&gt;/</code>，等同 <code translate="no">OPENPROGRAM_PROFILE</code></td></tr>
 <tr><th scope="row"><code translate="no">--no-alt-screen</code></th><td>内联 TUI，保留终端回滚</td></tr>
 <tr><th scope="row"><code translate="no">--screen-reader</code></th><td>内联辅助技术模式，无鼠标跟踪</td></tr>
+<tr><th scope="row"><code translate="no">--private</code></th><td>以<a href="../interfaces/tui.zh.html#private-chat">私密对话</a>开始终端聊天。与 <code translate="no">--print</code> 一起使用时，写出输出和文件后删除这次调用的会话；没有确认删除时在 stderr 说明。不能与 <code translate="no">--resume</code> 或 <code translate="no">--continue</code> 一起使用</td></tr>
 <tr><th scope="row"><code translate="no">--version</code></th><td>打印版本</td></tr>
 </tbody>
 </table>
@@ -32,7 +33,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">命令</th><th scope="col">作用</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">tui</code> (alias <code translate="no">chat</code>)</th><td>在 Windows、macOS 或 Linux 上直接启动 Ink 终端界面；不支持 raw input 的终端回退到 Rich。接受 <code translate="no">--print</code>、<code translate="no">--json-schema</code>、<code translate="no">--model</code>、<code translate="no">--effort</code>、<code translate="no">--usage-file</code>、<code translate="no">--transcript-file</code>、<code translate="no">--resume</code>、<code translate="no">--no-alt-screen</code>、<code translate="no">--screen-reader</code>。</td></tr>
+<tr><th scope="row"><code translate="no">tui</code> (alias <code translate="no">chat</code>)</th><td>在 Windows、macOS 或 Linux 上直接启动 Ink 终端界面；不支持 raw input 的终端回退到 Rich。接受 <code translate="no">--print</code>、<code translate="no">--json-schema</code>、<code translate="no">--model</code>、<code translate="no">--effort</code>、<code translate="no">--usage-file</code>、<code translate="no">--transcript-file</code>、<code translate="no">--resume</code>、<code translate="no">--no-alt-screen</code>、<code translate="no">--screen-reader</code>、<code translate="no">--private</code>。</td></tr>
 <tr><th scope="row"><code translate="no">web</code></th><td>启动服务并打开 <code translate="no">http://localhost:18100</code>。<code translate="no">--web-port</code>（仅本次；默认已存偏好，然后 18100）、<code translate="no">--no-browser</code>。<code translate="no">web auth-url</code> 打印已认证链接。</td></tr>
 <tr><th scope="row"><code translate="no">acp</code></th><td>Agent Client Protocol 服务。<code translate="no">--agent</code>、<code translate="no">--permission</code>。</td></tr>
 </tbody>

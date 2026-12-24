@@ -43,7 +43,7 @@ installLoader({
   replace: {
     "/components/ui/context-menu.tsx": CONTEXT_MENU,
     "/components/center-tabs/pages/terminal-shell-menu.tsx":
-      "export const TerminalShellMenu = ({ current }) => `shell:${current}`;",
+      "export const TerminalShellMenu = ({ current, preset }) => `shell:${preset === 'claude' ? 'Claude Code' : current}`;",
   },
   stubs: {
     "@/lib/i18n": STUBS.i18n,
@@ -189,7 +189,7 @@ describe("starting", () => {
     const { view, xterm } = await mount({ startResult: { ok: false, error: "spawn_failed" } });
     assert.equal(statusText(view.container), "Error");
     assert.equal(xterm.options.disableStdin, true);
-    assert.ok(xterm.written.includes("Terminal unavailable: spawn_failed\n"));
+    assert.ok(xterm.written.includes("The terminal is not available (spawn_failed).\n"));
     await view.unmount();
   });
 
@@ -338,6 +338,26 @@ describe("the shell of a tab", () => {
     ]);
     assert.match(view.container.textContent, /shell:Git Bash/);
     await view.unmount();
+  });
+
+  test("the header names the folder the shell started in, also one from before a restart", async () => {
+    const extra = { shells: async () => ({ ok: true, shells: [], default_shell: null }) };
+    const { view } = await mount({ extra, startResult: { ok: true, start_cwd: "/work/repo/src", shell: { id: "/bin/zsh", label: "zsh" } } });
+    assert.match(view.container.textContent, /\/work\/repo\/src/);
+    await view.unmount();
+    const wsl = await mount({ extra, startResult: { ok: true, start_cwd: "/srv", shell: { id: "wsl:Debian", label: "WSL: Debian" } } });
+    assert.match(wsl.view.container.textContent, /Debian:\/srv/);
+    await wsl.view.unmount();
+  });
+
+  test("the Claude Code tab offers its shell where the App can keep the choice", async () => {
+    const shells = async () => ({ ok: true, shells: [], default_shell: null });
+    const { view } = await mount({ preset: "claude", extra: { shells, setClaudeShell: async () => ({ ok: true }) } });
+    assert.match(view.container.textContent, /shell:Claude Code/);
+    await view.unmount();
+    const older = await mount({ preset: "claude", extra: { shells } });
+    assert.doesNotMatch(older.view.container.textContent, /shell:/);
+    await older.view.unmount();
   });
 });
 

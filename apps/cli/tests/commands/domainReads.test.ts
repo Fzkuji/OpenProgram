@@ -143,6 +143,10 @@ describe('Worker REST commands', () => {
     const off = await run('/voice', Response.json({ ...voice, resolved_engine: null, resolved_model: '' }));
     expect(off.text).toContain('unavailable');
     expect(off.text).toContain('Language: zh');
+    expect(off.text).not.toContain('read aloud');
+    const reads = async (provider: string) => (await run('/voice', Response.json({ ...voice, speech: { provider } }))).text;
+    expect(await reads('elevenlabs')).toContain('Replies are read aloud with elevenlabs.');
+    expect(await reads('none')).toContain('the system voice of the App and the browser');
   });
 
   it.each([

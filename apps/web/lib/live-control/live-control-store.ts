@@ -36,6 +36,7 @@ import { recoverOwnerAuth } from "@/lib/net/auth/owner-auth-recovery";
 import { errorDetailText } from "@/lib/net/error-text";
 import { jsonFetch } from "@/lib/net/fetch-client";
 import { useSessionStore } from "@/lib/session-store";
+import { dictating } from "@/lib/voice/microphone-use";
 import type { VoiceRecorder } from "@/lib/voice/recorder";
 
 export interface LiveControlAudioSnapshot extends LiveControlSnapshot {
@@ -779,6 +780,11 @@ export const useLiveControlStore = create<LiveControlStoreState>((set, get) => (
       const { VoiceRecorder: RecorderCtor } = await import("@/lib/voice/recorder");
       const rec = new RecorderCtor({
         onLevel: (level: number, isSpeaking: boolean) => {
+          // What someone dictates is not for the session.
+          if (dictating()) {
+            rec.restart();
+            [level, isSpeaking] = [0, false];
+          }
           set((state) => ({
             speaking: isSpeaking || level > VOICE_LEVEL_SPEAKING_THRESHOLD,
             levels: pushLevel(state.levels, level, isSpeaking),

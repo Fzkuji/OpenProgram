@@ -6,8 +6,10 @@
  * replaces an existing name.
  */
 import { HttpError, jsonFetch } from "@/lib/net/fetch-client";
-import { fileCapabilities } from "@/lib/documents/file-formats";
+import { officeCapability } from "@/lib/documents/file-formats";
 import { fileResponseMatchesOwner } from "@/lib/files/drafts/file-state-shared";
+import type { SearchProblem } from "@/lib/files/search-problem";
+import { FILE_SEARCH_WAIT_MS } from "@/lib/files/use-project-file-search";
 import { wsRequest } from "@/lib/net/ws/ws-request";
 
 export type OfficeKind = "docx" | "xlsx" | "pptx";
@@ -48,29 +50,30 @@ export async function createOfficeDocument(projectId: string, kind: OfficeKind):
 
 const SEARCHED = [".docx", ".xlsx", ".pptx", ".odt", ".ods", ".odp", ".doc", ".xls", ".ppt"];
 
-interface SearchPage { results?: { path?: string; name: string; type: string; mtime?: number }[]; error_code?: string | null }
+interface SearchPage { results?: { path?: string; name: string; type: string; mtime?: number }[]; error_code?: string | null; error?: string | null }
 
 export interface OfficeDocumentList {
   paths: string[];
-  /** The project has more files than the search reads (the home-folder default project). */
-  tooLarge: boolean;
+  /** Why documents may be missing: more files than the search reads (the home-folder default project), a machine out of reach. */
+  problem: SearchProblem | null;
 }
 
 /** Office documents anywhere in a project (relative paths), most recently
- *  changed first, through the Files panel's project search. A project
- *  larger than that search reads is reported as such, not as empty. */
+ *  changed first, through the Files panel's project search. A search
+ *  that did not cover the project is reported as such, not as empty. */
 export async function listOfficeDocuments(projectId: string): Promise<OfficeDocumentList> {
   const found = new Map<string, number>();
-  let tooLarge = false;
+  let problem: SearchProblem | null = null;
   await Promise.all(SEARCHED.map(async (needle) => {
     const payload = { project_id: projectId, path: "", query: needle, mode: "contains", type: "file", page_size: 100 };
     const page = await wsRequest<SearchPage>("project_file_search", payload, "project_file_search_result",
-      data => fileResponseMatchesOwner(data as unknown as Record<string, unknown>, payload), 8000).catch(() => null);
-    if (page?.error_code === "LIMIT_EXCEEDED") tooLarge = true;
+      data => fileResponseMatchesOwner(data as unknown as Record<string, unknown>, payload), FILE_SEARCH_WAIT_MS).catch(() => null);
+    const code = page ? page.error_code : "NO_REPLY";
+    if (code) problem = { code, detail: page?.error };
     for (const row of page?.results ?? []) {
       const path = row.path ?? row.name;
-      if (row.type === "file" && fileCapabilities(path).preview === "office") found.set(path, row.mtime ?? 0);
+      if (row.type === "file" && officeCapability(path)) found.set(path, row.mtime ?? 0);
     }
   }));
-  return { paths: [...found].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([path]) => path), tooLarge };
+  return { paths: [...found].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([path]) => path), problem };
 }

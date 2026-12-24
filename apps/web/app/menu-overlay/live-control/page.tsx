@@ -36,6 +36,7 @@ import { waitForOwnerAuthBootstrap } from "@/lib/net/auth/owner-auth-bootstrap";
 import { recoverOwnerAuth } from "@/lib/net/auth/owner-auth-recovery";
 import { errorDetailText } from "@/lib/net/error-text";
 import { jsonFetch } from "@/lib/net/fetch-client";
+import { dictating } from "@/lib/voice/microphone-use";
 import { VoiceRecorder } from "@/lib/voice/recorder";
 import { cn } from "@/lib/utils";
 import styles from "./live-control.module.css";
@@ -753,7 +754,10 @@ function LiveControlHud() {
     try {
       const rec = new VoiceRecorder({
         onLevel(_level, isSpeaking) {
-          setSpeaking(isSpeaking);
+          // What someone dictates is not for the session.
+          const elsewhere = dictating();
+          if (elsewhere) rec.restart();
+          setSpeaking(isSpeaking && !elsewhere);
         },
         onPhrase(wav) {
           const curId = sessionIdRef.current;

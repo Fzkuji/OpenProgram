@@ -15,16 +15,18 @@ import functools
 import hashlib
 import json
 import os
+import re
 import secrets
 import shlex
 import threading
 from dataclasses import dataclass
 from typing import Optional
 
-from openprogram.host.machines import Machine, MachineError, current_environment
+from openprogram.host.machines import Machine, MachineError, current_environment, get_environment
 
 
 MAX_READ_BYTES = 32 * 1024 * 1024
+_MODE = re.compile(r"[0-7]{3,4}")
 _CACHE_MAX_ENTRIES = 512
 _workdirs: dict[tuple[str, str], str] = {}
 _workdirs_lock = threading.Lock()
@@ -122,21 +124,35 @@ class RemoteFS:
             raise OSError(err.decode("utf-8", "replace").strip() or f"cat exited {code}")
         return out
 
-    def write_bytes(self, path: str, data: bytes) -> None:
+    def write_bytes(self, path: str, data: bytes, mode: str = "") -> None:
+        """Replace the file, which keeps its mode and stays the target of a link to it. ``mode`` is the
+        octal mode of one that is not there."""
         # Write to a sibling temp file and rename, so a dropped connection
         # never leaves a half-written target behind.
         tmp = f"{path}.openprogram-tmp-{os.getpid()}-{secrets.token_hex(4)}"
+        if mode and not _MODE.fullmatch(mode):
+            raise ValueError(f"{mode!r} is no file mode")
         if "/" in path:
             parent = path.rsplit("/", 1)[0] or "/"
             mkdir_cmd = f"mkdir -p -- {_q(parent)} && "
         else:
             mkdir_cmd = ""
         code, _, err = self._run(
-            f"{mkdir_cmd}cat > {_q(tmp)} && mv -f -- {_q(tmp)} {_q(path)}",
+            f"{mkdir_cmd}p={_q(path)}; "
+            "if [ -L \"$p\" ]; then r=$(readlink -f -- \"$p\" 2>/dev/null) && [ -n \"$r\" ] && p=$r; fi; "
+            f"if [ -f \"$p\" ]; then cp -p -- \"$p\" {_q(tmp)}"
+            + (f"; else : > {_q(tmp)} && chmod {mode} {_q(tmp)}" if mode else "")
+            + f"; fi && cat > {_q(tmp)} && mv -f -- {_q(tmp)} \"$p\"",
             data=data, timeout=120)
         if code != 0:
             self._run(f"rm -f -- {_q(tmp)}")
             raise OSError(err.decode("utf-8", "replace").strip() or f"write exited {code}")
+
+    def mode(self, path: str) -> str:
+        """The octal mode of a file, "" when it is not known."""
+        code, out, _err = self._run(f"stat -L -c %a -- {_q(path)} 2>/dev/null || stat -L -f %Lp -- {_q(path)}")
+        said = out.decode("utf-8", "replace").strip()
+        return said if code == 0 and _MODE.fullmatch(said) else ""
 
     def delete(self, path: str) -> None:
         code, _, err = self._run(f"rm -f -- {_q(path)}")
@@ -205,6 +221,44 @@ def remote_workdir(machine: Machine) -> Optional[str]:
     return resolved
 
 
+# ---- undo ----------------------------------------------------------------------
+
+
+def file_uri(machine: Machine, path: str) -> str:
+    """How the undo record of a turn names the file at the absolute ``path`` on ``machine``."""
+    return f"machine://{machine.id}{path}"
+
+
+def _named(uri: str) -> tuple[RemoteFS, str]:
+    machine_id, _, path = uri.removeprefix("machine://").partition("/")
+    machine = get_environment(machine_id)
+    if machine is None or not machine.remote_files:
+        raise ConnectionError(f"machine {machine_id!r} is not there or runs no commands")
+    return RemoteFS(machine), f"/{path}"
+
+
+def checkpoint_inspect(uri: str) -> dict:
+    """The present state of a recorded file, as ``CheckpointStore`` compares it."""
+    fs, path = _named(uri)
+    try:
+        data = fs.read_bytes(path)
+    except FileNotFoundError:
+        return {"kind": "mesh_absent"}
+    except OSError:
+        return {"kind": "unavailable"}
+    return {"kind": "mesh_file", "digest": f"sha256:{hashlib.sha256(data).hexdigest()}", "size": len(data),
+            "raw_bytes": data}
+
+
+def checkpoint_apply(uri: str, payload: bytes | None, mode: str = "") -> None:
+    """Put a recorded file back as it was: its bytes, or None for a file that was not there."""
+    fs, path = _named(uri)
+    if payload is None:
+        fs.delete(path)
+    else:
+        fs.write_bytes(path, payload, mode)
+
+
 # ---- folders, for choosing a project's -------------------------------------
 
 #: Most subfolders one listing returns; a folder with more is listed in part.
@@ -215,8 +269,8 @@ def own_path(machine: Machine, path: str) -> str:
     """``path`` as ``machine`` names it: a WSL distribution also takes one spelled the Windows way."""
     if machine.method != "wsl":
         return path
-    from openprogram.host._platform.environment import windows_path_in_wsl
-    return windows_path_in_wsl(path) or path
+    from openprogram.host.backend.wsl import path_there
+    return path_there(str(machine.connection.get("distro")), path) or path
 
 
 def _cd(path: str) -> str:
@@ -312,6 +366,9 @@ def stale_message(path: str, state: str) -> str:
 
 
 __all__ = [
+    "checkpoint_apply",
+    "checkpoint_inspect",
+    "file_uri",
     "FRESH",
     "MAX_READ_BYTES",
     "NEVER_READ",

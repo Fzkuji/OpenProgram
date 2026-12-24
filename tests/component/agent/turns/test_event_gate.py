@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import json
 import shlex
-import subprocess
 import sys
 import threading
 from dataclasses import dataclass, field
@@ -36,7 +35,8 @@ from tests.support.conversations import keep_conversation
 def _python_command(source: str, *args: object) -> str:
     argv = [sys.executable, "-c", source, *(str(arg) for arg in args)]
     if sys.platform == "win32":
-        return subprocess.list2cmdline(argv)
+        from openprogram.host._platform import command_shell
+        return command_shell.host_shell().program_line(argv)  # as written for the shell that reads it
     return shlex.join(argv)
 
 
@@ -54,7 +54,11 @@ def test_registry_lists_the_wired_events_with_kinds():
     assert kinds["subagent.start"] == "gate"
     assert kinds["context.pre_compact"] == "gate"
     assert kinds["tool.result"] == "transform"
-    notify_only = set(kinds) - {"tool.before", "turn.stop", "subagent.start", "context.pre_compact", "tool.result"}
+    # Those hooks answer after a tool ran, before a message is answered and at a conversation's start.
+    answered = {"tool.finished", "tool.finished_with_error", "turn.before", "session.context"}
+    assert all(kinds[n] == "gate" for n in answered)
+    notify_only = set(kinds) - answered - {
+        "tool.before", "turn.stop", "subagent.start", "context.pre_compact", "tool.result"}
     assert all(kinds[n] == "notify" for n in notify_only)
     for spec in EVENTS.values():
         assert isinstance(spec, EventSpec) and spec.payload_doc

@@ -2,17 +2,31 @@
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 from dataclasses import dataclass
 from typing import Any, NoReturn
 
-from . import HELPER_SPAWN_SOURCE, _field, _harness_provider, engine_for
-from .capabilities import ENGINES, EngineCapabilities
+from . import HELPER_SPAWN_SOURCE, _field, _harness_provider, engine_for, is_removed_agent
+from .capabilities import ENGINES, EngineCapabilities, acp_engine
 
 
 def external_turn(request: Any) -> ExternalTurn | None:
     """Select without starting a client or checking a not-yet-resolved continuation."""
     provider = _harness_provider(request)
-    return ExternalTurn(provider, ENGINES[provider]) if provider else None
+    if provider is None:
+        return None
+    # An added agent that was removed has no registration: its turn says so.
+    return ExternalTurn(provider, ENGINES.get(provider) or acp_engine(provider.removesuffix("-harness")))
+
+
+def _note_own_tools(blocks: list[dict]) -> None:
+    """The agent's own tools change files past the record a rewind restores from: the rewind says so."""
+    from .permissions import is_read_only_acp_call
+
+    names = [str(block.get("tool") or "") for block in blocks if isinstance(block, dict)]
+    if any(name and not is_read_only_acp_call(name) for name in names):
+        from openprogram.state.store.snapshot.checkpoint.helpers import note_unrecorded_changes
+        note_unrecorded_changes("third_party_agent")
 
 
 @dataclass(frozen=True)
@@ -96,6 +110,12 @@ class ExternalTurn:
                     self._refuse(reason)
             return not stopped()
 
+        if is_removed_agent(self.provider):
+            from openprogram.models.providers.failures.errors import ErrorReason, LLMError
+            raise LLMError(
+                message="The agent this conversation runs in was removed from OpenProgram. "
+                        "Choose another one in the Harness menu.",
+                provider=self.provider, reason=ErrorReason.INVALID_REQUEST)
         if stopped():
             return "", external_usage(self.provider, {}, cancellation="not_started"), []
         self._check(req, history, continuation, execution_context)
@@ -108,9 +128,28 @@ class ExternalTurn:
                 self._refuse(f"Goal limit {limit}")
         if stopped():
             return "", external_usage(self.provider, {}, cancellation="not_started"), []
-        text, usage, tools = engine.run_turn(
-            req=req, history=history, cancel_event=cancel_event, execution_context=execution_context, **kwargs,
-        )
+        from . import HARNESS_IDS, host_tools
+        from .machine import of_turn, runs_there
+
+        harness = HARNESS_IDS.get(self.provider, self.provider)
+        there = of_turn(req, self.provider)
+        if there is not None and not runs_there(harness):
+            from openprogram.models.providers.failures.errors import ErrorReason, LLMError
+            raise LLMError(
+                message=f"{engine.label} runs on this computer only, and this conversation's folder is on {there.name}. "
+                        "Choose another agent in the Harness menu.",
+                provider=self.provider, reason=ErrorReason.INVALID_REQUEST)
+        # The tools given act on a project folder of this computer.
+        tools_given = host_tools.turn(
+            req, harness, on_event=kwargs.get("on_event"), cancel_event=cancel_event,
+            execution_context=execution_context) if there is None else nullcontext()
+        try:
+            with tools_given:
+                text, usage, tools = engine.run_turn(
+                    req=req, history=history, cancel_event=cancel_event, execution_context=execution_context, **kwargs,
+                )
+        finally:
+            _note_own_tools(kwargs.get("ordered_blocks_out") or [])
         usage = usage or {}
         cancellation = None
         if stopped():

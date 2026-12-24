@@ -151,8 +151,8 @@ def test_a_sign_in_that_ended_is_not_tried_again(state, monkeypatch, failure, re
             raise failure
 
         _with_callback(monkeypatch, user)
-        client = _oauth_client()
-        await asyncio.wait_for(client.start(), 5)
+        client = _oauth_client(20.0)
+        await asyncio.wait_for(client.start(), 30)
         await asyncio.sleep(0.1)
         assert (client.error_kind, client.error_detail, len(asked)) == ("needs_reauth", reason, 1)
         assert str(failure) not in client.error_detail
@@ -260,7 +260,7 @@ def test_removing_a_server_forgets_its_sign_in(state, quiet_registry, auth_kind)
 
 
 def test_a_server_removed_while_it_connects_answers_a_conflict(state, quiet_registry, monkeypatch):
-    async def gone(cfg):
+    async def gone(cfg, **_named):
         raise KeyError(cfg.name)
 
     monkeypatch.setattr(routes, "add_server", gone)

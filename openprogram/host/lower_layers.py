@@ -21,6 +21,7 @@ and a test that replaces a host function is what the lower layers see.
 """
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 
 from openprogram.host._platform import host_facts as platform_facts
@@ -76,6 +77,12 @@ def _remote_folder(machine, path: str) -> str | None:
     from openprogram.host.machines import remote
 
     return remote.resolve_folder(machine, path)
+
+
+def _file_there(operation: str) -> Callable[..., Any]:
+    from openprogram.host.machines import remote
+
+    return {"inspect": remote.checkpoint_inspect, "apply": remote.checkpoint_apply}[operation]
 
 
 def _read_violation(path: str) -> str | None:
@@ -137,6 +144,7 @@ def register() -> None:
         project_machine=_project_machine,
         environment_refusal=_environment_refusal,
         remote_folder=_remote_folder,
+        file_there=_file_there,
         read_violation=_read_violation,
     )
     setting_rules.register("web.host", validate=_validate_web_bind_host)

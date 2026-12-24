@@ -1067,16 +1067,12 @@ class ForgeControlPlaneService:
         if not has_initialized_forge_store():
             return 0
         fstore = self.store()
-        polled = 0
-        for binding in fstore.list_pr_bindings(status="active", limit=limit):
+        polled = pull_request_repair.check_all()
+        bindings = [binding for binding in fstore.list_pr_bindings(status="active", limit=500)
+                    if binding["installation_id"] != pull_request_repair.INSTALLATION_ID]
+        for binding in bindings[:limit]:
             meta = binding.get("metadata") or {}
             if not meta.get("auto_heal_ci"):
-                continue
-            if binding["installation_id"] == pull_request_repair.INSTALLATION_ID:
-                try:
-                    polled += pull_request_repair.check(binding)
-                except Exception:
-                    _log.debug("pull request %s was not checked", binding.get("binding_id"), exc_info=True)
                 continue
             try:
                 self.heal_binding(

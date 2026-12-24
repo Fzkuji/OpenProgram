@@ -8,6 +8,8 @@ export interface REPLProps {
   altScreen?: boolean;
   /** Flatten terminal chrome for assistive technology; implies inline mode. */
   screenReader?: boolean;
+  /** The first conversation is a private chat. */
+  startsPrivate?: boolean;
 }
 
 export interface AgentInfo {
@@ -24,6 +26,18 @@ export interface HarnessRow {
   installed?: boolean;
   version?: string;
   signedIn?: boolean;
+  /** An ACP agent: what it said of its sign-in, and the command that signs in. */
+  signIn?: { state?: string; command?: string; then?: string };
+  models?: { id: string; label?: string }[];
+  /** An added agent's environment variables whose value is not on that computer. */
+  missingEnv?: string[];
+  /** Why the agent's server did not start the last time. */
+  checkError?: string | null;
+  /** `this_computer_only` or `unreachable` for a conversation on another machine; `detail` says why. */
+  error?: string;
+  detail?: string;
+  /** What to run to install it or sign in; `machine` and `connect` are empty for this computer. */
+  setup?: { machine: string; connect: string; install?: string; url?: string; signIn?: string; then?: string };
   permissionPreset?: string;
 }
 
@@ -128,6 +142,11 @@ export interface PendingDecision {
   /** approval-only: the gated tool + its args, for the danger summary. */
   tool?: string;
   args?: Record<string, unknown>;
+  /** approval-only: how far an answer may allow (`once`, `session`, `always`, `always_path`).
+   *  The Worker refuses any other. */
+  scopes?: string[];
+  /** approval-only: a folder the tool may also write to once it is allowed for the conversation. */
+  writeRoot?: string;
   /** The sub-agent that asks, when it is not the conversation's own agent. */
   askedBy?: string;
   /** form-only: flat-object field schema (field name → field def). The

@@ -1,0 +1,84 @@
+"use client";
+
+/**
+ * The rule files other agents have in this project (Claude Code, Cursor,
+ * Copilot and so on, /api/projects/{id}/rule-files), each with a switch to
+ * use it in the project's conversations. They are read where they are, so
+ * none is shown when the folder has none.
+ */
+import { useCallback, useEffect, useState } from "react";
+
+import { SettingsRow, SettingsSection } from "@/components/settings/settings-ui";
+import { Switch } from "@/components/ui/switch";
+import { showToast } from "@/lib/format-utils/toast";
+import { useTranslation } from "@/lib/i18n";
+import { jsonFetch } from "@/lib/net/fetch-client";
+
+interface RuleFile {
+  path: string;
+  /** The app whose file it is. */
+  owner: string;
+  globs: string[];
+  about: string;
+  applies: "always" | "files" | "described";
+  used: boolean;
+  /** Used, and no longer in the folder. */
+  missing: boolean;
+}
+
+export function RuleFilesSection({ projectId }: { projectId: string }) {
+  const { text } = useTranslation();
+  const [files, setFiles] = useState<RuleFile[]>([]);
+  const [busy, setBusy] = useState("");
+  const url = `/api/projects/${encodeURIComponent(projectId)}/rule-files`;
+
+  const read = useCallback(async () => {
+    try { setFiles((await jsonFetch<{ files: RuleFile[] }>(url)).files); } catch { /* The next visit reads again. */ }
+  }, [url]);
+  useEffect(() => {
+    setFiles([]);
+    void read();
+    // An import can switch some on; the folder changes outside OpenProgram.
+    const again = () => void read();
+    window.addEventListener("focus", again);
+    return () => window.removeEventListener("focus", again);
+  }, [read]);
+
+  async function use(path: string, used: boolean) {
+    setBusy(path);
+    try {
+      setFiles((await jsonFetch<{ files: RuleFile[] }>(url, { method: "POST", body: JSON.stringify({ path, used }) })).files);
+    } catch {
+      showToast(text("Couldn't save. Try again.", "保存失败，请重试。"), { tone: "error" });
+    } finally { setBusy(""); }
+  }
+
+  if (!files.length) return null;
+  const describe = (file: RuleFile) => {
+    if (file.missing) return text("No longer in the folder.", "文件夹中已没有这个文件。");
+    const when = file.applies === "files"
+      ? text(`When the agent opens ${file.globs.join(", ")}`, `智能体打开 ${file.globs.join("、")} 时`)
+      : file.applies === "described"
+        ? text(`When it fits the task: ${file.about || file.path}`, `与任务相符时：${file.about || file.path}`)
+        : text("In every conversation of this project", "本项目的每个对话");
+    return `${file.owner} · ${when}`;
+  };
+  return (
+    <SettingsSection
+      title={text("Rule files of other apps", "其他应用的规则文件")}
+      description={text(
+        "Rules this folder holds for other agents. Switched on, OpenProgram follows them in this project only. The files are not copied or changed.",
+        "这个文件夹里为其他智能体准备的规则。打开后，OpenProgram 只在本项目中遵循它们。不复制，也不改动这些文件。",
+      )}
+    >
+      {files.map((file) => {
+        const id = `rule-file-${file.path}`;
+        return (
+          <SettingsRow key={file.path} label={file.path} description={describe(file)} htmlFor={id}>
+            <Switch id={id} checked={file.used} disabled={busy === file.path} onCheckedChange={(on) => void use(file.path, on)} />
+          </SettingsRow>
+        );
+      })}
+    </SettingsSection>
+  );
+}

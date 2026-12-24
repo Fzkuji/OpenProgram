@@ -167,6 +167,10 @@ export interface ChatMsg {
   /** The model that wrote this reply, ``provider/model``: what Auto chose
    *  for the message, or the model picked by name. */
   modelRef?: string;
+  /** Why Auto chose the model of this reply (openprogram/models/listing/auto_model.py). */
+  autoChoice?: { tier: string; why: string };
+  /** The models that failed before the reply started, in the order they were tried. */
+  modelSwitch?: { model: string; reason: string }[];
   /** Tool calls made during this assistant turn, in emit order. */
   tools?: ChatToolCall[];
   status?: MessageStatus;

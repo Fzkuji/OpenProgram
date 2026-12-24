@@ -188,7 +188,7 @@
 
 /* The model a reply names, between its time and its buttons. */
 .message-model {
-  max-width: 180px;
+  max-width: min(360px, 60vw);
   overflow: hidden;
   padding-right: 6px;
   font-size: var(--fs-xs);

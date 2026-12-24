@@ -1,0 +1,65 @@
+<title>Hooks</title>
+<meta name="description" content="Run a command, call a web address or ask a model at an event of a conversation: before a tool runs, after it, when a message comes in, when a reply ends.">
+<meta name="covers" content="openprogram/runtime/events/shell_hooks.py openprogram/runtime/events/claude_hooks.py openprogram/runtime/events/cursor_hooks.py openprogram/runtime/events/hook_handlers.py openprogram/runtime/events/hook_protocol.py openprogram/runtime/conversation/turn_runtime/hook_context.py openprogram/runtime/commands/hooks.py apps/web/components/settings/sections/hooks-settings.tsx apps/web/components/settings/sections/hook-dialog.tsx">
+<h1>Hooks</h1>
+<p>A hook runs by itself at an event of a conversation. It can refuse what the agent is about to do, tell the agent something, or do work of its own, such as formatting a file that was edited. Hooks written for Claude Code and Codex run as they are, those written for Cursor too.</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Where</th><th scope="col">Do</th></tr></thead>
+<tbody>
+<tr><th scope="row">Web UI and desktop</th><td><strong>Settings</strong> › <strong>Hooks</strong>: add, edit, switch off, delete</td></tr>
+<tr><th scope="row">Any conversation, terminal chat included</th><td><code translate="no">/hooks</code> lists them; <code translate="no">/hooks off 2</code>, <code translate="no">/hooks on 2</code>, <code translate="no">/hooks remove 2</code></td></tr>
+<tr><th scope="row">File</th><td><code translate="no">hooks</code> in <code translate="no">~/.openprogram/config.json</code>; <code translate="no">openprogram config set hooks '{…}'</code> writes it</td></tr>
+<tr><th scope="row">From another app</th><td><a href="../reference/session-import.html#setup">Import</a> brings over those of Claude Code, Codex and Cursor</td></tr>
+</tbody>
+</table>
+<p class="note">A change applies within seconds, to every conversation OpenProgram answers. A conversation run by Claude Code or Codex uses the hooks of that program.</p>
+<pre translate="no" tabindex="0"><code>{"hooks": {
+  "tool.before": [{"matcher": "Bash", "if": "Bash(git push *)", "command": "~/hooks/check-push.sh"}],
+  "tool.finished": [{"matcher": "Edit|Write", "command": "npx prettier --check .", "timeout": 30}]}}</code></pre>
+
+<h2 id="events">Events</h2>
+<table class="stack">
+<thead><tr><th scope="col">Event</th><th scope="col">In Claude Code</th><th scope="col">Runs</th><th scope="col">What it can do</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">tool.before</code></th><td><code translate="no">PreToolUse</code></td><td>Before a tool runs</td><td>Refuse the call, change its input, add context</td></tr>
+<tr><th scope="row"><code translate="no">tool.finished</code></th><td><code translate="no">PostToolUse</code></td><td>After a tool ran, before the agent reads the result</td><td>Tell the agent something with the result, replace the result's text, end the run</td></tr>
+<tr><th scope="row"><code translate="no">tool.finished_with_error</code></th><td><code translate="no">PostToolUseFailure</code></td><td>After a tool ran and failed</td><td>The same</td></tr>
+<tr><th scope="row"><code translate="no">turn.before</code></th><td><code translate="no">UserPromptSubmit</code></td><td>When you sent a message, before a model reads it</td><td>Stop the message, which no model then reads; add context</td></tr>
+<tr><th scope="row"><code translate="no">session.context</code></th><td><code translate="no">SessionStart</code></td><td>With a conversation's first message, and the first one after it was compacted</td><td>Add context</td></tr>
+<tr><th scope="row"><code translate="no">turn.stop</code></th><td><code translate="no">Stop</code></td><td>When a reply ends</td><td>Have the agent go on, with the reason</td></tr>
+<tr><th scope="row"><code translate="no">turn.failed</code></th><td><code translate="no">StopFailure</code></td><td>When a reply fails</td><td>—</td></tr>
+<tr><th scope="row"><code translate="no">subagent.start</code></th><td><code translate="no">SubagentStart</code></td><td>Before a sub-agent starts</td><td>Refuse it</td></tr>
+<tr><th scope="row"><code translate="no">subagent.stop</code></th><td><code translate="no">SubagentStop</code></td><td>When a sub-agent ended</td><td>—</td></tr>
+<tr><th scope="row"><code translate="no">context.pre_compact</code></th><td><code translate="no">PreCompact</code></td><td>Before the conversation is compacted</td><td>Refuse it</td></tr>
+<tr><th scope="row"><code translate="no">context.compacted</code></th><td><code translate="no">PostCompact</code></td><td>After it was</td><td>—</td></tr>
+<tr><th scope="row"><code translate="no">notification.emit</code></th><td><code translate="no">Notification</code></td><td>When an approval or a question waits for you</td><td>—</td></tr>
+</tbody>
+</table>
+<p class="note">Any other event of the <a href="../reference/design/proactive/event-reference.html">event reference</a> can be named in <code translate="no">config.json</code>; the command then runs in the background. Schedules and other turns nobody typed do not ask <code translate="no">turn.before</code> and <code translate="no">session.context</code>.</p>
+
+<h2 id="entry">What an entry says</h2>
+<table class="stack fixed">
+<thead><tr><th scope="col">Field</th><th scope="col">Meaning</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">command</code></th><td>Runs in bash, in the conversation's folder. <code translate="no">"shell": "powershell"</code> runs it in PowerShell, <code translate="no">"args": […]</code> through no shell, <code translate="no">"cwd"</code> in another folder. <a href="../reference/design/distribution/windows-command-shell.html#hook-shell">Which shell runs a hook</a></td></tr>
+<tr><th scope="row"><code translate="no">"type": "http"</code></th><td>Posts the event to <code translate="no">url</code>; <code translate="no">headers</code> may name an environment variable, <code translate="no">"Bearer $TOKEN"</code></td></tr>
+<tr><th scope="row"><code translate="no">"type": "prompt"</code></th><td>The last used model decides by the rule in <code translate="no">prompt</code>; <code translate="no">$ARGUMENTS</code> stands for the event</td></tr>
+<tr><th scope="row"><code translate="no">matcher</code></th><td>The tools it is for: <code translate="no">Edit|Write</code>, or a regular expression. Claude Code's names and OpenProgram's both match. On <code translate="no">session.context</code> the source (<code translate="no">startup</code>, <code translate="no">resume</code>, <code translate="no">compact</code>), on <code translate="no">notification.emit</code> the kind (<code translate="no">permission_prompt</code>, <code translate="no">agent_needs_input</code>)</td></tr>
+<tr><th scope="row"><code translate="no">if</code></th><td>One permission rule in Claude Code's notation, on tool events: <code translate="no">Bash(git *)</code>, <code translate="no">Edit(src/**)</code></td></tr>
+<tr><th scope="row"><code translate="no">timeout</code></th><td>Seconds, 60 when left out, 300 at most</td></tr>
+<tr><th scope="row"><code translate="no">async</code></th><td><code translate="no">true</code>: runs in the background and decides nothing</td></tr>
+<tr><th scope="row"><code translate="no">fail_closed</code></th><td><code translate="no">true</code>: refuse when the hook cannot run, fails or takes too long. Otherwise the action goes ahead</td></tr>
+<tr><th scope="row"><code translate="no">enabled</code></th><td><code translate="no">false</code>: kept and not run</td></tr>
+</tbody>
+</table>
+
+<h2 id="answers">Input and answer</h2>
+<ul>
+<li>A command reads the event as JSON on standard input, with Claude Code's fields: <code translate="no">hook_event_name</code>, <code translate="no">tool_name</code>, <code translate="no">tool_input</code>, <code translate="no">tool_response</code>, <code translate="no">prompt</code>, <code translate="no">session_id</code>, <code translate="no">cwd</code>. <code translate="no">CLAUDE_PROJECT_DIR</code> names the conversation's folder. There is no <code translate="no">transcript_path</code>.</li>
+<li>Exit code 0 lets the action go ahead. Exit code 2 refuses it, with standard error as the reason; after a tool ran, the reason goes to the agent with the result. Any other code changes nothing.</li>
+<li>On <code translate="no">turn.before</code> and <code translate="no">session.context</code>, what a command prints goes to the agent beside your message.</li>
+<li>A command can also print Claude Code's JSON: <code translate="no">decision</code>, <code translate="no">reason</code>, <code translate="no">continue</code>, <code translate="no">systemMessage</code>, and in <code translate="no">hookSpecificOutput</code> <code translate="no">permissionDecision</code>, <code translate="no">updatedInput</code>, <code translate="no">additionalContext</code>, <code translate="no">updatedToolOutput</code>.</li>
+<li>A message a hook stopped stays in the chat with the reason below it. Neither that request nor a later one holds its text.</li>
+</ul>
+<p class="note">A hook runs with your account's rights and its environment. Read one before you add it. The hooks of a <a href="plugins.html">plugin</a> belong to the plugin: they are not in this list, and go when it is switched off.</p>
+<p class="next"><a href="plugins.html">Plugins</a> · <a href="permissions.html">Permissions</a> · <a href="reminders.html">Reminders</a></p>

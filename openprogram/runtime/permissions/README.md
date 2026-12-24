@@ -8,6 +8,7 @@ permission policy independently.
 | Module | Responsibility |
 | --- | --- |
 | `rule.py` | Rule strings: parsing, printing, command matching and merged global/project/session rule sets |
+| `claude_rules.py` | Claude Code's permission rules as rules here, for the import of its settings and the `if` of a hook |
 | `state.py` | Persisted modes, authenticated owner validation and atomic version checks |
 | `policy.py` | Shared decisions, explicit rules, Plan restrictions and hard constraints |
 | `auto_mode/classifier.py` | Auto-mode risk classification; only JSON boolean `true` grants approval |

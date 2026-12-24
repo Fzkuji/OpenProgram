@@ -308,7 +308,12 @@ class AcpServer(AppServer):
     """``dsh --profile acp``: JSON-RPC 2.0 lines and ACP's handshake."""
 
     label = "DeepSeek Harness"
+    provider = "deepseek-harness"
+    #: Whether it offers ``session/delete``, known once it started.
+    deletes_sessions = False
     thread_name = "dsh-acp"
+    #: What this client can do beside the common capabilities.
+    client_capabilities: dict = {}
 
     def default_answer(self, message: dict) -> dict:
         if message.get("method") == "session/request_permission":
@@ -316,24 +321,22 @@ class AcpServer(AppServer):
         return super().default_answer(message)
 
     def start(self) -> dict:
-        from openprogram.host._platform.process_ownership import process_tree_popen_kwargs
-        import subprocess
         import threading
 
-        env = {**os.environ, **self.env}
-        self._process = subprocess.Popen(
-            self.argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            env=env, **process_tree_popen_kwargs(),
-        )
+        self._process = self._spawn()
         threading.Thread(target=self._read, name=f"{self.thread_name}-reader", daemon=True).start()
         threading.Thread(target=self._read_stderr, name=f"{self.thread_name}-stderr", daemon=True).start()
         answer = self.request("initialize", {
             "protocolVersion": PROTOCOL_VERSION,
-            "clientCapabilities": {"fs": {"readTextFile": False, "writeTextFile": False}, "terminal": False},
+            "clientCapabilities": {"fs": {"readTextFile": False, "writeTextFile": False}, "terminal": False,
+                                   **self.client_capabilities},
             "clientInfo": {"name": "OpenProgram", "version": "1"},
         }, timeout=120) or {}
         capabilities = (answer.get("agentCapabilities") or {}).get("promptCapabilities") or {}
         self.takes_images = bool(capabilities.get("image"))
+        from openprogram.runtime.harnesses.session_removal import note_capabilities
+        self.deletes_sessions = note_capabilities(
+            self.provider, answer, machine_id=getattr(getattr(self, "machine", None), "id", ""))
         self._initialized(answer)
         return answer
 

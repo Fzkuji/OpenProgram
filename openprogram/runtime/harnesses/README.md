@@ -15,11 +15,15 @@ it does, asks the person its approvals and keeps the record.
 - **`capabilities.py`** — The capabilities an external engine actually supplies to a conversation
 - **`execution.py`** — Admission and dispatch for the selected external conversation engine
 - **`handoff.py`** — Which harness thread a turn continues, and the turns that thread has not seen
+- **`host_tools.py`** — OpenProgram's tools for the conversation an outside agent runs, given to that agent
 - **`launch.py`** — How an outside agent's program is started, its message among the arguments
+- **`machine.py`** — An outside agent that runs where the conversation's folder is: on an SSH host or in a WSL distribution
 - **`models.py`** — The outside agents installed on this computer, their sign-in and models (``GET /api/harnesses``)
 - **`permissions.py`** — Shared OpenProgram permission-mode and rule evaluation for external harnesses
+- **`session_removal.py`** — Remove a session an outside agent kept, in the way the agent itself documents
 - **`steering.py`** — Messages the person sends while an outside agent's turn runs
 - **`thinking_effort.py`** — Thinking / reasoning-effort picker config + runtime apply helpers
+- **`tools_relay.py`** — An MCP server on stdio that passes each message on to the Worker
 - **`usage.py`** — External turn evidence kept separate from host provider receipts
 
 ## Sub-packages

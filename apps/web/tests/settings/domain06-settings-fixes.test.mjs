@@ -113,6 +113,7 @@ describe("SET-10: Settings SecondaryRail search across all 17 subpages", () => {
         { id: "providers", href: "/settings/providers", label: "Providers" },
         { id: "usage", href: "/settings/usage", label: "Token Usage" },
         { id: "harnesses", href: "/settings/harnesses", label: "Third-Party Clients" },
+        { id: "hooks", href: "/settings/hooks", label: "Hooks" },
         { id: "memory", href: "/settings/memory", label: "Memory" },
         { id: "search", href: "/settings/search", label: "Search" },
         { id: "voice", href: "/settings/voice", label: "Voice" },
@@ -145,8 +146,9 @@ describe("SET-10: Settings SecondaryRail search across all 17 subpages", () => {
     assert.deepEqual(Object.keys(SETTINGS_TAB_KEYWORDS).sort(), ids("").sort());
   });
 
-  test("returns all 17 subpages when query is blank and narrows by EN & ZH keywords", () => {
-    assert.equal(ids("").length, 17);
+  test("returns all 18 subpages when query is blank and narrows by EN & ZH keywords", () => {
+    assert.equal(ids("").length, 18);
+    assert.deepEqual(ids("PreToolUse"), ["hooks"]);
     assert.deepEqual(ids("redact"), ["providers"]);
     assert.deepEqual(ids("usage limit"), ["providers"]);
     assert.deepEqual(ids("摘要"), ["providers"]);

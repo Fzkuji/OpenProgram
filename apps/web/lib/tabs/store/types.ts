@@ -45,6 +45,8 @@ export interface CenterTab {
   /** File tabs only — 1-based line to scroll to on open, briefly
    *  highlighted (with `highlightLines`, an inclusive [from, to]). */
   scrollToLine?: number;
+  /** Counts the opens at a line: the same line again scrolls there again. */
+  scrollSequence?: number;
   highlightLines?: [number, number];
   /** Web tabs only — current http(s) URL (may drift from the id
    *  after in-pane navigation). */

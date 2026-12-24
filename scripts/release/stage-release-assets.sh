@@ -60,7 +60,7 @@ web_inputs_stamp() {
 # the settings beside them.
 cli_inputs_stamp() {
   inputs_stamp "\.py\$|	(docs|openprogram|apps/cli/tests|apps/web)/|$never_built" \
-    apps/web/lib/keybindings apps/web/lib/vim apps/web/lib/chat/transcript/model apps/web/package.json apps/web/tsconfig.json \
+    apps/web/lib/keybindings apps/web/lib/vim apps/web/lib/chat/transcript/model apps/web/lib/git apps/web/lib/models/auto-model.ts apps/web/components/mcp/mcp-words.ts apps/web/package.json apps/web/tsconfig.json \
     openprogram/programs/_host/framework/interface_commands.json openprogram/state/user/keybinding_actions.json
 }
 # The reference pages are generated from the Python package, and the site has the App's icon.

@@ -1,231 +1,124 @@
-"""Lightweight stdlib read-only preview extraction for Office/ODF documents.
+"""A read-only view of documents, workbooks and presentations, for the file viewer.
 
-Used as a fallback in the UI when ONLYOFFICE is not installed or is disabled,
-never replacing full ONLYOFFICE rendering or editing.
+The viewer shows it where the ONLYOFFICE editor is turned off, not installed
+or cannot open the file, and for the formats the editor does not take. The
+files are read by the readers of the ``read`` tool
+(``programs/tools/files/_office``), so the viewer and the agent see the same
+content.
 """
 from __future__ import annotations
 
-import re
-import zipfile
-import xml.etree.ElementTree as ET
 from pathlib import Path
 
-MAX_FILE_BYTES = 32 * 1024 * 1024
-MAX_XML_BYTES = 8 * 1024 * 1024
-MAX_ITEMS = 500
-
-_W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
-_A = "http://schemas.openxmlformats.org/drawingml/2006/main"
-_S = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
-_R = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
-_ODF_TEXT = "urn:oasis:names:tc:opendocument:xmlns:text:1.0"
-_ODF_TABLE = "urn:oasis:names:tc:opendocument:xmlns:table:1.0"
+MAX_FILE_BYTES = 64 * 1024 * 1024
+MAX_BLOCKS, MAX_ROWS, MAX_COLUMNS, MAX_SHEETS, MAX_SLIDES = 2000, 500, 100, 50, 300
 
 
 class OfficeFallbackError(Exception):
-    def __init__(self, message: str, status_code: int = 400):
+    """``code`` names the reason for the viewer: ``damaged``, ``password``, ``too_large``, ``needs_program``,
+    ``not_found`` or ``unsupported``."""
+
+    def __init__(self, message: str, status_code: int = 422, code: str = "damaged"):
         super().__init__(message)
         self.status_code = status_code
+        self.code = code
 
 
-def _read_xml(archive: zipfile.ZipFile, member: str) -> ET.Element | None:
-    try:
-        info = archive.getinfo(member)
-    except KeyError:
+def _chart(text: str) -> dict | None:
+    """The values of a chart as a table: a row for each point, a column for each series."""
+    from openprogram.programs.tools.files._office import Chart
+
+    if not isinstance(text, Chart):
         return None
-    if info.file_size > MAX_XML_BYTES:
-        raise OfficeFallbackError("Document XML exceeds preview limit", 413)
-    with archive.open(info, "r") as stream:
-        raw = stream.read(MAX_XML_BYTES + 1)
-    if len(raw) > MAX_XML_BYTES:
-        raise OfficeFallbackError("Document XML exceeds preview limit", 413)
+    points = list(dict.fromkeys(point for _name, _labels, values in text.series for point in values))[:MAX_ROWS]
+    labels = {point: label for _name, held, _values in reversed(text.series) for point, label in held.items()}
+    return {"title": text.title, "series": [name for name, _labels, _values in text.series[:MAX_COLUMNS]],
+            "rows": [[labels.get(point, str(number)), *(values.get(point, "") for _name, _labels, values in text.series[:MAX_COLUMNS])]
+                     for number, point in enumerate(points, 1)]}
+
+
+def _blocks(blocks) -> list[dict]:
+    out: list[dict] = []
+    for block in blocks[:MAX_BLOCKS]:
+        if block.rows is None and (chart := _chart(block.text)):
+            out.append({"type": "chart", "chart": chart})
+        elif block.rows is not None:
+            out.append({"type": "table", "rows": [row[:MAX_COLUMNS] for row in block.rows[:MAX_ROWS]]})
+        elif block.heading:
+            out.append({"type": "heading", "level": min(block.heading, 6), "text": f"{block.label} {block.text}".strip()})
+        else:
+            out.append({"type": "paragraph", "text": block.text, "indent": block.indent,
+                        **({"label": block.label} if block.label else {})})
+    return out
+
+
+def _document(document) -> dict:
+    return {"kind": "docx", "blocks": _blocks(document.blocks), "notes": document.notes[:MAX_BLOCKS],
+            "truncated": len(document.blocks) > MAX_BLOCKS or len(document.notes) > MAX_BLOCKS}
+
+
+def _workbook(book) -> dict:
+    from openprogram.programs.tools.files._office import _range
+
+    sheets = []
+    for sheet in book.sheets[:MAX_SHEETS]:
+        rows, truncated = [], False
+        for number, cells in book.rows(sheet.key):
+            if len(rows) >= MAX_ROWS:
+                truncated = True
+                break
+            wide = max(cells)
+            truncated = truncated or wide > MAX_COLUMNS
+            rows.append({"row": number, "cells": [
+                {"text": cell.value, **({"formula": cell.formula} if cell.formula else {})} if (cell := cells.get(column)) else None
+                for column in range(1, min(wide, MAX_COLUMNS) + 1)]})
+        extras = book.extras(sheet.key)
+        last = rows[-1]["row"] if truncated else None
+        sheets.append({
+            "name": sheet.name, "hidden": sheet.hidden, "rows": rows, "truncated": truncated,
+            "merged": [{"row": top, "column": left, "rows": bottom - top + 1, "columns": right - left + 1}
+                       for top, left, bottom, right in extras.merged if last is None or top <= last],
+            "comments": [{"cell": _range((row, column, row, column)), "text": text} for row, column, text in extras.comments[:MAX_ROWS]],
+            "charts": [_chart(text) or text for _row, _column, text in extras.charts[:MAX_SHEETS]]})
+    return {"kind": "xlsx", "sheets": sheets, "truncated": len(book.sheets) > MAX_SHEETS}
+
+
+def _presentation(deck) -> dict:
+    slides = []
+    for number in range(1, min(deck.count, MAX_SLIDES) + 1):
+        slide = deck.slide(number)
+        title = next((block for block in slide.blocks if block.heading), None)
+        slides.append({"index": number, "title": title.text if title else "", "hidden": slide.hidden, "notes": slide.notes,
+                       "blocks": _blocks([block for block in slide.blocks if block is not title])})
+    return {"kind": "pptx", "slides": slides, "truncated": deck.count > MAX_SLIDES}
+
+
+def extract_office_preview(target: Path | str | bytes, name: str = "") -> dict:
+    """The content of a file: ``target`` is its path, or its bytes with the file's ``name``."""
+    import zlib
+
+    from openprogram.host._platform.filesystem import filesystem_path
+    from openprogram.programs.tools.files import _office
+
+    source: str | bytes
+    if isinstance(target, bytes):
+        source, size = target, len(target)
+    else:
+        target = Path(target)
+        if not target.is_file():
+            raise OfficeFallbackError("Document not found", 404, "not_found")
+        source, name, size = filesystem_path(str(target)), name or target.name, target.stat().st_size
+    if size > MAX_FILE_BYTES:
+        raise OfficeFallbackError(f"The document is larger than {MAX_FILE_BYTES // 1024 // 1024} MiB", 413, "too_large")
+    if not _office.is_office(name, source):
+        raise OfficeFallbackError(f"Not an Office document: {name}", 415, "unsupported")
     try:
-        return ET.fromstring(raw)
-    except ET.ParseError as exc:
-        raise OfficeFallbackError(f"Invalid document XML: {exc}", 422) from exc
-
-
-def _all_text(elem: ET.Element) -> str:
-    return "".join(elem.itertext()).strip()
-
-
-def _extract_docx(archive: zipfile.ZipFile) -> dict:
-    root = _read_xml(archive, "word/document.xml")
-    if root is None:
-        raise OfficeFallbackError("Missing word/document.xml", 422)
-    body = root.find(f"{{{_W}}}body")
-    if body is None:
-        return {"kind": "docx", "blocks": []}
-    blocks: list[dict] = []
-    for child in body:
-        if len(blocks) >= MAX_ITEMS:
-            break
-        if child.tag == f"{{{_W}}}p":
-            text = "".join(node.text or "" for node in child.iter(f"{{{_W}}}t")).strip()
-            if not text:
-                continue
-            p_style = child.find(f".//{{{_W}}}pStyle")
-            style_val = p_style.attrib.get(f"{{{_W}}}val", "") if p_style is not None else ""
-            is_heading = style_val.lower().startswith(("heading", "title"))
-            blocks.append({"type": "heading" if is_heading else "paragraph", "text": text})
-        elif child.tag == f"{{{_W}}}tbl":
-            rows: list[list[str]] = []
-            for tr in child.findall(f"{{{_W}}}tr")[:100]:
-                row = [
-                    " ".join(t.text or "" for t in tc.iter(f"{{{_W}}}t")).strip()
-                    for tc in tr.findall(f"{{{_W}}}tc")
-                ]
-                rows.append(row)
-            if rows:
-                blocks.append({"type": "table", "rows": rows})
-    return {"kind": "docx", "blocks": blocks}
-
-
-def _col_index(cell_ref: str) -> int | None:
-    match = re.match(r"([A-Za-z]+)", cell_ref or "")
-    if not match:
-        return None
-    idx = 0
-    for ch in match.group(1).upper():
-        idx = idx * 26 + (ord(ch) - ord("A") + 1)
-    return idx - 1
-
-
-def _extract_xlsx(archive: zipfile.ZipFile) -> dict:
-    shared_strings: list[str] = []
-    sst = _read_xml(archive, "xl/sharedStrings.xml")
-    if sst is not None:
-        for si in sst.findall(f"{{{_S}}}si"):
-            shared_strings.append("".join(t.text or "" for t in si.iter(f"{{{_S}}}t")))
-
-    wb = _read_xml(archive, "xl/workbook.xml")
-    rels = _read_xml(archive, "xl/_rels/workbook.xml.rels")
-    rel_map: dict[str, str] = {}
-    if rels is not None:
-        for rel in rels:
-            rid = rel.attrib.get("Id")
-            target = rel.attrib.get("Target", "")
-            if rid and target:
-                clean = target.lstrip("/")
-                if not clean.startswith("xl/"):
-                    clean = f"xl/{clean}"
-                rel_map[rid] = clean
-
-    sheet_entries: list[tuple[str, str]] = []
-    if wb is not None:
-        for sheet in wb.findall(f".//{{{_S}}}sheet")[:20]:
-            name = sheet.attrib.get("name", "Sheet")
-            rid = sheet.attrib.get(f"{{{_R}}}id", "")
-            target = rel_map.get(rid)
-            if target:
-                sheet_entries.append((name, target))
-    if not sheet_entries:
-        for name in sorted(archive.namelist()):
-            if re.fullmatch(r"xl/worksheets/sheet\d+\.xml", name):
-                sheet_entries.append((Path(name).stem, name))
-
-    sheets: list[dict] = []
-    for name, member in sheet_entries[:20]:
-        root = _read_xml(archive, member)
-        if root is None:
-            continue
-        rows: list[list[str]] = []
-        for row_el in root.findall(f".//{{{_S}}}row")[:MAX_ITEMS]:
-            cells: list[str] = []
-            for cell in row_el.findall(f"{{{_S}}}c"):
-                col = _col_index(cell.attrib.get("r", ""))
-                if col is None:
-                    col = len(cells)
-                if col > 200:
-                    continue
-                while len(cells) <= col:
-                    cells.append("")
-                ctype = cell.attrib.get("t", "")
-                if ctype == "inlineStr":
-                    val = "".join(t.text or "" for t in cell.iter(f"{{{_S}}}t"))
-                else:
-                    v = cell.find(f"{{{_S}}}v")
-                    raw_val = v.text if v is not None and v.text is not None else ""
-                    if ctype == "s" and raw_val.isdigit():
-                        idx = int(raw_val)
-                        val = shared_strings[idx] if 0 <= idx < len(shared_strings) else raw_val
-                    else:
-                        val = raw_val
-                cells[col] = val
-            rows.append(cells)
-        sheets.append({"name": name, "rows": rows})
-    return {"kind": "xlsx", "sheets": sheets}
-
-
-def _extract_pptx(archive: zipfile.ZipFile) -> dict:
-    slide_names = []
-    for name in archive.namelist():
-        match = re.fullmatch(r"ppt/slides/slide(\d+)\.xml", name)
-        if match:
-            slide_names.append((int(match.group(1)), name))
-    slide_names.sort()
-    slides: list[dict] = []
-    for idx, member in slide_names[:200]:
-        root = _read_xml(archive, member)
-        if root is None:
-            continue
-        texts: list[str] = []
-        for p in root.iter(f"{{{_A}}}p"):
-            line = "".join(t.text or "" for t in p.iter(f"{{{_A}}}t")).strip()
-            if line:
-                texts.append(line)
-        title = texts[0] if texts else f"Slide {idx}"
-        body = texts[1:] if len(texts) > 1 else []
-        slides.append({"index": idx, "title": title, "texts": body})
-    return {"kind": "pptx", "slides": slides}
-
-
-def _extract_odf(archive: zipfile.ZipFile, ext: str) -> dict:
-    root = _read_xml(archive, "content.xml")
-    if root is None:
-        raise OfficeFallbackError("Missing content.xml", 422)
-    if ext == "ods":
-        sheets: list[dict] = []
-        for tbl in root.iter(f"{{{_ODF_TABLE}}}table"):
-            name = tbl.attrib.get(f"{{{_ODF_TABLE}}}name", f"Sheet {len(sheets) + 1}")
-            rows: list[list[str]] = []
-            for tr in tbl.findall(f"{{{_ODF_TABLE}}}table-row")[:MAX_ITEMS]:
-                row = [_all_text(tc) for tc in tr.findall(f"{{{_ODF_TABLE}}}table-cell")]
-                if any(row):
-                    rows.append(row)
-            sheets.append({"name": name, "rows": rows})
-        return {"kind": "xlsx", "sheets": sheets}
-    blocks: list[dict] = []
-    for elem in root.iter():
-        if len(blocks) >= MAX_ITEMS:
-            break
-        if elem.tag == f"{{{_ODF_TEXT}}}h":
-            txt = _all_text(elem)
-            if txt:
-                blocks.append({"type": "heading", "text": txt})
-        elif elem.tag == f"{{{_ODF_TEXT}}}p":
-            txt = _all_text(elem)
-            if txt:
-                blocks.append({"type": "paragraph", "text": txt})
-    return {"kind": "docx", "blocks": blocks}
-
-
-def extract_office_preview(target: Path) -> dict:
-    if not target.is_file():
-        raise OfficeFallbackError("Document not found", 404)
-    if target.stat().st_size > MAX_FILE_BYTES:
-        raise OfficeFallbackError("Document exceeds 32 MiB preview limit", 413)
-    ext = target.suffix.lower().lstrip(".")
-    try:
-        with zipfile.ZipFile(target) as archive:
-            if ext == "docx":
-                return _extract_docx(archive)
-            if ext == "xlsx":
-                return _extract_xlsx(archive)
-            if ext == "pptx":
-                return _extract_pptx(archive)
-            if ext in {"odt", "ods", "odp"}:
-                return _extract_odf(archive, ext)
-    except zipfile.BadZipFile as exc:
-        raise OfficeFallbackError("Invalid Office archive", 422) from exc
-    raise OfficeFallbackError(f"Unsupported format: .{ext}", 415)
+        with _office.opened(source, name) as reader:
+            if isinstance(reader, _office.Document):
+                return _document(reader)
+            return _presentation(reader) if hasattr(reader, "count") else _workbook(reader)
+    except _office.Unreadable as exc:
+        raise OfficeFallbackError(str(exc), 413 if exc.code == "too_large" else 422, exc.code) from exc
+    except (OSError, RuntimeError, SyntaxError, ValueError, EOFError, IndexError, zlib.error) as exc:
+        # SyntaxError is what the XML parser's own error is.
+        raise OfficeFallbackError(str(exc) or type(exc).__name__) from exc

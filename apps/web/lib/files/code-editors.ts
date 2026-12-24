@@ -3,7 +3,7 @@
  *  when the worker runs on another machine: its paths are not paths here. */
 import { useEffect, useSyncExternalStore } from "react";
 
-import type { CodeEditorList } from "@/lib/desktop/bridge/bridge-api";
+import type { CodeEditorList, CustomCodeEditor } from "@/lib/desktop/bridge/bridge-api";
 import { canBrowseLocalFiles } from "@/lib/files/local-file-url";
 
 const NONE: CodeEditorList = { editors: [], current: null };
@@ -49,6 +49,16 @@ export function useCodeEditors(): CodeEditorList {
 export async function chooseCodeEditor(id: string): Promise<void> {
   const next = await editorsApi()?.choose(id);
   if (next?.editors.length) publish(next);
+}
+
+/** Add, change or (null) remove the user's own editor; `error` names what is
+ *  wrong with it. Null where the desktop app cannot keep one. */
+export async function saveCustomEditor(editor: CustomCodeEditor | null): Promise<{ ok: boolean; error?: string } | null> {
+  const result = await editorsApi()?.setCustom?.(editor);
+  if (!result) return null;
+  const { ok, error, ...list } = result;
+  if (ok) publish(list);
+  return { ok, error };
 }
 
 /** Open an absolute path, a file or a folder, in the editor in use, or in the

@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import unicodedata
 
+import formulas
 from ooxml import CHART, CHART_TYPE, DRAWING, OFFICE, Package, chart_xml, esc
 
 _MAIN = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
@@ -90,6 +91,11 @@ class Workbook:
     def save(self, path: str | Path) -> str:
         if not self.sheets:
             raise ValueError("a workbook needs a sheet")
+        names_of = [sheet.name for sheet in self.sheets]
+        # The formulas as the file holds them; a mistake in one is named here, before a program meets it.
+        self._formulas = {value: formulas.written(value[1:], names_of) for sheet in self.sheets for row in sheet.rows
+                          for value in row if formulas.is_formula(value)}
+        self._results = formulas.calculate({sheet.name: sheet.rows for sheet in self.sheets})
         main = "xl/workbook.xml"
         package = Package(main, f"{_TYPE}.sheet.main+xml", self.title, self.author)
         self._styles: list[tuple[str, str]] = [("", "")]
@@ -104,7 +110,7 @@ class Workbook:
         package.add("xl/styles.xml", self._styles_xml(), f"{_TYPE}.styles+xml")
         package.link(main, "styles", "xl/styles.xml")
         names = f"<definedNames>{names}</definedNames>" if names else ""
-        # The formulas have no saved values, so the program that opens the file calculates them.
+        # The program that opens the file calculates every formula again, also those that have no result here.
         package.add(main, f'<workbook xmlns="{_MAIN}" xmlns:r="{OFFICE}"><sheets>{listed}</sheets>{names}'
                           '<calcPr calcId="191029" fullCalcOnLoad="1"/></workbook>', f"{_TYPE}.sheet.main+xml")
         return package.save(path)
@@ -160,12 +166,24 @@ class Workbook:
             if value != value or value in (float("inf"), float("-inf")):
                 raise ValueError(f"{sheet.name}!{letters(column)}{row}: a cell cannot hold {value}")
             return f"<c {at}><v>{value!r}</v></c>"
-        if isinstance(value, str) and value.startswith("=") and len(value) > 1:
-            return f"<c {at}><f>{esc(value[1:])}</f></c>"
+        if formulas.is_formula(value):
+            return self._formula(at, value, self._results.get((sheet.name, row, column)))
         text = str(value)
         if len(text) > 32767:
             raise ValueError(f"{sheet.name}!{letters(column)}{row}: a cell holds at most 32,767 characters")
         return f'<c {at} t="inlineStr"><is><t xml:space="preserve">{esc(text)}</t></is></c>'
+
+    def _formula(self, at: str, value: str, result: object) -> str:
+        kind = {bool: "b", formulas.Error: "e", str: "str"}.get(type(result), "")
+        held = "" if result is None else f"<v>{esc(int(result) if kind == 'b' else result)}</v>"
+        return f"<c {at}{f' t={chr(34)}{kind}{chr(34)}' if kind else ''}><f>{esc(self._formulas[value])}</f>{held}</c>"
+
+    def _shown(self, sheet: Sheet, area: str) -> list:
+        """The values of a range, with the results of its formulas; None for one that was not calculated."""
+        top, left, bottom, right = _box(area)
+        cells = [(row, column) for row in range(top, bottom + 1) for column in range(left, right + 1)]
+        return [self._results.get((sheet.name, row, column)) if formulas.is_formula(value) else value
+                for (row, column), value in zip(cells, sheet._values(area))]
 
     def _sheet_xml(self, package: Package, part: str, sheet: Sheet, number: int) -> str:
         wide = max((len(row) for row in sheet.rows), default=0)
@@ -173,7 +191,8 @@ class Workbook:
                        for n, row in enumerate(sheet.rows, 1))
         columns = ""
         for column in range(1, wide + 1):
-            shown = [row[column - 1] for row in sheet.rows[:500] if len(row) >= column]
+            shown = [self._results.get((sheet.name, n, column), row[column - 1])
+                     for n, row in enumerate(sheet.rows[:500], 1) if len(row) >= column]
             width = sheet.widths.get(letters(column)) or min(60, max([8, *(self._width(v) + 3 for v in shown)]))
             columns += f'<col min="{column}" max="{column}" width="{width}" customWidth="1"/>'
         frozen = ('<pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/>'
@@ -213,11 +232,11 @@ class Workbook:
 
             data, refs = [], []
             for name, area in values.items():
-                cells = [v if isinstance(v, (int, float)) and not isinstance(v, bool) else None for v in sheet._values(area)]
+                cells = [v if isinstance(v, (int, float)) and not isinstance(v, bool) else None for v in self._shown(sheet, area)]
                 top, left, _bottom, _right = _box(area)
                 data.append((name, cells))
                 refs.append((f"{quoted}${letters(left)}${max(1, top - 1)}", absolute(categories), absolute(area)))
-            labels = ["" if value is None else value for value in sheet._values(categories)]
+            labels = ["" if value is None else value for value in self._shown(sheet, categories)]
             chart = package.add(f"xl/charts/chart{number}_{index}.xml",
                                 chart_xml(kind, title, labels, data, refs, size=1000, number_format=form), CHART_TYPE)
             row, column, _r, _c = _box(at)

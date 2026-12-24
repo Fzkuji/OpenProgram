@@ -59,6 +59,7 @@ _LOCAL_ONLY_PATHS = frozenset(
 _LOCAL_ONLY_PREFIXES = (
     "/api/auth/",
     "/api/devices/",
+    "/api/app-import/",
     "/api/remote-access",
 )
 _IGNORED_SESSION_SEGMENTS = frozenset({"archive", "unarchive", "delete", "import"})

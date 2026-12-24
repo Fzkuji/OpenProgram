@@ -114,6 +114,7 @@ async function main() {
   const strangerSender = { send() {} };
 
   let frontStdout = "Xcode\tContentView.swift — OpenProgram";
+  let selectedStdout = "let x = 1\n";
   const qe = createQuickEntry({
     app: {
       on: (ev, fn) => { (appListeners[ev] ||= []).push(fn); },
@@ -135,7 +136,8 @@ async function main() {
     uiOrigin: () => "http://127.0.0.1:18200",
     targetWindow: () => target,
     ensureMainWindow: async () => created,
-    execFile: (_cmd, _args, _opts, cb) => cb(null, frontStdout),
+    execFile: (_cmd, args, _opts, cb) => (args[1].includes("AXSelectedText")
+      ? (selectedStdout === null ? cb(new Error("no selection")) : cb(null, selectedStdout)) : cb(null, frontStdout)),
     platform: "darwin",
   });
 
@@ -163,7 +165,7 @@ async function main() {
   assert.equal(overlay.menuBarVisible, false);
   assert.ok(overlay.opts.webPreferences.additionalArguments.includes("--openprogram-surface=quick-entry"));
   const showMsg = overlay.sent.find(([ch]) => ch === "quick-entry:show");
-  assert.deepEqual(showMsg[1], { appName: "Xcode", windowTitle: "ContentView.swift — OpenProgram" });
+  assert.deepEqual(showMsg[1], { appName: "Xcode", windowTitle: "ContentView.swift — OpenProgram", selection: "let x = 1" });
 
   // 3. Resize downward preserves top-left (x, y) and rejects stranger sender
   const initY = overlay.bounds.y;
@@ -188,6 +190,7 @@ async function main() {
   // 5. Submit rejects stranger sender; forwards projectId for new-chat and sessionId for session
   assert.equal(await handlers.get("quick-entry:submit")({ sender: strangerSender }, { text: "hi" }), false);
   frontStdout = "Terminal\tzsh";
+  selectedStdout = null;
   await qe.open();
   onHandlers.get("quick-entry:listening")({ sender: targetWin.webContents });
   const okNew = await handlers.get("quick-entry:submit")(

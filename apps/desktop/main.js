@@ -169,7 +169,7 @@ if (typeof app.on === "function") {
   });
 }
 
-// Folders and files opened from the Explorer menu; each waits until a page takes it.
+// Folders and files opened from the Explorer menu or Finder; each waits until a page takes it.
 const openPaths = require("./main/windows/open-path").createOpenPaths({
   argv: process.argv,
   deliver: async (target) => {
@@ -177,6 +177,18 @@ const openPaths = require("./main/windows/open-path").createOpenPaths({
     await quickEntry?.deliver(win, "open-path:deliver", target);
   },
 });
+
+/** Show a settings page, as "voice", in an App window. */
+async function openSettingsPage(page) {
+  const win = focusedContext()?.win || appWindows()[0] || (await ensureMainWindow())?.win;
+  await quickEntry?.deliver(win, "settings:open", page);
+}
+if (process.platform === "darwin" && typeof app.on === "function") {
+  app.on("open-file", (event, target) => {
+    event?.preventDefault?.();
+    openPaths.open(target);
+  });
+}
 
 function applyPendingOpenSession(ctx, startUrl) {
   if (ctx.id !== "main" || !pendingOpenSessionId || isErrorPageUrl(startUrl)) return startUrl;
@@ -853,8 +865,8 @@ function registerAttentionIpc() {
 // An update's trial leaves the port to the running App (main/self-update/trial-sandbox.js).
 if (!trialSandbox.inTrial()) app.commandLine.appendSwitch("remote-debugging-port", String(INSTANCE.debugPort));
 
-// Nothing here is encrypted with a key of the user's keychain (no safeStorage,
-// cookie encryption off): Chromium is never to look for one there, or in the
+// Nothing here is encrypted with a key of the user's keychain (safeStorage on
+// Windows only, main/terminal/terminal-text-cipher.js; cookie encryption off): Chromium is never to look for one there, or in the
 // password store of a Linux desktop, nor the system to ask the user for it.
 if (process.platform === "darwin") app.commandLine.appendSwitch("use-mock-keychain");
 if (process.platform === "linux") app.commandLine.appendSwitch("password-store", "basic");
@@ -2495,7 +2507,12 @@ function registerWebTabIpc() {
     listProcesses: () => terminalResourceIpc.listProcessTable(execFile),
     windowsKill: killWindowsProcessTree, waitForPid: waitForTerminalPid,
     shells: createTerminalShells({ directory: app.getPath("userData") }),
-    history: createTerminalHistory({ directory: path.join(app.getPath("userData"), TERMINAL_HISTORY) }),
+    history: createTerminalHistory({
+      directory: path.join(app.getPath("userData"), TERMINAL_HISTORY),
+      cipher: require("./main/terminal/terminal-text-cipher").createTextCipher({
+        storage: process.platform === "win32" ? require("electron").safeStorage : null,
+      }),
+    }),
     timers: { setTimeout, clearTimeout, setInterval, clearInterval },
   });
 
@@ -3299,9 +3316,9 @@ function initDeferredDesktopServices() {
       });
     } catch (_error) { /* best effort */ }
   };
-  const workerJson = async (route) => {
+  const workerJson = async (route, timeoutMs = 4000) => {
     const token = ownerAuthTokenFromStartUrl(await resolveWorkerStartUrl());
-    return readLocalJson(new URL(route, START_URL).toString(), token ? { Authorization: `Bearer ${token}` } : {}, 4000);
+    return readLocalJson(new URL(route, START_URL).toString(), token ? { Authorization: `Bearer ${token}` } : {}, timeoutMs);
   };
   /** POST to the Worker; its JSON answer, or null when it does not answer with one. */
   const postWorkerJson = async (route, payload) => {
@@ -3370,6 +3387,14 @@ function initDeferredDesktopServices() {
     uiOrigin: overlayUiOrigin,
     fetchJson: workerJson,
     postJson: postWorkerJson,
+    chinese: () => Boolean(appLanguage?.chinese()),
+    openSettings: openSettingsPage,
+    notify: (body, page) => {
+      if (!Notification.isSupported()) return;
+      const notice = new Notification({ title: "OpenProgram", body });
+      if (page) notice.on("click", () => { void openSettingsPage(page); });
+      notice.show();
+    },
   });
   registerSystemShortcuts(keybindings, { screenshots, quickEntry, dictation });
   // A changed shortcut rebuilds the menu and moves the system-wide keys.
@@ -3409,6 +3434,7 @@ const registerMainWindow = () => registerSingleMainWindow({
   afterFirstWindow: async () => {
     initDeferredDesktopServices();
     void openPaths.start().catch(() => {});
+    void refreshExplorerMenu?.();
     await reopenSessionWindows();
   },
   recoverErroredWindows,
@@ -3435,10 +3461,21 @@ const registerMainWindow = () => registerSingleMainWindow({
     registerOwnerAuthIpc();
     const editorFiles = require("./main/files/open-in-editor");
     const editors = editorFiles.createEditorService({
-      fs, path, platform: process.platform, env: process.env, home: app.getPath("home"), spawn,
+      fs, path, platform: process.platform, env: process.env, home: app.getPath("home"), spawn, execFile,
       prefsPath: path.join(app.getPath("userData"), editorFiles.PREFS_FILE),
     });
-    editorFiles.registerEditorIpc({ ipcMain, contextForSender, service: editors });
+    editorFiles.registerEditorIpc({
+      ipcMain, contextForSender, service: editors,
+      pickProgram: async (win) => {
+        const windows = process.platform === "win32";
+        const { canceled, filePaths } = await dialog.showOpenDialog(win, {
+          properties: ["openFile"],
+          defaultPath: windows ? process.env.ProgramFiles : process.platform === "darwin" ? "/Applications" : "/usr/bin",
+          filters: windows ? [{ name: appLanguage?.chinese() ? "程序" : "Programs", extensions: ["exe"] }] : [],
+        });
+        return canceled ? null : filePaths[0] || null;
+      },
+    });
     require("./main/files/open-default").registerOpenFileIpc({
       ipcMain, shell, fs, path, platform: process.platform, contextForSender, openText: editors.openText,
     });
@@ -3502,6 +3539,7 @@ const registerMainWindow = () => registerSingleMainWindow({
 // quits, because the App's windows would otherwise start it again.
 let workerTray = null;
 let appLanguage = null;
+let refreshExplorerMenu = null;
 
 /** The App's language, its taskbar button, and the pin and sign-in switches. */
 function registerAppShell() {
@@ -3518,8 +3556,18 @@ function registerAppShell() {
     nativeImage: require("electron").nativeImage, appWindows, chinese: () => appLanguage.chinese(),
   });
   if (taskbar) app.on("browser-window-created", (_event, win) => taskbar.adopt(win));
-  require("./main/windows/window-shell").registerWindowShellIpc({
-    ipcMain, app, appDocumentWindow, development: INSTANCE.development,
+  const explorer = require("./main/windows/explorer-menu");
+  const explorerMenu = explorer.createExplorerMenu({
+    offered: process.platform === "win32" && app.isPackaged && !INSTANCE.development && !trialSandbox.inTrial(),
+    settingPath: path.join(app.getPath("userData"), explorer.FILE_NAME), chinese: () => appLanguage.chinese(),
+  });
+  appLanguage.onChange(() => { void explorerMenu.refresh(); });
+  refreshExplorerMenu = explorerMenu.refresh;
+  const windowShell = require("./main/windows/window-shell");
+  windowShell.registerWindowShellIpc({
+    ipcMain, app, appDocumentWindow, development: INSTANCE.development, explorerMenu,
+    windowId: (win) => contextsByBrowserWindowId.get(win.id)?.id || null,
+    pins: windowShell.createWindowPins({ filePath: path.join(app.getPath("userData"), windowShell.PINS_NAME) }),
   });
 }
 

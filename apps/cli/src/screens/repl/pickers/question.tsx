@@ -12,16 +12,14 @@
  *   - options + multi            → ↑↓ move, Space toggles, Enter submits set
  *   - allow_custom               → start typing to enter free text; Enter
  *                                  submits it (single) or appends to the set
- *   - approval (kind)            → a danger summary (tool + args) above
- *                                  the allow / reject options
- *   - Esc / reject               → question_reject
+ *   - approval (kind)            → a danger summary (tool + args) above the
+ *                                  scopes the request offers and Deny; text
+ *                                  typed there goes to the model with a denial
+ *   - Esc / reject               → decline
  *
- * Wire (matches the web contract, ws/client.ts):
- *   submit → { action: 'question_reply', id, answer }   (string | string[])
- *   reject → { action: 'question_reject', id }
- * The queue head is popped optimistically (onResolve) so the next
- * decision surfaces without waiting for the backend's question.replied
- * broadcast.
+ * The queue head is popped optimistically (onResolve) so the next decision
+ * surfaces without waiting for the Worker's receipt; `sendAnswer`
+ * (questionDecision.ts) puts a refused one back.
  */
 import React, { useState } from 'react';
 import { Box, RawAnsi, useInput } from '../../../runtime/index';
@@ -30,14 +28,13 @@ import { wrapAnsi } from '../../../runtime/ink/wrapAnsi.js';
 import { useColors } from '../../../theme/ThemeProvider.js';
 import { fitCells, paint, paintBold, paintSelectionRow, tailCells } from '../../../theme/paint.js';
 import { usePanelWidth, useTerminalHeight } from '../../../utils/useTerminalWidth.js';
-import type { BackendClient } from '../../../ws/client.js';
 import type { PendingDecision } from '../types.js';
-import { replyAction, rejectAction } from '../questionDecision.js';
+import { approvalPrompt, approve, replyAction, rejectAction, type Answering } from '../questionDecision.js';
 import { FormPicker } from './form.js';
 import { MultiAskPicker } from './multi-ask.js';
 
 interface QuestionPickerProps {
-  client: BackendClient;
+  client: Answering;
   decision: PendingDecision;
   /** Pop this decision from the queue (optimistic, local). */
   onResolve: (id: string) => void;
@@ -65,11 +62,16 @@ function formatArgLines(
   return shown;
 }
 
-// Synthetic approval row: sends the server's approve option with
-// scope='always', which persists a project-level allow rule for the tool
-// (same as the web's 总是允许 button). Display-only string — the wire
-// answer is always q.options[0].
-const ALWAYS_ALLOW = 'always allow this tool (project rule)';
+/** The rows of an approval, in the web card's order of scopes. */
+const SCOPES: Array<[scope: string, label: string]> = [
+  ['once', 'Allow once'],
+  ['session', 'Allow in this conversation'],
+  ['always', 'Always allow in this project'],
+  ['always_path', 'Always allow this path'],
+];
+const DENY = 'Deny';
+/** The Worker's own choices of a yes-or-no question; the answer stays the Worker's word. */
+const LABELS: Record<string, string> = { 确认: 'Confirm', 取消: 'Cancel' };
 
 export function QuestionPicker({
   client, decision: q, onResolve,
@@ -80,27 +82,26 @@ export function QuestionPicker({
   const [index, setIndex] = useState(0);
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const [custom, setCustom] = useState('');
-  // Approval cards get the extra always-allow row after the approve
-  // option; everything below operates on this display list.
-  const options =
-    q.kind === 'approval' && q.options.length >= 1
-      ? [q.options[0]!, ALWAYS_ALLOW, ...q.options.slice(1)]
-      : q.options;
+  const isApproval = q.kind === 'approval';
+  // What cannot be allowed for longer is not offered: the Worker refuses it.
+  const scopes = isApproval ? SCOPES.filter(([scope]) => (q.scopes ?? ['once']).includes(scope)) : [];
+  const options = isApproval ? [...scopes.map(([, label]) => label), DENY] : q.options;
+  const canType = isApproval || q.allow_custom;
   // typing === true once the user enters free text, so arrows/Enter act
   // on the text line instead of the option list.
   const [typing, setTyping] = useState(q.allow_custom && options.length === 0);
 
-  const submit = (answer: string | string[]): void => {
+  const submit = (answer: unknown): void => {
     client.send(replyAction(q, answer));
     onResolve(q.id);
   };
-  const submitAlwaysAllow = (): void => {
-    client.send(replyAction(q, { answer: q.options[0]!, scope: 'always' }));
+  const reject = (note?: string): void => {
+    client.send(rejectAction(q, note));
     onResolve(q.id);
   };
-  const reject = (): void => {
-    client.send(rejectAction(q));
-    onResolve(q.id);
+  const submitText = (): void => {
+    if (isApproval) reject(custom.trim());
+    else submit(custom.trim());
   };
 
   const submitMultiOrCustom = (): void => {
@@ -116,13 +117,13 @@ export function QuestionPicker({
   useInput((input, key) => {
     if (key.escape) return reject();
 
-    // Free-text editing mode (allow_custom). Enter submits (single) or,
+    // Free-text editing mode. Enter submits (single) or,
     // for multi, folds the text into the checked set on the shared
     // submit. Backspace edits; printable chars append.
     if (typing) {
       if (key.return) {
         if (q.multi) submitMultiOrCustom();
-        else if (custom.trim()) submit(custom.trim());
+        else if (custom.trim()) submitText();
         return;
       }
       if (key.backspace || key.delete) return setCustom((c) => c.slice(0, -1));
@@ -142,7 +143,7 @@ export function QuestionPicker({
     if (key.upArrow) return setIndex((i) => (i - 1 + n) % n);
     if (key.downArrow) {
       // Past the last option, drop into the free-text line if allowed.
-      if (index === n - 1 && q.allow_custom) return setTyping(true);
+      if (index === n - 1 && canType) return setTyping(true);
       return setIndex((i) => (i + 1) % n);
     }
     if (q.multi && input === ' ') {
@@ -157,13 +158,17 @@ export function QuestionPicker({
     if (key.return) {
       const opt = options[index];
       if (opt === undefined) return;
-      if (opt === ALWAYS_ALLOW) return submitAlwaysAllow();
+      if (isApproval) {
+        const scope = scopes[index]?.[0];
+        if (scope) submit(approve(scope)); else reject();
+        return;
+      }
       if (q.multi) submitMultiOrCustom();
       else submit(opt); // single / confirm — pick submits immediately
       return;
     }
     // Any printable key jumps into free text (when allowed).
-    if (q.allow_custom && input && !key.ctrl && !key.meta && input >= ' ') {
+    if (canType && input && !key.ctrl && !key.meta && input >= ' ') {
       setTyping(true);
       const t = input.replace(/[\x00-\x1f\x7f]/g, '');
       if (t) setCustom(t);
@@ -187,18 +192,24 @@ export function QuestionPicker({
   const heading = fitCells(q.askedBy ? `${badge} · ${q.askedBy}` : badge, innerWidth, false);
   lines.push(q.kind === 'approval' ? cWarn(heading) : cPB(heading));
   lines.push(cRule('─'.repeat(innerWidth)));
-  for (const l of wrapAnsi(q.prompt, innerWidth, { hard: true, trim: false }).split('\n')) {
+  for (const l of wrapAnsi(isApproval ? approvalPrompt(q.prompt) : q.prompt, innerWidth, { hard: true, trim: false }).split('\n')) {
     lines.push(cPB(l));
   }
-  if (q.detail) {
-    for (const l of wrapAnsi(q.detail, innerWidth, { hard: true, trim: false }).split('\n')) {
-      lines.push(cM(l));
-    }
+  if (q.detail || q.writeRoot) {
+    const text = [q.detail, q.writeRoot && `Allowing it in this conversation also lets it write to ${q.writeRoot}`].filter(Boolean).join('\n');
+    const all = wrapAnsi(text, innerWidth, { hard: true, trim: false }).split('\n');
+    // The choices stay on the screen, and what is left out is said.
+    const room = Math.max(3, termRows - lines.length - Math.min(options.length, 5) - 8);
+    const shown = all.length > room ? all.slice(0, room - 1) : all;
+    for (const l of shown) lines.push(cM(l));
+    if (shown.length < all.length) lines.push(cWarn(fitCells(`… ${all.length - shown.length} more lines · enlarge the terminal to read them`, innerWidth, false)));
   }
-  // approval danger summary: tool + structured key/value args.
+  // approval danger summary: tool + structured key/value args, which the
+  // Worker's detail already holds in full.
+  const hasSummary = isApproval && !q.detail;
   const fullArgLines =
-    q.kind === 'approval' && q.args ? formatArgLines(q.args, innerWidth, 4) : [];
-  const toolLineCount = q.kind === 'approval' && q.tool ? 1 : 0;
+    hasSummary && q.args ? formatArgLines(q.args, innerWidth, 4) : [];
+  const toolLineCount = hasSummary && q.tool ? 1 : 0;
   const minOptRows = options.length === 0 ? 0 : options.length <= 3 ? options.length : 5;
   const nonCompactNeed =
     lines.length +
@@ -206,14 +217,14 @@ export function QuestionPicker({
     fullArgLines.length +
     (options.length > 0 ? 1 : 0) +
     minOptRows +
-    (q.allow_custom ? 2 : 0) +
+    (canType ? 2 : 0) +
     2 /* blank+footer */ +
     4 /* border(2)+marginBottom+BottomBar */;
   const compactSpacers = nonCompactNeed > termRows;
   const postLines =
-    (q.allow_custom ? (compactSpacers ? 1 : 2) : 0) + (compactSpacers ? 1 : 2);
+    (canType ? (compactSpacers ? 1 : 2) : 0) + (compactSpacers ? 1 : 2);
 
-  if (q.kind === 'approval' && (q.tool || q.args)) {
+  if (hasSummary && (q.tool || q.args)) {
     if (q.tool) lines.push(cWarn(fitCells(`tool: ${q.tool}`, innerWidth, false)));
     if (q.args) {
       let chosenArgs = fullArgLines;
@@ -257,18 +268,18 @@ export function QuestionPicker({
   const optBelow = Math.max(0, options.length - optStart - visibleOpts);
   if (showAbove && optAbove > 0) lines.push(cM(`  ↑ ${optAbove} more`));
   for (let i = optStart; i < optStart + visibleOpts; i++) {
-    const opt = options[i]!;
+    const opt = LABELS[options[i]!] ?? options[i]!;
     const sel = !typing && i === index;
-    const mark = q.multi ? (picked.has(opt) ? '[x] ' : '[ ] ') : '';
+    const mark = q.multi ? (picked.has(options[i]!) ? '[x] ' : '[ ] ') : '';
     lines.push(sel
       ? paintSelectionRow(mark + opt, innerWidth, colors)
       : `  ${fitCells(mark + opt, optBudget, false)}`);
   }
   if (showBelow && optBelow > 0) lines.push(cM(`  ↓ ${optBelow} more`));
 
-  if (q.allow_custom) {
+  if (canType) {
     if (!compactSpacers) lines.push('');
-    const prefix = options.length ? 'or type: ' : 'type: ';
+    const prefix = isApproval ? 'or deny, saying: ' : options.length ? 'or type: ' : 'type: ';
     const fixedPrefixW = 2 + stringWidth(prefix);
     const valBudget = Math.max(1, innerWidth - fixedPrefixW - (typing ? 1 : 0));
     if (typing) {
@@ -284,6 +295,8 @@ export function QuestionPicker({
   if (!compactSpacers) lines.push('');
   const footerFull = q.multi
     ? 'space toggle · ↑↓ move · enter submit · esc reject'
+    : isApproval
+    ? '↑↓ choose · enter answer · type to deny with a note · esc deny'
     : q.allow_custom
     ? '↑↓ choose · type for free text · enter submit · esc reject'
     : '↑↓ choose · enter submit · esc reject';
@@ -311,7 +324,7 @@ export function QuestionPicker({
 /** Router entry — renders the queue head. kind="form" goes to the
  *  multi-field FormPicker; ask/confirm/approval to QuestionPicker. */
 export function buildQuestionPicker(
-  client: BackendClient,
+  client: Answering,
   decision: PendingDecision | undefined,
   onResolve: (id: string) => void,
 ): React.ReactElement | null {

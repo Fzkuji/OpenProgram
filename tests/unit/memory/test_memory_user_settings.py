@@ -271,6 +271,7 @@ def test_install_default_model_downloads_the_pinned_encoder_files_and_drops_othe
 def test_embedding_search_never_requests_network_model_loading(
     tmp_path, monkeypatch,
 ):
+    pytest.importorskip("numpy")  # comes with the embedding model, which is installed apart
     import sys
     from types import SimpleNamespace
 
@@ -425,7 +426,7 @@ def test_searches_read_a_topic_only_after_it_changed(tmp_path, monkeypatch):
 
 
 def test_embedding_search_encodes_a_paragraph_only_once(tmp_path, monkeypatch):
-    import numpy as np
+    np = pytest.importorskip("numpy")
 
     from openprogram.state.memory.retrieval import embedding, inspect
 

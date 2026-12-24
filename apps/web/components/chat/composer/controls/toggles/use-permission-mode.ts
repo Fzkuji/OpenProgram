@@ -202,18 +202,36 @@ const ASK_OR_RUN = new Set(["deepseek-harness", "gemini-cli", "hermes", "cursor"
  *  settings which tools it asks about, and this menu decides who answers. */
 const ACP_AGENTS = new Set(["grok", "opencode", "pi", "goose", "copilot"]);
 const isAcpAgent = (harness: string | null) => !!harness && (ACP_AGENTS.has(harness) || harness.startsWith("acp-"));
-const ACP_LABELS: typeof MODE_LABELS = [
-  {
-    value: "bypass", en: "Full access", zh: "完全访问", key: "1",
-    enDesc: "Approves what the agent asks about",
-    zhDesc: "智能体请求批准时自动同意",
-  },
-  {
-    value: "ask", en: "Ask", zh: "询问", key: "2",
-    enDesc: "Asks you when the agent requests approval",
-    zhDesc: "智能体请求批准时询问你",
-  },
+/** What each asks about, by its own documentation. */
+const ACP_ASKS: Record<string, [en: string, zh: string]> = {
+  grok: ["Asks you about what Grok Build's permission rules do not allow", "Grok Build 的权限规则未允许的操作会询问你"],
+  opencode: [
+    "Asks you where OpenCode's permission setting says ask; by default it runs most tools",
+    "OpenCode 的 permission 设置为 ask 时询问你；默认情况下大多数工具直接运行",
+  ],
+  pi: ["Pi runs its own tools without asking; only its extensions ask", "Pi 运行自带工具时不询问，只有扩展会询问"],
+  goose: [
+    "Asks you where Goose's mode requires approval; in its auto mode it asks nothing",
+    "Goose 的模式要求批准时询问你；auto 模式下不询问",
+  ],
+  copilot: ["Asks you before tools Copilot CLI has not been allowed to use", "Copilot CLI 使用未获允许的工具前询问你"],
+};
+const ACP_ASKS_OTHER: [en: string, zh: string] = [
+  "Asks you when the agent requests approval; its own settings decide about what",
+  "智能体请求批准时询问你；哪些操作需要批准由它自己的设置决定",
 ];
+
+export function acpLabels(harness: string): typeof MODE_LABELS {
+  const [enDesc, zhDesc] = ACP_ASKS[harness] ?? ACP_ASKS_OTHER;
+  return [
+    {
+      value: "bypass", en: "Full access", zh: "完全访问", key: "1",
+      enDesc: "Approves everything the agent asks about",
+      zhDesc: "智能体请求批准时全部自动同意",
+    },
+    { value: "ask", en: "Ask", zh: "询问", key: "2", enDesc, zhDesc },
+  ];
+}
 
 // cursor-agent's: it cannot ask from a script, so what it may not run is refused
 // (runtime/harnesses/cursor/engine.py).
@@ -231,7 +249,7 @@ function labelsFor(harness: string | null, externalPreset: string | null): typeo
   if (harness === "claude-code") return CLAUDE_CODE_LABELS;
   if (harness === "antigravity") return antigravityLabels(externalPreset);
   if (harness === "cursor") return CURSOR_LABELS;
-  if (isAcpAgent(harness)) return ACP_LABELS;
+  if (harness && isAcpAgent(harness)) return acpLabels(harness);
   if (harness && ASK_OR_RUN.has(harness)) return ASK_OR_RUN_LABELS;
   return harness ? HARNESS_LABELS : MODE_LABELS;
 }

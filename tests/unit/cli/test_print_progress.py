@@ -162,3 +162,20 @@ def test_a_running_mcp_call_says_how_far_it_is(progress):
     before = screen.lines()
     shown.event({"type": "tool_progress", "tool": "tracker__sync", "tool_call_id": "m", "text": "late"})
     assert screen.lines() == before
+
+
+def test_a_run_a_usage_limit_ended_says_whether_it_goes_on(monkeypatch):
+    from openprogram.interfaces.cli.print_mode import print_turn
+    from openprogram.runtime.conversation import limit_continuation as limits
+
+    views = {}
+    monkeypatch.setattr(limits, "of_conversation", lambda _sid: views)
+    monkeypatch.setattr(print_turn.time, "sleep", lambda _s: None)
+    run = print_turn.PrintRun("s1", execution_id="e1", error_reason="rate_limit")
+    assert print_turn.limit_line(run) == ""
+    views["e1"] = {"state": limits.NOT_CONTINUED, "why": "one_shot", "resets_at": 1_800_000_000.0}
+    assert print_turn.limit_line(run).endswith('openprogram -p --resume s1 "continue"')
+    views["e1"] = {"state": limits.WAITING, "resets_at": 1_800_000_000.0, "continues_at": 1_800_000_010.0}
+    assert print_turn.limit_line(run).startswith("The conversation continues by itself in OpenProgram at 20")
+    run.error_reason = "auth"
+    assert print_turn.limit_line(run) == ""

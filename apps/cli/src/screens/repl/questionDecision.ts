@@ -6,6 +6,8 @@
  * through these so there's one definition of the wire shape.
  */
 import type { QuestionAsked, WaitAnswerCommand, WaitDeclineCommand } from '../../ws/wire.generated.js';
+import type { BackendClient } from '../../ws/client.js';
+import { errorText, workerJson } from '../../utils/workerApi.js';
 import type { PendingDecision } from './types.js';
 
 /** Map a question.asked frame's `data` to a PendingDecision, or null if
@@ -27,6 +29,8 @@ export function decisionFromFrame(
     detail: data.detail ? String(data.detail) : undefined,
     tool: data.tool ? String(data.tool) : undefined,
     args: (data.args as Record<string, unknown>) || undefined,
+    ...(Array.isArray(data.allowed_scopes) ? { scopes: data.allowed_scopes.map(String) } : {}),
+    ...(data.write_root ? { writeRoot: String(data.write_root) } : {}),
     askedBy: data.asked_by || undefined,
     schema:
       data.schema && Object.keys(data.schema).length
@@ -38,17 +42,33 @@ export function decisionFromFrame(
   };
 }
 
-/** Enqueue with id-dedupe (a reconnect replay re-sends question.asked). */
+/** Enqueue with id-dedupe: a reconnect replay re-sends question.asked, with the version an answer has to name now. */
 export function enqueueDecision(
   queue: PendingDecision[],
   decision: PendingDecision,
 ): PendingDecision[] {
-  return queue.some((p) => p.id === decision.id) ? queue : [...queue, decision];
+  const held = queue.find((p) => p.id === decision.id);
+  if (!held) return [...queue, decision];
+  return held.expectedVersion === decision.expectedVersion && held.waitGeneration === decision.waitGeneration
+    ? queue : queue.map((p) => (p === held ? decision : p));
 }
 
-/** The WS reply for an answered question. For approvals, scope='always'
- *  also persists a project-level allow rule for the tool server-side
- *  (mirrors the web's 总是允许; docs/reference/design/runtime/security/permission-decision.html). */
+/** The answer that allows an approval. The Worker takes this form only
+ *  (`DurableWaitStore._validate_answer`), and a scope the request offers:
+ *  `session` holds for the conversation, `always` for the project. */
+export const approve = (scope: string): { answer: string; scope: string } => ({ answer: 'approve', scope });
+
+/** What an approval asks. The Worker words it in Chinese (permissions/approvals/). */
+export function approvalPrompt(prompt: string): string {
+  const [, tool] = /^允许执行 (.+)？$/.exec(prompt) ?? [];
+  if (tool) return ['bash', 'shell', 'exec_command'].includes(tool) ? 'Run this command?' : `Run ${tool}?`;
+  if (/^允许 .+ 在沙箱外执行？$/.test(prompt)) return 'Run this command outside the sandbox?';
+  if (prompt === '批准这个计划？') return 'Approve this plan?';
+  if (prompt === '允许额外权限？') return 'Allow more access?';
+  return prompt;
+}
+
+/** The WS reply for an answered question. */
 export function replyAction(
   decision: PendingDecision, answer: unknown,
 ): WaitAnswerCommand {
@@ -68,4 +88,48 @@ export function rejectAction(decision: PendingDecision, reason?: string): WaitDe
     execution_id: decision.executionId, expected_version: decision.expectedVersion,
     payload: { wait_id: decision.id, generation: decision.waitGeneration, reason: reason || undefined },
   };
+}
+
+export type AnswerCommand = WaitAnswerCommand | WaitDeclineCommand;
+/** What the pickers send an answer with. */
+export interface Answering { send: (command: AnswerCommand) => void }
+
+/** How long the Worker's receipt of an answer is waited for. */
+const RECEIPT_MS = 60_000;
+
+/**
+ * Send an answer, whose card is gone by now. When the Worker refuses it, the
+ * request is still open and its turn goes on waiting: `reopen` gets it at its
+ * current version. One that ended meanwhile is only told.
+ */
+export function sendAnswer(
+  client: Pick<BackendClient, 'send' | 'on'>, decision: PendingDecision, sessionId: string | undefined,
+  command: AnswerCommand, reopen: (decision: PendingDecision) => void, say: (text: string) => void,
+): void {
+  const off = client.on((frame) => {
+    if (frame.type !== 'execution.command.updated') return;
+    const receipt = frame.command ?? frame.data?.command;
+    if (receipt?.command_id !== command.command_id) return;
+    if (receipt.status !== 'rejected') {
+      if (receipt.status === 'applied') stop();
+      return;
+    }
+    stop();
+    workerJson<{ questions: QuestionAsked[] }>(`/api/questions${sessionId ? `?session_id=${encodeURIComponent(sessionId)}` : ''}`).then(
+      ({ questions }) => {
+        const open = decisionFromFrame(questions.find((one) => one.id === decision.id));
+        if (!open) { say('The request has ended. Your answer was not taken.'); return; }
+        say('OpenProgram did not take the answer. Look at the request and answer again.');
+        reopen(open);
+      },
+      (error) => {
+        say(`OpenProgram did not take the answer (${errorText(error)}). Answer again.`);
+        reopen(decision);
+      },
+    );
+  });
+  const timer = setTimeout(stop, RECEIPT_MS);
+  timer.unref?.();
+  function stop() { off(); clearTimeout(timer); }
+  client.send(command);
 }

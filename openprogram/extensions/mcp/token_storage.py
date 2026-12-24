@@ -4,9 +4,8 @@ plus the provider subclass that makes the stored state survive restarts.
 The SDK calls into the storage object for two pieces of state:
 
   * Tokens (``OAuthToken``) — the access/refresh tokens themselves.
-  * Client info (``OAuthClientInformationFull``) — only populated when
-    the server supports dynamic client registration (RFC 7591). For
-    pre-registered clients this stays ``None``.
+  * Client info (``OAuthClientInformationFull``) — the client the server
+    registered (RFC 7591), or the one the user registered with its maker.
 
 On top of the protocol we persist what the SDK forgets across
 processes but needs for a *silent* reconnect:
@@ -18,6 +17,12 @@ processes but needs for a *silent* reconnect:
     protected-resource metadata). The SDK only discovers these inside
     its 401 handler; a cold-start refresh without them POSTs to the
     wrong ``/token`` fallback URL and fails.
+  * ``made_for`` — the server's address and the client the sign-in was made
+    with. A sign-in made for another address or client is dropped
+    (:meth:`FileTokenStorage.keep_only_for`), never sent there.
+  * ``former`` — the sign-in in use before the one that is under way
+    (:meth:`FileTokenStorage.set_aside`). It goes when the new one is finished
+    and comes back when that one is cancelled or refused.
 
 Everything lives in ``<state>/mcp_tokens/<server_name>.json`` so
 user-visible state (config file in the same state dir) and runtime
@@ -27,16 +32,21 @@ since the file holds a bearer token.
 
 from __future__ import annotations
 
+import base64
 import logging
 import json
+import re
 import threading
 import time
 import urllib.parse
+from dataclasses import fields
 from pathlib import Path
 from typing import Awaitable, Callable, Optional
 
 import httpx
 from mcp.client.auth import OAuthClientProvider, OAuthTokenError, TokenStorage
+from mcp.client.auth.oauth2 import OAuthContext
+from mcp.client.auth.utils import extract_scope_from_www_auth
 from mcp.shared.auth import (
     OAuthClientInformationFull,
     OAuthMetadata,
@@ -44,7 +54,8 @@ from mcp.shared.auth import (
     ProtectedResourceMetadata,
 )
 
-from .config import get_tokens_dir
+from .authorization_servers import metadata_answer, takes_resource
+from .config import MCPServerConfig, get_tokens_dir
 
 _log = logging.getLogger(__name__)
 
@@ -69,6 +80,44 @@ class SignInNeeded(OAuthTokenError):
     """The server accepts no stored sign-in, and nobody connects it at this moment."""
 
     shown_reason = "a sign-in in the browser is needed"
+
+
+class ClientRefused(OAuthTokenError):
+    """The authorization server took the sign-in and refused the client or its request."""
+
+    #: Error codes that speak of the client itself.
+    _CLIENT = frozenset({"invalid_client", "unauthorized_client", "invalid_client_id", "bad_client_secret"})
+    _REDIRECT = frozenset({"redirect_uri_mismatch", "bad_redirect_uri"})
+
+    def __init__(self, code: str) -> None:
+        super().__init__(f"token request refused: {code}")
+        if code in self._CLIENT:
+            self.shown_reason = "the client ID or client secret was not accepted"
+        elif code in self._REDIRECT:
+            self.shown_reason = "the redirect address is not the one registered with the client"
+        else:
+            self.shown_reason = f"the sign-in was not accepted ({code})"
+
+
+def sign_in_identity(config: MCPServerConfig) -> tuple[str, str]:
+    """The address and the client a sign-in of this entry belongs to. A client
+    the server registered itself also knows one redirect address."""
+    settings = config.oauth
+    client = pinned = ""
+    if settings is not None:
+        named = str(settings.client_id or "").strip()
+        published = str(getattr(settings, "client_metadata_url", None) or "").strip()
+        client = named or (published if published.startswith("https://") else "")
+        pinned = f"{settings.redirect_host}:{settings.redirect_port}" if settings.redirect_port else ""
+    return config.url.partition("#")[0].rstrip("/"), client or f"registered {pinned}".strip()
+
+
+def _refused_code(status: int, body: object) -> str | None:
+    """The error code of a token answer; Slack sends one with status 200."""
+    if not isinstance(body, dict) or (status == 200 and body.get("ok") is not False):
+        return None
+    code = body.get("error")
+    return code if isinstance(code, str) and re.fullmatch(r"[A-Za-z0-9_.-]{1,60}", code) else None
 
 
 class _NonClosingTransport(httpx.BaseTransport):
@@ -105,6 +154,7 @@ class FileTokenStorage(TokenStorage):
 
     async def set_tokens(self, tokens: OAuthToken) -> None:
         def update(data: dict) -> None:
+            data.pop("former", None)
             data["tokens"] = tokens.model_dump(mode="json", exclude_none=True)
             # ``expires_in`` is relative; persist the absolute expiry.
             if tokens.expires_in is not None:
@@ -171,6 +221,56 @@ class FileTokenStorage(TokenStorage):
             if parsed.hostname in ("127.0.0.1", "localhost") and parsed.port:
                 return parsed.port
         return None
+
+    def keep_only_for(self, address: str, client: str) -> bool:
+        """Drop the stored sign-in when it was made for another ``address`` or
+        ``client``; whether it was. One that does not say is taken as made for
+        these: it was stored before that was recorded."""
+        made_for = {"address": address, "client": client}
+        dropped = False
+
+        def update(data: dict) -> None:
+            nonlocal dropped
+            if data.get("made_for") not in (None, made_for):
+                dropped = "tokens" in data
+                data.clear()
+            data["made_for"] = made_for
+
+        with _server_refresh_lock(self._path.stem):
+            if (self._read() or {}).get("made_for") != made_for:
+                self._update(update)
+        return dropped
+
+    def set_aside(self, address: str, client: str) -> None:
+        """Begin a new sign-in and keep the present one, made for ``address`` and
+        ``client``, until the new one is finished (:meth:`put_back`)."""
+        def update(data: dict) -> None:
+            if "tokens" not in data:
+                return
+            former = {**data, "made_for": data.get("made_for") or {"address": address, "client": client}}
+            data.clear()
+            data["former"] = former
+
+        with _server_refresh_lock(self._path.stem):
+            if self.has_tokens():
+                self._update(update)
+
+    def put_back(self) -> None:
+        """Take up the sign-in :meth:`set_aside` kept, when no new one was finished."""
+        def update(data: dict) -> None:
+            former = data.get("former")
+            if isinstance(former, dict):
+                data.clear()
+                data.update(former)
+
+        with _server_refresh_lock(self._path.stem):
+            if "former" in (self._read() or {}):
+                self._update(update)
+
+    def forget_former(self) -> None:
+        with _server_refresh_lock(self._path.stem):
+            if "former" in (self._read() or {}):
+                self._update(lambda data: data.pop("former", None))
 
     def set_discovery(self, discovery: dict) -> None:
         """Persist OAuth discovery state (token endpoint et al.)."""
@@ -275,6 +375,21 @@ def _origin(request: httpx.Request) -> tuple[str, str, Optional[int]]:
     return request.url.scheme, request.url.host, request.url.port
 
 
+class _Context(OAuthContext):
+    """The SDK's flow state, minding what the authorization server accepts."""
+
+    def should_include_resource_param(self, protocol_version: str | None = None) -> bool:
+        return takes_resource(self.auth_server_url) and super().should_include_resource_param(protocol_version)
+
+    def prepare_token_auth(self, data, headers=None):  # noqa: ANN001, ANN201 - the SDK's signature
+        info = self.client_info
+        offered = (self.oauth_metadata.token_endpoint_auth_methods_supported if self.oauth_metadata else None) or ()
+        if (info is not None and info.client_secret and info.token_endpoint_auth_method == "client_secret_post"
+                and "client_secret_basic" in offered and "client_secret_post" not in offered):
+            info.token_endpoint_auth_method = "client_secret_basic"
+        return super().prepare_token_auth(data, headers)
+
+
 class PersistentOAuthProvider(OAuthClientProvider):
     """``OAuthClientProvider`` whose auth state survives process restarts.
 
@@ -305,6 +420,12 @@ class PersistentOAuthProvider(OAuthClientProvider):
     MCP server's (an authorization server on its own host), which the
     transport that carries this provider does not reach.
 
+    The scope of ``client_metadata`` is what the sign-in asks for; the SDK by
+    itself asks for every scope the server lists. ``sign_in_first`` is for a
+    server that answers ``initialize`` and ``tools/list`` without a sign-in
+    (Google's): an accepted request without a token starts the sign-in,
+    which otherwise the first tool call would need.
+
     Requires the storage to be :class:`FileTokenStorage` (it always is
     — this provider is constructed in one place).
     """
@@ -314,11 +435,17 @@ class PersistentOAuthProvider(OAuthClientProvider):
         *args,
         storage: FileTokenStorage,
         send_elsewhere: Callable[[httpx.Request], Awaitable[httpx.Response]] | None = None,
+        sign_in_first: bool = False,
         **kwargs,
     ) -> None:
         super().__init__(*args, storage=storage, **kwargs)
+        self.context = _Context(**{field.name: getattr(self.context, field.name) for field in fields(OAuthContext)})
         self._file_storage = storage
         self._send_elsewhere = send_elsewhere
+        self._sign_in_first = sign_in_first
+        self._scope = self.context.client_metadata.scope
+        #: What the server said a refused request needs (``insufficient_scope``).
+        self._further_scope: str | None = None
 
     def _stored_changed(self) -> bool:
         """Whether the token file holds other tokens than this provider."""
@@ -344,6 +471,13 @@ class PersistentOAuthProvider(OAuthClientProvider):
                     answer = await self._send_elsewhere(outgoing)
                 else:
                     answer = yield outgoing
+                if outgoing is request:
+                    if answer.status_code == 403:
+                        self._further_scope = extract_scope_from_www_auth(answer)
+                    elif self._sign_in_first and answer.is_success and not self.context.is_token_valid():
+                        answer = httpx.Response(401, request=request)
+                else:
+                    answer = metadata_answer(answer, self.context.auth_server_url)
                 outgoing = await flow.asend(answer)
         except StopAsyncIteration:
             return
@@ -389,8 +523,22 @@ class PersistentOAuthProvider(OAuthClientProvider):
             if isinstance(url, str) and url:
                 self.context.auth_server_url = url
 
+    async def _perform_authorization_code_grant(self) -> tuple[str, str]:
+        if self._scope:
+            wanted = dict.fromkeys(f"{self._scope} {self._further_scope or ''}".split())
+            self.context.client_metadata.scope = " ".join(wanted)
+        return await super()._perform_authorization_code_grant()
+
     async def _handle_token_response(self, response: httpx.Response) -> None:
+        try:
+            body = json.loads(await response.aread())
+        except ValueError:
+            body = None
+        if code := _refused_code(response.status_code, body):
+            raise ClientRefused(code)
         await super()._handle_token_response(response)
+        if self.context.client_info is not None:
+            await self._file_storage.set_client_info(self.context.client_info)  # its method may have been settled
         self._persist_discovery()
 
     async def _handle_refresh_response(self, response: httpx.Response) -> bool:
@@ -506,13 +654,18 @@ def refresh_expiring_mcp_token(
                 "refresh_token": refresh_tok,
             }
             cinfo = data.get("client_info")
+            headers = {"Accept": "application/json"}
             if isinstance(cinfo, dict):
                 cid = str(cinfo.get("client_id") or "").strip()
                 csec = str(cinfo.get("client_secret") or "").strip()
-                if cid:
-                    form["client_id"] = cid
-                if csec:
-                    form["client_secret"] = csec
+                if cid and csec and cinfo.get("token_endpoint_auth_method") == "client_secret_basic":
+                    pair = f"{urllib.parse.quote(cid, safe='')}:{urllib.parse.quote(csec, safe='')}"
+                    headers["Authorization"] = f"Basic {base64.b64encode(pair.encode()).decode()}"
+                else:
+                    if cid:
+                        form["client_id"] = cid
+                    if csec:
+                        form["client_secret"] = csec
 
             if transport is None:
                 # The token endpoint comes from the MCP server's OAuth metadata:
@@ -523,7 +676,7 @@ def refresh_expiring_mcp_token(
                     resp = client.post(
                         token_endpoint,
                         data=form,
-                        headers={"Accept": "application/json"},
+                        headers=headers,
                     )
             else:
                 with httpx.Client(
@@ -535,7 +688,7 @@ def refresh_expiring_mcp_token(
                     resp = client.post(
                         token_endpoint,
                         data=form,
-                        headers={"Accept": "application/json"},
+                        headers=headers,
                     )
             resp.raise_for_status()
             refreshed_body = resp.json() if resp.content else {}

@@ -7,6 +7,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { useTranslation } from "@/lib/i18n";
 import { useCurrentProject } from "@/lib/files/files-shared";
 import { useProjectFileSearch } from "@/lib/files/use-project-file-search";
+import { searchProblemText } from "@/lib/files/search-problem";
 import { jsonFetch } from "@/lib/net/fetch-client";
 import { useCenterTabs } from "@/lib/tabs/center-tabs-store";
 import { webTabId } from "@/lib/tabs/center-tab-ids";
@@ -123,7 +124,10 @@ export function AddResourceMenu({ sessionId, variant = "button" }: { sessionId: 
         if (busy) return;
         if (mode === "workbench") void createWorkbench();
         else if (mode === "web") void openPage();
-        else if (search.results[0] || search.offerPath) void addFile(search.results[0] ?? search.offerPath!);
+        else {
+          const first = search.searching ? search.offerPath : search.results[0] ?? search.offerPath;
+          if (first) void addFile(first);
+        }
       }}>
         <span className={`${styles.field} flex min-w-0 flex-1 items-center gap-2`}>
           {mode === "file" ? <Search size={14} aria-hidden="true" /> : mode === "web" ? <Globe size={14} aria-hidden="true" /> : <LayoutDashboard size={14} aria-hidden="true" />}
@@ -144,7 +148,7 @@ export function AddResourceMenu({ sessionId, variant = "button" }: { sessionId: 
       </form>
       {mode === "workbench" && <p className={styles.hint}>{text(
         `Saved as ${WORKBENCH_FOLDER}/${workbenchFileName(value)}`, `保存为 ${WORKBENCH_FOLDER}/${workbenchFileName(value)}`)}</p>}
-      {mode === "file" && (search.searching || search.offerPath) && (
+      {mode === "file" && value.trim() && (
         <div className="-mx-1 flex max-h-72 flex-col gap-0.5 overflow-auto">
           {search.offerPath && (
             <button type="button" className={styles.result} disabled={busy} onClick={() => void addFile(search.offerPath!)}>
@@ -158,10 +162,9 @@ export function AddResourceMenu({ sessionId, variant = "button" }: { sessionId: 
               <span className="min-w-0"><strong>{path.split("/").pop()}</strong><small>{path}</small></span>
             </button>
           ))}
-          {search.error && <p className={styles.hint}>{search.error === "LIMIT_EXCEEDED"
-            ? text("This project is too big to search; type the file's path from the project root.", "项目太大搜不了，可以直接输入从项目根开始的路径。")
-            : `${text("Search failed: ", "搜索失败：")}${search.error}`}</p>}
-          {!search.error && search.searching && !search.results.length && !search.offerPath && <p className={styles.hint}>{text("No files found", "没有找到文件")}</p>}
+          {search.problem && <p role="status" className={styles.hint}>{searchProblemText(text, search.problem)}</p>}
+          {search.searching && !search.results.length && <p className={styles.hint}>{text("Searching…", "搜索中…")}</p>}
+          {search.empty && !search.offerPath && <p className={styles.hint}>{text("No files found", "没有找到文件")}</p>}
         </div>
       )}
       {failure && <p role="alert" className={styles.error}>{failure}</p>}

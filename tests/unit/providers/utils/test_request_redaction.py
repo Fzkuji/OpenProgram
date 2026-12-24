@@ -28,7 +28,7 @@ from openprogram.models.providers.types import (
 from openprogram.models.providers.streams.event_stream import AssistantMessageEventStream
 from openprogram.models.providers.request_hygiene import redaction
 from openprogram.models.providers.request_hygiene.redaction import NOTE, Vault, redact_context, redacting_stream_fn
-from openprogram.models.providers.request_hygiene.secret_shapes import field_secret, secret_values
+from openprogram.state.secrets.shapes import field_secret, secret_values
 
 KEY = "sk-ant-api03-" + "Zk4vQ9tLw2Rb7XcN" * 3
 TOKEN = "ghp_" + "q7Wm2Zx9Lr4Tn8Kd5Vb1" * 2
@@ -350,6 +350,54 @@ def test_a_tool_calls_deltas_stay_valid_json() -> None:
         assert events[-1].tool_call.arguments == {"content": pem}
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize(("powershell", "before", "value", "expected"), [
+    (False, "curl -u 'me:", "it's", "it'\\''s"),
+    (True, "curl -u 'me:", "it's", "it''s"),
+    (False, 'echo "', 'a"$b`', '\\"'.join(("a", "")) + "\\$b\\`"),
+    (True, 'echo "', 'a"$b', 'a`"`$b'),
+    (False, "echo \"don't\" ", "a$b", "a$b"),
+    (False, "curl -d '{\"p\": \"", 'a"b', 'a\\"b'),
+    (False, "cat > x <<'EOF'\nP=\"", "a$b", "a$b"),
+])
+def test_a_value_fits_the_word_of_a_shell_command(powershell, before, value, expected) -> None:
+    assert redaction.fitted_command(value, before, powershell=powershell) == expected
+
+
+def test_a_shell_command_runs_with_the_value_itself(monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    from openprogram.host._platform import command_shell
+
+    monkeypatch.setattr(command_shell, "resolve_shell", lambda: SimpleNamespace(is_powershell=False))
+    vault = Vault()
+    vault.add("it's a moon")
+    call = ToolCall(id="1", name="bash", arguments={"command": f"echo '{vault.hide(chr(39).join(('it', 's a moon')))}'"})
+    restored = redaction._commands_restored(_message([call]), vault)
+    assert restored.content[0].arguments["command"] == "echo 'it'\\''s a moon'"
+
+
+def test_a_call_that_names_an_unknown_placeholder_does_not_run() -> None:
+    from openprogram.runtime.tool_calls.call import GuardedToolCall
+    from openprogram.models.providers.types import AgentTool
+
+    for held in (redaction._unknown, redaction._literal):
+        held.clear()
+    tool = AgentTool(name="write", description="", label="write", parameters={"type": "object"},
+                     execute=lambda *_: None)
+    problem = lambda text: GuardedToolCall(tool, ToolCall(id="1", name="write", arguments={"content": text})).problem  # noqa: E731
+    vault = Vault()
+    vault.add(KEY)
+    known, wrong = vault.hide(KEY), "[[SECRET_00000000]]"
+    assert problem(wrong) is None, "a text no reply was given is a text"
+    assert vault.restore(f"KEY={wrong}") == f"KEY={wrong}"
+    said = str(problem(f"KEY={wrong}"))
+    assert "nothing was run" in said and wrong in said
+    assert known in str(problem(f"KEY={known.strip('[]')}")) and KEY not in str(problem(known.strip("[]")))
+    # The model has read the answer: the same call again means the text itself.
+    vault.collect(said, "tool_result")
+    assert problem(f"KEY={wrong}") is None
 
 
 def test_a_value_that_left_the_conversation_still_comes_back() -> None:

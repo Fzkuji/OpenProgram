@@ -416,15 +416,19 @@ _state: dict[str, Any] = {"at": 0.0, "distros": {}, "busy": False}
 _mu = threading.Lock()
 
 
+def look(name: str) -> Optional[Distro]:
+    """Probe the distro ``name`` now, which starts a stopped one; ``None`` when it did not answer."""
+    try:
+        return parse_probe(name, decode(run_in(name, 30, probe_script())))
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
 def refresh() -> dict[str, Distro]:
     """Probe the running distros now; what was found, by name."""
     found: dict[str, Distro] = {}
-    script = probe_script()
     for name in names("--running") or []:
-        try:
-            distro = parse_probe(name, decode(run_in(name, 30, script)))
-        except (OSError, subprocess.SubprocessError):
-            continue
+        distro = look(name)
         if distro is not None:
             found[name] = distro
     with _mu:
@@ -481,5 +485,5 @@ def not_mirrored(distro: Distro, agent: str, url: str) -> str:
             "networkingMode=mirrored under [wsl2] in %UserProfile%\\.wslconfig lets it reach 127.0.0.1 instead.")
 
 
-__all__ = ["Distro", "HOST_LOOPBACK", "LINK_PATHS", "below", "check", "link_paths", "config", "decode", "names", "not_mirrored", "on", "parse_probe",
+__all__ = ["Distro", "HOST_LOOPBACK", "LINK_PATHS", "below", "check", "link_paths", "config", "decode", "look", "names", "not_mirrored", "on", "parse_probe",
            "probe_script", "reach", "refresh", "run", "run_in", "running", "setting", "want"]

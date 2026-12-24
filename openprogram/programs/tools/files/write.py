@@ -86,15 +86,14 @@ def execute(file_path: str, content: str | None = None,
     """
     if (content is None) == (source_path is None):
         return "Error: provide exactly one of content or source_path"
-    # An SSH conversation writes the remote disk. A staged local file
-    # would have to be uploaded, which this tool does not do remotely.
+    # An SSH conversation writes the remote disk; source_path is a file
+    # there, or one attached to the conversation.
     from ._remote import is_mesh_uri, mesh_write, remote_target
     _remote_fs = remote_target()
     if _remote_fs is not None:
-        if source_path is not None:
-            return ("Error: source_path is not available in an SSH environment; "
-                    "write text content, or copy the file with bash (scp/rsync)")
         from . import _remote
+        if source_path is not None:
+            return _remote.publish(_remote_fs, file_path, source_path)
         return _remote.write(_remote_fs, file_path, content or "")
     if is_mesh_uri(file_path):
         if source_path is not None:

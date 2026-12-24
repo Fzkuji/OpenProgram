@@ -53,6 +53,17 @@ test("the sign-in switch follows Windows and is absent where it cannot work", as
   assert.equal(enabled, true);
   assert.equal(props(control())["aria-checked"], true);
   await view.unmount();
+  let inMenu = true;
+  const installed = await mount(DesktopStartupSection, { startAtLogin: async () => false,
+    explorerMenu: async (next) => { if (next === true) throw new Error("policy"); return typeof next === "boolean" ? inMenu = next : inMenu; } });
+  const entry = () => installed.container.querySelector("#desktop-explorer-menu");
+  assert.equal(props(entry())["aria-checked"], true);
+  await installed.act(async () => { props(entry()).onClick(); await settle(); });
+  assert.equal(inMenu, false);
+  await installed.act(async () => { props(entry()).onClick(); await settle(); });
+  assert.equal(props(entry())["aria-checked"], false, "a refused change is not shown as made");
+  assert.match(installed.container.textContent, /did not let/);
+  await installed.unmount();
   const checkout = await mount(DesktopStartupSection, { startAtLogin: async () => null });
   assert.equal(checkout.container.querySelector("#desktop-start-at-login"), null);
   await checkout.unmount();

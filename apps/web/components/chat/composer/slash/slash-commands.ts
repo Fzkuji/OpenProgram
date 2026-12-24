@@ -32,6 +32,8 @@ export interface SlashContext {
   busy: boolean;
   newConversation: () => void;
   newPrivateConversation: () => void;
+  /** Start a voice conversation with this chat, or end the one it has. */
+  toggleVoice: () => void;
   setInput: (value: string, focus?: boolean) => void;
   /** Show `text` as a transient system row in this conversation. */
   showLocalReply: (text: string) => void;
@@ -208,6 +210,14 @@ export const SLASH_COMMANDS: SlashCommand[] = [
     run(rest, { sessionId }) {
       if (!sessionId) return startFirst();
       if (!askSideQuestion(sessionId, rest)) setSideQuestionsOpen(sessionId, true);
+      return true;
+    },
+  },
+  {
+    name: "/voice",
+    description: "Talk with the assistant: what you say is sent when you pause, and replies are read aloud",
+    run(_rest, { toggleVoice }) {
+      toggleVoice();
       return true;
     },
   },

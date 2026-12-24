@@ -21,7 +21,7 @@ installLoader({
     "../file-viewer": [
       "import { createElement as h } from 'react';",
       "export const EditorArea = ({ value }) => h('textarea', { 'data-editor': value });",
-      "export const NumberedCode = () => null;",
+      "export const NumberedCode = ({ content, line }) => h('code', { 'data-at-line': String(line) }, content);",
       "export const FileViewer = ({ snapshot, onDraftChange }) => h('pre', { 'data-binary': String(snapshot.binary), 'data-writes': String(Boolean(onDraftChange)) }, snapshot.content);",
     ].join("\n"),
     "./office-surface": nothing("OfficeSurface"),
@@ -122,4 +122,25 @@ test("a restored UTF-16 version is still known as UTF-16", async () => {
   await controller.restore("v1");
   assert.equal(controller.getState().snapshot.encoding, "utf-16le");
   await controller.close();
+});
+
+test("a file opened at a line shows its source there until another view is chosen", async () => {
+  open("notes.md", { bytes: new TextEncoder().encode("# A\n\nfound") });
+  const at = (line, lineSequence) => createElement(DocumentWindow, { projectId: "p", path: "notes.md", line, lineSequence });
+  const view = await render(at(3, 1));
+  await settle(view);
+  const shown = () => view.container.querySelector("code")?.getAttribute("data-at-line") ?? null;
+  assert.equal(shown(), "3");
+  assert.equal(view.container.querySelector("code").textContent, "# A\n\nfound");
+  const press = (label) => view.act(() => view.container.querySelector(`[aria-label="${label}"]`).dispatchEvent(new window.Event("click", { bubbles: true })));
+  await press("Preview");
+  await settle(view);
+  assert.equal(shown(), null);
+  assert.ok(view.container.querySelector("pre"), "the rendered file is back");
+  // The same line asked for again, as by a second click on one result, also while the file is edited.
+  await press("Edit");
+  await view.rerender(at(3, 2));
+  await settle(view);
+  assert.equal(shown(), "3");
+  await view.unmount();
 });

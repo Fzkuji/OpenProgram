@@ -89,6 +89,7 @@ def _looks_like_tui_invocation(argv: list[str]) -> bool:
     bool_flags = {
         "--standalone", "--include-partial-messages", "--continue", "-c",
         "--no-project-binding", "--no-web", "--no-alt-screen", "--screen-reader",
+        "--private",
     }
     skip_value = False
     for arg in argv:
@@ -430,6 +431,11 @@ def _parse_arguments():
     if getattr(args, "print_at", None) and not (
             getattr(args, "resume", None) or getattr(args, "print_continue", False)):
         parser.error("--at requires --resume or --continue")
+    if args.private:
+        if args.resume or getattr(args, "print_continue", False):
+            parser.error("--private starts a new conversation: not with --resume or --continue")
+        if not printing and args.command not in (None, "tui", "chat"):
+            parser.error("--private is for the terminal chat and --print")
     if getattr(args, "print_model", None):
         from openprogram.interfaces.cli.print_mode.print_turn import parse_model
         try:
@@ -568,6 +574,10 @@ def _dispatch_maintenance_command(args) -> None:
         from openprogram.interfaces.cli.commands.maintenance.app_import import cmd_import
         sys.exit(cmd_import(args))
 
+    if args.command == "redaction":
+        from openprogram.interfaces.cli.commands.maintenance.redaction import cmd_redaction
+        sys.exit(cmd_redaction(args))
+
     if args.command == "backup":
         from openprogram.interfaces.cli.commands.maintenance.backup import (
             _cmd_backup_create, _cmd_backup_list, _cmd_backup_prune,
@@ -700,7 +710,7 @@ def _print_options(args) -> dict:
                        ("print_permission_mode", "permission_mode"),
                        ("print_continue", "continue_last"), ("print_session_id", "new_session_id"),
                        ("print_at", "at"), ("no_project_binding", "no_project_binding"),
-                       ("no_web", "no_web")):
+                       ("no_web", "no_web"), ("private", "private")):
         if getattr(args, dest, None):
             options[name] = getattr(args, dest)
     return options
@@ -725,7 +735,7 @@ def _run_interactive_chat(args, tui_enabled) -> None:
     # Bare `openprogram` (no surface given) → let the user pick terminal vs web.
     # The explicit `openprogram tui` / `openprogram chat` (here) and
     # `openprogram web` (its own subcommand) skip the prompt and launch directly.
-    if args.command is None and not args.resume and _choose_surface() == "web":
+    if args.command is None and not args.resume and not args.private and _choose_surface() == "web":
         _cmd("_cmd_web")(None, None)
         return
     # Ink takes the terminal next — put stray module noise back in the log.
@@ -737,6 +747,7 @@ def _run_interactive_chat(args, tui_enabled) -> None:
         tui=tui_enabled,
         no_alt_screen=args.no_alt_screen,
         screen_reader=args.screen_reader,
+        **({"private": True} if args.private else {}),
     )
 
 
@@ -1389,7 +1400,24 @@ def _dispatch_integration_command(args) -> None:
             sys.exit(_cmd("_cmd_mcp_add")(args.name, args.server_command,
                                           env=args.env,
                                           timeout=args.timeout,
-                                          enabled=not args.disabled))
+                                          enabled=not args.disabled,
+                                          **{option: value for option in (
+                                              "token", "no_auth", "sse", "client_id", "client_secret",
+                                              "redirect_port", "scope") if (value := getattr(args, option))}))
+        if verb == "services":
+            sys.exit(_cmd("_cmd_mcp_services")())
+        if verb == "connect":
+            sys.exit(_cmd("_cmd_mcp_connect")(args.name, client_id=args.client_id, client_of=args.client_of))
+        if verb == "finish":
+            sys.exit(_cmd("_cmd_mcp_finish")(args.name))
+        if verb == "signin":
+            sys.exit(_cmd("_cmd_mcp_signin")(args.name))
+        if verb == "cancel":
+            sys.exit(_cmd("_cmd_mcp_cancel")(args.name))
+        if verb == "set":
+            sys.exit(_cmd("_cmd_mcp_set")(args.name, keep_running=args.keep_running,
+                                          idle_minutes=args.idle_minutes, tool_timeout=args.tool_timeout,
+                                          project=args.project, cwd=args.cwd))
         if verb == "rm":
             sys.exit(_cmd("_cmd_mcp_rm")(args.name))
         if verb == "restart":
@@ -1630,6 +1658,7 @@ _COMMAND_DISPATCH = {
     "features": _dispatch_maintenance_command,
     "backup": _dispatch_maintenance_command,
     "import": _dispatch_maintenance_command,
+    "redaction": _dispatch_maintenance_command,
     "programs": _dispatch_catalog_command,
     "skills": _dispatch_catalog_command,
     "permissions": _dispatch_catalog_command,
@@ -1784,6 +1813,12 @@ _LAZY_CMD_EXPORTS: dict[str, str] = {
     "_cmd_mcp_list": "openprogram.interfaces.cli.commands.capabilities.mcp",
     "_cmd_mcp_show": "openprogram.interfaces.cli.commands.capabilities.mcp",
     "_cmd_mcp_add": "openprogram.interfaces.cli.commands.capabilities.mcp",
+    "_cmd_mcp_services": "openprogram.interfaces.cli.commands.capabilities.mcp",
+    "_cmd_mcp_connect": "openprogram.interfaces.cli.commands.capabilities.mcp",
+    "_cmd_mcp_finish": "openprogram.interfaces.cli.commands.capabilities.mcp",
+    "_cmd_mcp_signin": "openprogram.interfaces.cli.commands.capabilities.mcp",
+    "_cmd_mcp_cancel": "openprogram.interfaces.cli.commands.capabilities.mcp",
+    "_cmd_mcp_set": "openprogram.interfaces.cli.commands.capabilities.mcp",
     "_cmd_mcp_rm": "openprogram.interfaces.cli.commands.capabilities.mcp",
     "_cmd_mcp_restart": "openprogram.interfaces.cli.commands.capabilities.mcp",
     "_cmd_mcp_enable": "openprogram.interfaces.cli.commands.capabilities.mcp",

@@ -13,7 +13,7 @@ import { revealLabel } from "@/lib/files/reveal-file";
 import { useCodeEditors } from "@/lib/files/code-editors";
 import { useProjectFolderHere } from "@/lib/files/files-here";
 import { absolutePathIn } from "@/lib/files/prose-file-paths";
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import {
   FilePlus,
   Info,
@@ -27,6 +27,8 @@ import {
   fileResponseMatchesOwner,
   noteFileMtime,
 } from "@/lib/files/files-shared";
+import { FILE_SEARCH_WAIT_MS } from "@/lib/files/use-project-file-search";
+import { searchProblemText, type SearchProblem } from "@/lib/files/search-problem";
 import { useCenterTabs } from "@/lib/tabs/center-tabs-store";
 import {
   reconcileWsMutation,
@@ -46,6 +48,8 @@ import {
   matchingIndexes,
 } from "../explorer/explorer-search";
 import { baseOf, joinPath, parentOf, projectAbsPath, projectPathCache } from "./file-tree-query";
+import { TextSearchResults, lineAt } from "../explorer/text-search-results";
+import { useTextSearch } from "../explorer/use-text-search";
 import { runFileOperation, type FileOperation } from "./file-tree-operation";
 import { createFileTreeActions } from "./file-tree-actions";
 import { FileBreadcrumb, FileDetails, FileSortMenu, useFileSort, invalidateFolderSizes } from "../file-management";
@@ -130,7 +134,8 @@ export const FileTree = memo(function FileTree({
   /** Slot rendered before the filter input (the right sidebar puts
    *  its collapse toggle here so header stays a single row). */
   headerExtra?: React.ReactNode;
-  onOpenFile?: (path: string) => void;
+  /** ``line`` is one that a text search found. */
+  onOpenFile?: (path: string, line?: number) => void;
 }) {
   const { text } = useTranslation();
   const openFileTab = useCenterTabs((s) => s.openFileTab);
@@ -161,12 +166,13 @@ export const FileTree = memo(function FileTree({
       scroll,
     });
   };
-  const openFile = (path: string) => {
+  const openFile = (path: string, line?: number) => {
     if (onOpenFile) {
-      onOpenFile(path);
+      onOpenFile(path, line);
       return;
     }
     recordNavigation(path, "file");
+    if (line) openFileTab(projectId, path, { scrollToLine: line });
     // Preserve the conversation route: changing it reactivates its session tab.
     const pathname = typeof window === "undefined" ? "" : window.location?.pathname ?? "";
     if (pathname !== "/chat" && !pathname.startsWith("/s/")) navigate("/chat");
@@ -187,10 +193,15 @@ export const FileTree = memo(function FileTree({
   const [searchResults, setSearchResults] = useState<SearchResult[]>([]);
   const [searchLoading, setSearchLoading] = useState(false);
   const [searchHasMore, setSearchHasMore] = useState(false);
-  const [searchError, setSearchError] = useState<string | null>(null);
+  const [searchError, setSearchError] = useState<SearchProblem | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchMode, setSearchMode] = useState<ExplorerSearchMode>("filter");
   const [fuzzySearch, setFuzzySearch] = useState(true);
+  const [searchIgnored, setSearchIgnored] = useState(false);
+  const [searchFolder, setSearchFolder] = useState("");
+  const [matchCase, setMatchCase] = useState(false);
+  const [regexSearch, setRegexSearch] = useState(false);
+  const [textMatch, setTextMatch] = useState({ key: "", index: 0 });
   const [searchMatchIndex, setSearchMatchIndex] = useState(0);
   const [projectRoot, setProjectRoot] = useState<string | null>(null);
   // File-management state: selected row (targets the header's New
@@ -230,6 +241,9 @@ export const FileTree = memo(function FileTree({
   const searchSnapshot = useRef<string | null>(null);
   const searchQuery = useRef("");
   const searchModeRef = useRef<"fuzzy" | "contains">("contains");
+  const searchIgnoredRef = useRef(false);
+  const searchFolderRef = useRef("");
+  const searchField = useId();
   const searchRows = useRef(new Map<string, SearchResult>());
   const searchLoadingRef = useRef(false);
   const searchLoadingGeneration = useRef<number | null>(null);
@@ -271,6 +285,7 @@ export const FileTree = memo(function FileTree({
     canRun: () => boolean,
     outerSignal?: AbortSignal,
     controllerSet: Set<AbortController> = queryControllers.current,
+    waitMs = 4000,
   ): Promise<T | null> {
     if (!canRun()) return Promise.resolve(null);
     const controller = new AbortController();
@@ -282,7 +297,7 @@ export const FileTree = memo(function FileTree({
       payload,
       responseType,
       (data) => fileResponseMatchesOwner(data as unknown as Record<string, unknown>, payload),
-      4000,
+      waitMs,
       { signal: controller.signal },
     ).finally(() => {
       controllerSet.delete(controller);
@@ -406,6 +421,8 @@ export const FileTree = memo(function FileTree({
     setSearchLoading(false);
     setSearchError(null);
     setSearchOpen(false);
+    setSearchIgnored(false);
+    setSearchFolder("");
     revealTarget.current = null;
     if (revealScrollTimer.current) clearTimeout(revealScrollTimer.current);
     revealScrollTimer.current = null;
@@ -809,6 +826,9 @@ export const FileTree = memo(function FileTree({
       setConfirmDelete(paths);
     } else if (mod && event.shiftKey && key === "m" && paths.length) {
       setMoveTargets(paths);
+    } else if (mod && key === "f") {
+      setSearchOpen(true);
+      setSearchMode(event.shiftKey ? "contents" : searchMode === "contents" ? "filter" : searchMode);
     } else if (key === "f2" && primary && paths.length <= 1) {
       fileContextActions(primary.path, primary.type).rename();
     } else {
@@ -823,6 +843,7 @@ export const FileTree = memo(function FileTree({
     return {
       info: () => setDetailsPath(path),
       reveal: () => void fileOp("reveal", { path }, []),
+      searchIn: () => { setSearchFolder(path); setSearchOpen(true); },
       newFile: () => startCreate("file", targetDir),
       newFolder: () => startCreate("dir", targetDir),
       copyPath: () => void copyPathTo(path, true),
@@ -888,6 +909,7 @@ export const FileTree = memo(function FileTree({
             }}
             onInfo={webMenuActions.info}
             onReveal={folderHere ? webMenuActions.reveal : undefined}
+            onSearchIn={menuTarget?.type === "dir" && menuTarget.path ? webMenuActions.searchIn : undefined}
             onNewFile={webMenuActions.newFile}
             onNewFolder={webMenuActions.newFolder}
             onCopyPath={webMenuActions.copyPath}
@@ -936,17 +958,20 @@ export const FileTree = memo(function FileTree({
           "project_file_search",
           {
             project_id: projectId,
-            path: "",
+            path: searchFolderRef.current,
             query,
             mode: searchModeRef.current,
             type: "all",
+            include_ignored: searchIgnoredRef.current,
             page_size: 100,
+            search_scope: `files:${searchField}`,
             ...(cursor ? { cursor, snapshot_id: snapshotId } : {}),
           },
           "project_file_search_result",
           () => generation === searchGeneration.current,
           undefined,
           searchControllers.current,
+          FILE_SEARCH_WAIT_MS,
         );
         if (generation !== searchGeneration.current) return;
         if (data?.error_code === "STALE_SNAPSHOT" && cursor && !retriedStale) {
@@ -960,7 +985,7 @@ export const FileTree = memo(function FileTree({
           continue;
         }
         if (!data || data.project_id !== projectId || data.error_code || !data.results) {
-          setSearchError(data?.error_code ?? "IO_ERROR");
+          setSearchError({ code: data ? data.error_code ?? "FAILED" : "NO_REPLY", detail: data?.error });
           setSearchResults([]);
           break;
         }
@@ -982,15 +1007,18 @@ export const FileTree = memo(function FileTree({
         if (generation === searchGeneration.current) setSearchLoading(false);
       }
     }
-  }, [projectId]);
+  }, [projectId, searchField]);
 
+  const textSearch = searchMode === "contents";
   useEffect(() => {
     for (const controller of searchControllers.current) controller.abort();
     searchControllers.current.clear();
-    const query = filter.trim();
+    const query = textSearch ? "" : filter.trim();
     const generation = ++searchGeneration.current;
     searchQuery.current = query;
     searchModeRef.current = fuzzySearch ? "fuzzy" : "contains";
+    searchIgnoredRef.current = searchIgnored;
+    searchFolderRef.current = searchFolder;
     setSearchResults([]);
     setSearchHasMore(false);
     setSearchError(null);
@@ -998,11 +1026,9 @@ export const FileTree = memo(function FileTree({
     searchSnapshot.current = null;
     searchRows.current.clear();
     searchLoadingRef.current = false;
-    setSearchLoading(false);
-    if (!query) {
-      setSearchLoading(false);
-      return;
-    }
+    // From the first letter on: the wait for the next one is part of the search.
+    setSearchLoading(Boolean(query));
+    if (!query) return;
     const timer = setTimeout(() => void fetchSearchPage(generation, true), 200);
     const controllers = searchControllers.current;
     return () => {
@@ -1011,7 +1037,22 @@ export const FileTree = memo(function FileTree({
       controllers.clear();
       searchGeneration.current += 1;
     };
-  }, [fetchSearchPage, filter, fuzzySearch, projectId, searchRefresh]);
+  }, [fetchSearchPage, filter, fuzzySearch, projectId, searchFolder, searchIgnored, searchRefresh, textSearch]);
+
+  const textOptions = useMemo(() => ({ regex: regexSearch, matchCase }), [regexSearch, matchCase]);
+  const { answer: textAnswer, searching: textSearching } = useTextSearch({
+    projectId, folder: searchFolder, query: filter, active: textSearch && searchOpen, includeIgnored: searchIgnored,
+    options: textOptions, refresh: searchRefresh,
+  });
+  // Another search begins at its first line.
+  const textMatchKey = JSON.stringify([filter, searchFolder, searchIgnored, regexSearch, matchCase]);
+  const textCount = textAnswer?.count ?? 0;
+  const textIndex = textMatch.key === textMatchKey && textMatch.index < textCount ? textMatch.index : 0;
+  function openTextMatch(path: string, line: number, index: number) {
+    setTextMatch({ key: textMatchKey, index });
+    setSelected({ path, type: "file" });
+    openFile(path, line);
+  }
 
   const searchMatches = useMemo(() => {
     if (filter.trim()) return searchResults.map((entry) => ({ path: entry.path, entry }));
@@ -1028,7 +1069,7 @@ export const FileTree = memo(function FileTree({
 
   useEffect(() => {
     setSearchMatchIndex(0);
-  }, [filter, fuzzySearch, searchMode]);
+  }, [filter, fuzzySearch, searchIgnored, searchMode]);
 
   useEffect(() => {
     if (!currentSearchPath) return;
@@ -1060,23 +1101,25 @@ export const FileTree = memo(function FileTree({
   }, [currentSearchPath, currentSearchType, filter, searchMode]);
 
   function moveSearchResult(delta: number) {
+    if (textSearch) {
+      if (textCount) setTextMatch({ key: textMatchKey, index: (textIndex + delta + textCount) % textCount });
+      return;
+    }
     if (!searchMatches.length) return;
     setSearchMatchIndex((index) => (index + delta + searchMatches.length) % searchMatches.length);
   }
 
+  function openCurrentSearchResult() {
+    if (textSearch) {
+      const found = textSearching || !textAnswer ? null : lineAt(textAnswer.files, textIndex);
+      if (found) openTextMatch(found.path, found.line, textIndex);
+    } else if (currentSearchPath && !searchLoading) {
+      void revealSearchResult(currentSearchPath, currentSearchType ?? "file");
+    }
+  }
+
   function renderSearchError(): React.ReactNode {
-    if (!searchError) return null;
-    const message =
-      searchError === "LIMIT_EXCEEDED"
-        ? text("Search results exceed the limit", "搜索结果超过限制")
-        : searchError === "PERMISSION"
-          ? text("Search permission denied", "搜索权限不足")
-          : searchError === "IO_ERROR"
-            ? text("Search failed due to an I/O error", "搜索发生 I/O 错误")
-            : searchError === "INVALID_REQUEST"
-              ? text("Invalid search request", "搜索请求无效")
-              : text("Search failed", "搜索失败");
-    return <div className={styles.treeHint}>{message}</div>;
+    return searchError ? <div className={styles.treeHint} role="alert">{searchProblemText(text, searchError)}</div> : null;
   }
 
   const pierreSearchEntries = useMemo(() => searchMatches.map(({ path, entry }) => ({ path, type: entry.type, size: entry.size, mtime: entry.mtime })), [searchMatches]);
@@ -1173,9 +1216,15 @@ export const FileTree = memo(function FileTree({
         onModeChange={setSearchMode}
         fuzzy={fuzzySearch}
         onFuzzyChange={setFuzzySearch}
-        resultCount={searchMatches.length}
-        resultIndex={searchMatches.length ? searchMatchIndex % searchMatches.length : 0}
+        includeIgnored={searchIgnored}
+        onIncludeIgnoredChange={setSearchIgnored}
+        textOptions={{ matchCase, onMatchCaseChange: setMatchCase, regex: regexSearch, onRegexChange: setRegexSearch }}
+        folder={searchFolder}
+        onFolderClear={() => setSearchFolder("")}
+        resultCount={textSearch ? textCount : searchMatches.length}
+        resultIndex={textSearch ? textIndex : searchMatches.length ? searchMatchIndex % searchMatches.length : 0}
         onMoveResult={moveSearchResult}
+        onOpenResult={openCurrentSearchResult}
         actions={
           <>
             <HoverTip label={text("New File", "新建文件")}><Button
@@ -1210,14 +1259,25 @@ export const FileTree = memo(function FileTree({
           </>
         }
       />
-      <div className="flex-1 min-h-0 overflow-auto p-0" style={{ overflow: filter.trim() && searchMode === "filter" ? "auto" : "hidden" }}>
-        {filter.trim() && searchMode === "filter" ? (
-          // Until the first page of matches arrives the list stays empty;
-          // "No matches" would be untrue then.
-          searchLoading && searchMatches.length === 0 ? null : searchError ? (
+      <div className="flex-1 min-h-0 overflow-auto p-0" style={{ overflow: filter.trim() && searchMode !== "highlight" ? "auto" : "hidden" }}>
+        {filter.trim() && textSearch ? (
+          <TextSearchResults answer={textAnswer} searching={textSearching} query={filter} options={textOptions} index={textIndex}
+            includeIgnored={searchIgnored} onIncludeIgnored={() => setSearchIgnored(true)} onOpen={openTextMatch} />
+        ) : filter.trim() && searchMode === "filter" ? (
+          // "No matches" would be untrue until the first page of matches arrives.
+          searchLoading && searchMatches.length === 0 ? (
+            <div className={styles.treeHint} role="status">{text("Searching…", "搜索中…")}</div>
+          ) : searchError ? (
             renderSearchError()
           ) : searchMatches.length === 0 ? (
-            <div className={styles.treeHint}>{text("No matches", "无匹配")}</div>
+            <div className={styles.treeHint}>
+              {text("No matches", "无匹配")}
+              {searchIgnored ? null : (
+                <Button type="button" variant="link" size="sm" onClick={() => setSearchIgnored(true)}>
+                  {text("Search ignored files too", "同时搜索忽略的文件")}
+                </Button>
+              )}
+            </div>
           ) : renderSearchResults()
         ) : (
           <>

@@ -92,7 +92,9 @@
 <tr><th scope="row">Listing</th><td><code translate="no">project_file_tree</code>: lazy per directory, paginated, sorted on the server. Sort by name, type, modification time or size, with folders-first. Framework comparators keep backend order and never revert to alphabetical.</td></tr>
 <tr><th scope="row">Pagination</th><td>The next page loads when the last loaded entry of a folder is in view or within one view of it, with no pagination button. What is in view is computed from the scroll position, the row height and the tree's row count; a jump to the end loads like a scroll. A page is added to the tree in place (<code translate="no">model.batch</code>): selection, focus and an open name editor stay. Removed, reordered or moved entries rebuild the rows.</td></tr>
 <tr><th scope="row">Range in view</th><td>The view's height is read with the column widths, when the tree connects and where its <code translate="no">ResizeObserver</code> reports, and the scroll position where the view moves. A folder opened or a page added reads nothing.</td></tr>
-<tr><th scope="row">Search</th><td>Backend permission scope and pagination. Results use Pierre's hierarchy; highlight mode keeps directories.</td></tr>
+<tr><th scope="row">Search</th><td>Backend permission scope and pagination. Results use Pierre's hierarchy; highlight mode keeps directories. A query carries <code translate="no">search_scope</code>, the search field it was typed in; a newer one of that field ends it on the server (<code translate="no">SUPERSEDED</code>).</td></tr>
+<tr><th scope="row">Text search</th><td><code translate="no">project_text_search</code>, which runs the <code translate="no">grep</code> tool's search (<code translate="no">matching_lines</code>) without the read policy of tools: the panel opens those files as well. One reply of at most 2,000 lines, grouped by file, with <code translate="no">more</code> and the reasons files were left out. The page marks the matching part itself; the server decides which lines match.</td></tr>
+<tr><th scope="row">Open at a line</th><td><code translate="no">openFileTab</code> with <code translate="no">scrollToLine</code>. The window shows the source at that line, also of a file with a rendered preview, until another view is chosen; <code translate="no">scrollSequence</code> makes the same line scroll again.</td></tr>
 <tr><th scope="row">Matches</th><td>The backend decides fuzzy matches, shown by match markers and the native current-item selection. Literal queries use framework text highlighting.</td></tr>
 <tr><th scope="row">Reveal</th><td>Controllers expand and scroll; nothing depends on handwritten row DOM.</td></tr>
 </tbody>
@@ -176,7 +178,7 @@
 <tbody>
 <tr><th scope="row">Nothing</th><td>Project root, the five folders moved to most recently in this project, top-level folders.</td></tr>
 <tr><th scope="row"><code translate="no">folder/name</code></th><td>Subfolders of the part before the last slash, from <code translate="no">project_file_tree</code>, filtered by the rest, names starting with it first. Folders list first, so reading stops at the first file. One listing per level, so any project size works. Tab steps into the highlighted folder.</td></tr>
-<tr><th scope="row"><code translate="no">name</code></th><td>Also <code translate="no">project_file_search</code> with <code translate="no">type: "dir"</code> for hits elsewhere; none past the search's snapshot limit.</td></tr>
+<tr><th scope="row"><code translate="no">name</code></th><td>Also <code translate="no">project_file_search</code> with <code translate="no">type: "dir"</code> for hits elsewhere; none in a project with more files than a search covers.</td></tr>
 <tr><th scope="row">A path naming no folder</th><td>Offers to create it, missing parents included, and move into it.</td></tr>
 </tbody>
 </table>

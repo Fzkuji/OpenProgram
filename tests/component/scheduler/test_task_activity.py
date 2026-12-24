@@ -148,6 +148,10 @@ def test_why_a_run_did_not_finish_reads_in_both_languages():
     assert failure_reason("failed", None, 42) == {"en": "It failed after 42 s.", "zh": "运行 42 秒 后失败。"}
     assert failure_reason("unable", None, 10, "验证码拦截。") == {"en": "验证码拦截。", "zh": "验证码拦截。"}
     assert failure_reason("quiet", None, 10) is None
+    again = failure_reason("failed", None, 42, limit={"state": "waiting", "continues_at": 1_800_000_000.0})
+    assert again["en"].startswith("It met a usage limit and runs again at 20") and "重新运行" in again["zh"]
+    off = failure_reason("failed", None, 42, limit={"state": "off"})
+    assert off["en"].endswith("off in Settings.") and off["zh"].endswith("自动继续。")
 
 
 def runs(*outcomes):

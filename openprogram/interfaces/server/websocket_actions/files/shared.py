@@ -11,7 +11,7 @@ Wire format::
 
     in:  {"action": "project_file_search", "project_id": "...", "path": "",
           "query": "needle", "mode"?: "contains", "type"?: "all",
-          "page_size"?: 100, "cursor"?: "opaque"}
+          "include_ignored"?: false, "page_size"?: 100, "cursor"?: "opaque"}
     out: {"type": "project_file_search_result",
           "data": {"project_id", "path", "results": [{"name", "path",
                    "type": "file"|"dir", "size", "mtime"}],
@@ -115,10 +115,8 @@ _QUERY_MAX_TOTAL_ITEMS = 50_000
 _QUERY_MAX_TOTAL_BYTES = 16 * 1024 * 1024
 _QUERY_MAX_CURSORS = 100_000
 _QUERY_SNAPSHOT_TTL = 300.0
-_SEARCH_IGNORED_DIRS = frozenset({
-    "node_modules", ".git", "dist", ".next", "__pycache__",
-    ".venv", "venv", ".cache", "target", "build",
-})
+#: Files and folders one search looks at. More than this is an answer nobody waits for.
+_SEARCH_MAX_ENTRIES = 200_000
 
 
 def _resolve(project_id: str, path: str) -> tuple[str | None, str | None]:

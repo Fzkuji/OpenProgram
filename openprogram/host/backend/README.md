@@ -35,6 +35,7 @@ know nothing of configured machines.
 - **`memory_checkpoint.py`** — Unified Live Memory + Filesystem Sandbox Hibernation & Restore helpers
 - **`mesh.py`** — Transparent N-Computer MeshExecutionBackend & mesh:// URI parser for unified remote execution
 - **`process.py`** — Collect a local command with execution cancellation and child cleanup
+- **`program.py`** — A program that runs on a machine for a while and talks over its standard input and output
 - **`remote_sandbox.py`** — HTTP client backend driver for remote/cloud execution sandboxes (Modal/Firecracker/worker)
 - **`sandbox_snapshots.py`** — CoW sandbox snapshot registry, APFS/reflink local snapshots, and async PTY streaming
 - **`ssh.py`** — SSH backend

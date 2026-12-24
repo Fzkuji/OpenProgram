@@ -27,7 +27,7 @@ export function rememberClosedTab(
 ): ClosedTabEntry[] {
   if (!reopenableTab(tab)) return stack as ClosedTabEntry[];
   // Per-visit state does not come back with the tab.
-  const { dirty: _dirty, dagView: _dagView, scrollToLine: _line, highlightLines: _lines, ...kept } = tab;
+  const { dirty: _dirty, dagView: _dagView, scrollToLine: _line, scrollSequence: _sequence, highlightLines: _lines, ...kept } = tab;
   return [...stack, { tab: kept, index }].slice(-MAX_CLOSED_TABS);
 }
 

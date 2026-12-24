@@ -9,21 +9,34 @@ openprogram mcp show drawio</code></pre>
 <thead class="sr"><tr><th scope="col">Command</th><th scope="col">Effect</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">openprogram mcp add NAME COMMAND…</code></th><td>Adds a stdio server, effective at once. <code translate="no">--env KEY=VALUE</code> (repeatable), <code translate="no">--timeout</code> (seconds for the start and listings), <code translate="no">--disabled</code> (write config, do not start).</td></tr>
+<tr><th scope="row"><code translate="no">openprogram mcp add NAME ADDRESS</code></th><td>Adds a remote server and signs in in the browser. Otherwise: <code translate="no">--token</code> (asks for a bearer token), <code translate="no">--no-auth</code>, <code translate="no">--client-id</code>, <code translate="no">--client-secret</code> (asks for it), <code translate="no">--redirect-port</code>, <code translate="no">--scope</code>, <code translate="no">--sse</code>.</td></tr>
+<tr><th scope="row"><code translate="no">openprogram mcp services</code></th><td>Services that connect by name, and what each needs</td></tr>
+<tr><th scope="row"><code translate="no">openprogram mcp connect SERVICE</code></th><td>Connects one of them. Prints the sign-in page and waits; Ctrl-C stops waiting.</td></tr>
+<tr><th scope="row"><code translate="no">openprogram mcp signin NAME</code></th><td>Signs in again, also <a href="#switch-accounts">with another account</a></td></tr>
+<tr><th scope="row"><code translate="no">openprogram mcp finish NAME</code></th><td>Finishes a sign-in done <a href="#sign-in-on-another-device">on another device</a></td></tr>
+<tr><th scope="row"><code translate="no">openprogram mcp cancel NAME</code></th><td>Stops waiting for a sign-in</td></tr>
+<tr><th scope="row"><code translate="no">openprogram mcp set NAME</code></th><td><code translate="no">--keep-running on|off</code>, <code translate="no">--idle-minutes MINUTES</code>, <code translate="no">--tool-timeout SECONDS</code>, <code translate="no">--project FOLDER|all</code>, <code translate="no">--cwd FOLDER</code>; <code translate="no">default</code> goes back to the default</td></tr>
 <tr><th scope="row"><code translate="no">openprogram mcp list</code></th><td>Status of every server</td></tr>
 <tr><th scope="row"><code translate="no">openprogram mcp show NAME</code></th><td>Its tools and full schemas</td></tr>
 <tr><th scope="row"><code translate="no">openprogram mcp rm NAME</code></th><td>Stops it and deletes its config and sign-in</td></tr>
 <tr><th scope="row"><code translate="no">openprogram mcp restart NAME</code></th><td>Stops and starts it</td></tr>
 <tr><th scope="row"><code translate="no">openprogram mcp enable</code>, <code translate="no">disable NAME</code></th><td>Toggles; disable keeps the config</td></tr>
 <tr><th scope="row"><code translate="no">openprogram mcp test</code></th><td>Starts an ad-hoc server, confirms a tool list, writes nothing</td></tr>
-<tr><th scope="row"><code translate="no">openprogram mcp edit</code></th><td>Compatibility only: reports that raw editing was removed because it exposed stored secrets. Use <code translate="no">add</code>, <code translate="no">rm</code> or the MCP settings page.</td></tr>
+<tr><th scope="row"><code translate="no">openprogram mcp edit</code></th><td>Compatibility only: reports that raw editing was removed because it exposed stored secrets. Use <code translate="no">add</code>, <code translate="no">set</code>, <code translate="no">rm</code> or the MCP settings page.</td></tr>
 </tbody>
 </table>
 <p class="note">Management commands talk to the background worker: <code translate="no">openprogram worker start</code>, <code translate="no">openprogram status</code>. Servers connect in the background when the worker starts; the App and core API stay available meanwhile. Until a new server has listed its tools once they are unavailable; <code translate="no">mcp list</code> and the settings page show the status.</p>
 <h2 id="connect-a-service">Connect a service</h2>
-<p>On the MCP page of the App, open <strong>Discover</strong> and press <strong>Connect</strong> on a service. Your browser opens its sign-in page; the card shows <strong>Connected</strong> when the sign-in is done. You have four minutes; after that press <strong>Connect again</strong>. For a service that takes a token, a dialog links to the page where you create it.</p>
+<p>On the MCP page of the App, open <strong>Discover</strong> and press <strong>Connect</strong> on a service. Your browser opens its sign-in page; the card shows <strong>Connected</strong> when the sign-in is done. You have four minutes; after that press <strong>Connect again</strong>. <strong>Cancel</strong> stops the wait. Several services can wait for you at the same time.</p>
+<p>For a service that takes a token, a dialog links to the page where you create it. In the terminal interface, <code translate="no">/mcp connect</code> lists the same services.</p>
 <table class="stack">
 <thead><tr><th scope="col">Service</th><th scope="col">What it gives</th><th scope="col">Sign-in</th></tr></thead>
 <tbody>
+<tr><th scope="row">Gmail</th><td>Search, read, write and send mail</td><td><a href="#own-client">Your own client</a></td></tr>
+<tr><th scope="row">Google Calendar</th><td>Events and free times</td><td><a href="#own-client">Your own client</a></td></tr>
+<tr><th scope="row">Google Drive</th><td>Search and read files, create and share new ones</td><td><a href="#own-client">Your own client</a></td></tr>
+<tr><th scope="row">Slack</th><td>Messages, channels and canvases; sends messages as you</td><td><a href="#own-client">Your own client</a></td></tr>
+<tr><th scope="row">Microsoft 365</th><td>Outlook mail and calendar, Teams, files of a work or school account</td><td><a href="#own-client">Your own client</a></td></tr>
 <tr><th scope="row">Zapier</th><td>Gmail, Google Calendar, Google Drive, Outlook, Slack and other apps connected to your Zapier account</td><td>A token you create</td></tr>
 <tr><th scope="row">GitHub</th><td>Repositories, issues, pull requests, workflow runs</td><td>A token you create</td></tr>
 <tr><th scope="row">Fastmail</th><td>Mail, calendars, contacts</td><td>Browser</td></tr>
@@ -36,13 +49,33 @@ openprogram mcp show drawio</code></pre>
 <tr><th scope="row">Sentry</th><td>Errors and events</td><td>Browser</td></tr>
 </tbody>
 </table>
-<p class="note">OpenProgram connects to the MCP server each service runs itself. Its plan, limits and administrator settings apply. Finish the browser sign-in on the computer where OpenProgram runs.</p>
+<p class="note">OpenProgram connects to the MCP server each service runs itself. Its plan, limits and administrator settings apply.</p>
+<h3 id="own-client">Services that need your own OAuth client</h3>
+<p>Google, Slack and Microsoft accept only OAuth clients registered with them. You register one, once; <strong>Connect</strong> shows the steps, a link to the maker's page and fields for what that page gives you.</p>
+<table class="stack">
+<thead><tr><th scope="col">Service</th><th scope="col">What to register</th><th scope="col">Redirect address</th><th scope="col">What to enter</th></tr></thead>
+<tbody>
+<tr><th scope="row">Gmail, Google Calendar, Google Drive</th><td>A client of type “Desktop app” in a Google Cloud project, <a href="https://developers.google.com/workspace/guides/configure-mcp-servers">as Google describes</a>. One client serves all three.</td><td><code translate="no">http://127.0.0.1:18190/callback</code></td><td>Client ID and client secret</td></tr>
+<tr><th scope="row">Slack</th><td>An app of your workspace; the linked page fills in its settings and permissions. An administrator may have to <a href="https://docs.slack.dev/ai/slack-mcp-server/">approve it</a>.</td><td><code translate="no">http://localhost:18190/callback</code></td><td>Client ID</td></tr>
+<tr><th scope="row">Microsoft 365</th><td>An app registration of type “Mobile and desktop applications” with the permission <code translate="no">WorkIQAgent.Ask</code>. An administrator turns on <a href="https://learn.microsoft.com/en-us/microsoft-365/copilot/extensibility/work-iq/mcp/overview">Work IQ</a>, which Microsoft bills by use, and grants the consent. Microsoft lets agents only read until the administrator allows changes.</td><td><code translate="no">http://localhost:18190/callback</code></td><td>Client ID</td></tr>
+</tbody>
+</table>
+<p>A second Google service offers the client you already entered. <strong>Change client</strong> replaces it. Without a client of your own, Zapier reaches Gmail, Google Calendar, Google Drive, Outlook and Slack through your Zapier account.</p>
+<h3 id="sign-in-on-another-device">Sign in on another device</h3>
+<p>The sign-in ends at an address of the computer OpenProgram runs on. A phone or another computer cannot open it, and its browser says so. That address holds the answer:</p>
+<ol>
+<li>Open the sign-in page from the card and sign in.</li>
+<li>Copy the whole address of the page that cannot be opened. It starts with <code translate="no">http://127.0.0.1</code> or <code translate="no">http://localhost</code>.</li>
+<li>Press <strong>Signing in on another device?</strong>, paste the address and press <strong>Finish sign-in</strong>. In the terminal interface use <code translate="no">/mcp finish NAME</code>, in a shell <code translate="no">openprogram mcp finish NAME</code>.</li>
+</ol>
 <h2 id="when-servers-run">When servers run</h2>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Situation</th><th scope="col">What happens</th></tr></thead>
 <tbody>
 <tr><th scope="row">A local server that listed its tools before</th><td>Its tools are offered at once from the kept list, and it starts at the first call. Until then its state is <code translate="no">standby</code>.</td></tr>
-<tr><th scope="row">Not used for 30 minutes</th><td>A local server is stopped. Its tools stay available and the next call starts it again.</td></tr>
+<tr><th scope="row">Not used for 30 minutes</th><td>A local server is stopped. Its tools stay available and the next call starts it again. <code translate="no">"idle_minutes"</code> ("Stop after") sets another time; OpenProgram looks every five minutes.</td></tr>
+<tr id="project-scope"><th scope="row"><code translate="no">"projects": ["ID"]</code> ("Used in")</th><td>Only the conversations of that project are offered the server's tools, resources and prompts, and other agents do not get it through the gateway. Without it, every conversation. The project's ID is on its <strong>Info</strong> tab.</td></tr>
+<tr><th scope="row"><code translate="no">"cwd": "FOLDER"</code> ("Start folder")</th><td>A local server starts in this folder instead of OpenProgram's own.</td></tr>
 <tr><th scope="row"><code translate="no">"keep_running": true</code> ("Keep running")</th><td>The server starts with OpenProgram and is not stopped. Use it for one that holds state between calls, such as an open browser.</td></tr>
 <tr><th scope="row">The connection drops</th><td>The tools stay listed; the server is connected again and a call waits for that.</td></tr>
 <tr><th scope="row">A remote server</th><td>Connects when OpenProgram starts and stays connected</td></tr>
@@ -51,7 +84,14 @@ openprogram mcp show drawio</code></pre>
 <p>The kept list is used for the same command and environment only, and for 7 days after the server last ran.</p>
 <h2 id="long-calls">Long calls</h2>
 <p>A call that takes longer than 2 minutes goes on in the background, and one the server runs as an MCP task does so after 5 seconds. The agent continues with other work and gets the result when the call ends.</p>
-<p>Meanwhile the Running panel lists the call with its progress and a Stop button. A task of a remote server is followed again after a restart of OpenProgram, if the server still knows it. A sub-agent waits for its calls.</p>
+<p>Meanwhile the Running panel lists the call with its progress and a Stop button. Images in the result appear with the agent's reply and in the Running panel. A sub-agent waits for its calls.</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Meanwhile</th><th scope="col">What happens to the call</th></tr></thead>
+<tbody>
+<tr><th scope="row">The connection drops, OpenProgram restarts, or a new sign-in is needed</th><td>A task of a remote server goes on there. It is followed as soon as the server is connected, for up to 24 hours; the Running panel says what it waits for. Any other call ends, and its result says that the outcome is not known.</td></tr>
+<tr><th scope="row">The server is removed or switched off, or its address changes</th><td>The call ends at once with that reason, and the server is asked to stop its task</td></tr>
+</tbody>
+</table>
 <h2 id="where-the-config-lives">Configuration</h2>
 <p><code translate="no">~/.openprogram/mcp_servers.json</code> (with <code translate="no">--profile &lt;name&gt;</code>, <code translate="no">~/.openprogram-&lt;name&gt;/mcp_servers.json</code>):</p>
 <pre translate="no" tabindex="0"><code>{
@@ -88,18 +128,21 @@ openprogram mcp show drawio</code></pre>
 <tbody>
 <tr><th scope="row"><code translate="no">none</code></th><td>Nothing</td></tr>
 <tr><th scope="row"><code translate="no">bearer</code></th><td><code translate="no">token</code></td></tr>
-<tr><th scope="row"><code translate="no">oauth</code></th><td>OAuth 2.1 PKCE. Servers with dynamic client registration need nothing; others need <code translate="no">client_id</code> and <code translate="no">client_secret</code>.</td></tr>
+<tr><th scope="row"><code translate="no">oauth</code></th><td>OAuth 2.1 PKCE. Servers with dynamic client registration need nothing. Others need <code translate="no">client_id</code>, mostly <code translate="no">client_secret</code>, and a <code translate="no">redirect_port</code>: the address to register is <code translate="no">http://127.0.0.1:PORT/callback</code>, or with <code translate="no">"redirect_host": "localhost"</code> the same with <code translate="no">localhost</code>. <code translate="no">scope</code> limits what is asked for.</td></tr>
 </tbody>
 </table>
 <h3 id="oauth-sign-in-happens-once">OAuth sign-in happens once</h3>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">When</th><th scope="col">What happens</th></tr></thead>
 <tbody>
-<tr><th scope="row">First connection</th><td>Opens the consent page and captures the redirect on localhost; waits four minutes for you</td></tr>
+<tr><th scope="row">First connection</th><td>Opens the consent page and captures the redirect on this computer; waits four minutes for you</td></tr>
+<tr><th scope="row">The server registers no clients by itself</th><td>The connection says so. Register a client with the maker of the server and enter its ID and a redirect port under <strong>Edit</strong>.</td></tr>
 <tr><th scope="row">Saved</th><td>Tokens, the client registration and discovered endpoints, in <code translate="no">~/.openprogram/mcp_tokens/&lt;server&gt;.json</code> (mode <code translate="no">0600</code>)</td></tr>
 <tr><th scope="row">Later connections</th><td>Reuse them; an expired token renews silently</td></tr>
 <tr><th scope="row">Refresh token rejected</th><td>The server is shown as needing a sign-in. The browser opens when you press <strong>Connect again</strong> or <strong>Re-authenticate</strong>, or run <code translate="no">openprogram mcp restart NAME</code>, not during a conversation</td></tr>
-<tr><th scope="row">Switch accounts</th><td><code translate="no">POST /api/mcp/servers/{name}/auth/clear</code> wipes the state and restarts the server</td></tr>
+<tr><th scope="row">The address of a server changes</th><td>Its sign-in is forgotten once the change is saved; a change cancelled during the new sign-in keeps it. For another host, stored headers, tokens and client secrets have to be entered again.</td></tr>
+<tr><th scope="row"><span id="switch-accounts">Switch accounts</span></th><td>Press <strong>Sign in again</strong> in the server's details, or run <code translate="no">openprogram mcp signin NAME</code> or <code translate="no">/mcp signin NAME</code>. The present sign-in is used again if you cancel, the new one is refused or OpenProgram restarts meanwhile.</td></tr>
+<tr><th scope="row">Two accounts at the same time</th><td>Add the same address a second time under another name with <strong>Add MCP server</strong></td></tr>
 </tbody>
 </table>
 <h2 id="serve-openprogram-over-mcp">Serve OpenProgram over MCP</h2>

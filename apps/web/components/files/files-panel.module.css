@@ -331,6 +331,16 @@
     display: none;
   }
 }
+@container (max-width: 380px) {
+  .treeSearchPanel[data-search-options="4"] [data-search-toggle-label] {
+    display: none;
+  }
+}
+@container (max-width: 680px) {
+  .treeSearchPanel[data-search-options="6"] [data-search-toggle-label] {
+    display: none;
+  }
+}
 .treeSearchCount {
   min-width: 38px;
   padding: 0 3px;
@@ -476,6 +486,40 @@
   font-size: var(--right-panel-meta-size, var(--fs-xs));
   color: var(--text-secondary);
 }
+
+/* A text search lists the lines it found under the file each is in. */
+.textMatchesStale { opacity: 0.55; }
+.textMatchFileName {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  height: var(--ui-button-h-sm);
+  padding: 0 6px;
+  font-size: var(--right-panel-text-size, var(--fs-sm));
+  color: var(--text-secondary);
+}
+.textMatchLine {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  padding: 0 6px;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  color: var(--text-secondary);
+  text-align: left;
+  white-space: pre;
+  cursor: pointer;
+}
+.textMatchLine:hover { color: var(--text-bright); background: var(--bg-hover); }
+.textMatchLine:focus-visible { outline: 1px solid var(--focus-ring); outline-offset: -1px; }
+.textMatchLine.treeRowSelected { color: var(--text-bright); background: var(--bg-tertiary); }
+.textMatchNumber { flex-shrink: 0; min-width: 28px; color: var(--text-muted); text-align: right; }
 
 /* Files retains the shared Explorer controls, with a separate path row. */
 .filePathRow { display: flex; align-items: center; min-width: 0; min-height: 30px; gap: 4px; }

@@ -8,6 +8,7 @@ here, in steps taken in this order::
     stopped = await call.admit()            # raises whatever keeps it from running
     result = await call.execute(cancel)     # the tool; only an admitted call runs
     result = screening.screen(call.tool_call, result)
+    result = await call.ask_after(result)   # what the hooks say of the result
     result = call.finish(result)            # what the hooks said about this call
     call.report(result)                     # tool.after, tool.failed
 
@@ -19,6 +20,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import sys
 import time
 from contextvars import ContextVar
 from typing import Any, Awaitable, Callable, Iterator, Sequence
@@ -52,6 +54,14 @@ async def _nothing_to_record() -> None:
 
 def _no_update(*_args: Any, **_kwargs: Any) -> None:
     return None
+
+
+def _misnamed_secret(arguments: Any) -> str:
+    """What is wrong with a call that names a hidden secret the reply could not be given back.
+
+    Only the module that hides them can tell; not loaded, no reply came through it."""
+    redaction = sys.modules.get("openprogram.models.providers.request_hygiene.redaction")
+    return redaction.misnamed_placeholder(arguments) if redaction is not None else ""
 
 
 class GuardedToolCall:
@@ -127,6 +137,8 @@ class GuardedToolCall:
         self._ran_early: tuple[float, float] | None = None
         self._stop: str | None = None
         self._from_below: list[str] = []
+        #: What the hooks asked after the tool ran want the model to know.
+        self._said_after: list[str] = []
         self._check(tool_call.arguments if arguments is None else arguments)
 
     def _check(self, arguments: Any) -> None:
@@ -141,6 +153,11 @@ class GuardedToolCall:
         except Exception as exc:
             self.problem = exc
             return
+        if self.parent is None:
+            misnamed = _misnamed_secret(self.checked)
+            if misnamed:
+                self.problem = ValueError(misnamed)
+                return
         other = tool_profiles.named_call(self.tool.name, self.checked)
         if other is None:
             return
@@ -429,6 +446,37 @@ class GuardedToolCall:
 
     # -- after the tool ran ---------------------------------------------------
 
+    async def ask_after(self, result: AgentToolResult) -> AgentToolResult:
+        """Ask the hooks of a call that ran what the model should know of ``result``.
+
+        A reason to deny and any context go to :meth:`finish`, which attaches
+        them; the tool's work stands. A hook may also give the text the model
+        reads instead, or end the run here. A call that never started, and one
+        the run was stopped under, is not asked about.
+        """
+        if self.named is not None:
+            result = await self.named.ask_after(result)
+        kind = "tool.finished_with_error" if result.is_error else "tool.finished"
+        bus = get_event_bus()
+        if not self.execution.started or not bus.has_gates(kind) \
+                or run_was_stopped(self.cancel_event, self.raise_if_stopped):
+            return result
+        text = text_of(result)
+        event = make_event(kind, self._origin, self._about(
+            args=self.tool_call.arguments,
+            **({"error_text": text} if result.is_error else {"result_text": text})))
+        reasons = (await bus.emit_gate_async(event)).reasons
+        answers = get_hook_directives(event)
+        said = merge_hook_directives(answers) if answers else HookDirective()
+        self._said_after += [note for note in (*reasons, said.system_message, said.additional_context)
+                             if isinstance(note, str) and note.strip()]
+        if said.updated_output is not None:
+            result = _marked(result, "hook_updated_output").model_copy(
+                update={"content": [TextContent(text=said.updated_output)]})
+        if not said.continue_run:
+            self._stop_here(said.stop_reason)
+        return result
+
     def finish(self, result: AgentToolResult) -> AgentToolResult:
         """``result`` with what the hooks said about this call: input they
         rewrote is marked, output they hide is replaced, and what they want
@@ -446,7 +494,7 @@ class GuardedToolCall:
                 )
             notes = [note for note in (directive.system_message, directive.additional_context)
                      if isinstance(note, str) and note.strip()]
-        notes += self._from_below
+        notes += [*self._said_after, *self._from_below]
         if self.parent is not None:
             return self._hand_up(result, notes)
         if notes:
@@ -477,7 +525,8 @@ class GuardedToolCall:
         text = text_of(result)
         ran = {} if self._ran_early is None else {
             "ran_early": dict(zip(("started_at", "ended_at"), self._ran_early, strict=True))}
-        emit_safe("tool.after", "tool", self._about(is_error=result.is_error, result_text=text, **ran))
+        emit_safe("tool.after", "tool", self._about(
+            args=self.tool_call.arguments, is_error=result.is_error, result_text=text, **ran))
         if result.is_error:
             emit_safe("tool.failed", "tool", self._about(args=self.tool_call.arguments, error_text=text[:2000]))
 

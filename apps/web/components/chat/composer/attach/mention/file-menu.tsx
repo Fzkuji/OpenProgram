@@ -20,6 +20,7 @@ import { TabFavicon } from "@/components/center-tabs/strip/tab-favicon";
 import { FillIcon } from "@/components/ui/fill-icon";
 import { GROUP_LABEL, itemCls, MENU_NOTE, MENU_PANEL } from "@/components/ui/menu/menu-styles";
 import { cn } from "@/lib/utils";
+import { searchProblemText, type SearchProblem } from "@/lib/files/search-problem";
 import { windowIcons } from "@/lib/desktop/embedded-window/embedded-window";
 
 import { mentionHost, mentionKey, type Mention } from "./mention-sources";
@@ -47,10 +48,12 @@ interface FileMenuProps {
   onPick: (item: FileMatch) => void;
   loading: boolean;
   query: string;
+  /** Why the files are not all of them, or why there are none. */
+  problem?: SearchProblem | null;
 }
 
 export function FileMenu({
-  items, selectedIndex, position, onHover, onPick, loading, query,
+  items, selectedIndex, position, onHover, onPick, loading, query, problem,
 }: FileMenuProps) {
   const { text } = useTranslation();
   const panelRef = useRef<HTMLDivElement>(null);
@@ -106,7 +109,7 @@ export function FileMenu({
         <div className={MENU_NOTE}>
           {text("Searching...", "搜索中...")}
         </div>
-      ) : items.length === 0 ? (
+      ) : items.length === 0 ? problem ? null : (
         <div className={MENU_NOTE}>
           {query
             ? text(`Nothing matches "${query}"`, `没有匹配“${query}”的内容`)
@@ -173,6 +176,9 @@ export function FileMenu({
           );
         })
       )}
+      {problem && !loading ? (
+        <div role="status" className={cn(MENU_NOTE, "whitespace-normal")}>{searchProblemText(text, problem)}</div>
+      ) : null}
     </div>
   );
   return createPortal(content, document.body);

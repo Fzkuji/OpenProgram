@@ -126,6 +126,8 @@ def resolve_targets(row: dict[str, Any]) -> list[Target]:
             if not agent or not isinstance(records, dict):
                 continue
             for record in records.values():
+                if isinstance(record, dict) and record.get("machine"):
+                    continue  # kept by the agent of another machine, which no app here shows
                 if isinstance(record, dict) and record.get("thread_id"):
                     add(agent, str(record["thread_id"]), via=record.get("via"))
 

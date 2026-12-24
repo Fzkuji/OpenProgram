@@ -86,11 +86,16 @@ openprogram config set model_fallback.models '["anthropic/claude-sonnet-5-5", "o
 <tr><th scope="row">You go on yourself</th><td>A new message, sending the message again or a rewind drops the continuation</td></tr>
 <tr><th scope="row">The limit comes back</th><td>At most three continuations in a row, then the card offers <strong>Continue after the reset</strong></td></tr>
 <tr><th scope="row">OpenProgram restarts</th><td>The continuation is kept. After more than a day past the reset, it waits for <strong>Continue now</strong></td></tr>
-<tr><th scope="row">A <a href="../capabilities/goal.html">Goal</a> met the limit</th><td>The Goal continues with its next turn</td></tr>
+<tr><th scope="row">A <a href="../capabilities/goal.html">Goal</a> met the limit</th><td>The Goal continues with its next turn. A turn that was checking whether the Goal is reached checks again</td></tr>
+<tr><th scope="row">You choose another model meanwhile</th><td>The continued turn takes it, and also an effort, Fast, Sandbox or permission mode chosen since then</td></tr>
+<tr><th scope="row">A <a href="../capabilities/reminders.html">scheduled task</a> met the limit</th><td>The run starts again after the reset, unless the task's next time came first or the task was switched off. Its row under the task's runs says when</td></tr>
+<tr><th scope="row">A sub-agent or a check-in met the limit</th><td>Not continued. The agent that started the sub-agent is told the reset time; the next check-in goes on</td></tr>
+<tr><th scope="row"><code translate="no">openprogram --print</code> met the limit</th><td>The command ends. It prints whether the conversation continues by itself in OpenProgram, or the reset time and the command to go on</td></tr>
 <tr><th scope="row">No reset time given, or more than eight days away</th><td>Nothing continues by itself. A spent balance never does</td></tr>
 </tbody>
 </table>
-<p class="note">The continued turn has the model, tools and permissions of the turn that stopped. Turn it off under Settings → Model Services → Behavior, or with <code translate="no">openprogram config set limits.auto_continue false</code>.</p>
+<p>In the terminal the line above the input shows the time; <code translate="no">/continue cancel</code> cancels and <code translate="no">/continue</code> asks for it again. A <a href="../integrations/channels.html#chat-commands">chat channel</a> gets the time with the error, the same two commands, and the continued reply.</p>
+<p class="note">Otherwise the continued turn has the model, tools and permissions of the turn that stopped. Turn it off under Settings → Model Services → Behavior, or with <code translate="no">openprogram config set limits.auto_continue false</code>.</p>
 <h2 id="redacting-secrets-in-requests">Redacting secrets in requests</h2>
 <p>On by default. Before each request to a model provider, also one of an agent connected through the model gateway, these become placeholders such as <code translate="no">[[SECRET_3f9a1c2b]]</code>:</p>
 <ul>
@@ -98,7 +103,43 @@ openprogram config set model_fallback.models '["anthropic/claude-sonnet-5-5", "o
 <li>Private key blocks</li>
 <li>A random-looking value in <code translate="no">DB_PASSWORD=…</code>, <code translate="no">api_key: …</code>, <code translate="no">Authorization: Bearer …</code>, <code translate="no">postgres://user:password@host</code> and similar</li>
 </ul>
-<p class="note">The reply and its tool calls get real values back first, so a command or an edit written with <code translate="no">[[SECRET_3f9a1c2b]]</code> uses the key itself. The real values are kept in memory only. A password in free text with no name before it, or one made of plain words, is sent as is.</p>
+<p>The reply and its tool calls get real values back first, so a command or an edit written with <code translate="no">[[SECRET_3f9a1c2b]]</code> uses the key itself, with the quotes and escapes the place needs. Your chat and your files always hold the real values.</p>
+<p>A tool call that names a placeholder of no known value does not run, so no placeholder ends up in a file; the model is told to read the value again.</p>
+<h3 id="see-and-allow-a-hidden-secret">See and allow a hidden secret</h3>
+<p>Once something was hidden in a chat, <strong>1 hidden</strong> appears above the message box. It lists each secret by kind, name and place, never by value. Choose what the provider gets:</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Choice</th><th scope="col">What the provider gets</th></tr></thead>
+<tbody>
+<tr><th scope="row">Hidden</th><td>The placeholder</td></tr>
+<tr><th scope="row">Show for one reply</th><td>The real value in the running reply, or in the next one</td></tr>
+<tr><th scope="row">Show in <em>project</em></th><td>The real value in every chat of this project</td></tr>
+<tr><th scope="row">Always show</th><td>The real value everywhere, also for agents on the model gateway</td></tr>
+</tbody>
+</table>
+<p>To take it back, choose <strong>Hidden</strong> again, or <strong>Hide again</strong> in Settings. In the terminal <code translate="no">/redaction</code> lists them, <code translate="no">/redaction show 3f9a1c2b once</code> allows one and <code translate="no">/redaction hide 3f9a1c2b</code> takes that back. A phone shows the list in the web page; the iPhone app has only the switch, in its settings.</p>
+<h3 id="hide-something-of-your-own">Hide something of your own</h3>
+<p>Select the text in the chat and choose <strong>Hide from providers</strong>: from the next request on they get a placeholder. The notice has <strong>Undo</strong>. A request already sent held the text.</p>
+<p>Settings → Model Services → Behavior → <strong>Hidden secrets</strong> adds a value, such as a password made of plain words, or a pattern such as <code translate="no">acme_live_*</code>: <code translate="no">*</code> stands for any run of letters, digits, <code translate="no">-</code> and <code translate="no">_</code>, <code translate="no">?</code> for one of them.</p>
+<p>The same section shows how often a value was replaced in the last 30 days and which you allow. <strong>Check a text</strong> there shows what a request would hide of a text you paste, and stores nothing.</p>
+<pre translate="no"><code>openprogram redaction                                # what was hidden, your entries, allowed values
+openprogram redaction add "Moon password"            # asks for the value, without showing it
+openprogram redaction add Acme --pattern 'acme_*'
+openprogram redaction check .env                     # what a request would hide of a file, by line
+openprogram redaction allow 3f9a1c2b --project shop</code></pre>
+<h3 id="what-is-stored">What is stored</h3>
+<ul>
+<li>Your own entries, like API keys: in this profile, readable by you alone, in a backup only with credentials included</li>
+<li>For an allowed value, a keyed hash, not the value</li>
+<li>For the lists and counts, the kind, the name and the time. A <a href="../interfaces/web.html#private-chat">private chat</a> leaves only its share of the counts</li>
+<li>Values that reasoning only the provider can read may still name: encrypted, up to 30 days after their last use, never in a backup. Deleting the chat, or <strong>Remove them</strong> in the section, removes them</li>
+</ul>
+<h3 id="what-is-not-hidden">What is not hidden</h3>
+<ul>
+<li>A password in free text with no name before it, or one made of plain words. Add it as an entry of your own</li>
+<li>What Claude Code, Codex and other agents send on their own sign-in. Their requests go from their program straight to the provider. Requests of an agent connected through the model gateway are covered, also those of ChatGPT's own models in Codex</li>
+<li>Files sent as files: images, audio and uploads to a provider's file storage</li>
+</ul>
+<p class="note">A text to be embedded, drawn, read aloud or searched for is covered too. A web search, a drawing and a voice get the text without the secret, since a placeholder is of no use there.</p>
 <p>To turn it off, use <strong>Redact secrets in requests</strong> under Settings → Model Services → Behavior, or <code translate="no">openprogram config set privacy.redact_requests false</code>. <strong>Redact email addresses in requests</strong> (<code translate="no">privacy.redact_emails</code>), off by default, includes email addresses.</p>
 <h2>Library use</h2>
 <pre translate="no"><code>from openprogram.runtime.agent.runtime.factory import create_runtime

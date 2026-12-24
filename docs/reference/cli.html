@@ -25,6 +25,7 @@
 <tr><th scope="row"><code translate="no">--profile PROFILE</code></th><td>State directory <code translate="no">~/.openprogram-&lt;name&gt;/</code>; same as <code translate="no">OPENPROGRAM_PROFILE</code></td></tr>
 <tr><th scope="row"><code translate="no">--no-alt-screen</code></th><td>Inline TUI, keeps terminal scrollback</td></tr>
 <tr><th scope="row"><code translate="no">--screen-reader</code></th><td>Inline assistive-technology mode, no mouse tracking</td></tr>
+<tr><th scope="row"><code translate="no">--private</code></th><td>Start the terminal chat with a <a href="../interfaces/tui.html#private-chat">private chat</a>. With <code translate="no">--print</code>, the conversation of the call is deleted once its output and files are written; if that is not confirmed, stderr says so. Not with <code translate="no">--resume</code> or <code translate="no">--continue</code></td></tr>
 <tr><th scope="row"><code translate="no">--version</code></th><td>Prints the version</td></tr>
 </tbody>
 </table>
@@ -32,7 +33,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Command</th><th scope="col">Does</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">tui</code> (alias <code translate="no">chat</code>)</th><td>Launches the Ink terminal UI directly on Windows, macOS or Linux; terminals without raw input fall back to Rich. Takes <code translate="no">--print</code>, <code translate="no">--json-schema</code>, <code translate="no">--model</code>, <code translate="no">--effort</code>, <code translate="no">--usage-file</code>, <code translate="no">--transcript-file</code>, <code translate="no">--resume</code>, <code translate="no">--no-alt-screen</code>, <code translate="no">--screen-reader</code>.</td></tr>
+<tr><th scope="row"><code translate="no">tui</code> (alias <code translate="no">chat</code>)</th><td>Launches the Ink terminal UI directly on Windows, macOS or Linux; terminals without raw input fall back to Rich. Takes <code translate="no">--print</code>, <code translate="no">--json-schema</code>, <code translate="no">--model</code>, <code translate="no">--effort</code>, <code translate="no">--usage-file</code>, <code translate="no">--transcript-file</code>, <code translate="no">--resume</code>, <code translate="no">--no-alt-screen</code>, <code translate="no">--screen-reader</code>, <code translate="no">--private</code>.</td></tr>
 <tr><th scope="row"><code translate="no">web</code></th><td>Starts the service and opens <code translate="no">http://localhost:18100</code>. <code translate="no">--web-port</code> (this run; default stored preference, then 18100), <code translate="no">--no-browser</code>. <code translate="no">web auth-url</code> prints an authenticated link.</td></tr>
 <tr><th scope="row"><code translate="no">acp</code></th><td>Agent Client Protocol server. <code translate="no">--agent</code>, <code translate="no">--permission</code>.</td></tr>
 </tbody>

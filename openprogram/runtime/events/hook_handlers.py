@@ -122,8 +122,10 @@ def denial(status: int, text: str) -> str | None:
 
 
 def make_http_gate(url: str, timeout_s: float = DEFAULT_TIMEOUT_S, *,
-                   headers: Any = None, allow_env_expansion: bool = True) -> Callable:
-    """A gate that posts the event to ``url`` and reads the decision."""
+                   headers: Any = None, allow_env_expansion: bool = True, fail_closed: bool = False) -> Callable:
+    """A gate that posts the event to ``url`` and reads the decision.
+
+    ``fail_closed`` refuses the action when no usable answer comes."""
     def gate(ev):
         from openprogram.runtime.events.hook_protocol import (
             parse_hook_json_output,
@@ -138,14 +140,17 @@ def make_http_gate(url: str, timeout_s: float = DEFAULT_TIMEOUT_S, *,
                 timeout_s,
             )
         except Exception as exc:  # noqa: BLE001 - a broken hook must not brick the action
-            _log.warning("http gate failed (fail-open): %s: %s", url, exc)
-            return None
+            _log.warning("http gate failed (%s): %s: %s", "fail-closed" if fail_closed else "fail-open", url, exc)
+            return f"hook {url} did not answer: {exc}" if fail_closed else None
         directive = parse_hook_json_output(text, hook_name=url)
         if directive is not None:
             record_hook_directive(ev, directive)
             if directive.decision == "deny":
                 return directive.reason or "denied by hook"
-        return denial(status, text)
+        refused = denial(status, text)
+        if refused is None and fail_closed and not 200 <= status < 300:
+            return f"hook {url} answered {status}"
+        return refused
     return gate
 
 
@@ -279,7 +284,8 @@ def subscriber(
             return None
         headers = entry.get("headers")
         if kind == "gate":
-            return "gate", make_http_gate(url, timeout, headers=headers, allow_env_expansion=allow_env_expansion)
+            return "gate", make_http_gate(url, timeout, headers=headers, allow_env_expansion=allow_env_expansion,
+                                          fail_closed=entry.get("fail_closed") is True)
         return "notify", make_http_notifier(url, timeout, headers=headers, allow_env_expansion=allow_env_expansion)
     if hook_type == "prompt":
         prompt = entry.get("prompt")

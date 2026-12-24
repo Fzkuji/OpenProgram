@@ -146,6 +146,7 @@ contextBridge.exposeInMainWorld("openprogramDesktop", {
     insert: (payload) => ipcRenderer.invoke("dictation:insert", payload),
     failed: (id) => ipcRenderer.send("dictation:failed", id),
     close: () => ipcRenderer.send("dictation:close"),
+    openSettings: (page) => ipcRenderer.send("dictation:settings", page),
     onRun: (cb) => fanOut("dictation:run", cb),
     onFinish: (cb) => fanOut("dictation:finish", cb),
   },
@@ -197,17 +198,24 @@ contextBridge.exposeInMainWorld("openprogramDesktop", {
   editors: {
     list: () => ipcRenderer.invoke("editors:list"),
     choose: (id) => ipcRenderer.invoke("editors:choose", id),
+    // One more editor, described by the user: `{name, command}`, or null to remove it.
+    setCustom: (editor) => ipcRenderer.invoke("editors:set-custom", editor),
+    pickProgram: () => ipcRenderer.invoke("editors:pick-program"),
     open: (target, options) => ipcRenderer.invoke("editors:open", target, options),
   },
   // The language chosen in the page, for the tray menu (main/app-language.js).
   setLanguage: (language) => ipcRenderer.send("app:language", language),
   // Folders and files opened from the Explorer menu (main/windows/open-path.js).
   onOpenPath: (cb) => fanOut("open-path:deliver", cb),
+  // A settings page another surface of the App asks for (main/windows/dictation.js).
+  onOpenSettings: (cb) => fanOut("settings:open", cb),
   // Windows only (main/windows/window-shell.js). Without a value they answer the state.
   pinWindow: process.platform === "win32"
     ? (pinned) => ipcRenderer.invoke("window:pin", pinned) : undefined,
   startAtLogin: process.platform === "win32"
     ? (enabled) => ipcRenderer.invoke("app:start-at-login", enabled) : undefined,
+  explorerMenu: process.platform === "win32"
+    ? (enabled) => ipcRenderer.invoke("app:explorer-menu", enabled) : undefined,
   // Close this window (Chrome parity: closing the last tab closes the window).
   closeWindow: () => ipcRenderer.send("window:close-self"),
   // Move this window by a pixel delta (single-tab drag = move the window).
@@ -400,6 +408,9 @@ contextBridge.exposeInMainWorld("openprogramDesktop", {
     forget: (id) => ipcRenderer.send("terminal:forget", id),
     shells: () => ipcRenderer.invoke("terminal:shells"),
     setDefaultShell: (id) => ipcRenderer.invoke("terminal:set-default-shell", id),
+    setClaudeShell: (id) => ipcRenderer.invoke("terminal:set-claude-shell", id),
+    // Whether the text and the folder are kept for the next start; without a value the state.
+    keepText: (keep) => ipcRenderer.invoke("terminal:keep-text", keep),
     onData: (cb) => {
       const listener = (_event, payload) => cb(payload);
       ipcRenderer.on("terminal:data", listener);

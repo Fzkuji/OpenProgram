@@ -432,9 +432,29 @@ def _session_stop(
     return out
 
 
+def _conversation_tool(name: str) -> Any:
+    """A tool outside agents are given for their conversation; None when it is turned off."""
+    from openprogram.programs._host.runtime import current_tool, get
+    from openprogram.programs.tools.disabled import read_disabled_tools
+    found = None if name in read_disabled_tools() else get(name)
+    return current_tool(found) if found is not None else None
+
+
+def _conversation_tools(turn: str) -> list[dict[str, Any]]:
+    from openprogram.runtime.harnesses import host_tools
+    return host_tools.listed(turn)
+
+
+def _call_conversation_tool(turn: str, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+    from openprogram.runtime.harnesses import host_tools
+    return host_tools.call(turn, name, arguments)
+
+
 def register_ports() -> None:
     """Hands the servers what they run from above the models layer."""
     from openprogram.models.gateway import own_mcp_port
+    from openprogram.runtime.harnesses import host_tools
+    host_tools.register(_conversation_tool)
     own_mcp_port.register(
         web_search=_web_search,
         web_fetch=_web_fetch,
@@ -447,6 +467,8 @@ def register_ports() -> None:
         session_create=_session_create,
         session_manage=_session_manage,
         session_stop=_session_stop,
+        conversation_tools=_conversation_tools,
+        call_conversation_tool=_call_conversation_tool,
     )
 
 

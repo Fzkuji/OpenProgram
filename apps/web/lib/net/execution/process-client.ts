@@ -29,10 +29,14 @@ export type ManagedProcess = {
   background?: boolean;
   /** What the command does, in the model's words ("Evaluate 100 samples"). */
   title?: string | null;
+  /** The page a web preview serves, once its server answers. */
+  page?: string | null;
   /** How far it is, read from its output (openprogram/host/processes/progress.py). */
   progress?: ProcessProgress | null;
   /** The last line of output with text, without escape codes. */
   last_line?: string | null;
+  /** The images of a tool call's result, as files of the conversation. */
+  images?: { path: string; mime: string }[];
   /** The sub-agents its execution is part of, nearest first; on a listed program only. */
   sub_agents?: string[];
 };

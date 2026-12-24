@@ -11,27 +11,29 @@ import { installDom, render } from "../_support/dom.mjs";
 installLoader({
   stubs: {
     "@/lib/i18n": STUBS.i18n,
-    "@/lib/net/fetch-client": "export const jsonFetch = (url, init) => globalThis.__rewrite(url, JSON.parse(init.body));",
+    "@/lib/net/fetch-client": "export class HttpError extends Error { constructor(message, status, code) { super(message); this.code = code; } } export const jsonFetch = (url, init) => globalThis.__rewrite(url, JSON.parse(init.body));",
     "@/components/chat/composer/voice/use-voice-input": `
       import { useState } from "react";
       export function useVoiceInput(options) {
         const [state, setState] = useState("idle");
         const [sendReady, setSendReady] = useState(null);
-        globalThis.__voice = { ...options, state, setState, setSendReady };
+        const [levels, setLevels] = useState([]);
+        globalThis.__voice = { ...options, state, setState, setSendReady, setLevels };
         return {
-          state, sendReady, levels: [],
+          state, sendReady, levels,
           start: async () => setState("recording"),
           stop: () => setState("idle"),
           finishAndSend: () => setState("finishing"),
         };
       }`,
-    "@/components/chat/composer/voice/voice-controls": "export const VoiceStrip = () => null;",
+    "@/components/chat/composer/voice/voice-controls": "export const STRIP_ROOM = ''; export const VoiceStrip = () => null;",
     "@/components/solar-icons": "export const SolarIcon = () => null;",
   },
 });
 installDom({ pathname: "/menu-overlay/dictation" });
 const { createElement } = await import("react");
 const { default: DictationPage } = await import("../../app/menu-overlay/dictation/page.tsx");
+const { TOAST_EVENT } = await import("../../lib/format-utils/toast.ts");
 
 const wait = () => new Promise((resolve) => setTimeout(resolve, 5));
 
@@ -44,6 +46,7 @@ async function openBox(run, answer = null) {
       insert: async (payload) => { calls.push(["insert", payload]); return answer; },
       failed: (id) => calls.push(["failed", id]),
       close: () => calls.push(["close"]),
+      openSettings: (page) => calls.push(["settings", page]),
       onRun: () => () => {},
       onFinish: (listener) => { finish = listener; return () => {}; },
     },
@@ -68,6 +71,11 @@ async function openBox(run, answer = null) {
       globalThis.__voice.setState("idle");
       await wait();
     }),
+    toast: (message, href) => view.act(() => window.dispatchEvent(
+      Object.assign(new window.Event(TOAST_EVENT), { detail: { message, link: href ? { label: "Settings", href } : undefined } }))),
+    heard: () => view.act(() => globalThis.__voice.setLevels([{ level: 0.8, speaking: true }])),
+    button: (name) => [...view.container.querySelectorAll("button")].find((node) => node.textContent === name),
+    press: (name) => view.act(() => [...view.container.querySelectorAll("button")].find((node) => node.textContent === name).click()),
     type: (value) => view.act(() => props(view.container.querySelector("textarea")).onChange({ target: { value } })),
     enter: () => view.act(async () => {
       props(view.container.querySelector("textarea")).onKeyDown({ key: "Enter", nativeEvent: {}, preventDefault() {} });
@@ -96,6 +104,47 @@ test("a recording that fails keeps the words it has, and says so when it has non
   await box.broke("");
   assert.deepEqual(box.calls, [["failed", 1]]);
   await box.close();
+});
+
+test("words that are written while a phrase is missing leave the reason in the box", async () => {
+  const box = await openBox({}, "written");
+  await box.toast("Could not reach the worker to transcribe.");
+  await box.broke("first phrase");
+  assert.deepEqual(box.calls, [["insert", { id: 1, text: "first phrase", keep: true }]]);
+  assert.match(box.says(), /Could not reach the worker to transcribe\. The rest was written\./);
+  await box.close();
+});
+
+test("speech without recognized words is said, and a missing engine leads to its settings page", async () => {
+  let box = await openBox();
+  assert.equal(globalThis.__voice.mayDownload, false, "a dictation does not wait for a model of 500 MB");
+  await box.heard();
+  await box.finish();
+  await box.transcribed("");
+  assert.match(box.says(), /No words were recognized/);
+  assert.deepEqual(box.calls, [["failed", 1]]);
+  await box.close();
+  box = await openBox();
+  assert.equal(box.button("Settings"), undefined);
+  await box.toast("The speech model is not downloaded yet.", "/settings/features");
+  await box.broke("");
+  assert.match(box.says(), /not downloaded yet/);
+  await box.press("Settings");
+  assert.deepEqual(box.calls.at(-1), ["settings", "features"]);
+  await box.close();
+});
+
+test("each reason for a copied text has its own words", async () => {
+  for (const [reason, words] of [
+    ["not-pasted", /did not take the text\. Copied/], ["no-access", /Copied.*Accessibility/],
+    ["keys-held", /still held down\. Copied/], ["unsupported", /^Copied/],
+  ]) {
+    const box = await openBox({}, reason);
+    await box.finish();
+    await box.transcribed("hello");
+    assert.match(box.says(), words);
+    await box.close();
+  }
 });
 
 test("text that could not be written is announced as copied", async () => {

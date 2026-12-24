@@ -1209,6 +1209,7 @@ def run_turn_via_worker(
     on_stream_event: Callable[[dict], None] | None = None,
     on_status: Callable[[str, str | None, dict], None] | None = None,
     reply_deadline: ReplyDeadline | None = None,
+    private: bool = False,
 ) -> WorkerTurn:
     """Send one chat turn to the worker and wait for its result.
 
@@ -1253,6 +1254,10 @@ def run_turn_via_worker(
     operation that would ask for approval is refused at once and the
     question tool is not offered, so the turn never waits on a card no one
     will answer.
+
+    ``private`` starts a private conversation; the caller deletes it. Until
+    then every connection says that it is open, so a Worker that restarts
+    meanwhile keeps it.
     """
     from websockets.exceptions import ConnectionClosed
 
@@ -1282,6 +1287,8 @@ def run_turn_via_worker(
         command["project_id"] = project_id
     if non_interactive:
         command["interaction"] = "non-interactive"
+    if private:
+        command["private"] = True
     payload = _response_format_payload(response_format)
     if payload is not None:
         command["response_format"] = payload
@@ -1296,6 +1303,8 @@ def run_turn_via_worker(
         if on_request is not None:
             on_request(request_id)
         try:
+            if private:
+                _keep_private(ws, session_id)
             relay.pending.write(ws)
         except KeyboardInterrupt:
             raise relay.stop(ws, find) from None
@@ -1315,6 +1324,8 @@ def run_turn_via_worker(
                     raise relay.unknown("The connection closed before acknowledgement") from exc
                 try:
                     ws = _reattach(relay, find, exc)
+                    if private:
+                        _keep_private(ws, session_id)
                 except WorkerTurnStopped:
                     raise
                 except KeyboardInterrupt:
@@ -1381,6 +1392,12 @@ def compact_via_worker(endpoint, session_id: str, *,
         )
     finally:
         _close(ws, deadline)
+
+
+def _keep_private(ws, session_id: str) -> None:
+    """Say that this connection has the private conversation open (``server_runtime.private_chats.set_open``)."""
+    with contextlib.suppress(Exception):  # A closed connection shows at the next frame.
+        ws.send(json.dumps({"action": "private_chats_open", "session_ids": [session_id]}))
 
 
 #: The name this command gives itself in a ``chat`` command.

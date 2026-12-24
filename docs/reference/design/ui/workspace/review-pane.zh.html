@@ -83,7 +83,7 @@
 <tr><th scope="row">看哪个文件夹</th><td>从哪个 Git 胶囊打开，就看哪个文件夹。如果是工作文件夹，头部的范围旁边会写上它的名字，悬停显示完整路径。从其他地方打开，看的是项目文件夹。</td></tr>
 <tr><th scope="row">评论和修复</th><td>用完整路径称呼工作文件夹里的文件，因为 agent 在项目文件夹里工作</td></tr>
 <tr><th scope="row">审阅意见</th><td>除了范围，也属于所在的文件夹：项目里的同名文件不会显示它们，审阅一个文件夹也不会清掉另一个的意见</td></tr>
-<tr><th scope="row">撤销</th><td>记进文件所属项目的文件历史。不属于任何项目的文件会被拒绝。</td></tr>
+<tr><th scope="row">撤销</th><td>记进文件所属项目的文件历史。不属于任何项目的文件会被拒绝。回复带有恢复这处改动的 hunk 和撤销后文本的哈希；提示里的<strong>恢复</strong>把两者发回去，之后又变过的文件保持不动</td></tr>
 <tr><th scope="row">谁可以看</th><td>文件夹在这个对话自己的列表里，而且调用方有权修改这个列表</td></tr>
 </tbody>
 </table>
@@ -110,12 +110,23 @@
 <tr><th scope="row">块</th><td>对这一个块执行 <code translate="no">git apply --cached</code>；取消暂存加 <code translate="no">--reverse</code>。写进暂存区的是快照里的原始字节，不是屏幕上的文字，所以 Git 保留的 CRLF、非 UTF-8 的文本和缺少的末尾换行都保持原样。Git 会拿块的上下文核对暂存区，暂存区已对不上的块算冲突，什么也不改。</td></tr>
 <tr><th scope="row">文件</th><td>只对这一个文件名执行 <code translate="no">git add --all</code> 或 <code translate="no">git reset</code>（<code translate="no">[id].tsx</code> 不当作通配符），重命名时连同旧路径。复制出来的文件不带上它的来源文件。</td></tr>
 <tr><th scope="row">只限完整的块</th><td>被分页切断的块没有暂存，也没有撤销。新增或删除的文件按整个文件暂存。Git 在添加时会转换内容的文件（Git LFS 这类 clean 过滤器、其他编码）也按整个文件暂存，单独暂存其中的块会被拒绝。</td></tr>
-<tr><th scope="row">在哪里有</th><td>只在这台电脑上、位于 Git 仓库里的文件夹中。不在仓库里，或会话运行在 SSH 环境里：没有暂存按钮，和 Git 胶囊不出现的地方一致，因为那里的暂存区不是 agent 工作的那个。</td></tr>
+<tr><th scope="row">在哪里有</th><td>位于 Git 仓库里的文件夹，在这台电脑、SSH 主机或 WSL 发行版上都可以：由所在机器的 Git 暂存。不在仓库里，或文件夹在已配对的电脑上：没有暂存按钮。</td></tr>
 <tr><th scope="row">一轮进行中</th><td>等待，和撤销一样</td></tr>
 <tr><th scope="row">之后</th><td>范围重新加载，Git 胶囊刷新</td></tr>
 </tbody>
 </table>
 <p class="note">打补丁交给 Git。暂存的就是 <code translate="no">git add -p</code> 会暂存的那个块，用 Git 自己的上下文检查，不另写一套补丁引擎。</p>
+
+<h2 id="one-line">差异中的一行</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">项目</th><th scope="col">行为</th></tr></thead>
+<tbody>
+<tr><th scope="row">按钮</th><td>只有悬停或获得焦点的行才有：文件、代码编辑器（桌面 App 中找到编辑器时）、评论。触屏上点一行就显示。在有焦点的行上可按 F、E、Enter 或 C</td></tr>
+<tr><th scope="row">文件</th><td>在差异的位置显示整个工作文件，重新读取，定位并标出这一行。点<strong>返回改动</strong>或按 Escape 回到差异的同一位置。在已暂存范围，顶部一行说明文件可能与已暂存的内容不同。</td></tr>
+<tr><th scope="row">行号</th><td>工作文件中的行：被删除的行按它后面的那一行算（<code translate="no">workingLine</code>）</td></tr>
+<tr><th scope="row">不提供</th><td>已删除的文件，以及另一台电脑上的文件</td></tr>
+</tbody>
+</table>
 
 <h2 id="comments">行评论</h2>
 <table class="stack fixed">

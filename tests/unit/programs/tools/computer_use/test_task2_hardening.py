@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sys
 import threading
 import time
 from types import SimpleNamespace
@@ -148,6 +149,7 @@ def test_allowed_now_checks_top_level_candidate_deny_rules_and_system_access(mon
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="a Seatbelt profile names the paths of macOS")
 def test_isolation_profile_allows_framework_app_contents_and_homebrew_opt(monkeypatch, tmp_path):
     app_exe = tmp_path / "OpenProgram.app" / "Contents" / "Resources" / "python" / "bin" / "python3"
     app_exe.parent.mkdir(parents=True)

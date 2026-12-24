@@ -157,7 +157,11 @@ function Shell() {
             key: params.key,
             tracks: Array.isArray(params.tracks) ? params.tracks.filter((track: unknown) => track === "mic" || track === "system") : undefined,
             max_seconds: Number.isFinite(params.max_seconds) ? params.max_seconds : undefined,
+            program: typeof params.program === "string" && params.program ? params.program : undefined,
           });
+        } else if (method === "audio.programs") {
+          audioAllowed();
+          result = await applicationRequest(`${base}/audio/programs`);
         } else if (method === "audio.stop") {
           audioAllowed();
           result = await useAudioRecorder.getState().stop(described.instance_id);

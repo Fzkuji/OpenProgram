@@ -48,19 +48,22 @@
 </tbody>
 </table>
 <h2 id="auto">自动</h2>
-<p>模型菜单最上面的<strong>自动</strong>为每条消息从已启用的模型里选一个。Agent 也可以设为自动。</p>
+<p>模型菜单和终端里 <code translate="no">/model</code> 最上面的<strong>自动</strong>为每条消息从已启用的模型里选一个。Agent 也可以设为自动。</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">事项</th><th scope="col">规则</th></tr></thead>
 <tbody>
-<tr><th scope="row">由哪个模型回答</th><td>写在每条回复下方的时间旁，悬停显示 Provider</td></tr>
-<tr><th scope="row">怎么选</th><td>只在已登录、额度未用完的 Provider 的已启用聊天模型里选。普通消息用中等价位的模型，较难的（长、含代码、要分析）用更强的模型；以前的结果也计入。没有价格时按模型名判断（<code translate="no">mini</code>、<code translate="no">opus</code>）。</td></tr>
-<tr><th scope="row">不参与</th><td>消息带图片时，不能读图片的模型；上下文窗口放不下当前对话的模型</td></tr>
+<tr><th scope="row">由哪个模型回答</th><td>写在每条回复下方的时间旁，并用几个字说明原因，例如“GPT-6 · 自动：消息简单”</td></tr>
+<tr><th scope="row">怎么选</th><td>只在已登录、额度未用完的 Provider 的已启用聊天模型里选。普通消息用中等价位的模型，较难的（长、含代码、要分析）用更强的模型；以前的结果也计入。</td></tr>
+<tr><th scope="row">等级</th><td><strong>快速</strong>、<strong>均衡</strong>、<strong>前沿</strong>，按每百万 token 的价格划分：不超过 2 美元、不超过 8 美元、更高。没有价格时按模型名判断（<code translate="no">mini</code>、<code translate="no">opus</code>）。<strong>设置 → 模型服务 → 行为 → 自动可以使用的模型</strong>按等级列出您的模型。</td></tr>
+<tr><th scope="row" id="auto-models">可以使用的模型</th><td>默认是全部已启用的模型。在上面的列表里关闭某个模型，或运行 <code translate="no">openprogram models auto --exclude provider/model</code>，自动就不再使用它；<code translate="no">--allow provider/model</code> 和 <code translate="no">--allow-all</code> 恢复。在那里关闭的模型仍在模型菜单里。</td></tr>
+<tr><th scope="row">选中的模型出错</th><td>只要还没有写出内容，就依次再试最多三个模型。回复里的一行会写明由哪个模型回答，以及前面的模型因为什么停下；都没有回答时也会逐个写明。之后的消息继续用回答的那个模型。不需要<a href="providers.zh.html">备用模型设置</a>。</td></tr>
+<tr><th scope="row">不参与</th><td>消息带图片时，不能读图片的模型；上下文窗口放不下当前对话的模型；连续失败三次的模型，最长一分钟</td></tr>
 <tr><th scope="row">何时选</th><td>每条消息选一次：工具调用和回复用同一个模型。五分钟内的下一条消息在得分接近时继续用它，以便用上提示词缓存。</td></tr>
 <tr><th scope="row">思考强度</th><td>低、中、高；选中的模型取它自己最接近的一档</td></tr>
 <tr><th scope="row">标题、记忆写入</th><td>用上次按名字选的模型；没有时用自动第一次选中的模型</td></tr>
-<tr><th scope="row">命令行</th><td><code translate="no">openprogram --print --model auto/auto "…"</code></td></tr>
+<tr><th scope="row">命令行</th><td><code translate="no">openprogram --print --model auto/auto "…"</code>；<code translate="no">openprogram models auto</code> 列出等级和允许使用的模型</td></tr>
 <tr><th scope="row">不适用</th><td>由<a href="third-party-harnesses.html">第三方 Harness</a> 运行的对话：交给 Harness 的是一个固定模型</td></tr>
 </tbody>
 </table>
-<p class="note">自动选中哪个模型，就按哪个模型计费。只启用您愿意使用的模型。</p>
+<p class="note">自动选中哪个模型，就按哪个模型计费。不想让它使用的模型请关闭。</p>
 <p class="next"><a href="local-models.html">本地模型</a> · <a href="providers.html">Provider</a> · <a href="auth.html">认证</a> · <a href="several-keys.html">使用多个密钥</a> · <a href="fast-tier.html">Fast 模式</a> · <a href="thinking-effort.html">思考强度</a> · <a href="token-tracking.html">Token 统计</a> · <a href="third-party-harnesses.html">第三方 Harness</a></p>

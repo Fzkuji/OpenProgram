@@ -83,7 +83,7 @@
 <tr><th scope="row">Which folder</th><td>The one whose Git chip opened the pane. For a working folder its name stands beside the scope in the header, with the full path as its tooltip. Opened from anywhere else, it is the project's.</td></tr>
 <tr><th scope="row">Comments and Fix</th><td>Name a file of a working folder by its full path, since the agent works in the project's folder</td></tr>
 <tr><th scope="row">Findings</th><td>Belong to the folder as well as the scope: a file of the same name in the project does not show them, and reviewing one folder keeps those of the other</td></tr>
-<tr><th scope="row">Revert</th><td>Goes into the file history of the project that holds the file. A file that no project holds is refused.</td></tr>
+<tr><th scope="row">Revert</th><td>Goes into the file history of the project that holds the file. A file that no project holds is refused. The answer carries the hunk that takes it back and the hash of the text it left; <strong>Undo</strong> in the notice sends both, and a file that changed since is left alone</td></tr>
 <tr><th scope="row">Allowed for</th><td>A folder in the chat's own list, and a caller who may change that list</td></tr>
 </tbody>
 </table>
@@ -110,12 +110,23 @@
 <tr><th scope="row">Block</th><td><code translate="no">git apply --cached</code> with that one block; Unstage adds <code translate="no">--reverse</code>. The lines go in with the bytes the snapshot holds, not the text on screen, so CRLF that Git keeps, text that is not UTF-8 and a missing final newline stay as they are. Git checks the block's context against the index, so a block the index no longer matches is a conflict and nothing changes.</td></tr>
 <tr><th scope="row">File</th><td><code translate="no">git add --all</code> or <code translate="no">git reset</code> on exactly that name (<code translate="no">[id].tsx</code> is not a pattern), with the old path of a rename too. A copy goes without the file it was copied from.</td></tr>
 <tr><th scope="row">Only whole blocks</th><td>A block cut by a page edge has no Stage and no Revert. A new or deleted file stages as a file. So does a file Git converts when adding it (a clean filter such as Git LFS, another encoding): its blocks are refused.</td></tr>
-<tr><th scope="row">Where</th><td>Only for a folder on this computer in a Git repository. Not in a repository, or a conversation in an SSH environment: no Stage buttons, the same places the Git chip is absent, because the index there is not the one the agent works on.</td></tr>
+<tr><th scope="row">Where</th><td>For a folder in a Git repository, on this computer, on an SSH host or in a WSL distribution: the Git of its machine stages. No Stage buttons outside a repository and for a paired computer's folder.</td></tr>
 <tr><th scope="row">During a turn</th><td>Waits, like Revert</td></tr>
 <tr><th scope="row">After</th><td>The scope reloads and the Git chip refreshes</td></tr>
 </tbody>
 </table>
 <p class="note">Git does the patching. The same block that <code translate="no">git add -p</code> would stage is staged, with Git's own context checks, instead of a second patch engine.</p>
+
+<h2 id="one-line">One line of the diff</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Item</th><th scope="col">Behaviour</th></tr></thead>
+<tbody>
+<tr><th scope="row">Buttons</th><td>Only the hovered or focused line has them: the file, the code editor (where one is found, in the Desktop App), a comment. On a touch screen a tapped line shows them. Keys on the focused line: F, E, Enter or C</td></tr>
+<tr><th scope="row">File</th><td>The whole working file in place of the diff, read again, at that line, which is marked. <strong>Back to the changes</strong> or Escape returns to the same place of the diff. In Staged the bar says that the file can differ from what is staged.</td></tr>
+<tr><th scope="row">Line number</th><td>The line of the working file: a removed line counts as the one that follows it (<code translate="no">workingLine</code>)</td></tr>
+<tr><th scope="row">Not offered</th><td>For a deleted file and a file on another computer</td></tr>
+</tbody>
+</table>
 
 <h2 id="comments">Line comments</h2>
 <table class="stack fixed">

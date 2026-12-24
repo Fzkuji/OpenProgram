@@ -408,6 +408,16 @@ def register(app):
             content={"has_value": True, "masked": mask_credential(val)}
         )
 
+    @app.get("/api/models/auto")
+    def models_of_auto(request: Request = None):
+        """The enabled chat models with their class and whether Auto may use each
+        (setting ``auto_model.exclude``)."""
+        _, auth_err = _require_catalog_read(request)
+        if auth_err is not None:
+            return auth_err
+        from openprogram.models.listing.auto_model import overview
+        return JSONResponse(content={"models": overview()})
+
     @app.get("/api/models/enabled")
     def api_enabled_models(probe: str = "", request: Request = None):
         """The picker's models and, per provider, what it shows beside them:

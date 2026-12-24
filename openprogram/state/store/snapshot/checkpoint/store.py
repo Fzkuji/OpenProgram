@@ -26,6 +26,7 @@ from . import manifest
 from .operations import HALF_WAY, UNDECIDED, FileOperations
 from .paths import (
     first_spelling,
+    is_elsewhere,
     names_one_file,
     one_row_per_file,
     path_basename,
@@ -66,6 +67,17 @@ class MutationJournalError(RuntimeError):
 
 _MESH_IO_LOCK = threading.Lock()
 _MESH_IO_HANDLER: dict[str, Any] | None = None
+
+
+def _io_elsewhere(path: str, operation: str) -> Callable[..., Any] | None:
+    """What reads (``inspect``) or writes (``apply``) a file that is not on this computer's disk."""
+    if str(path).startswith("machine://"):
+        from openprogram.state.facts import host as host_facts
+        return host_facts.file_there(operation)
+    with _MESH_IO_LOCK:
+        handler = _MESH_IO_HANDLER
+    found = handler.get(operation) if isinstance(handler, dict) else None
+    return found if callable(found) else None
 
 
 def register_checkpoint_mesh_io(handler: dict[str, Any] | None) -> None:
@@ -189,7 +201,7 @@ def with_provenance(row: dict) -> dict:
     and are recognised by their operation.
     """
     if (row.get("recoverability", "exact") == "exact" and row.get("operation") == "bash"
-            and not str(row.get("path") or "").startswith("mesh://")):
+            and not is_elsewhere(row.get("path") or "")):
         return {**row, "recoverability": "observed"}
     return row
 
@@ -323,7 +335,7 @@ class CheckpointStore:
         keeps the path it was first recorded with.
         """
         name = path_basename(path)
-        if os.name != "nt" or path.startswith("mesh://"):
+        if os.name != "nt" or is_elsewhere(path):
             return name
         files = manifest.load(manifest_path).get("files", {})
         if name in files:
@@ -507,7 +519,7 @@ class CheckpointStore:
         workspace_root: str | None = None,
         moved_from: str | None = None,
     ) -> None:
-        """Persist one pre/post-mutation pair caught from bash or ``mesh://`` tools.
+        """Persist one pre/post-mutation pair caught from bash or from a file tool that wrote elsewhere.
 
         ``observed`` marks a difference found around a shell command: the
         command, the user or another program may have written it. ``workspace_root``
@@ -707,11 +719,9 @@ class CheckpointStore:
         return rows
 
     def _inspect_state(self, path: str) -> dict:
-        if str(path).startswith("mesh://"):
-            with _MESH_IO_LOCK:
-                handler = _MESH_IO_HANDLER
-            inspect_fn = handler.get("inspect") if isinstance(handler, dict) else None
-            if not callable(inspect_fn):
+        if is_elsewhere(path):
+            inspect_fn = _io_elsewhere(path, "inspect")
+            if inspect_fn is None:
                 return {"kind": "unsafe_parent"}
             try:
                 res = inspect_fn(str(path))
@@ -1049,7 +1059,7 @@ class CheckpointStore:
             ):
                 unavailable.append(path)
                 continue
-            if str(path).startswith("mesh://"):
+            if is_elsewhere(path):
                 parent_chain = []
             else:
                 try:
@@ -1162,7 +1172,7 @@ class CheckpointStore:
                 continue
             before = self._state_with_blob(turn_id, before)
             after = self._state_with_blob(turn_id, after)
-            if str(path).startswith("mesh://"):
+            if is_elsewhere(path):
                 parent_chain = []
             else:
                 try:
@@ -1263,11 +1273,9 @@ class CheckpointStore:
         transaction_id: str,
         expected_current: dict | None = None,
     ) -> str | None:
-        if str(path).startswith("mesh://"):
-            with _MESH_IO_LOCK:
-                handler = _MESH_IO_HANDLER
-            apply_fn = handler.get("apply") if isinstance(handler, dict) else None
-            if not callable(apply_fn):
+        if is_elsewhere(path):
+            apply_fn = _io_elsewhere(path, "apply")
+            if apply_fn is None:
                 raise OSError(f"mesh rewind handler unavailable for {path}")
             payload: bytes | None = None
             kind = state.get("kind")
@@ -1284,7 +1292,10 @@ class CheckpointStore:
                 payload = blob.read_bytes()
             elif kind != "mesh_absent":
                 raise OSError(f"unsupported mesh target state for {path}")
-            apply_fn(str(path), payload)
+            if str(path).startswith("machine://"):
+                apply_fn(str(path), payload, mode=str(state.get("mode") or ""))
+            else:
+                apply_fn(str(path), payload)
             return None
         target = Path(path)
         tmp_name = f".{target.name}.{transaction_id}.tmp"
@@ -1590,7 +1601,7 @@ class CheckpointStore:
         A file with two names is no ordinary file, and is not judged. The copy an apply writes first, and a file
         that was linked back from where it lay aside, are ours: their names hold the id of the transaction.
         """
-        if str(action["path"]).startswith("mesh://"):
+        if is_elsewhere(action["path"]):
             return
         for each in (transaction_id, f"{transaction_id}_rollback"):
             guard = self._sibling(action, each, "guard")
@@ -2335,11 +2346,9 @@ class CheckpointStore:
             if not original:
                 continue
             try:
-                if str(original).startswith("mesh://"):
-                    with _MESH_IO_LOCK:
-                        handler = _MESH_IO_HANDLER
-                    apply_fn = handler.get("apply") if isinstance(handler, dict) else None
-                    if not callable(apply_fn):
+                if is_elsewhere(original):
+                    apply_fn = _io_elsewhere(original, "apply")
+                    if apply_fn is None:
                         continue
                     if not pre_existing:
                         apply_fn(str(original), None)

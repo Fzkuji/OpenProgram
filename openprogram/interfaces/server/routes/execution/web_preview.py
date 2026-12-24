@@ -3,6 +3,11 @@
 A started preview is a managed process of the conversation, so it is stopped
 through ``POST /api/process/{id}/stop`` like any other
 (``openprogram.host.web_preview`` finds, starts and describes them).
+
+A chat that was not sent yet has an id and no record: its project comes with
+the request as ``project_id``. The previews started for it belong to the
+conversation once it is sent; ``DELETE`` stops those of a chat that is
+discarded instead.
 """
 from __future__ import annotations
 
@@ -22,18 +27,39 @@ _log = logging.getLogger(__name__)
 _NO_STORE = {"Cache-Control": "no-store"}
 
 
-def _folder(session_id: str) -> str:
+def _folder(session_id: str, project_id: str = "") -> str:
     """The folder the conversation's turns work in, or ``""`` when it is on another machine."""
     from openprogram.runtime.conversation.session_settings.workdir import remote_project_folder, runtime_location_for
 
+    if project_id:
+        from openprogram.state.store.project.project_store import folder_is_here, get_project
+
+        project = get_project(project_id)
+        return str(project.path or "") if project is not None and folder_is_here(project) else ""
     if remote_project_folder(session_id):
         return ""
     return str(runtime_location_for(session_id, use_context=False)["workdir"] or "")
 
 
+def _unsent_project(request: Request, session_id: str, project_id: str, action: str) -> str:
+    """``project_id`` for a chat that was not sent yet, when the caller may see that project; else ``""``.
+
+    A conversation that exists names its project itself."""
+    if not project_id:
+        return ""
+    from openprogram.runtime.context.session_database import default_db
+    from openprogram.runtime.execution.authorization import authorize_session_action
+
+    if default_db().is_created(session_id):
+        return ""
+    actor, _bound = _actor_and_session(request)
+    authorize_session_action(actor or {}, action, {"session_id": session_id, "project_id": project_id})
+    return project_id
+
+
 def register(app):
     @app.get("/api/session/{session_id}/web-preview")
-    def session_web_previews(session_id: str, request: Request, find: bool = True):
+    def session_web_previews(session_id: str, request: Request, find: bool = True, project_id: str = ""):
         """The previews that run and, with ``find``, the commands found in the project."""
         try:
             processes._authorize(request, session_id)
@@ -41,7 +67,7 @@ def register(app):
 
             body = {"previews": web_preview.listed(session_id)}
             if find:
-                folder = _folder(session_id)
+                folder = _folder(session_id, _unsent_project(request, session_id, project_id, "execution.snapshot"))
                 body["found"] = [item.public() for item in web_preview.detect(folder)] if folder else []
             return JSONResponse(body, headers=_NO_STORE)
         except Exception as exc:
@@ -49,7 +75,8 @@ def register(app):
 
     @app.post("/api/session/{session_id}/web-preview")
     def start_web_preview(session_id: str, request: Request, body: dict):
-        """Start the found command called ``name``. The command itself never comes from the request."""
+        """Start the found command called ``name``, with ``install`` after the command that installs what is
+        missing. The commands themselves never come from the request."""
         try:
             processes._authorize(request, session_id, stop=True)
             from openprogram.state.authority import SCOPED_SPEAKER_KINDS
@@ -61,8 +88,9 @@ def register(app):
             from openprogram.host import web_preview
             from openprogram.runtime.execution.run_control import set_current_session_id
 
-            name = body.get("name")
-            folder = _folder(session_id)
+            name, given = body.get("name"), body.get("project_id")
+            folder = _folder(session_id, _unsent_project(
+                request, session_id, given if isinstance(given, str) else "", "execution.cancel"))
             found = web_preview.choose(web_preview.detect(folder), name if isinstance(name, str) else "") \
                 if folder else None
             if found is None:
@@ -71,14 +99,29 @@ def register(app):
             def run():
                 set_current_session_id(session_id)
                 # The person sees a server that ends on its own in the chip; no turn is started for it.
-                return web_preview.start(found, report_exit=False)
+                return web_preview.start(found, report_exit=False, install=body.get("install") is True)
 
             # A context of its own: the conversation is bound for this start only.
             try:
                 preview = copy_context().run(run)
             except web_preview.NotStarted as exc:
-                return JSONResponse({"error": str(exc), "code": "not_started"}, status_code=409)
+                return JSONResponse({"error": str(exc), "code": exc.code, "detail": exc.detail}, status_code=409)
             return JSONResponse({"preview": preview}, headers=_NO_STORE)
         except Exception as exc:
             _log.debug("web preview of %s not started", session_id, exc_info=True)
+            return processes._error(exc)
+
+    @app.delete("/api/session/{session_id}/web-preview")
+    def stop_web_previews(session_id: str, request: Request, unsent: bool = False):
+        """Stop every preview of the conversation; with ``unsent`` only when it is a chat that was never sent."""
+        try:
+            processes._authorize(request, session_id, stop=True)
+            from openprogram.host import web_preview
+            from openprogram.runtime.context.session_database import default_db
+
+            if unsent and default_db().is_created(session_id):
+                return JSONResponse({"stopped": []}, headers=_NO_STORE)
+
+            return JSONResponse({"stopped": web_preview.stop(session_id)}, headers=_NO_STORE)
+        except Exception as exc:
             return processes._error(exc)

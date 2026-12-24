@@ -81,7 +81,7 @@
 <li>原样发回即表示已存的地址；改动过的地址必须完整。</li>
 <li><code translate="no">POST /api/mcp/test</code> 带 <code translate="no">"stored": name</code> 时，用该 server 保留的凭据测试这次编辑。</li>
 </ul>
-<p class="note"><code translate="no">auth.token</code> 和 <code translate="no">auth.client_secret</code> 同样规则。改 <code translate="no">auth.kind</code> 会丢弃另一种的密钥。Web UI 打开时密钥输入框为空，只列出已存名字。</p>
+<p class="note"><code translate="no">auth.token</code> 和 <code translate="no">auth.client_secret</code> 同样规则。改 <code translate="no">auth.kind</code> 会丢弃另一种的密钥。地址换到其他主机时，在每个已存的请求头值、token 和 client secret 重新填写或删除之前，请求会被拒绝（400）。Web UI 打开时密钥输入框为空，只列出已存名字。</p>
 <details>
 <summary>序列化与存储</summary>
 <table class="stack fixed">
@@ -108,6 +108,7 @@
 <tr><th scope="row"><code translate="no">background.py</code></th><td>超过轮次等待时间后继续运行的长调用</td></tr>
 <tr><th scope="row"><code translate="no">tool_cache.py</code></th><td>每个本地服务最近一次列出的工具、prompt 和说明</td></tr>
 <tr><th scope="row"><code translate="no">registry.py</code></th><td>全局管理器</td></tr>
+<tr><th scope="row"><code translate="no">authorization_servers.py</code></th><td>Google 和 Microsoft 的授权服务器与 MCP 规范不同的地方</td></tr>
 <tr><th scope="row"><code translate="no">connectors.py</code></th><td>MCP 页面上一键连接的服务</td></tr>
 <tr><th scope="row"><code translate="no">oauth_flow.py</code></th><td>OAuth 2.1 PKCE 授权和回环回调</td></tr>
 <tr><th scope="row"><code translate="no">token_storage.py</code></th><td><code translate="no">PersistentOAuthProvider</code>：token、客户端注册、服务元数据</td></tr>
@@ -125,7 +126,7 @@
 <tr><th scope="row">状态和工具注册表</th><td>启动中和失败的客户端显示真实的就绪、错误、认证字段，密钥已掩码，不提前出现工具</td></tr>
 <tr><th scope="row">连接成功</th><td>带命名空间的工具和 prompt 变为可用</td></tr>
 <tr><th scope="row">已保存工具列表的本地服务</th><td>不启动：由 <code translate="no">tool_cache.py</code> 注册其工具和 prompt，状态为 <code translate="no">standby</code>。首个请求启动它（<code translate="no">MCPClient._wake</code>），随后它对 <code translate="no">tools/list</code> 的回答替换已保存的列表。<code translate="no">keep_running</code> 让它随 worker 启动。</td></tr>
-<tr><th scope="row">空闲的本地服务</th><td><code translate="no">stop_idle_servers</code> 在 30 分钟后结束进程，客户端回到 standby。进行中的请求、正在跟踪的 task 和资源更新的监听者都算作使用。</td></tr>
+<tr><th scope="row">空闲的本地服务</th><td><code translate="no">stop_idle_servers</code> 在 30 分钟后，或在条目的 <code translate="no">idle_minutes</code> 之后结束进程，客户端回到 standby。进行中的请求、正在跟踪的 task 和资源更新的监听者都算作使用。</td></tr>
 <tr><th scope="row">用包运行器启动的服务</th><td>沙箱里主目录是只读的，所以 <code translate="no">npx</code>、<code translate="no">uvx</code> 等会在状态目录的 <code translate="no">mcp/cache/</code> 下得到自己可写的下载缓存。</td></tr>
 <tr><th scope="row">启动中关闭</th><td>启动被取消并排空；客户端、supervisor、回调资源和注册都释放；不会迟到注册</td></tr>
 <tr><th scope="row">所有者删除或停用排队中的服务</th><td>保持缺失或停用；没有新进程或工具；管理操作的替换优先于启动快照</td></tr>
@@ -237,15 +238,26 @@
 <li>只有在有人从 App 或 CLI 连接该服务器时才打开浏览器授权。没有人等待的连接立即以 <code translate="no">needs_reauth</code> 结束：工作进程启动时的连接、插件的或导入的服务器（<code translate="no">oauth_flow.unattended</code>）、重连，以及工具调用或定时运行在已打开的连接上发出的请求（<code translate="no">SignInNeeded</code>）。</li>
 <li>用户登录所用的时间不计入 <code translate="no">timeout_seconds</code>，另有 240 秒的时限。登录期间，该服务器的状态带有 <code translate="no">sign_in_url</code>，<code translate="no">/api/mcp/auth/pending</code> 也列出该页面，供没有浏览器的工作进程使用。</li>
 <li>被拒绝或未完成的登录以 <code translate="no">needs_reauth</code> 结束，不再重试，因为重试会再次打开浏览器。</li>
+<li>已连接的服务器重新登录期间，token 文件保留现在的登录（<code translate="no">former</code>）；取消、被拒绝或重启后会恢复它。</li>
+<li>保存的 token 属于一个地址和一个客户端 ID（<code translate="no">FileTokenStorage.keep_only_for</code>）；换成其他地址或客户端时会被删除。</li>
+<li>配置了客户端时，登录先于第一个请求，因为服务器可能向任何人列出工具而只拒绝调用。配置的 <code translate="no">scope</code> 按原样请求，不会被服务器的列表替换。</li>
 <li>传输只能到达 MCP 服务器自己的源。登录过程中发往其他主机上授权服务器的请求以 <code translate="no">mcp.oauth.sign_in</code> 发出：只允许公网 HTTPS 地址。</li>
 <li>移除服务器时会删除保存的登录信息和保留的工具列表；禁用时两者都保留。</li>
 </ul>
+<table class="stack">
+<thead><tr><th scope="col"><code translate="no">POST /api/mcp/servers/{name}/…</code></th><th scope="col">对正在等待的登录的作用</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">auth/callback</code></th><td>用 <code translate="no">{"address": …}</code> 完成登录，即其他设备最终到达的重定向地址。其中的 <code translate="no">state</code> 必须属于这次登录，与回环监听器的要求相同。</td></tr>
+<tr><th scope="row"><code translate="no">auth/cancel</code></th><td>结束登录；正在等待的请求返回 409。为这次登录而添加的服务器会被移除，除非其条目含有用户注册的客户端。其他服务器在不打开浏览器的情况下回到已保存的配置。</td></tr>
+</tbody>
+</table>
 </details>
 <details>
 <summary>带“连接”按钮的服务</summary>
 <ul>
-<li><code translate="no">connectors.py</code> 列出各厂商自己运行、用户用自己的账号就能连接的远程服务器。浏览器登录要求服务器接受客户端自行注册（RFC 7591），且厂商不把它限制在指定的客户端；否则该条目使用用户创建的令牌。</li>
-<li>以下服务没有列出，因为厂商要求 OpenProgram 注册应用，或逐个批准客户端：<a href="https://developers.google.com/workspace/guides/configure-mcp-servers">Gmail、Google 云端硬盘和日历</a>、<a href="https://learn.microsoft.com/en-us/microsoft-agent-365/tooling-servers-overview">Microsoft 365</a>、<a href="https://docs.slack.dev/ai/slack-mcp-server/">Slack</a>、<a href="https://help.dropbox.com/integrations/connect-dropbox-mcp-server">Dropbox</a>。用户可通过自己的 Zapier 账号使用它们。</li>
+<li><code translate="no">connectors.py</code> 列出各厂商自己运行、用户用自己的账号就能连接的远程服务器。浏览器登录要求服务器接受客户端自行注册（RFC 7591），且厂商不把它限制在指定的客户端；否则该条目使用用户创建的令牌，或用户在厂商处注册的 OAuth 客户端。</li>
+<li>条目的 <code translate="no">client</code> 说明该客户端在哪里创建：厂商页面、两种语言的步骤、重定向地址，以及是否有密钥。重定向端口是固定的（<code translate="no">OWN_CLIENT_PORT</code>），因为该地址要在首次登录前登记。<code translate="no">auth.client_of: name</code> 使用同一厂商的另一个已配置服务器的客户端，这样密钥不会发送给 API 的客户端。</li>
+<li>以下服务没有列出，因为厂商逐个批准客户端：<a href="https://help.dropbox.com/integrations/connect-dropbox-mcp-server">Dropbox</a>。用户可通过自己的 Zapier 账号使用它。</li>
 <li><code translate="no">GET /api/mcp/catalog/suggested</code> 以 <code translate="no">connectors</code> 返回该列表；连接就是普通的 <code translate="no">POST /api/mcp/servers</code>。</li>
 </ul>
 </details>
@@ -259,7 +271,10 @@
 <ul>
 <li>后台调用是受管进程存储中的一条记录，带 <code translate="no">kind: "mcp"</code>，其 supervisor 是 worker。因此运行面板、<code translate="no">write_stdin</code>、停止以及结束时的通知轮次都与后台命令一致。</li>
 <li>停止会取消请求（<code translate="no">notifications/cancelled</code>）或 task（<code translate="no">tasks/cancel</code>）。</li>
-<li>worker 结束时，远程服务上的 task 继续运行，记录保留 task 的 id；<code translate="no">resume</code> 在下次启动时继续跟踪。其他调用随连接结束，其通知说明结果未知。</li>
+<li>远程服务上的 task 通过该服务当前的连接来跟踪：每次连接时 <code translate="no">registry</code> 都会通知 <code translate="no">background.server_connected</code>。没有连接时，记录说明正在等待什么。worker 结束时，记录保留 task 的 id、所属会话和地址的摘要；<code translate="no">resume</code> 在下次启动时继续跟踪。</li>
+<li>没有账号的服务只在创建 task 的会话中认得它。如果新会话不认得该 task，就用原来的 <code translate="no">Mcp-Session-Id</code> 查询。</li>
+<li>其他调用随连接结束，其通知说明结果未知。服务被移除、关闭或更换地址时，其调用立即结束（<code translate="no">background.end_calls</code>）。</li>
+<li>结果中的图片保存在会话的文件里。记录列出它们；通知把它们作为附件交给接受图片的模型，对其他模型则写出路径；回复中会显示它们。</li>
 <li>只有会话自己的轮次会把调用转到后台。子 agent 的运行随其轮次结束，所以它会等待；worker 之外的脚本也会等待。</li>
 </ul>
 

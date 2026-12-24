@@ -238,7 +238,47 @@ def test_a_search_finds_and_shows_text_in_the_code_page(tmp_path, source, search
         shown = _call(grep, pattern=pattern, path=str(tmp_path), output_mode="content").splitlines()
         assert set(shown) == {f"{path}:2:int total;  // 单位：元" for path in both} and len(shown) == 2
     assert _call(grep, pattern="单位", path=str(source), output_mode="count").endswith("1")
-    assert _call(grep, pattern="没有", path=str(tmp_path)) == "No matches"
+    assert _call(grep, pattern="没有", path=str(tmp_path)).startswith("No matches (ignored files are left out")
+    assert _call(grep, pattern="没有", path=str(source)) == "No matches"
+
+
+def test_a_search_finds_text_in_every_encoding_a_file_states(tmp_path, code_page, search_program):
+    code_page("utf-8")  # As on macOS and Linux: no code page helps.
+    texts = {
+        "gbk.py": ("# coding: gbk\nname = '单位'\n", "gbk"),
+        "page.html": ("<meta charset=\"big5\">\n<p>單位</p>\n", "big5"),
+        "sjis.xml": ("<?xml version=\"1.0\" encoding=\"Shift_JIS\"?>\n<a>単位</a>\n", "shift_jis"),
+        "latin.py": ("# coding: latin-1\nname = 'Größe'\n", "latin-1"),
+        "hz.py": ("# coding: cp852\nname = 'Größe'\n", "cp852"),  # rg does not know this one.
+        "utf16.txt": ("单位\n", "utf-16"),
+        "utf8.txt": ("单位 Größe\n", "utf-8"),
+    }
+    for name, (text, encoding) in texts.items():
+        (tmp_path / name).write_bytes(text.encode(encoding))
+
+    def found(pattern, **options):
+        answer = _call(grep, pattern=pattern, path=str(tmp_path), **options)
+        return {line.removeprefix(str(tmp_path) + "\\").removeprefix(str(tmp_path) + "/") for line in answer.splitlines()}
+
+    assert found("单位") == {"gbk.py", "utf16.txt", "utf8.txt"}
+    assert found("[單単]位") == {"page.html", "sjis.xml"}
+    assert found("gr.ße", case_insensitive=True) == {"latin.py", "hz.py", "utf8.txt"}
+    assert found("name = '.+'", output_mode="content") == {
+        "gbk.py:2:name = '单位'", "latin.py:2:name = 'Größe'", "hz.py:2:name = 'Größe'"}
+    assert found("单位", glob="*.py") == {"gbk.py"}
+    assert found("单位", file_type="html", include_ignored=True) == {"No matches"}
+    # Later pages follow one order across the encodings.
+    pages = [found("单位|Größe", head_limit=1, offset=offset) for offset in (1, 2, 3, 4)]
+    assert len({name for page in pages for name in page if not name.startswith("[")}) == 4
+    assert found("单位|Größe", offset=5) == {"No matches"}
+
+
+def test_a_search_finds_the_lines_of_both_encodings_of_one_file(tmp_path, code_page, search_program):
+    path = tmp_path / "log.txt"
+    path.write_bytes("第一行：单位元\n".encode() * 2 + "第二行：单位分\n".encode("cp936"))
+    assert _call(grep, pattern="单位.", path=str(tmp_path), output_mode="content").splitlines() == [
+        f"{path}:1:第一行：单位元", f"{path}:2:第一行：单位元", f"{path}:3:第二行：单位分"]
+    assert _call(grep, pattern="单位分", path=str(path), output_mode="count") == f"{path}:1"
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="the ANSI code page of Windows")

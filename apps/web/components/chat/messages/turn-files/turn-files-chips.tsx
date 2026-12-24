@@ -24,6 +24,7 @@ import type {
 import { showToast } from "@/lib/format-utils/toast";
 import { useCenterTabs } from "@/lib/tabs/center-tabs-store";
 import { useCurrentProject } from "@/lib/files/files-shared";
+import { pathOnItsMachine } from "@/lib/files/machine-path";
 import { openLocalFile } from "@/lib/files/open-local-file";
 
 import {
@@ -72,12 +73,10 @@ function summaryFiles(summary?: TurnFileSummary, projectRoot?: string): TurnFile
   const root = projectRoot
     ? projectRoot.replace(/[\\/]+$/, "") + "/"
     : "";
-  return summary.files.map((file) => ({
-    ...file,
-    rel: root && file.path.startsWith(root)
-      ? file.path.slice(root.length)
-      : basename(file.path),
-  }));
+  return summary.files.map((file) => {
+    const path = pathOnItsMachine(file.path);
+    return { ...file, rel: root && path.startsWith(root) ? path.slice(root.length) : basename(path) };
+  });
 }
 
 export function TurnFilesChips({
@@ -421,10 +420,10 @@ export function TurnFilesChips({
   const fileMenu = (file: TurnFile, row: ReactElement) => file.op === "delete" || !sessionId ? row : (
     <FilePathContextMenu
       key={file.path}
-      path={file.path}
+      path={pathOnItsMachine(file.path)}
       sessionId={sessionId}
       project={project}
-      onOpen={() => openLocalFile(file.path, sessionId, project)}
+      onOpen={() => openLocalFile(pathOnItsMachine(file.path), sessionId, project)}
     >
       {row}
     </FilePathContextMenu>

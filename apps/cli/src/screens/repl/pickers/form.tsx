@@ -21,14 +21,13 @@ import { wrapAnsi } from '../../../runtime/ink/wrapAnsi.js';
 import { useColors } from '../../../theme/ThemeProvider.js';
 import { fitCells, paint, paintBold, paintSelectionRow, tailCells } from '../../../theme/paint.js';
 import { usePanelWidth, useTerminalHeight } from '../../../utils/useTerminalWidth.js';
-import type { BackendClient } from '../../../ws/client.js';
 import type { PendingDecision, FormFieldSchema } from '../types.js';
-import { replyAction, rejectAction } from '../questionDecision.js';
+import { replyAction, rejectAction, type Answering } from '../questionDecision.js';
 
 type FieldValue = string | boolean;
 
 interface FormPickerProps {
-  client: BackendClient;
+  client: Answering;
   decision: PendingDecision;
   onResolve: (id: string) => void;
 }

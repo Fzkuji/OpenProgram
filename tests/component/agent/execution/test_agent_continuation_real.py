@@ -215,8 +215,10 @@ def _wait(predicate, timeout: float = 30.0, detail=None):
 
 
 def _cancelled_chat_is_finalized(h, execution_id: str) -> bool:
-    # Canonical cancellation commits before chat and resource projections.
-    if h.store.get_execution(execution_id).status is not ExecutionStatus.CANCELLED:
+    # Canonical cancellation commits before chat and resource projections. While the ending is
+    # owed, the turn's own close may still write "done" before the ending writes "idle" again.
+    if (h.store.get_execution(execution_id).status is not ExecutionStatus.CANCELLED
+            or h.store.ending_owed(execution_id) is not None):
         return False
     reply = next(
         (

@@ -38,16 +38,29 @@ def harness_providers() -> tuple[str, ...]:
     return tuple(_ENGINES)
 
 
-def is_harness_provider(provider: Optional[str]) -> bool:
+def _registered(provider: Optional[str]) -> bool:
     if provider and provider not in _ENGINES and provider.startswith(_CUSTOM_PREFIX):
         from .acp.agents import sync
         sync()  # an agent the person added, in a process that has not read them yet
     return bool(provider) and provider in _ENGINES
 
 
+def is_removed_agent(provider: Optional[str]) -> bool:
+    """Whether ``provider`` is that of an added ACP agent that was removed: a conversation that ran
+    in it still names it."""
+    return (bool(provider) and provider.startswith(_CUSTOM_PREFIX) and provider.endswith("-harness")
+            and not _registered(provider))
+
+
+def is_harness_provider(provider: Optional[str]) -> bool:
+    """Whether an outside agent runs the turns of ``provider``; one that was removed is still not a
+    model provider, and its turn says that it is gone (``execution.ExternalTurn``)."""
+    return _registered(provider) or is_removed_agent(provider)
+
+
 def engine_for(provider: Optional[str]) -> Optional[HarnessEngine]:
     """The engine that runs turns for ``provider``, or None for OpenProgram's own loop."""
-    if not is_harness_provider(provider):
+    if not _registered(provider):
         return None
     engine = _loaded.get(provider)  # type: ignore[arg-type]
     if engine is None:
@@ -80,7 +93,7 @@ def provider_of(harness: Optional[str]) -> Optional[str]:
     """The provider id of the harness setting ``harness`` (``codex`` → ``codex-harness``)."""
     if harness and harness.startswith(_CUSTOM_PREFIX):
         provider = f"{harness}-harness"
-        return provider if is_harness_provider(provider) else None
+        return provider if _registered(provider) else None
     return next((provider for provider, name in HARNESS_IDS.items() if name == harness), None)
 
 
@@ -173,5 +186,5 @@ def runs_in_harness(req: Any) -> bool:
 
 __all__ = [
     "HARNESS_IDS", "HarnessEngine", "branch_setting", "engine_for", "harness_providers",
-    "is_harness_provider", "provider_of", "runs_in_harness", "split_ref", "turn_engine", "turn_provider",
+    "is_harness_provider", "is_removed_agent", "provider_of", "runs_in_harness", "split_ref", "turn_engine", "turn_provider",
 ]

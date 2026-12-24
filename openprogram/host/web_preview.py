@@ -78,6 +78,11 @@ class Found:
     env: dict[str, str] = field(default_factory=dict)
     #: The command that installs what is missing first, or ``""``.
     install: str = ""
+    #: The file that lists what ``install`` installs.
+    install_from: str = ""
+    #: What serves the project once ``install`` has run, where that is another command: a Python project gets
+    #: an environment of its own.
+    installed_command: str = ""
     #: ``True``: another port may be passed in ``PORT``. ``False``: this port only.
     auto_port: bool | None = None
     source: str = ""
@@ -180,7 +185,7 @@ def _node(folder: Path, root: Path, label: str) -> list[Found]:
                                      for place in _within(folder, root))
         return [Found(name=f"{label}: {name}" if label else name, command=f"{_program(manager)} run {name}",
                       folder=str(folder), port=port, install="" if installed else f"{_program(manager)} install",
-                      source="package.json")]
+                      install_from="" if installed else "package.json", source="package.json")]
     return []
 
 
@@ -191,19 +196,99 @@ def _python(folder: Path, root: Path) -> str:
             if program.is_file():
                 return str(program)
     for name in ("python", "python3") if os.name == "nt" else ("python3", "python"):
-        if shutil.which(name):
+        program = shutil.which(name)
+        if program and not _only_offers_the_store(Path(program)):
             return name
     return sys.executable
 
 
+def _only_offers_the_store(program: Path) -> bool:
+    """Windows' own ``python.exe`` where no Python is installed: it names the Microsoft Store and ends."""
+    return os.name == "nt" and program.parent.name.lower() == "windowsapps" \
+        and not any(program.parent.glob("PythonSoftwareFoundation.Python.*"))
+
+
+def _package_folders(python: str) -> list[Path]:
+    """The folders the packages of ``python``, a path or a name on PATH, are in; empty when they are not
+    at a usual place, as with a launcher that picks a Python by itself."""
+    program = Path(python if os.path.isabs(python) else shutil.which(python) or "")
+    if not program.name:
+        return []
+    if os.name == "nt":
+        # An environment has its python.exe in Scripts.
+        prefix = program.parent.parent if program.parent.name.lower() == "scripts" else program.parent
+        found = [prefix / "Lib" / "site-packages"]
+        patterns = [(Path(os.environ.get("APPDATA") or prefix) / "Python", "Python*/site-packages")]
+    else:
+        owned = (program.parent.parent / "pyvenv.cfg").is_file()
+        prefix = (program if owned else Path(os.path.realpath(program))).parent.parent
+        found = []
+        patterns = [(prefix / "lib", "python3*/site-packages"), (prefix / "lib", "python3*/dist-packages")]
+        if not owned:
+            patterns += [(Path("/usr/lib/python3"), "dist-packages"), (Path("/usr/local/lib"), "python3*/dist-packages"),
+                         (Path.home() / ".local" / "lib", "python3*/site-packages")]
+    found = [place for place in found if place.is_dir()]
+    if os.name == "nt" and not found:
+        return []
+    for place, pattern in patterns:
+        try:
+            found += [item for item in place.glob(pattern) if item.is_dir()]
+        except OSError:
+            continue
+    return found
+
+
+def _python_install(folder: Path, root: Path, modules: tuple[str, ...]) -> tuple[str, str, str]:
+    """``(command, file, python)``: what installs the packages ``file`` lists into an environment of the
+    project, and that environment's Python. Empty when ``modules`` are there, or nothing lists the packages."""
+    python = _python(folder, root)
+    places = _package_folders(python)
+    # Where packages are not at a usual place nobody can tell that one is missing.
+    if not places or all(any((place / name).exists() for place in places) for name in modules):
+        return "", "", ""
+    uv = shutil.which("uv")
+    program = Path("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    for place in _within(folder, root):
+        own = str(place / ".venv" / program)
+        if uv and (place / "uv.lock").is_file():
+            return _line(["uv", "sync", "--project", str(place)]), "uv.lock", own
+        listed = place / "requirements.txt"
+        if not listed.is_file():
+            continue
+        environment = os.path.isabs(python) and python != sys.executable
+        if environment and any((packages / "pip").is_dir() for packages in places):
+            return _line([python, "-m", "pip", "install", "-r", str(listed)]), listed.name, python
+        if environment:
+            create, own = "", python
+        elif uv:
+            create = _line(["uv", "venv", str(place / ".venv")])
+        elif python != sys.executable:
+            create = _line([python, "-m", "venv", str(place / ".venv")])
+        else:
+            # Only OpenProgram's own Python is here, and an update replaces it.
+            return "", "", ""
+        if environment and not uv:
+            return "", "", ""
+        fill = _line(["uv", "pip", "install", "--python", own, "-r", str(listed)] if uv
+                     else [own, "-m", "pip", "install", "-r", str(listed)])
+        return _in_turn(create, fill) if create else fill, listed.name, own
+    return "", "", ""
+
+
 def _other(folder: Path, root: Path, label: str) -> list[Found]:
     """A server of a framework outside Node, or the folder's own pages."""
-    def found(name: str, words: list[str], port: int | None, source: str) -> list[Found]:
+    def found(name: str, words: list[str], port: int | None, source: str, modules: tuple[str, ...] = (),
+              install: str = "", install_from: str = "") -> list[Found]:
+        """``modules``: the Python packages the server needs; ``words`` then begin with the Python."""
+        after = ""
+        if modules:
+            install, install_from, python = _python_install(folder, root, modules)
+            after = _line([python, *words[1:]]) if install and python != words[0] else ""
         return [Found(name=f"{label}: {name}" if label else name, command=_line(words), folder=str(folder),
-                      port=port, source=source)]
+                      port=port, install=install, install_from=install_from, installed_command=after, source=source)]
 
     if (folder / "manage.py").is_file():
-        return found("django", [_python(folder, root), "manage.py", "runserver"], 8000, "manage.py")
+        return found("django", [_python(folder, root), "manage.py", "runserver"], 8000, "manage.py", ("django",))
     for file in ("app.py", "main.py", "server.py", "streamlit_app.py"):
         text = _read_text(folder / file)
         if not text:
@@ -211,19 +296,21 @@ def _other(folder: Path, root: Path, label: str) -> list[Found]:
         module = file[:-3]
         if re.search(r"^\s*(?:import streamlit|from streamlit)\b", text, re.M):
             return found("streamlit", [_python(folder, root), "-m", "streamlit", "run", file,
-                                       "--server.headless", "true"], 8501, file)
+                                       "--server.headless", "true"], 8501, file, ("streamlit",))
         if match := re.search(r"^(\w+)\s*(?::\s*\w+\s*)?=\s*FastAPI\(", text, re.M):
             return found("fastapi", [_python(folder, root), "-m", "uvicorn", f"{module}:{match[1]}", "--reload"],
-                         8000, file)
+                         8000, file, ("fastapi", "uvicorn"))
         if match := re.search(r"^(\w+)\s*=\s*Flask\(", text, re.M):
             return found("flask", [_python(folder, root), "-m", "flask", "--app", f"{module}:{match[1]}", "run",
-                                   "--debug"], 5000, file)
+                                   "--debug"], 5000, file, ("flask",))
         if re.search(r"^\s*(?:import gradio|from gradio)\b", text, re.M):
-            return found("gradio", [_python(folder, root), file], 7860, file)
+            return found("gradio", [_python(folder, root), file], 7860, file, ("gradio",))
     if (folder / "bin" / "rails").is_file():
         return found("rails", ["ruby", "bin/rails", "server"], 3000, "bin/rails")
     if (folder / "artisan").is_file():
-        return found("laravel", ["php", "artisan", "serve"], 8000, "artisan")
+        missing = (folder / "composer.json").is_file() and not (folder / "vendor" / "autoload.php").is_file()
+        return found("laravel", ["php", "artisan", "serve"], 8000, "artisan",
+                     install="composer install" if missing else "", install_from="composer.json" if missing else "")
     if any((folder / name).is_file() for name in ("hugo.toml", "hugo.yaml", "hugo.json")):
         return found("hugo", ["hugo", "server"], 1313, "hugo")
     if (folder / "_config.yml").is_file() and (folder / "Gemfile").is_file():
@@ -381,6 +468,7 @@ def describe(store, record: dict) -> dict[str, Any]:
         "stopped" if record["status"] == "stopped" else "failed"
     return {"id": record["id"], "session_id": record.get("session_id"), "name": preview["name"],
             "command": record["command"], "folder": preview["folder"], "url": url, "status": status,
+            "installs": bool(preview.get("installs")),
             "exit_code": record.get("exit_code"), "started_at": record["started_at"],
             "last_line": record.get("last_line") or ""}
 
@@ -404,16 +492,32 @@ def listed(session_id: str) -> list[dict[str, Any]]:
 
 
 class NotStarted(RuntimeError):
-    """The preview could not be started; the message is for a person."""
+    """The preview could not be started; the message is for a person.
+
+    ``code`` names the reason and ``detail`` its port, folder or cause, for a page in another language."""
+
+    def __init__(self, message: str, code: str = "not_started", detail: str = ""):
+        super().__init__(message)
+        self.code, self.detail = code, detail
+
+
+def _in_turn(first: str, then: str) -> str:
+    """One command line: ``then`` runs once ``first`` has succeeded."""
+    if _shell_is_powershell():
+        # Windows PowerShell 5.1 has no ``&&``.
+        return f"{first}; if ($LASTEXITCODE -ne 0) {{ exit $LASTEXITCODE }}; {then}"
+    return f"{first} && {then}"
 
 
 def start(found: Found, *, run_command: str | None = None, folder: str | None = None,
-          report_exit: bool = True) -> dict[str, Any]:
+          report_exit: bool = True, install: bool = False) -> dict[str, Any]:
     """Run ``found`` for the conversation of this context and return its state without waiting for the server.
 
     One that already runs is returned as it is. ``run_command`` and ``folder``
     are the command and folder that were approved, when they differ.
     ``report_exit`` lets the agent be told when the server ends on its own.
+    ``install`` runs the command that installs what is missing first, in the
+    same process: stopping the preview stops it too.
     """
     from openprogram.host.machines import get_active_backend
     from openprogram.host.processes import ProcessStore, current_owner
@@ -421,21 +525,25 @@ def start(found: Found, *, run_command: str | None = None, folder: str | None = 
     from openprogram.host.processes.store import LIVE
 
     if get_active_backend().backend_id != "local":
-        raise NotStarted("A preview runs on this computer, and this conversation's commands run on another machine.")
+        raise NotStarted("A preview runs on this computer, and this conversation's commands run on another machine.",
+                         "other_machine")
     session_id, _execution, _call = current_owner()
-    command, folder = run_command or found.command, folder or found.folder
+    installs = install and bool(found.install)
+    command, folder = run_command or (installs and found.installed_command) or found.command, folder or found.folder
     if not os.path.isdir(folder):
-        raise NotStarted(f"The folder {folder} does not exist.")
+        raise NotStarted(f"The folder {folder} does not exist.", "folder_missing", folder)
     store = ProcessStore()
     for record in _records(store, session_id):
-        if record["status"] in LIVE and record["command"] == command and record["preview"]["folder"] == folder:
+        served = record["preview"].get("command") or record["command"]
+        if record["status"] in LIVE and served == command and record["preview"]["folder"] == folder:
             return describe(store, record)
     port = found.port
     # A server started for an agent opens no browser window of its own and writes its output unbuffered.
     env = {"BROWSER": "none", "PYTHONUNBUFFERED": "1", **found.env}
     if port and _answers(port):
         if found.auto_port is False:
-            raise NotStarted(f"Port {port} is in use by another program, and this configuration allows no other port.")
+            raise NotStarted(f"Port {port} is in use by another program, and this configuration allows no other port.",
+                             "port_taken", str(port))
         # Most servers take PORT or move to the next free port themselves; the address they print says which.
         free = _free_port()
         env["PORT"] = str(free)
@@ -443,12 +551,13 @@ def start(found: Found, *, run_command: str | None = None, folder: str | None = 
     elif port and found.auto_port:
         env["PORT"] = str(port)
     try:
-        record = start_process(command, folder, store=store, env=env)
+        record = start_process(_in_turn(found.install, command) if installs else command, folder, store=store, env=env)
     except (OSError, ValueError, RuntimeError) as exc:
-        raise NotStarted(f"The command could not be started: {exc}") from exc
+        raise NotStarted(f"The command could not be started: {exc}", "command_failed", str(exc)) from exc
     record = store.update(record["id"], background=True, title=f"Web preview: {found.name}"[:120],
                           **({} if report_exit else {"reported": True}),
                           preview={"name": found.name, "folder": folder, "port": port,
+                                   "command": command, "installs": installs,
                                    "worker": _computer(), "app": _app_open(), "url": ""})
     _signal(session_id)
     return describe(store, record)
@@ -526,14 +635,20 @@ def app_left() -> None:
 
     One started with no App open (from a browser or by a scheduled run) keeps running.
     """
+    here = _computer()
+
+    def of_the_app(record: dict) -> bool:
+        return bool(record["preview"].get("app")) and record["preview"].get("worker") == here
+
     def run() -> None:
         try:
+            if not _live_where(of_the_app):
+                return
             for _ in range(2):
                 time.sleep(APP_LEFT_SECONDS)
                 if _app_open():
                     return
-            here = _computer()
-            _stop_where(lambda record: record["preview"].get("app") and record["preview"].get("worker") == here)
+            _stop_where(of_the_app)
         except Exception:
             _log.warning("previews not stopped after the App closed", exc_info=True)
         finally:
@@ -543,17 +658,24 @@ def app_left() -> None:
         threading.Thread(target=run, name="previews-after-app", daemon=True).start()
 
 
-def _stop_where(wanted) -> None:
-    from openprogram.host.processes import ProcessStore, control
+def _live_where(wanted) -> list[dict]:
+    """The records of the running previews that are ``wanted``."""
+    from openprogram.host.processes import ProcessStore
     from openprogram.host.processes.store import LIVE
 
     if not _recorded():
-        return
-    store = ProcessStore()
-    for record in store.list():
-        if record.get("preview") and record["status"] in LIVE and wanted(record):
-            store.update(record["id"], reported=True)
-            control(store, record["id"], "stop", wait=False)
+        return []
+    return [record for record in ProcessStore().list()
+            if record.get("preview") and record["status"] in LIVE and wanted(record)]
+
+
+def _stop_where(wanted) -> None:
+    from openprogram.host.processes import ProcessStore, control
+
+    for record in _live_where(wanted):
+        store = ProcessStore()
+        store.update(record["id"], reported=True)
+        control(store, record["id"], "stop", wait=False)
 
 
 def _recorded() -> bool:

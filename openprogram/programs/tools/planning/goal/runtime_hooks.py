@@ -219,10 +219,10 @@ class _LimitReset:
 
         return chat.limit_attempts(session_id, execution_id)
 
-    def resume(self, session_id: str, execution_id: str) -> bool:
+    def resume(self, session_id: str, execution_id: str, changed: dict | None = None) -> bool:
         from openprogram.programs.tools.planning.goal import chat
 
-        return chat.continue_after_limit(session_id, execution_id)
+        return chat.continue_after_limit(session_id, execution_id, changed)
 
 
 def register() -> None:

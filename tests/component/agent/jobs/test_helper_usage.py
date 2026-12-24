@@ -44,3 +44,16 @@ def test_usage_counts_the_helpers_a_helper_started(sessions, monkeypatch):
     assert sorted(job.id for job in agent_result.subtree_jobs(root)) == ["j1", "j2", "j3"]
     usage = agent_result.usage_of(root, ledger=_Ledger({"j1": ["0.01"], "j2": ["0.02"], "j3": ["0.005"], "j9": ["9"]}))
     assert usage == {"duration_s": 1.5, "tool_calls": 0, "tokens": 3600, "cost_usd": "0.035000"}
+
+
+def test_a_helper_a_usage_limit_ended_tells_its_caller_when_it_resets(sessions, monkeypatch):
+    job = _job("j1", status=JobStatus.ERRORED, head_id="reply", error="limit reached")
+    row = {"id": "reply", "role": "assistant", "content": "", "error_reason": "rate_limit",
+           "error_cause": {"cause": "quota_exhausted", "resets_at": 1_800_000_000.0}}
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db",
+                        lambda: type("Db", (), {"get_messages_by_id": lambda *_a: [row]})())
+    told = agent_result.render(job, usage={})
+    assert 'status="failed"' in told and "limit reached" in told
+    assert "A usage limit ended this agent; it resets at 20" in told and "not continued by itself" in told
+    row.pop("error_cause"), row.pop("error_reason")
+    assert "usage limit" not in agent_result.render(job, usage={})

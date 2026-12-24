@@ -157,6 +157,7 @@ def finish(value, context):
         system_audio=str(recording.get("system_audio") or ""),
         system_audio_reason=str(recording.get("system_audio_reason") or ""),
         system_audio_message=str(recording.get("system_audio_message") or ""),
+        system_audio_program=str(recording.get("system_audio_program") or ""),
     )
     _separate_speakers(context, meeting_id, directory)
     found = _meetings.lines(directory)

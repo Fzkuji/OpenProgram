@@ -36,7 +36,9 @@ part):
 * ``runtime.harness_link`` — for ``conversation``: the outside agent a turn
   runs in;
 * ``runtime.evals_link`` — for ``execution``: the playbook distilled from a
-  speculative search.
+  speculative search;
+* ``runtime.permission_link`` — for ``events``: whether a tool call is one
+  that the condition of a hook names.
 
 Each provider imports its runtime module when it is called, never here,
 so loading the runtime package stays cheap and a test that replaces a
@@ -662,11 +664,18 @@ def _file_changes(tool_name: str, arguments: Any) -> Any:
     return tool_profiles.file_changes(tool_name, arguments)
 
 
+def _rule_fits(rule: str, tool: str, arguments: Any, folder: str) -> bool | None:
+    from openprogram.runtime.permissions import claude_rules
+
+    return claude_rules.fits(rule, tool, arguments, folder)
+
+
 def _register_runtime_parts() -> None:
-    from openprogram.runtime import conversation_link, evals_link, harness_link, scheduler_link
+    from openprogram.runtime import conversation_link, evals_link, harness_link, permission_link, scheduler_link
     from openprogram.runtime.verification.gates import register_file_changes, register_speculative_repair_factory
 
     evals_link.register(distill_speculative_run=_distill_speculative_run)
+    permission_link.register(rule_fits=_rule_fits)
     register_speculative_repair_factory(_make_speculative_repair_executor)
     register_file_changes(_file_changes)
 

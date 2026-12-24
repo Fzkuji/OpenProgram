@@ -80,6 +80,7 @@ INCLUDED: tuple[str, ...] = (
     "skills",
     "skills.json",
     "plugins",
+    "plugin-data",  # what a plugin's own hooks and servers keep
     "marketplaces.json",
     "mcp_servers.json",
     "models",
@@ -159,6 +160,7 @@ REGENERATED: tuple[str, ...] = (
     "file_operations.jsonl", "file_operations.lock",  # retry receipts, seven days
     "processes.db", "session-resources.db", "session-resources.changed", "active",  # what is running now
     "limit_continuations.json",  # conversations that go on when a usage limit resets
+    "opened-files.json",  # files opened from the Explorer: paths of this computer, outside every project
     "private-chats.json",  # sessions of ended private chats that are still to be deleted
     "state_adapter.db",  # pluggable local KV/lock/counter state cache
     "catalog.sqlite", "catalog.lock", "search.sqlite", "search.lock",  # made from conversations/ again

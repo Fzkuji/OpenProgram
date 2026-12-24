@@ -17,6 +17,14 @@ test('a snippet that calls tools reads like any code that ran', () => {
   assert.deepEqual([view.tone, view.title, view.target], ['shell', 'Executed code', 'for p in files:']);
 });
 
+test('a preview an outside agent starts reads like OpenProgram\'s own', () => {
+  for (const name of ['mcp__openprogram_conversation__project_preview', 'openprogram_conversation_project_preview',
+    'openprogram_conversation.project_preview', 'project_preview']) {
+    assert.equal(presentTool(name, JSON.stringify({ action: 'start', name: 'web' }), en).title, 'Started preview', name);
+  }
+  assert.notEqual(presentTool('mcp__other__project_preview', '{"action":"start"}', en).title, 'Started preview');
+});
+
 test('file tools shorten long paths to their last segments', () => {
   const view = presentTool('edit', JSON.stringify({ path: '/Users/me/project/src/app/page.tsx' }), en);
   assert.equal(view.tone, 'edit');

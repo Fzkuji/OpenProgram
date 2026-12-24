@@ -5,12 +5,12 @@
  * tree. The input reads like a path: "Desktop/pro" lists the folders in
  * Desktop whose name has "pro", one directory listing per level, so it
  * works in a project of any size; Tab steps into the highlighted folder.
- * A bare name also searches the whole project when the project is small
- * enough for the server's search. With nothing typed the dialog offers the
+ * A bare name also searches the whole project, and the dialog says when that
+ * search did not cover all of it. With nothing typed the dialog offers the
  * project root, recent targets and the top-level folders. A typed path
  * that names no folder yet can be created and moved into in one step.
  */
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useState } from "react";
 import {
   Command, CommandDialog, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, CommandShortcut,
 } from "@/components/ui/command";
@@ -18,18 +18,20 @@ import { SolarIcon, type SolarIconName } from "@/components/solar-icons";
 import { useTranslation } from "@/lib/i18n";
 import { wsRequest } from "@/lib/net/ws/ws-request";
 import { fileResponseMatchesOwner } from "@/lib/files/drafts/file-state-shared";
+import { searchProblemText, type SearchProblem } from "@/lib/files/search-problem";
+import { FILE_SEARCH_WAIT_MS } from "@/lib/files/use-project-file-search";
 import { baseOf, joinPath, parentOf } from "../tree/file-tree-query";
 import { canMoveInto, matchFolders, recentMoveTargets, splitFolderInput, typedFolder } from "./move-targets";
 
 interface FolderRow { name: string; path?: string; type: string }
-interface FolderPage { entries?: FolderRow[]; results?: FolderRow[]; next_cursor?: string | null; snapshot_id?: string | null; error_code?: string }
+interface FolderPage { entries?: FolderRow[]; results?: FolderRow[]; next_cursor?: string | null; snapshot_id?: string | null; error_code?: string; error?: string }
 
 const PAGE_SIZE = 100;
 const MAX_PAGES = 20;
 
-function query(action: string, payload: Record<string, unknown>): Promise<FolderPage | null> {
+function query(action: string, payload: Record<string, unknown>, wait = 4000): Promise<FolderPage | null> {
   return wsRequest<FolderPage>(action, payload, `${action}_result`,
-    data => fileResponseMatchesOwner(data as unknown as Record<string, unknown>, payload), 4000);
+    data => fileResponseMatchesOwner(data as unknown as Record<string, unknown>, payload), wait);
 }
 
 /** The folders directly inside ``dir``. Listings put folders first, so
@@ -69,6 +71,9 @@ export function MoveToDialog({ open, projectId, rootName, paths, onOpenChange, o
   const [highlighted, setHighlighted] = useState("");
   const [listings, setListings] = useState<Record<string, string[] | null>>({});
   const [found, setFound] = useState<string[]>([]);
+  /** The name the last whole-project search answered, and what that search did not cover. */
+  const [searched, setSearched] = useState<{ term: string; problem: SearchProblem | null } | null>(null);
+  const scope = useId();
   const { base, term } = splitFolderInput(search);
 
   useEffect(() => {
@@ -76,6 +81,7 @@ export function MoveToDialog({ open, projectId, rootName, paths, onOpenChange, o
     setSearch("");
     setListings({});
     setFound([]);
+    setSearched(null);
   }, [open, projectId]);
 
   // One listing per level the input reaches, read once per opening.
@@ -85,18 +91,26 @@ export function MoveToDialog({ open, projectId, rootName, paths, onOpenChange, o
     void listFolders(projectId, base).then(names => setListings(current => ({ ...current, [base]: names })));
   }, [open, projectId, base, listings]);
 
-  // A bare name also searches the whole project; a project too large for
-  // the server's search simply has no extra results.
+  // A bare name also searches the whole project.
   useEffect(() => {
     setFound([]);
     if (!open || base !== "" || !term) return;
     let live = true;
     const timer = setTimeout(() => {
-      void query("project_file_search", { project_id: projectId, path: "", query: term, mode: "fuzzy", type: "dir", page_size: 50 })
-        .then(page => { if (live) setFound((page?.results ?? []).map(row => row.path ?? row.name)); });
+      void query("project_file_search", { project_id: projectId, path: "", query: term, mode: "fuzzy", type: "dir", page_size: 50, search_scope: scope }, FILE_SEARCH_WAIT_MS)
+        .catch(() => null)
+        .then(page => {
+          if (!live) return;
+          setFound((page?.results ?? []).map(row => row.path ?? row.name));
+          const code = page ? page.error_code : "NO_REPLY";
+          setSearched({ term, problem: code ? { code, detail: page?.error } : null });
+        });
     }, 150);
     return () => { live = false; clearTimeout(timer); };
-  }, [open, projectId, base, term]);
+  }, [open, projectId, base, term, scope]);
+
+  const searchingElsewhere = base === "" && !!term && searched?.term !== term;
+  const problem = base === "" && term && searched?.term === term ? searched.problem : null;
 
   const first = paths.length ? parentOf(paths[0]) : null;
   const here = first !== null && paths.every(path => parentOf(path) === first) ? first : null;
@@ -168,9 +182,11 @@ export function MoveToDialog({ open, projectId, rootName, paths, onOpenChange, o
             </CommandGroup>
           ) : null}
         </CommandList>
+        {problem ? <p role="status" className="px-3 py-2 text-fs-sm text-text-muted">{searchProblemText(text, problem)}</p> : null}
         <div className="flex items-center gap-3 border-t border-border px-3 py-2 text-fs-xs text-text-muted">
           <span>{text("Enter: move here", "Enter：移到这里")}</span>
           <span>{text("Tab: open folder", "Tab：进入文件夹")}</span>
+          {searchingElsewhere ? <span className="ml-auto" role="status">{text("Searching…", "搜索中…")}</span> : null}
         </div>
       </Command>
     </CommandDialog>

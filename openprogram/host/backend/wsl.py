@@ -25,6 +25,7 @@ import os
 import shlex
 import subprocess
 import sys
+import time
 
 from openprogram.host._platform import environment
 from openprogram.host._platform.process_ownership import no_window_creation_flags
@@ -73,6 +74,44 @@ def is_running(distro: str) -> bool:
     except (OSError, subprocess.SubprocessError):
         return False
     return any(_same(line.strip(), distro) for line in _plain(proc.stdout).splitlines())
+
+
+#: How a drive is mounted in a distribution, by ``(distribution, drive)``, and when that was asked.
+_mounts: dict[tuple[str, str], tuple[str | None, float]] = {}
+#: How long a distribution that did not say where a drive is mounted is not asked again.
+_ASK_AGAIN_SECONDS = 60.0
+
+
+def _mount(distro: str, drive: str) -> str | None:
+    """Where ``distro`` mounts ``drive`` (``C``), as its ``wslpath`` says: ``/mnt/c``, or below the
+    ``[automount] root`` of its ``/etc/wsl.conf``. None when it does not say."""
+    key = (distro.casefold(), drive.upper())
+    known = _mounts.get(key)
+    if known is not None and (known[0] is not None or time.monotonic() - known[1] < _ASK_AGAIN_SECONDS):
+        return known[0]
+    code, out, _err = WslBackend(distro).run_bytes(f"wslpath -a -u {shlex.quote(drive.upper() + ':' + chr(92))}", timeout=30)
+    said = out.decode("utf-8", "replace").strip()
+    mount = (said.rstrip("/") or "/") if code == 0 and said.startswith("/") else None
+    _mounts[key] = (mount, time.monotonic())
+    return mount
+
+
+def path_there(distro: str, path: str) -> str | None:
+    """How ``distro`` names ``path`` when it is spelled the Windows way, else None.
+
+    Its own folder as Windows opens it (``\\\\wsl.localhost\\Ubuntu\\home\\me``) loses the prefix;
+    another distribution's is no path of this one. A drive (``C:\\work``) is below its mount, which the
+    distribution is asked for once.
+    """
+    share = environment.wsl_share(path)
+    if share is not None:
+        return share[1] if _same(share[0], distro) else None
+    plain = environment.fast_windows_drive_to_wsl(path)
+    if plain is None:
+        return None
+    mount = _mount(distro, str(path)[0])
+    rest = plain[len("/mnt/c"):]
+    return (mount.rstrip("/") + rest or "/") if mount is not None else plain
 
 
 def _env() -> dict[str, str]:
@@ -182,6 +221,19 @@ class WslBackend(Backend):
             said = _plain(decode_maybe(proc.stderr)) or _plain(decode_maybe(proc.stdout)) or "wsl.exe failed"
             return UNREACHABLE, b"", said.encode("utf-8")
         return proc.returncode, proc.stdout, proc.stderr
+
+    def program_client(self, command: str) -> tuple[list[str], dict[str, str] | None]:
+        reason = unavailable(self.distro)
+        if reason:
+            raise RuntimeError(reason)
+        return self._argv("sh", "-c", command), _env()
+
+    def marked(self, command: str) -> tuple[str, dict | None]:
+        from openprogram.host.backend.program import marked_command
+        run, end = marked_command(command)
+        argv, script = long_command(self._argv("sh", "-c", end))
+        return run, {"args": argv, "env": _env(), "creationflags": no_window_creation_flags(),
+                     **({"_stdin": script.decode("utf-8")} if script is not None else {})}
 
     def spawn_spec(self, command: str, cwd: str | None = None) -> dict:
         reason = unavailable(self.distro)

@@ -53,9 +53,13 @@ export interface RevertHunkResult {
   status?: string;
   error_code?: string;
   error?: string;
+  /** What takes the revert back while the file stays as it left it. */
+  undo?: UndoHunk;
 }
 
-/** Put one hunk back to its old side in the working file. */
+export type UndoHunk = Pick<ReviewHunk, "new_start" | "old_lines" | "new_lines" | "final_newline"> & { text_digest: string };
+
+/** Put one hunk back to its old side in the working file, or take that back with the hunk its answer gave. */
 export function requestRevertHunk(values: {
   sessionId: string;
   assistantMsgId?: string;
@@ -66,9 +70,10 @@ export function requestRevertHunk(values: {
   sort: ReviewSort;
   path: string;
   snapshotId: string;
-  hunk: ReviewHunk;
+  hunk: ReviewHunk | UndoHunk;
 }): Promise<RevertHunkResult | null> {
   const { new_start, old_lines, new_lines, final_newline } = values.hunk;
+  const undone = "text_digest" in values.hunk ? { text_digest: values.hunk.text_digest } : null;
   return wsRequest<RevertHunkResult>(
     "review_revert_hunk",
     {
@@ -81,7 +86,8 @@ export function requestRevertHunk(values: {
       sort: values.sort,
       path: values.path,
       snapshot_id: values.snapshotId,
-      hunk: { new_start, old_lines, new_lines, ...(final_newline ? { final_newline } : {}) },
+      hunk: { new_start, old_lines, new_lines, ...(final_newline ? { final_newline } : {}), ...undone },
+      ...(undone ? { undo: true } : {}),
       idempotency_key: globalThis.crypto.randomUUID(),
     },
     "review_revert_hunk_result",

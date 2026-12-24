@@ -1,7 +1,10 @@
 """Text-to-speech playback for CLI chat replies and artifact pages.
 
-Supports ``openai``, ``elevenlabs``, and ``edge-tts`` when selected in Settings;
-any other provider name logs a clear warning instead of failing silently.
+Speaks with ``openai`` or ``elevenlabs``, chosen in Settings → Voice. ``edge-tts``
+is not offered: the package opens connections the outbound policy
+(``host/security/safe_http.py``) cannot check, to a service Microsoft runs for
+its own browser only. A configuration that names it, or any other service,
+gets the reason instead of silence.
 
 Usage:
 
@@ -32,6 +35,34 @@ _log = logging.getLogger(__name__)
 _OPEN_SECONDS = 10
 
 _WARNED_PROVIDERS: set[str] = set()
+
+
+class SpeechError(RuntimeError):
+    """No audio was made. The message says why; ``code`` lets a page say it in its own language."""
+
+    def __init__(self, code: str, message: str, service: str = "") -> None:
+        super().__init__(message)
+        self.code = code
+        self.service = service
+
+
+#: The services by the names they are known by.
+_SERVICE_NAMES = {"openai": "OpenAI", "elevenlabs": "ElevenLabs"}
+
+
+def _no_key(engine: str) -> SpeechError:
+    service = _SERVICE_NAMES[engine]
+    return SpeechError("no_key", f"There is no API key for {service}. Add one in Settings → Voice.", service)
+
+
+def _refused(engine: str, response: Any) -> SpeechError:
+    """What the service's answer other than 200 means."""
+    service, status = _SERVICE_NAMES[engine], response.status_code
+    if status in (401, 403):
+        return SpeechError("key_refused", f"{service} refused the API key (HTTP {status}).", service)
+    if status in (402, 429):
+        return SpeechError("limit", f"{service} reports a used-up quota or too many requests (HTTP {status}).", service)
+    return SpeechError("http", f"{service} answered with HTTP {status}.", service)
 
 
 def _read_tts_cfg() -> dict[str, Any]:
@@ -118,13 +149,15 @@ def _player_argv(path: str) -> list[str] | None:
     return None
 
 
+def _player_hint() -> str:
+    return ("install ffplay/mpv (or run in Windows PowerShell)" if sys.platform == "win32"
+            else "install afplay/mpg123/ffplay")
+
+
 def _play_file(path: str, *, cleanup: bool = False) -> None:
     argv = _player_argv(path)
     if argv is None:
-        hint = ("install ffplay/mpv (or run in Windows PowerShell)"
-                if sys.platform == "win32"
-                else "install afplay/mpg123/ffplay")
-        _log.warning("no mp3 player found (%s); audio written to %s", hint, path)
+        _log.warning("no mp3 player found (%s); audio written to %s", _player_hint(), path)
         return
     try:
         proc = subprocess.Popen(
@@ -144,16 +177,15 @@ def _play_file(path: str, *, cleanup: bool = False) -> None:
                 pass
 
 
-def _openai_tts(text: str, cfg: dict[str, Any]) -> str | None:
-    """Hit openai/v1/audio/speech; return .mp3 path or None on failure.
+def _openai_tts(text: str, cfg: dict[str, Any]) -> str:
+    """Hit openai/v1/audio/speech; return the .mp3's path, or raise :class:`SpeechError`.
 
     Uses `requests` which is already a transitive dep; avoids pulling
     in the full `openai` client just for this.
     """
     key = _api_key(_key_name("openai", cfg))
     if not key:
-        _log.warning("OPENAI_API_KEY missing — run `openprogram setup tts`.")
-        return None
+        raise _no_key("openai")
     voice = cfg.get("voice") or "alloy"
     model = cfg.get("model") or "tts-1"
     url = cfg.get("base_url") or "https://api.openai.com/v1/audio/speech"
@@ -180,32 +212,30 @@ def _openai_tts(text: str, cfg: dict[str, Any]) -> str | None:
                       "response_format": "mp3"},
             )
     except Exception as e:
-        _log.warning("request failed: %s", type(e).__name__)
-        return None
+        raise SpeechError("unreachable", f"OpenAI could not be reached ({type(e).__name__}).", "OpenAI") from e
     if r.status_code != 200:
-        _log.warning("OpenAI returned %s", r.status_code)
-        return None
+        raise _refused("openai", r)
     fd, path = tempfile.mkstemp(prefix="op-tts-", suffix=".mp3")
     with os.fdopen(fd, "wb") as f:
         f.write(r.content)
     return path
 
 
-def _elevenlabs_tts(text: str, cfg: dict[str, Any]) -> str | None:
-    """ElevenLabs TTS via their v1 text-to-speech endpoint.
+def _elevenlabs_tts(text: str, cfg: dict[str, Any]) -> str:
+    """ElevenLabs TTS via their v1 text-to-speech endpoint; the .mp3's path, or :class:`SpeechError`.
 
     Config slots honoured:
         voice       ElevenLabs voice id (default: 'Rachel' common id)
-        model_id    ElevenLabs model id (default: 'eleven_turbo_v2')
+        model_id    ElevenLabs model id (default: 'eleven_flash_v2_5')
     """
     key = _api_key(_key_name("elevenlabs", cfg))
     if not key:
-        _log.warning("ELEVENLABS_API_KEY missing — run `openprogram setup tts`.")
-        return None
+        raise _no_key("elevenlabs")
     # "Rachel" is ElevenLabs' classic default voice; users override via
     # config if they want a different one.
     voice_id = cfg.get("voice") or "21m00Tcm4TlvDq8ikWAM"
-    model_id = cfg.get("model_id") or "eleven_turbo_v2"
+    # The v2 turbo and flash models speak English only; v2.5 speaks 32 languages, Chinese among them.
+    model_id = cfg.get("model_id") or "eleven_flash_v2_5"
     url = f"https://api.elevenlabs.io/v1/text-to-speech/{voice_id}"
     try:
         from openprogram.host.security.safe_http import safe_client
@@ -224,62 +254,36 @@ def _elevenlabs_tts(text: str, cfg: dict[str, Any]) -> str | None:
                 },
             )
     except Exception as e:
-        _log.warning("request failed: %s", type(e).__name__)
-        return None
+        raise SpeechError("unreachable", f"ElevenLabs could not be reached ({type(e).__name__}).", "ElevenLabs") from e
     if r.status_code != 200:
-        _log.warning("ElevenLabs returned %s", r.status_code)
-        return None
+        raise _refused("elevenlabs", r)
     fd, path = tempfile.mkstemp(prefix="op-tts-", suffix=".mp3")
     with os.fdopen(fd, "wb") as f:
         f.write(r.content)
     return path
 
 
-def _edge_tts(text: str, cfg: dict[str, Any]) -> str | None:
-    """Microsoft Edge online TTS via the ``edge-tts`` package.
+def _make(provider: str, text: str, cfg: dict[str, Any]) -> str:
+    """``text`` as an .mp3 file by ``provider``, its keys and passwords left
+    out; raises :class:`SpeechError`."""
+    from openprogram.models.providers.request_hygiene.raw_requests import without_secrets
+    text = without_secrets(text)[0] or "…"
+    if provider == "openai":
+        return _openai_tts(text, cfg)
+    if provider == "elevenlabs":
+        return _elevenlabs_tts(text, cfg)
+    if provider in ("", "none"):
+        raise SpeechError("no_engine", "No voice service is chosen. Choose OpenAI or ElevenLabs in Settings → Voice.")
+    raise SpeechError("no_engine", f"The voice service {provider!r} is not available in OpenProgram. "
+                      "Choose another one in Settings → Voice.")
 
-    Free, no API key, uses MS's public voice WebSocket. Voices like
-    ``en-US-AriaNeural`` / ``zh-CN-XiaoxiaoNeural``.
-    """
-    from openprogram.host.security.safe_http import require_active_sdk_transport
 
-    require_active_sdk_transport("tts.edge_sdk", "https://speech.platform.bing.com")
-    try:
-        import edge_tts  # type: ignore
-    except ImportError:
-        _log.warning("the optional Edge TTS backend is unavailable in this runtime")
-        return None
-    import asyncio
-
-    # An English voice gives no audio for Chinese text.
-    chinese = any("\u4e00" <= ch <= "\u9fff" for ch in text)
-    voice = cfg.get("voice") or ("zh-CN-XiaoxiaoNeural" if chinese else "en-US-AriaNeural")
-    fd, path = tempfile.mkstemp(prefix="op-tts-", suffix=".mp3")
-    os.close(fd)
-
-    async def _gen() -> None:
-        comm = edge_tts.Communicate(text, voice)
-        await comm.save(path)
-
-    try:
-        try:
-            asyncio.run(_gen())
-        except RuntimeError:
-            # Event loop already exists in this thread (rare — we're in
-            # the daemon thread, but be defensive). Use a fresh loop.
-            loop = asyncio.new_event_loop()
-            try:
-                loop.run_until_complete(_gen())
-            finally:
-                loop.close()
-    except Exception as e:
-        _log.warning("edge-tts failed: %s: %s", type(e).__name__, e)
-        try:
-            os.unlink(path)
-        except OSError:
-            pass
-        return None
-    return path
+def play(text: str) -> None:
+    """Read ``text`` aloud and return when it has been played; raises :class:`SpeechError`."""
+    cfg = _read_tts_cfg()
+    if _player_argv("") is None:
+        raise SpeechError("player", f"No program that plays MP3 was found: {_player_hint()}.")
+    _play_file(_make((cfg.get("provider") or "none").lower(), text, cfg), cleanup=True)
 
 
 def speak(text: str) -> None:
@@ -297,22 +301,15 @@ def speak(text: str) -> None:
         return
 
     def _worker() -> None:
-        if provider == "openai":
-            path = _openai_tts(text, cfg)
-        elif provider == "elevenlabs":
-            path = _elevenlabs_tts(text, cfg)
-        elif provider == "edge-tts":
-            path = _edge_tts(text, cfg)
-        else:
-            if provider in _WARNED_PROVIDERS:
+        try:
+            path = _make(provider, text, cfg)
+        except SpeechError as exc:
+            if exc.code == "no_engine" and provider in _WARNED_PROVIDERS:
                 return
             _WARNED_PROVIDERS.add(provider)
-            _log.warning("provider %r is not yet implemented (config is stored). Pick "
-                         "openai / elevenlabs / edge-tts / none with `openprogram setup tts`.",
-                         provider)
+            _log.warning("the reply was not read aloud: %s", exc)
             return
-        if path:
-            _play_file(path, cleanup=True)
+        _play_file(path, cleanup=True)
 
     t = threading.Thread(target=_worker, daemon=True)
     t.start()
@@ -320,8 +317,6 @@ def speak(text: str) -> None:
 
 def status() -> dict[str, Any]:
     """The engine that reads aloud and which engines can be used here, without calling one."""
-    from importlib.util import find_spec
-
     cfg = _read_tts_cfg()
     return {
         "provider": str(cfg.get("provider") or "none").lower(),
@@ -329,7 +324,6 @@ def status() -> dict[str, Any]:
         "engines": [
             {"id": "openai", "available": bool(_api_key(_key_name("openai", cfg)))},
             {"id": "elevenlabs", "available": bool(_api_key(_key_name("elevenlabs", cfg)))},
-            {"id": "edge-tts", "available": find_spec("edge_tts") is not None},
         ],
     }
 
@@ -340,26 +334,33 @@ PAGE_VOICES = {"buttery": "nova", "airy": "shimmer", "glassy": "alloy", "rounded
 
 
 def synthesize(text: str, voice: str = "") -> bytes | None:
-    """``text`` as MP3 with the provider chosen in Settings → Voice, or None
-    when none is chosen or it failed. ``voice`` is an artifact page's
-    (:data:`PAGE_VOICES`); OpenAI speaks it, the others use their own voice."""
+    """:func:`audio`, or None when no service is chosen or it failed."""
     if not text or not text.strip():
         return None
+    try:
+        return audio(text, voice)
+    except SpeechError as exc:
+        if exc.code != "no_engine":
+            _log.warning("no audio was made: %s", exc)
+        return None
+
+
+def audio(text: str, voice: str = "") -> bytes:
+    """``text`` as MP3 with the provider chosen in Settings → Voice; raises :class:`SpeechError` with the reason.
+
+    ``voice`` is an artifact page's (:data:`PAGE_VOICES`); OpenAI speaks it,
+    the others use their own voice.
+    """
     cfg = dict(_read_tts_cfg())
     provider = (cfg.get("provider") or "none").lower()
     if provider == "openai" and voice in PAGE_VOICES:
         cfg["voice"] = PAGE_VOICES[voice]
-    made = {"openai": _openai_tts, "elevenlabs": _elevenlabs_tts, "edge-tts": _edge_tts}.get(provider)
-    if made is None:
-        return None
-    path = made(text, cfg)
-    if not path:
-        return None
+    path = _make(provider, text, cfg)
     try:
         with open(path, "rb") as f:
             return f.read()
-    except OSError:
-        return None
+    except OSError as exc:
+        raise SpeechError("file", f"The audio could not be read back: {exc}") from exc
     finally:
         try:
             os.unlink(path)

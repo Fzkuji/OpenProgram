@@ -78,6 +78,7 @@ import { useSessionAgentSettings, useSessionComposerSettled } from "./state/use-
 import { useToolsToggles } from "./controls/toggles/use-tools-toggles";
 import { useModelAvailability } from "./controls/toggles/use-model-availability";
 import { harnessOf, isHarnessProvider } from "@/lib/models/harnesses";
+import { HarnessSignInNotice } from "./harness-sign-in/harness-sign-in";
 import { useUnattendedMode } from "./controls/toggles/use-unattended-mode";
 import { useSandboxToggle } from "./controls/toggles/use-sandbox-toggle";
 import { ControlsCluster } from "./controls/controls-cluster";
@@ -99,9 +100,13 @@ import { ScopedDropOverlay } from "./attach/scoped-drop-overlay";
 import { ComposerBody } from "./modes/composer-body";
 import { useVoiceInput } from "./voice/use-voice-input";
 import { MicButton, VoiceStrip } from "./voice/voice-controls";
-import { useConversationComposer, useTalking, VoiceConversationButton, VoiceConversationCard } from "./voice/voice-conversation";
-import { stopSpeaking, useVoiceConversation } from "@/lib/voice/conversation";
-import { SideQuestionButton, SideQuestionPanel, useSideQuestionShortcut } from "./side-question/side-question";
+import {
+  useConversationComposer, useTalking, useVoiceConversationShortcut, VoiceConversationButton, VoiceConversationCard,
+} from "./voice/voice-conversation";
+import { toggleVoiceConversation } from "./voice/toggle-voice";
+import { stopSpeaking } from "@/lib/voice/conversation";
+import { useReadAloud } from "@/lib/voice/read-aloud";
+import { SideQuestionButton, SideQuestionPanel, useSideQuestionsAsked, useSideQuestionShortcut } from "./side-question/side-question";
 import { LiveControlDecision } from "./live-control/live-control-decision";
 import { LiveControlStrip } from "./live-control/live-control-strip";
 import { useLiveControlStore } from "@/lib/live-control/live-control-store";
@@ -496,6 +501,7 @@ export function Composer({ sessionId: boundSessionId, placeholder }: {
   // Asked beside the turn. The button is there while one runs; the shortcut
   // belongs to the conversation in front.
   useSideQuestionShortcut(currentSessionId, currentSessionId === focusedSessionId);
+  const sideQuestionsAsked = useSideQuestionsAsked(currentSessionId);
 
   /* ---- Submit -------------------------------------------------------- */
 
@@ -533,6 +539,7 @@ export function Composer({ sessionId: boundSessionId, placeholder }: {
     fastSupported,
     dispatchFunction,
     mentionScope,
+    toggleVoice: toggleVoiceConversation,
   });
   // While voice input is active or still transcribing, Enter/Send stops
   // recording, waits for the final phrase to land, and submits in one step.
@@ -574,7 +581,8 @@ export function Composer({ sessionId: boundSessionId, placeholder }: {
     void submitDraft(ready.mode);
   }, [voice.sendReady, fnFormActive, draftOwner, input, submitDraft]);
 
-  useConversationComposer({ chat: draftOwner, talking, blocked: liveControlActive, submit: submitDraft });
+  useConversationComposer({ chat: draftOwner, talking, blocked: liveControlActive, submit: submitDraft, stop });
+  useVoiceConversationShortcut(draftOwner, draftOwner === (focusedChatKey ?? focusedSessionId), !fnFormActive);
   useQuickPrompts({ activeChatKey, owner: draftOwner, blocked: fnFormActive, submit: submitDraft, textareaRef });
 
   // Pick a slash command. Commands with a REQUIRED argument (an
@@ -606,7 +614,7 @@ export function Composer({ sessionId: boundSessionId, placeholder }: {
   const nextPrompt = useNextPrompt(currentSessionId, isRunning, input);
   const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     // The first Esc of a voice conversation silences the voice; the turn goes on.
-    if (e.key === "Escape" && talking && useVoiceConversation.getState().phase === "speaking") {
+    if (e.key === "Escape" && talking && useReadAloud.getState().sounding) {
       e.preventDefault();
       stopSpeaking();
       return;
@@ -683,9 +691,9 @@ export function Composer({ sessionId: boundSessionId, placeholder }: {
   }, [draftOwner, attachmentsLoading]);
   const hasAttachments = pendingImages.length > 0 || pendingDocs.length > 0 || !!pendingRecording;
   const voiceActive = voice.state !== "idle";
-  const sideQuestionShown = isRunning && !!currentSessionId && !fnFormActive && !touchPhone && !voiceActive && !liveControlActive;
+  const sideQuestionShown = (isRunning || sideQuestionsAsked) && !!currentSessionId && !fnFormActive && !touchPhone && !voiceActive && !liveControlActive;
   const sendEmpty = !input.trim() && !hasAttachments;
-  const conversationShown = !!draftOwner && sendEmpty && !isRunning && !talking && !fnFormActive && !voiceActive && !liveControlActive;
+  const conversationShown = !!draftOwner && sendEmpty && !(sideQuestionShown && isRunning) && !talking && !fnFormActive && !voiceActive && !liveControlActive;
   const sendDisabled = fnFormActive
     ? false
     : voice.sending
@@ -791,6 +799,7 @@ export function Composer({ sessionId: boundSessionId, placeholder }: {
       {/* Messages typed during the run dock directly above the input box. */}
       <QueuedMessages key={activeChatKey ?? currentSessionId ?? "new"} sessionId={activeChatKey ?? currentSessionId} />
       <SideQuestionPanel sessionId={currentSessionId} />
+      <HarnessSignInNotice />
       {talking ? <VoiceConversationCard /> : null}
       {/* composerStack wraps {slashClip, inputWrapper} so the slash
           menu's vertical anchor is the wrapper's top edge — not a
@@ -926,6 +935,7 @@ export function Composer({ sessionId: boundSessionId, placeholder }: {
           <VoiceStrip
             state={liveControlActive ? (liveControlMicOn ? "recording" : "idle") : voice.state}
             levels={liveControlActive ? liveControlLevels : voice.levels}
+            modelProgress={liveControlActive ? null : voice.modelProgress}
             sending={liveControlActive ? false : voice.sending}
           />
         ) : null}

@@ -110,9 +110,13 @@ def skill(name: str = "") -> str:
             return f"[skill error] failed to enforce allowed_tools for {found.name!r}: {exc}"
         _log.warning("failed setting active skill allowed_tools for %s: %s", found.name, exc)
 
-    base_dir = os.path.dirname(found.path)
+    from ._skill_files import directory
+
     files = skill_resource_tree(found)
+    base_dir, note = directory(found.name, os.path.dirname(found.path), files)
     head = f'<skill name="{found.name}" directory="{base_dir}">'
+    if note:
+        head += f"\n[{note}]"
     tail = "</skill>"
     if files:
         listed = "\n".join(f"  {f}" for f in files[:_MAX_LISTED_FILES])

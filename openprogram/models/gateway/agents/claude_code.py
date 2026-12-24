@@ -1668,6 +1668,21 @@ def _prune_launches(keep: Path) -> None:
             continue
 
 
+def launch_document(model_ref: str, tiers: Optional[dict[str, str]], chat: str, *, base_url: str) -> str:
+    """The text of the chat's launch file (:func:`launch_settings`) for a Claude Code that reaches
+    the gateway at ``base_url``."""
+    import json
+
+    from ..keys import token_for
+    from .engine import strip_ref
+    if "/" not in strip_ref(model_ref):
+        raise ValueError(f"not an OpenProgram model ref: {model_ref!r}")
+    env = claude_code_env(model_ref, tiers, base_url=base_url, token=token_for("claude_code"))
+    env.update({name: "" for name in LAUNCH_BLANKS})
+    env["ANTHROPIC_CUSTOM_HEADERS"] = f"{LAUNCH_HEADER}: {launch_id(chat)}"
+    return json.dumps({"env": env, "model": strip_ref(model_ref)}, indent=2) + "\n"
+
+
 def launch_settings(model_ref: str, tiers: Optional[dict[str, str]], chat: str) -> Path:
     """Write the launch file of the chat ``chat`` for ``model_ref`` and answer its path.
 
@@ -1680,20 +1695,10 @@ def launch_settings(model_ref: str, tiers: Optional[dict[str, str]], chat: str) 
     :data:`LAUNCH_HEADER` with each request, so the gateway knows the chat's
     file. The file holds a key that names Claude Code, never the gateway key,
     and only its owner may read it."""
-    import json
-
     from ..address import anthropic_base_url
     from ..edit import write_atomic
-    from ..keys import token_for
-    from .engine import strip_ref
-    if "/" not in strip_ref(model_ref):
-        raise ValueError(f"not an OpenProgram model ref: {model_ref!r}")
-    launch = launch_id(chat)
-    env = claude_code_env(model_ref, tiers, base_url=anthropic_base_url(), token=token_for("claude_code"))
-    env.update({name: "" for name in LAUNCH_BLANKS})
-    env["ANTHROPIC_CUSTOM_HEADERS"] = f"{LAUNCH_HEADER}: {launch}"
-    path = launch_path(launch)
-    text = json.dumps({"env": env, "model": strip_ref(model_ref)}, indent=2) + "\n"
+    text = launch_document(model_ref, tiers, chat, base_url=anthropic_base_url())
+    path = launch_path(launch_id(chat))
     write_atomic(path, text, keep_mode=False)
     _prune_launches(path)
     return path
@@ -1711,10 +1716,11 @@ def _user_doc() -> Optional[dict]:
     return doc if isinstance(doc, dict) else None
 
 
-def launch_before() -> tuple[Any, bool]:
+def launch_before(read: Callable[[], Optional[dict]] = _user_doc) -> tuple[Any, bool]:
     """What the user's settings.json says of its model before a launch session
-    (magpie ``ClaudeLaunchBefore``), for :func:`launch_after`."""
-    doc = _user_doc() or {}
+    (magpie ``ClaudeLaunchBefore``), for :func:`launch_after`. ``read`` reads the file where it
+    is on another machine."""
+    doc = read() or {}
     return doc.get("model"), "model" in doc
 
 
@@ -1743,7 +1749,8 @@ def _served(model: Any) -> bool:
         return False
 
 
-def launch_after(was: tuple[Any, bool]) -> None:
+def launch_after(was: tuple[Any, bool], read: Callable[[], Optional[dict]] = _user_doc,
+                 write: Optional[Callable[[str], None]] = None) -> None:
     """Undo what a launch session left in the user's settings.json (magpie
     ``ClaudeLaunchAfter``). Claude Code saves a ``/model`` pick to the user's
     settings.json, never to a ``--settings`` file, so a pick of one of
@@ -1758,7 +1765,7 @@ def launch_after(was: tuple[Any, bool]) -> None:
 
     from ..edit import write_atomic
     from .lifecycle import on_gateway
-    doc = _user_doc()
+    doc = read()
     if doc is None:
         return
     now, has = doc.get("model"), "model" in doc
@@ -1774,4 +1781,8 @@ def launch_after(was: tuple[Any, bool]) -> None:
         doc["model"] = model
     else:
         doc.pop("model", None)
-    write_atomic(config_path(), json.dumps(doc, indent=2) + "\n")
+    text = json.dumps(doc, indent=2) + "\n"
+    if write is not None:
+        write(text)
+        return
+    write_atomic(config_path(), text)

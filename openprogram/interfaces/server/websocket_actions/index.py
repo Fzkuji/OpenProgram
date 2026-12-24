@@ -25,7 +25,7 @@ ACTIONS_OF: dict[str, tuple[str, ...]] = {
         "computer_use_apps", "delete_session", "follow_up_answer", "get_full_tool_output",
         "get_run_state", "get_running_sessions", "get_security_posture", "get_session_glance",
         "list_permission_presets", "list_permission_rules", "list_security_audit_events", "list_sessions", "load_session",
-        "mark_session_read", "mark_sessions_read", "predict_next_prompt", "remove_permission_rule",
+        "mark_session_read", "mark_sessions_read", "predict_next_prompt", "private_chats_open", "remove_permission_rule",
         "rename_session", "search_messages", "search_session", "set_message_chapter", "set_sandbox",
         "set_site_rule", "set_window_hidden", "set_working_dirs", "side_question", "test_permission_rule", "update_session_flags",
     ),
@@ -68,10 +68,10 @@ ACTIONS_OF: dict[str, tuple[str, ...]] = {
         "project_file_copy", "project_file_create", "project_file_delete", "project_file_info",
         "project_file_operation_status", "project_file_read", "project_file_rename",
         "project_file_reveal", "project_file_search", "project_file_tree", "project_file_write",
-        "project_folder_size",
+        "project_folder_size", "project_text_search",
     ),
     "harnesses": (
-        "list_harnesses", "update_harness",
+        "list_harnesses", "check_harness", "update_harness",
     ),
     "sub_agent": (
         "load_sub_agent_transcript", "spawn_agent",
@@ -91,8 +91,10 @@ ACTIONS_OF: dict[str, tuple[str, ...]] = {
         "git_switch_branch",
     ),
     "pull_requests": (
-        "git_pull_request", "git_pull_request_comment", "git_pull_request_merge",
-        "git_pull_request_repair", "git_pull_request_thread", "git_pull_requests",
+        "git_pull_request", "git_pull_request_changes", "git_pull_request_comment",
+        "git_pull_request_edit", "git_pull_request_merge", "git_pull_request_prepare",
+        "git_pull_request_ready", "git_pull_request_repair", "git_pull_request_review",
+        "git_pull_request_state", "git_pull_request_thread", "git_pull_request_update", "git_pull_requests",
     ),
     "project": (
         "add_session_workdir", "archive_project_chats", "cancel_project_worktree", "create_project",

@@ -5,10 +5,13 @@
 * ``capabilities``: its ``agentCapabilities``; ``auth``: its ``authMethods``;
 * ``signed_in``: ``false`` answers ``auth_required`` until ``authenticate``;
 * ``session``: what ``session/new``, ``session/load`` and ``session/resume`` answer beside the id;
+* ``status``: what ``auth/status`` answers;
+* ``saved``: the sessions ``session/list`` lists, each with the ``updates`` a load replays;
 * ``efforts``: thinking levels by model, offered as an option of the current model;
 * ``prompts``: one list of steps per ``session/prompt``, counted across processes:
   ``{"update": {...}}``, ``{"permission": {"toolCall", "options"}}`` (asks and waits),
-  ``{"wait_cancel": true}`` and ``{"error": "<message>"}``.
+  ``{"wait_cancel": true}``, ``{"error": "<message>"}`` and
+  ``{"tool": {"name", "arguments"}}``, a call of the first MCP server the session was given.
 
 ``FAKE_ACP_LOG`` gets every line read and written, with the arguments and ``XAI_API_KEY``.
 """
@@ -16,6 +19,7 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import sys
 
 LOG = os.environ["FAKE_ACP_LOG"]
@@ -67,6 +71,27 @@ def prompt_index() -> int:
     return sum(1 for row in rows if row["dir"] == "in" and row.get("method") == "session/prompt") - 1
 
 
+def call_tool(call: dict) -> None:
+    """Start the session's MCP server on stdio as an agent does, and call one of its tools."""
+    server = state["servers"][0]
+    process = subprocess.Popen([server["command"], *server["args"]], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                               env={**os.environ, **{row["name"]: row["value"] for row in server["env"]}})
+    assert process.stdin is not None and process.stdout is not None
+
+    def ask(number: int, method: str, params: dict) -> dict:
+        process.stdin.write(json.dumps({"jsonrpc": "2.0", "id": number, "method": method, "params": params}).encode()
+                            + b"\n")
+        process.stdin.flush()
+        return json.loads(process.stdout.readline())
+
+    ask(1, "initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "fake"}})
+    process.stdin.write(b'{"jsonrpc": "2.0", "method": "notifications/initialized"}\n')
+    tools = ask(2, "tools/list", {})
+    log("mcp", {"tools": tools, "answer": ask(3, "tools/call", call)})
+    process.stdin.close()
+    process.wait(timeout=20)
+
+
 def run_prompt(request_id, session_id: str) -> None:
     index = prompt_index()
     prompts = SCRIPT.get("prompts") or []
@@ -78,6 +103,8 @@ def run_prompt(request_id, session_id: str) -> None:
                   "params": {"sessionId": session_id, **step["permission"]}})
             while "result" not in read():
                 pass
+        elif "tool" in step:
+            call_tool(step["tool"])
         elif step.get("wait_cancel"):
             while read().get("method") != "session/cancel":
                 pass
@@ -90,6 +117,9 @@ def run_prompt(request_id, session_id: str) -> None:
 
 
 def main() -> None:
+    if sys.argv[1:3] == ["session", "delete"]:
+        log("run", {})
+        return
     count = 0
     while True:
         message = read()
@@ -104,13 +134,26 @@ def main() -> None:
         elif method == "authenticate":
             state["signed_in"] = True
             send({"id": request_id, "result": {}})
+        elif method == "auth/status":
+            send({"id": request_id, "result": {"state": SCRIPT["status"]}})
+        elif method == "session/list":
+            send({"id": request_id, "result": {"sessions": [
+                {k: v for k, v in row.items() if k != "updates"} for row in SCRIPT.get("saved") or []]}})
+        elif method == "session/delete":
+            send({"id": request_id, "result": {}})
         elif not state["signed_in"]:
             send({"id": request_id, "error": {"code": -32000, "message": "Authentication required"}})
         elif method == "session/new":
             count += 1
+            state["servers"] = params.get("mcpServers") or []
             send({"id": request_id, "result": {"sessionId": f"a-{os.getpid()}-{count}", **offer()}})
         elif method in ("session/load", "session/resume"):
-            if method == "session/load":
+            state["servers"] = params.get("mcpServers") or []
+            saved = next((row for row in SCRIPT.get("saved") or [] if row["sessionId"] == params["sessionId"]), None)
+            if saved:
+                for update in saved["updates"]:
+                    send({"method": "session/update", "params": {"sessionId": params["sessionId"], "update": update}})
+            elif method == "session/load":
                 send({"method": "session/update", "params": {"sessionId": params["sessionId"], "update": {
                     "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "old answer"}}}})
             send({"id": request_id, "result": offer()})

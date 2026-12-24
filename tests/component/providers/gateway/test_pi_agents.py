@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 
 import pytest
@@ -48,6 +49,11 @@ def home(tmp_path, monkeypatch):
 def _write(path: Path, data) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(data if isinstance(data, str) else json.dumps(data, indent=2))
+
+
+def _mothx(home: Path) -> Path:
+    """MothX's settings: ``%APPDATA%\\mothx`` on Windows, ``~/.mothx`` elsewhere."""
+    return (home / "AppData" / "Roaming" / "mothx" if sys.platform == "win32" else home / ".mothx") / "settings.json"
 
 
 def _json(path: Path):
@@ -212,7 +218,7 @@ def test_stepcode_lifecycle(home) -> None:
 
 def test_mothx(home) -> None:
     from openprogram.models.gateway.agents import engine, find
-    path = home / ".mothx" / "settings.json"
+    path = _mothx(home)
     user = {"defaultProvider": "deepseek-openai", "defaultModel": "deepseek-v4-flash", "theme": "dark",
             "providers": {"mine": {"apiKey": "MINE_KEY", "models": [{"id": "m1"}]},
                           "openprogram": {"thinkingFormat": "qwen", "httpProxy": "http://p"}}}
@@ -309,13 +315,14 @@ def test_liveagent_providers(home) -> None:
 
 
 def test_liveagent_leaves_alone(home, monkeypatch) -> None:
-    from openprogram.models.gateway.agents import engine, running
+    from openprogram.models.gateway.agents import engine, liveagent, running
     path = home / ".liveagent" / "config.json"
     _write(path, '{"models": []}')
     with pytest.raises(engine.AgentConfigError):
         engine.connect("liveagent", {})
     _write(path, '{}')
-    monkeypatch.setattr(running, "any_running", lambda *patterns: True)
+    monkeypatch.setattr(running, "any_running", lambda *patterns: patterns == liveagent.PROCESSES)
+    monkeypatch.setattr(running, "win_pids", lambda *names: [7] if names == liveagent.WIN_EXES else [])
     with pytest.raises(engine.AgentConfigError, match="quit LiveAgent"):
         engine.connect("liveagent", {})
     assert path.read_text() == "{}"
@@ -379,7 +386,8 @@ def test_omp_versions(home, monkeypatch) -> None:
 
 def test_omp_profiles(home, monkeypatch) -> None:
     from openprogram.models.gateway.agents import all_agents, omp
-    for name in ("work", "default", "Bad", "con", "ok."):
+    # Windows makes a folder "ok." as "ok", which is a profile's name
+    for name in ("work", "default", "Bad", "con", *(() if sys.platform == "win32" else ("ok.",))):
         (home / ".omp" / "profiles" / name / "agent").mkdir(parents=True)
     ids = [a.id for a in all_agents() if a.id.startswith("omp")]
     assert ids == ["omp", "omp#work"]

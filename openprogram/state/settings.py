@@ -280,9 +280,20 @@ def _validate_hooks(v: Any) -> Optional[str]:
         if not isinstance(entries, list):
             return f"{event}: must map to a list of entries"
         for e in entries:
-            if not isinstance(e, dict) or not isinstance(e.get("command"), str) \
-                    or not e["command"].strip():
-                return f'{event}: each entry needs a non-empty "command" string'
+            needs = {"http": "url", "prompt": "prompt"}.get(e.get("type"), "command") if isinstance(e, dict) else "command"
+            if not isinstance(e, dict) or not isinstance(e.get(needs), str) or not e[needs].strip():
+                return f'{event}: each entry needs a non-empty "{needs}" string'
+            if (m := e.get("matcher")) is not None:
+                try:
+                    re.compile(m if m != "*" else "")
+                except (re.error, TypeError):
+                    return f'{event}: matcher must name tools ("Bash|Edit") or be a regular expression'
+            if e.get("if") is not None and not isinstance(e["if"], str):
+                return f'{event}: if must be a permission rule such as "Bash(git *)"'
+            if e.get("enabled") is not None and not isinstance(e["enabled"], bool):
+                return f"{event}: enabled must be true or false"
+            if e.get("cwd") is not None and not isinstance(e["cwd"], str):
+                return f"{event}: cwd must be a folder"
             if e.get("shell") is not None and e.get("shell") not in ("bash", "powershell"):
                 return f'{event}: shell must be "bash" or "powershell"'
             a = e.get("args")
@@ -546,20 +557,21 @@ SETTINGS: list[SettingSpec] = [
         key="tts.provider", path=("tts", "provider"),
         group="Voice", label="Text-to-speech engine", label_zh="文字转语音服务", widget="enum",
         apply=APPLY_LIVE, default="none",
-        choices=lambda: ["none", "openai", "elevenlabs", "edge-tts"],
+        choices=lambda: ["none", "openai", "elevenlabs"],
         help="Reads answers aloud. `none` uses the voices of the operating system in the App and the browser; "
              "any other engine also speaks each reply of the terminal's plain chat. `openai` and `elevenlabs` "
-             "need a key and receive the text, `edge-tts` sends it to Microsoft.",
+             "need a key and receive the text.",
         help_zh="朗读回答。`none` 在 App 和浏览器里使用操作系统的语音；选择其他服务后，终端的纯文本聊天也会读出每条回复。"
-                "`openai` 和 `elevenlabs` 需要 API key 并会收到文字，`edge-tts` 把文字发给 Microsoft。",
+                "`openai` 和 `elevenlabs` 需要 API key 并会收到文字。",
     ),
     SettingSpec(
         key="tts.voice", path=("tts", "voice"),
         group="Voice", label="Text-to-speech voice", label_zh="朗读语音", widget="text",
         apply=APPLY_LIVE, default="",
-        help="The engine's voice name or id. Empty uses the engine's default: alloy (OpenAI), Rachel (ElevenLabs), "
-             "en-US-AriaNeural, or zh-CN-XiaoxiaoNeural for Chinese text (edge-tts).",
-        help_zh="该服务的语音名称或 ID。留空使用默认语音：alloy（OpenAI）、Rachel（ElevenLabs）、en-US-AriaNeural，中文用 zh-CN-XiaoxiaoNeural（edge-tts）。",
+        help="The engine's voice name or id. Empty uses the engine's default: alloy (OpenAI) or Rachel "
+             "(ElevenLabs). The system voices of the App and the browser are chosen in Settings > Voice, per device.",
+        help_zh="该服务的语音名称或 ID。留空使用默认语音：alloy（OpenAI）、Rachel（ElevenLabs）。"
+                "App 和浏览器的系统语音在 设置 > 语音 里按设备选择。",
     ),
     SettingSpec(
         key="backup.automatic", path=("backup", "automatic"),
@@ -872,15 +884,28 @@ SETTINGS: list[SettingSpec] = [
         help_zh="备用模型设为 `list` 时使用：按顺序尝试的 \"provider/model\" id，例如 [\"anthropic/claude-sonnet-5-5\"]。",
     ),
     SettingSpec(
+        key="auto_model.exclude", path=("auto_model", "exclude"),
+        group="Models", label="Models Auto does not use", widget="json",
+        apply=APPLY_LIVE, default=[],
+        validate=_validate_fallback_models,
+        help="Auto picks one of your enabled models for each message. The \"provider/model\" ids "
+             "here are left out; a model you enable later may be used. "
+             "`openprogram models auto` lists each model with its class.",
+        label_zh="自动不使用的模型",
+        help_zh="“自动”为每条消息从已启用的模型里选一个。这里列出的 \"provider/model\" id 不参与选择；"
+                "以后启用的模型默认可以使用。`openprogram models auto` 列出每个模型和它的等级。",
+    ),
+    SettingSpec(
         key="limits.auto_continue", path=("limits", "auto_continue"),
         group="Models", label="Continue after a usage limit resets", widget="toggle",
         apply=APPLY_LIVE, default=True,
         help="On by default. When a plan or rate limit ends a reply and says when it resets, "
              "the conversation continues by itself then, at most three times in a row, also "
              "after a restart. Holds for OpenProgram's own models and for Claude Code, Codex "
-             "and the other agents that run in it. The reply's card shows the time and cancels it.",
+             "and the other agents that run in it. A scheduled task's run starts again then. "
+             "The reply's card shows the time and cancels it.",
         label_zh="用量限制重置后继续",
-        help_zh="默认开启。套餐用量或速率限制中断了回复、并且给出重置时间时，对话到时间后自动继续，连续最多三次，重启后仍然有效。对 OpenProgram 自己的模型和在其中运行的 Claude Code、Codex 等 agent 都有效。回复的卡片会显示时间，也可以在那里取消。",
+        help_zh="默认开启。套餐用量或速率限制中断了回复、并且给出重置时间时，对话到时间后自动继续，连续最多三次，重启后仍然有效。对 OpenProgram 自己的模型和在其中运行的 Claude Code、Codex 等 agent 都有效。定时任务的那一次运行也会重新开始。回复的卡片会显示时间，也可以在那里取消。",
     ),
     SettingSpec(
         key="context.auto_compact_percent", path=("context", "auto_compact_percent"),
@@ -1210,21 +1235,32 @@ SETTINGS: list[SettingSpec] = [
     ],
     SettingSpec(
         key="hooks", path=("hooks",), group="Hooks",
-        label="Event hook commands", widget="json",
-        apply=APPLY_NEXT_START, default={},
+        label="Event hook commands", widget="json", label_zh="事件 hook 命令",
+        apply=APPLY_LIVE, default={},
         validate=_validate_hooks,
         help='Shell commands subscribed to bus events, as {"<event>": '
              '[{"command": "...", "timeout": 60}]}. An entry may add '
+             '"matcher": "Bash|Edit" to run for these tools only, '
              '"shell": "bash" (the default) or "powershell", or "args": '
-             '[...] to run the command directly without a shell. The event arrives as '
+             '[...] to run the command directly without a shell, "if": "Bash(git *)" '
+             'to narrow it to the calls a permission rule names, or "enabled": false '
+             "to keep it without running it. The event arrives as "
              "JSON on the command's stdin. Gate events (tool.before, "
-             "turn.stop) follow the Claude Code hooks exit-code protocol: "
+             "tool.finished, turn.before, turn.stop) follow the Claude Code hooks "
+             "exit-code protocol: "
              "exit 0 allows, exit 2 denies with stderr as the reason, any "
              "other exit code is ignored (fail-open). Notify events "
              "(turn.start, turn.end, session.start, goal.update) run the "
              "command in the background and ignore the exit code. Timeout "
-             "defaults to 60 seconds per command. Read once at worker "
-             "start — restart to apply.",
+             "defaults to 60 seconds per command. A change applies within "
+             "seconds.",
+        help_zh='订阅事件的 Shell 命令，写作 {"<事件>": [{"command": "...", "timeout": 60}]}。'
+                '每项可以加上 "matcher": "Bash|Edit"（只对这些工具运行）、"shell": "bash"（默认）或 "powershell"，'
+                '用 "args": [...] 不经 shell 直接运行，用 "if": "Bash(git *)" 限定为权限规则所指的调用，'
+                '或用 "enabled": false 保留但不运行。事件以 JSON 从命令的标准输入传入。'
+                "可拦截的事件（tool.before、tool.finished、turn.before、turn.stop）按退出码决定：0 放行；2 拒绝，标准错误的内容作为理由；"
+                "其他退出码不影响执行。其余事件（turn.start、turn.end、session.start、goal.update）在后台运行命令，"
+                "不看退出码。每条命令默认最长 60 秒。修改在几秒内生效。",
     ),
     SettingSpec(
         key="tools.default_permission_mode", path=("tools", "default_permission_mode"),

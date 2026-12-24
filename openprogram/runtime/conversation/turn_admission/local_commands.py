@@ -49,11 +49,13 @@ def resolve(text: str, session_id: str):
     return None
 
 
-def run(resolved, session_id: str, *, branch_id: str | None = None) -> LocalOutcome:
+def run(resolved, session_id: str, *, branch_id: str | None = None, scoped: bool = False) -> LocalOutcome:
     """Run a command :func:`resolve` found; a failing command answers with
     its error instead of raising. ``branch_id`` names the branch the command
-    was sent on when it is not the selected one."""
-    context = {"session_id": session_id, **({"branch_id": branch_id} if branch_id else {})}
+    was sent on when it is not the selected one; ``scoped`` says that someone
+    else than the owner sent it."""
+    context = {"session_id": session_id, **({"branch_id": branch_id} if branch_id else {}),
+               **({"scoped": True} if scoped else {})}
     try:
         out = resolved.local_handler(context, resolved.raw_args) or {}
     except Exception as exc:  # noqa: BLE001 - answered, not raised

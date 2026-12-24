@@ -50,7 +50,7 @@
 <tbody>
 <tr><th scope="row"><code translate="no">browser</code></th><td><code translate="no">computer_use</code> 操作的内置浏览器</td><td><code translate="no">type="browser"</code>，带或不带指向你自己浏览器的 <code translate="no">app</code>；窗口和整屏照常工作</td></tr>
 <tr><th scope="row"><code translate="no">workflow_recording</code></th><td><a href="workflows/recording.zh.html">录制 Workflow</a>；其窗口不经输入框就能开始录制</td><td>输入框的<strong>录制 Workflow</strong> 和相关路由</td></tr>
-<tr><th scope="row"><code translate="no">office_editor</code>（<strong>ONLYOFFICE</strong>）</th><td>在文件窗口打开 Word、Excel 和 PowerPoint；其窗口在当前项目顶层新建空白文件并列出已有 Office 文档</td><td>这些文件只提供原文件下载</td></tr>
+<tr><th scope="row"><code translate="no">office_editor</code>（<strong>ONLYOFFICE</strong>）</th><td>在文件窗口打开 Word、Excel 和 PowerPoint；其窗口在当前项目顶层新建空白文件并列出已有 Office 文档</td><td>这些文件只显示内容（只读，不带版式），并可下载</td></tr>
 <tr><th scope="row"><code translate="no">meeting</code></th><td><a href="meetings.zh.html">会议</a>：录制通话、转写，在新对话中总结</td><td>会议</td></tr>
 </tbody>
 </table>
@@ -111,7 +111,7 @@
 <tr><th scope="row"><code translate="no">storage.files</code></th><td><code translate="no">context.files</code>：实例自己的目录，放录音等大文件</td></tr>
 <tr><th scope="row"><code translate="no">speech</code></th><td><code translate="no">context.transcribe(path)</code>、<code translate="no">context.diarize(chunks)</code> 和 <code translate="no">context.speech_readiness()</code>，用<strong>设置 → 语音</strong>的引擎处理 <code translate="no">context.files</code> 里的文件；需要 <code translate="no">storage.files</code></td></tr>
 <tr><th scope="row"><code translate="no">conversation</code></th><td><code translate="no">context.open_conversation(title)</code> 和 <code translate="no">context.converse(session_id, text)</code>：在应用打开的对话里让默认 Agent 不带工具回答一轮；页面可用 <code translate="no">conversations.show(id)</code> 显示它</td></tr>
-<tr><th scope="row"><code translate="no">audio.record</code></th><td>给页面：<code translate="no">audio.start</code>、<code translate="no">audio.stop</code>、<code translate="no">audio.status</code>。App 录麦克风和电脑声音直到停止，关掉窗口也不停，把每个 30 秒分段交给 <code translate="no">recording.ingest</code> 指定的操作，最后运行 <code translate="no">recording.finish</code>；需要 <code translate="no">storage.files</code></td></tr>
+<tr><th scope="row"><code translate="no">audio.record</code></th><td>给页面：<code translate="no">audio.start</code>、<code translate="no">audio.stop</code>、<code translate="no">audio.status</code>，Windows 上还有 <code translate="no">audio.programs</code>，用来只录一个程序而不是整台电脑。App 录麦克风和电脑声音直到停止，关掉窗口也不停，把每个 30 秒分段交给 <code translate="no">recording.ingest</code> 指定的操作，最后运行 <code translate="no">recording.finish</code>；需要 <code translate="no">storage.files</code></td></tr>
 </tbody>
 </table>
 <p class="note">能力限制的是宿主桥，不是受信任 Python 的操作系统权限。后端注册前在独立进程中检查；仅列出应用不会导入其代码。</p>

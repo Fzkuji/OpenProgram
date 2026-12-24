@@ -22,12 +22,11 @@ import { wrapAnsi } from '../../../runtime/ink/wrapAnsi.js';
 import { useColors } from '../../../theme/ThemeProvider.js';
 import { fitCells, paint, paintBold, paintSelectionRow, tailCells } from '../../../theme/paint.js';
 import { usePanelWidth, useTerminalHeight } from '../../../utils/useTerminalWidth.js';
-import type { BackendClient } from '../../../ws/client.js';
 import type { PendingDecision, AskOne } from '../types.js';
-import { replyAction, rejectAction } from '../questionDecision.js';
+import { replyAction, rejectAction, type Answering } from '../questionDecision.js';
 
 interface MultiAskPickerProps {
-  client: BackendClient;
+  client: Answering;
   decision: PendingDecision;
   onResolve: (id: string) => void;
 }
@@ -62,8 +61,8 @@ export function MultiAskPicker({ client, decision: q, onResolve }: MultiAskPicke
   const patch = (i: number, next: Partial<One>): void =>
     setAnswers((cur) => cur.map((a, k) => (k === i ? { ...a, ...next } : a)));
 
-  const submit = (): void => {
-    const value = questions.map((qq, i) => finalize(qq, answers[i]!));
+  const submit = (given = answers): void => {
+    const value = questions.map((qq, i) => finalize(qq, given[i]!));
     client.send(replyAction(q, value));
     onResolve(q.id);
   };
@@ -103,9 +102,11 @@ export function MultiAskPicker({ client, decision: q, onResolve }: MultiAskPicke
       // On an option: single → pick + auto-advance; multi → just (de)pick.
       const opt = opts[oi];
       if (opt !== undefined && !cur.multi) {
-        patch(qi, { picked: new Set([opt]), custom: '' });
+        // Text typed for this question is its answer, not the option the cursor stands on.
+        const next = answers.map((a, k) => (k === qi && !a.custom.trim() ? { picked: new Set([opt]), custom: '' } : a));
+        setAnswers(next);
         if (qi < questions.length - 1) { setQi(qi + 1); setOi(0); }
-        else if (allAnswered) submit();
+        else if (next.every(answered)) submit(next);
         return;
       }
       if (allAnswered) submit();

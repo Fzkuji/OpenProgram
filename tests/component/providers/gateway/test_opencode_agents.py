@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -248,14 +249,15 @@ def test_openchamber_settings_only_and_bad_prefs(homes) -> None:
 
 def test_air_adds_its_agent(homes, monkeypatch) -> None:
     from openprogram.models.gateway.agents import air, engine
-    monkeypatch.setattr(air, "find_tool", lambda name: "/opt/bin/opencode")
+    program = os.path.abspath("/opt/bin/opencode")
+    monkeypatch.setattr(air, "find_tool", lambda name: program)
     acp = air.config_path()
     acp.parent.mkdir(parents=True)
     acp.write_text('{"agent_servers": {"Mine": {"command": "x"}}}')
     engine.connect("air", {"model": "deepseek/deepseek-chat"})
     oc = acp.parent / "openprogram-opencode.json"
     server = _json(acp)["agent_servers"]["OpenProgram"]
-    assert server == {"command": "/opt/bin/opencode", "args": ["acp"], "env": {"OPENCODE_CONFIG": str(oc)}}
+    assert server == {"command": program, "args": ["acp"], "env": {"OPENCODE_CONFIG": str(oc)}}
     doc = _json(oc)
     assert doc["enabled_providers"] == ["openprogram"] and doc["model"] == doc["small_model"]
     assert doc["$schema"] == "https://opencode.ai/config.json" and "openprogram" in doc["provider"]

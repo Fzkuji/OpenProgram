@@ -24,7 +24,7 @@ def test_a_starting_worker_is_waited_for_and_stopped(monkeypatch) -> None:
     monkeypatch.setattr(worker_lock, "WorkerLock", _HeldLock)
     monkeypatch.setattr(lifecycle.time, "sleep", lambda s: None)
     signalled: list[int] = []
-    monkeypatch.setattr(lifecycle.os, "kill", lambda pid, sig: signalled.append(pid))
+    monkeypatch.setattr(lifecycle, "request_stop", signalled.append)
     monkeypatch.setattr(lifecycle, "_process_alive", lambda pid: False)
     assert lifecycle.stop_worker(prefer_service=False) == 0
     assert signalled == [4242]

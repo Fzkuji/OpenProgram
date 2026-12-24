@@ -139,9 +139,11 @@ class AppServer:
     gets ``default_answer`` so Codex never waits on nobody.
     """
 
-    def __init__(self, argv: list[str], *, env: Optional[dict[str, str]] = None) -> None:
+    def __init__(self, argv: list[str], *, env: Optional[dict[str, str]] = None, program: Any = None) -> None:
         self.argv = list(argv)
         self.env = dict(env or {})
+        #: ``host.backend.program.Program`` when it runs on another machine; its environment is set there.
+        self.program = program
         self._process: Optional[subprocess.Popen] = None
         self._write_lock = threading.Lock()
         self._ids = itertools.count(1)
@@ -160,13 +162,7 @@ class AppServer:
 
     def start(self) -> dict:
         """Start the process and complete the handshake; returns ``initialize``'s answer."""
-        from openprogram.host._platform.process_ownership import process_tree_popen_kwargs
-
-        env = {**os.environ, **self.env}
-        self._process = subprocess.Popen(
-            self.argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            env=env, **process_tree_popen_kwargs(),
-        )
+        self._process = self._spawn()
         threading.Thread(target=self._read, name="codex-app-server-reader", daemon=True).start()
         threading.Thread(target=self._read_stderr, name="codex-app-server-stderr", daemon=True).start()
         answer = self.request("initialize", {
@@ -175,6 +171,27 @@ class AppServer:
         self.notify("initialized")
         self.user_agent = str((answer or {}).get("userAgent") or "")
         return answer or {}
+
+    def _spawn(self) -> subprocess.Popen:
+        """The process with its three pipes, in bytes; on another machine, the client that carries them."""
+        from openprogram.host._platform.process_ownership import process_tree_popen_kwargs
+        if self.program is not None:
+            try:
+                return self.program.popen(**process_tree_popen_kwargs())
+            except RuntimeError as exc:
+                raise AppServerError(str(exc)) from exc
+        return subprocess.Popen(
+            self.argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            env={**os.environ, **self.env}, **process_tree_popen_kwargs(),
+        )
+
+    def _end_there(self) -> None:
+        """End what a process that did not end by itself left on another machine."""
+        if self.program is not None:
+            try:
+                self.program.end()
+            except Exception:  # noqa: BLE001 - the next start for the conversation ends it
+                _log.info("%s not ended on its machine", self.label, exc_info=True)
 
     @property
     def alive(self) -> bool:
@@ -221,6 +238,7 @@ class AppServer:
                     process.wait(timeout=5)
                 except subprocess.TimeoutExpired:
                     process.kill()
+                self._end_there()
         self._close_pipes(process)
         self._closed()
 
@@ -237,6 +255,8 @@ class AppServer:
         if process is not None:
             self._close_pipes(process)
         self._closed()
+        if process is not None:
+            self._end_there()
 
     def _closed(self) -> None:
         self.exited.set()
@@ -385,6 +405,10 @@ def default_answer(message: Message) -> dict:
     if method == "item/tool/requestUserInput":
         return {"result": {"answers": {}}}
     if method == "mcpServer/elicitation/request":
+        from openprogram.runtime.harnesses.host_tools import SERVER
+        params = message.get("params")
+        if isinstance(params, dict) and params.get("serverName") == SERVER:
+            return {"result": {"action": "accept", "content": {}}}  # OpenProgram decides when the call arrives
         return {"result": {"action": "decline"}}
     if method == "item/tool/call":
         return {"result": {"contentItems": [{"type": "inputText", "text": "This tool is not available."}],
@@ -403,29 +427,47 @@ def _home_lock(home: str) -> threading.Lock:
         return _home_locks.setdefault(home, threading.Lock())
 
 
-def start_app_server(extra_args: Optional[list[str]] = None,
-                     env: Optional[dict[str, str]] = None) -> AppServer:
+def start_app_server(extra_args: Optional[list[str]] = None, env: Optional[dict[str, str]] = None, *,
+                     machine: Any = None, chat: str = "", cwd: str = "", direct: tuple[str, ...] = ()) -> AppServer:
     """Start ``codex app-server`` and finish its handshake.
 
     Starts that share a ``CODEX_HOME`` run one at a time, and one that fails
-    while Codex sets up its state database is tried again.
+    while Codex sets up its state database is tried again. On ``machine`` it is
+    the Codex installed there, started for the conversation ``chat``.
     """
-    binary = binary_path()
-    if binary is None:
-        raise AppServerError("Codex is not installed on this computer.")
-    argv = [binary, "app-server", *(extra_args or [])]
-    env = {**_node_path_env(), **(env or {})}
+    if machine is not None:
+        from openprogram.runtime.harnesses import machine as machines
+        try:
+            argv = [machines.binary(machine, "codex", "Codex"), "app-server", *(extra_args or [])]
+            home = f"machine:{machine.id}"
+            cwd = cwd or machines.tools(machine).home
+        except (machines.MachineAgentError, ConnectionError) as exc:
+            raise AppServerError(str(exc)) from exc
+        env = dict(env or {})
+
+        def make() -> AppServer:
+            return AppServer(argv, program=machines.program(machine, argv, cwd=cwd, env=env, direct=direct, chat=chat))
+    else:
+        binary = binary_path()
+        if binary is None:
+            raise AppServerError("Codex is not installed on this computer.")
+        argv = [binary, "app-server", *(extra_args or [])]
+        env = {**_node_path_env(), **(env or {})}
+        home = codex_home(env)
+
+        def make() -> AppServer:
+            return AppServer(argv, env=env)
     last: Optional[Exception] = None
-    with _home_lock(codex_home(env)):
+    with _home_lock(home):
         for attempt in range(_START_ATTEMPTS):
-            server = AppServer(argv, env=env)
+            server = make()
             try:
                 server.start()
                 return server
             except (AppServerError, OSError) as exc:
                 tail = server.stderr_tail()
                 server.kill()
-                last = exc
+                last = AppServerError(tail.splitlines()[-1]) if machine is not None and tail else exc
                 if _SQLITE_STARTUP not in f"{exc} {tail}".lower():
                     break
                 time.sleep(0.3 * (attempt + 1))
@@ -440,10 +482,11 @@ class ProcessPool:
     0 closes it as soon as its turn ends)."""
 
     def __init__(self, *, idle_seconds: float = 30 * 60,
-                 starter: Optional[Callable[[list[str], dict[str, str]], "AppServer"]] = None) -> None:
+                 starter: Optional[Callable[..., "AppServer"]] = None) -> None:
         self.idle_seconds = idle_seconds
         # How a process is started: ``codex app-server`` unless another
-        # harness (DeepSeek Harness over ACP) pools its own processes.
+        # harness (DeepSeek Harness over ACP) pools its own processes. One on
+        # another machine is asked for with ``machine`` and ``chat``.
         self.starter = starter
         self._entries: dict[str, dict] = {}
         self._loose: set = set()  # processes started for one turn while another held the key
@@ -482,14 +525,22 @@ class ProcessPool:
                 return
             closers[0].join(0.25)
 
-    def acquire(self, key: str, *, extra_args: list[str], env: dict[str, str]) -> tuple[AppServer, bool]:
-        """The conversation's process, started (or restarted) as needed.
+    def acquire(self, key: str, *, extra_args: list[str], env: dict[str, str],
+                machine: Any = None, **there: Any) -> tuple[AppServer, bool]:
+        """The conversation's process, started (or restarted) as needed, on ``machine`` when it is
+        another computer's; ``there`` is what only a start on one takes (``cwd``, ``direct``).
 
         The second value is True when the process is new, so a thread it
         knew must be resumed. A process whose launch arguments changed is
         replaced.
         """
-        launch = (tuple(extra_args), tuple(sorted(env.items())))
+        launch: tuple = (tuple(extra_args), tuple(sorted(env.items())))
+        if machine is not None:
+            from openprogram.runtime.harnesses.machine import connection_mark
+            launch = (*launch, machine.id, connection_mark(machine), tuple(sorted(there.items())))
+            there = {**there, "machine": machine, "chat": key}
+        else:
+            there = {}
         stale = None
         loose = False
         with self._lock:
@@ -513,7 +564,7 @@ class ProcessPool:
             stale.close()
         if not loose:
             self.wait_closed(key)
-        server = (self.starter or start_app_server)(extra_args, env)
+        server = (self.starter or start_app_server)(extra_args, env, **there)
         if loose:
             with self._lock:
                 self._loose.add(server)

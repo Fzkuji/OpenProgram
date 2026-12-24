@@ -118,6 +118,19 @@ describe('tool views', () => {
     expect(grep.arg).toBe('"foo" in /src');
     expect(texts(grep.lines)).toEqual(['Found 2 files']);
     expect(texts(toolView(call({ tool: 'grep', input: '{"pattern":"foo","output_mode":"content"}', result: 'a:1:foo' })).lines)).toEqual(['Found 1 match']);
+    // What the tools write beside the files is no file: how many there are, that there are none, and notes.
+    const found = (tool: string, result: string, input = '{"pattern":"foo"}') => texts(toolView(call({ tool, input, result })).lines);
+    const none = ' (ignored files are left out; `include_ignored=true` searches them)';
+    expect(found('glob', '# 2 matches\nC:\\p\\a.py\nC:\\p\\b.py')).toEqual(['Found 2 files']);
+    expect(found('glob', '# 812 matches (showing 500 newest)\na\nb')).toEqual(['Found 812 files']);
+    expect(found('glob', `No matches for '*.rs' under C:\\p${none}`)).toEqual(['No matches']);
+    expect(found('grep', `No matches${none}`)).toEqual(['No matches']);
+    expect(found('grep', 'a\nb\n[Some files could not be searched, the first: x]')).toEqual([
+      'Found 2 files', '[Some files could not be searched, the first: x]']);
+    expect(found('grep', "[outside worktree] 'C:/x' is outside the active worktree 'C:/w'; proceeding anyway.\na")[0]).toBe('Found 1 file');
+    expect(found('grep', 'a\nb\n[More results follow these 2 lines; narrow pattern, path, glob or file_type.]')).toEqual(['Found 2 files or more']);
+    expect(found('grep', 'C:\\p\\a-1.py:7:foo\nC:\\p\\a-1.py-8-x\n--\nb.py:1:foo', '{"pattern":"foo","output_mode":"content"}')).toEqual(['Found 2 matches']);
+    expect(found('grep', 'Error: path not found: C:\\x')).toEqual(['Error: path not found: C:\\x']);
     expect(texts(toolView(call({ tool: 'glob', input: '{"pattern":"*.md"}', result: 'No matches' })).lines)).toEqual(['No matches']);
     expect(toolView(call({ tool: 'grep', input: '{"pattern":"foo"}', result: '/a\n/b' }), { expanded: true }).lines).toHaveLength(3);
   });

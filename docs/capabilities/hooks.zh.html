@@ -1,0 +1,65 @@
+<title>Hook</title>
+<meta name="description" content="在对话的事件发生时运行命令、调用网址或让模型判断：工具运行前后、收到消息时、回复结束时。">
+<meta name="covers" content="openprogram/runtime/events/shell_hooks.py openprogram/runtime/events/claude_hooks.py openprogram/runtime/events/cursor_hooks.py openprogram/runtime/events/hook_handlers.py openprogram/runtime/events/hook_protocol.py openprogram/runtime/conversation/turn_runtime/hook_context.py openprogram/runtime/commands/hooks.py apps/web/components/settings/sections/hooks-settings.tsx apps/web/components/settings/sections/hook-dialog.tsx">
+<h1>Hook</h1>
+<p>Hook 在对话的事件发生时自动运行。它可以拒绝智能体即将执行的操作、向智能体提供信息，或完成自己的工作，例如格式化刚编辑的文件。为 Claude Code 和 Codex 编写的 hook 可以直接运行，为 Cursor 编写的也可以。</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">位置</th><th scope="col">操作</th></tr></thead>
+<tbody>
+<tr><th scope="row">Web UI 和桌面版</th><td><strong>设置</strong> › <strong>Hook</strong>：添加、编辑、停用、删除</td></tr>
+<tr><th scope="row">任意对话，包括终端对话</th><td><code translate="no">/hooks</code> 列出全部；<code translate="no">/hooks off 2</code>、<code translate="no">/hooks on 2</code>、<code translate="no">/hooks remove 2</code></td></tr>
+<tr><th scope="row">文件</th><td><code translate="no">~/.openprogram/config.json</code> 中的 <code translate="no">hooks</code>；<code translate="no">openprogram config set hooks '{…}'</code> 写入它</td></tr>
+<tr><th scope="row">来自其他应用</th><td><a href="../reference/session-import.zh.html#setup">导入</a> Claude Code、Codex 和 Cursor 的 hook</td></tr>
+</tbody>
+</table>
+<p class="note">更改在几秒内生效，用于 OpenProgram 回答的每个对话。由 Claude Code 或 Codex 运行的对话使用该程序自己的 hook。</p>
+<pre translate="no" tabindex="0"><code>{"hooks": {
+  "tool.before": [{"matcher": "Bash", "if": "Bash(git push *)", "command": "~/hooks/check-push.sh"}],
+  "tool.finished": [{"matcher": "Edit|Write", "command": "npx prettier --check .", "timeout": 30}]}}</code></pre>
+
+<h2 id="events">事件</h2>
+<table class="stack">
+<thead><tr><th scope="col">事件</th><th scope="col">Claude Code 中的名称</th><th scope="col">运行时机</th><th scope="col">可以做什么</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">tool.before</code></th><td><code translate="no">PreToolUse</code></td><td>工具运行前</td><td>拒绝调用、更改输入、添加上下文</td></tr>
+<tr><th scope="row"><code translate="no">tool.finished</code></th><td><code translate="no">PostToolUse</code></td><td>工具运行后、智能体读取结果前</td><td>随结果向智能体提供信息、替换结果文本、结束运行</td></tr>
+<tr><th scope="row"><code translate="no">tool.finished_with_error</code></th><td><code translate="no">PostToolUseFailure</code></td><td>工具运行失败后</td><td>同上</td></tr>
+<tr><th scope="row"><code translate="no">turn.before</code></th><td><code translate="no">UserPromptSubmit</code></td><td>你发送消息后、模型读取前</td><td>阻止消息，此时没有模型会读到它；添加上下文</td></tr>
+<tr><th scope="row"><code translate="no">session.context</code></th><td><code translate="no">SessionStart</code></td><td>对话的第一条消息，以及压缩后的第一条消息</td><td>添加上下文</td></tr>
+<tr><th scope="row"><code translate="no">turn.stop</code></th><td><code translate="no">Stop</code></td><td>回复结束时</td><td>让智能体继续，并给出理由</td></tr>
+<tr><th scope="row"><code translate="no">turn.failed</code></th><td><code translate="no">StopFailure</code></td><td>回复失败时</td><td>—</td></tr>
+<tr><th scope="row"><code translate="no">subagent.start</code></th><td><code translate="no">SubagentStart</code></td><td>子智能体启动前</td><td>拒绝启动</td></tr>
+<tr><th scope="row"><code translate="no">subagent.stop</code></th><td><code translate="no">SubagentStop</code></td><td>子智能体结束时</td><td>—</td></tr>
+<tr><th scope="row"><code translate="no">context.pre_compact</code></th><td><code translate="no">PreCompact</code></td><td>对话压缩前</td><td>拒绝压缩</td></tr>
+<tr><th scope="row"><code translate="no">context.compacted</code></th><td><code translate="no">PostCompact</code></td><td>对话压缩后</td><td>—</td></tr>
+<tr><th scope="row"><code translate="no">notification.emit</code></th><td><code translate="no">Notification</code></td><td>批准请求或问题等待你回应时</td><td>—</td></tr>
+</tbody>
+</table>
+<p class="note"><a href="../reference/design/proactive/event-reference.zh.html">事件参考</a>中的其他事件也可以写在 <code translate="no">config.json</code> 中，此时命令在后台运行。定时任务等无人输入的回合不触发 <code translate="no">turn.before</code> 和 <code translate="no">session.context</code>。</p>
+
+<h2 id="entry">每项的内容</h2>
+<table class="stack fixed">
+<thead><tr><th scope="col">字段</th><th scope="col">含义</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">command</code></th><td>在 bash 中、对话所在的文件夹里运行。<code translate="no">"shell": "powershell"</code> 改用 PowerShell，<code translate="no">"args": […]</code> 不经过 shell，<code translate="no">"cwd"</code> 指定其他文件夹。<a href="../reference/design/distribution/windows-command-shell.zh.html#hook-shell">hook 用哪种 shell</a></td></tr>
+<tr><th scope="row"><code translate="no">"type": "http"</code></th><td>把事件发送到 <code translate="no">url</code>；<code translate="no">headers</code> 可以引用环境变量，如 <code translate="no">"Bearer $TOKEN"</code></td></tr>
+<tr><th scope="row"><code translate="no">"type": "prompt"</code></th><td>由上次使用的模型按 <code translate="no">prompt</code> 中的规则判断；<code translate="no">$ARGUMENTS</code> 代表事件</td></tr>
+<tr><th scope="row"><code translate="no">matcher</code></th><td>适用的工具：<code translate="no">Edit|Write</code>，或正则表达式。Claude Code 的名称和 OpenProgram 的名称都匹配。在 <code translate="no">session.context</code> 上匹配来源（<code translate="no">startup</code>、<code translate="no">resume</code>、<code translate="no">compact</code>），在 <code translate="no">notification.emit</code> 上匹配类别（<code translate="no">permission_prompt</code>、<code translate="no">agent_needs_input</code>）</td></tr>
+<tr><th scope="row"><code translate="no">if</code></th><td>一条 Claude Code 写法的权限规则，用于工具事件：<code translate="no">Bash(git *)</code>、<code translate="no">Edit(src/**)</code></td></tr>
+<tr><th scope="row"><code translate="no">timeout</code></th><td>秒数，不写时为 60，最多 300</td></tr>
+<tr><th scope="row"><code translate="no">async</code></th><td><code translate="no">true</code>：在后台运行，不作决定</td></tr>
+<tr><th scope="row"><code translate="no">fail_closed</code></th><td><code translate="no">true</code>：hook 无法运行、出错或超时时拒绝。否则操作照常进行</td></tr>
+<tr><th scope="row"><code translate="no">enabled</code></th><td><code translate="no">false</code>：保留但不运行</td></tr>
+</tbody>
+</table>
+
+<h2 id="answers">输入与应答</h2>
+<ul>
+<li>命令从标准输入读取 JSON 格式的事件，带有 Claude Code 的字段：<code translate="no">hook_event_name</code>、<code translate="no">tool_name</code>、<code translate="no">tool_input</code>、<code translate="no">tool_response</code>、<code translate="no">prompt</code>、<code translate="no">session_id</code>、<code translate="no">cwd</code>。<code translate="no">CLAUDE_PROJECT_DIR</code> 是对话所在的文件夹。没有 <code translate="no">transcript_path</code>。</li>
+<li>退出码 0 放行。退出码 2 拒绝，标准错误的内容作为理由；工具运行后，理由随结果交给智能体。其他退出码不影响执行。</li>
+<li>在 <code translate="no">turn.before</code> 和 <code translate="no">session.context</code> 上，命令输出的内容与你的消息一起交给智能体。</li>
+<li>命令也可以输出 Claude Code 的 JSON：<code translate="no">decision</code>、<code translate="no">reason</code>、<code translate="no">continue</code>、<code translate="no">systemMessage</code>，以及 <code translate="no">hookSpecificOutput</code> 中的 <code translate="no">permissionDecision</code>、<code translate="no">updatedInput</code>、<code translate="no">additionalContext</code>、<code translate="no">updatedToolOutput</code>。</li>
+<li>被 hook 阻止的消息仍留在对话中，理由显示在它下面。这次和以后的请求都不包含它的文本。</li>
+</ul>
+<p class="note">Hook 以你的账户权限和环境变量运行，添加前请先阅读内容。<a href="plugins.zh.html">插件</a>的 hook 属于插件：不在此列表中，停用插件后不再运行。</p>
+<p class="next"><a href="plugins.zh.html">插件</a> · <a href="permissions.zh.html">权限</a> · <a href="reminders.zh.html">提醒</a></p>

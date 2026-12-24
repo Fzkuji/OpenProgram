@@ -10,6 +10,8 @@ import sqlite3
 
 import pytest
 
+from tests.support.private_files import assert_owner_only
+
 GW = "http://127.0.0.1:18100"
 ROWS = [
     {"id": "deepseek/pro", "name": "Pro", "provider": "deepseek", "context_window": 128000, "max_tokens": 8000,
@@ -138,7 +140,7 @@ def test_claude_code_harness_runs_on_a_launch_file(home, monkeypatch) -> None:
     assert doc["env"]["ANTHROPIC_DEFAULT_HAIKU_MODEL"] == "deepseek/flash"
     # what could take a request past the gateway is blanked over the user's own
     assert all(doc["env"][name] == "" for name in claude_code.LAUNCH_BLANKS)
-    assert path.stat().st_mode & 0o077 == 0
+    assert_owner_only(path)
     assert not (home / ".claude" / "settings.json").exists()
     # each chat has its own file, named by the header its requests carry
     other = claude_code.launch_settings("openprogram:deepseek/flash", {}, "s2:main")
@@ -151,6 +153,7 @@ def test_claude_code_harness_runs_on_a_launch_file(home, monkeypatch) -> None:
     from openprogram.runtime.harnesses.claude_code import engine as cc_engine
     monkeypatch.setattr("openprogram.state.settings.setting_value", lambda key: {})
     turn = object.__new__(cc_engine.ClaudeTurn)
+    turn.machine = None  # this computer
     turn.model_id = "openprogram:deepseek/pro"
     turn.req = SimpleNamespace(thinking_effort=None, permission_mode="bypass", session_id="s1")
     monkeypatch.setattr(turn.__class__, "_listed_efforts", lambda self: None)

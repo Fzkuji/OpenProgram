@@ -149,7 +149,7 @@
     "components/files/file-viewer.tsx": 1,
     "components/files/preview/pdf-preview.tsx": 2,
     "components/files/surfaces/document-window.tsx": 3,
-    "components/files/surfaces/office-surface.tsx": 16,
+    "components/files/surfaces/office-surface.tsx": 1,
     "components/files/surfaces/raster-surface.tsx": 1,
     "components/layout/use-resizable-rail.ts": 4,
     "components/mcp/mcp-page.tsx": 1,

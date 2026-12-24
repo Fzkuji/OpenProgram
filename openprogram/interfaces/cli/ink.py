@@ -472,6 +472,7 @@ def _run_ink_child(
     session_id: str | None,
     no_alt_screen: bool,
     screen_reader: bool,
+    private: bool = False,
 ) -> int:
     """Verify the endpoint, run Node, and return its exit status."""
     from openprogram.host.security.backend_endpoint import (
@@ -504,6 +505,8 @@ def _run_ink_child(
         env["OPENPROGRAM_AGENT"] = agent.id
     if session_id:
         env["OPENPROGRAM_CONV"] = session_id
+    if private:
+        env["OPENPROGRAM_TUI_PRIVATE"] = "1"
 
     cmd = [node, str(entry), "--ws", ws_url]
     if no_alt_screen:
@@ -567,12 +570,13 @@ def run_ink_tui(
     rt=None,
     no_alt_screen: bool = False,
     screen_reader: bool = False,
+    private: bool = False,
 ) -> None:
     """Connect the Node TUI to the live worker.
 
     The Node front-end discovers the default agent over WebSocket. A supplied
     session_id is passed through OPENPROGRAM_CONV to restore that session;
-    otherwise the first message creates a session.
+    otherwise the first message creates a session, a private one with ``private``.
     """
     if not _has_interactive_tui_stdio():
         raise RuntimeError(
@@ -672,6 +676,7 @@ def run_ink_tui(
             session_id=session_id,
             no_alt_screen=no_alt_screen,
             screen_reader=screen_reader,
+            private=private,
         )
     finally:
         # The module-level descriptors are owned by the application module and may be

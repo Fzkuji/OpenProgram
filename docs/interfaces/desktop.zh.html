@@ -197,13 +197,15 @@
 <tbody>
 <tr><th scope="row">找到的命令</th><td>先是 <code translate="no">.claude/launch.json</code>（Claude Code 也读这个文件）里的配置，然后是项目、它的子文件夹以及 <code translate="no">apps</code>、<code translate="no">packages</code> 下各 <code translate="no">package.json</code> 的 <code translate="no">dev</code>、<code translate="no">develop</code>、<code translate="no">start</code> 或 <code translate="no">serve</code> 脚本，再是 Django、Flask、FastAPI、Streamlit、Gradio、Rails、Laravel、Hugo、Jekyll 和普通的 <code translate="no">index.html</code> 页面</td></tr>
 <tr><th scope="row">地址</th><td>从服务器的输出读取，没有输出就用该命令的端口。端口被占用时，用 <code translate="no">PORT</code> 传入一个空闲端口。</td></tr>
-<tr><th scope="row">运行期间</th><td>可以再次显示页面或停止服务器。它也列在运行中的程序里，带输出。</td></tr>
+<tr><th scope="row">缺少依赖</th><td>先询问，再安装依赖并启动服务器；也可以不安装直接启动。<code translate="no">package.json</code>：用项目的包管理器。<code translate="no">uv.lock</code> 和 <code translate="no">requirements.txt</code>：装进项目自己的环境 <code translate="no">.venv</code>，没有时会创建。<code translate="no">composer.json</code>：用 Composer。Ruby gem 和其他清单需要自己安装。</td></tr>
+<tr><th scope="row">运行期间</th><td>可以再次显示页面或停止服务器。它也列在<strong>运行记录</strong>里，带输出，可以在那里显示页面或停止。</td></tr>
+<tr><th scope="row">新对话</th><td>选定项目后，发送第一条消息之前就能使用。发送后服务器继续运行；没有发送就关闭该对话时停止。</td></tr>
 <tr><th scope="row">自行退出时</th><td>显示它输出的最后一行；依赖没有安装时，一并给出安装命令</td></tr>
 <tr><th scope="row">何时停止</th><td>你停止它时、会话被删除或归档时、启动它的 App 关闭一分钟后，以及 OpenProgram 的后台服务停止时</td></tr>
 <tr><th scope="row">Agent</th><td>你要求时，用 <code translate="no">project_preview</code> 启动同一个预览，按 <code translate="no">bash</code> 的权限规则执行。预览运行期间会提示它检查：重新加载页面，读取截图、控制台错误和失败的请求。</td></tr>
 </tbody>
 </table>
-<p class="note">在浏览器而不是 App 里使用时，页面在新的浏览器标签页打开，并且只能在运行 OpenProgram 的电脑上打开。项目在另一台机器上时没有预览。Claude Code、Codex 等第三方 Agent 没有 <code translate="no">project_preview</code>；在它们的会话里可以用这个按钮。</p>
+<p class="note">在浏览器而不是 App 里使用时，页面在新的浏览器标签页打开，并且只能在运行 OpenProgram 的电脑上打开。终端界面使用 <code translate="no">/preview</code>。项目在另一台机器上时没有预览。Claude Code、Codex 和通过 ACP 运行的智能体也有 <code translate="no">project_preview</code>。Cursor、Antigravity、Pi 以及另一台机器上的智能体没有；在它们位于这台电脑的会话里可以用这个按钮。</p>
 <h2 id="app-windows">其他应用的窗口</h2>
 <p>标签页里可以放另一个应用的窗口，比如备忘录、Excel 或终端。在新标签页里选 <strong>应用窗口</strong>，再选那个窗口。</p>
 <figure>
@@ -270,8 +272,8 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">一起发送</th><th scope="col">方式</th></tr></thead>
 <tbody>
-<tr><th scope="row">你所在的程序</th><td>程序名和窗口标题，macOS 和 Windows 都有。标签上的 <strong>×</strong> 可去掉。</td></tr>
-<tr><th scope="row">选中的文字</th><td>在 Windows 上，程序向辅助技术报告选区时可用。不发送按键，也不使用剪贴板；密码框不报告内容。最多 20,000 个字符；<strong>×</strong> 可去掉。</td></tr>
+<tr><th scope="row">你所在的程序</th><td>程序名和窗口标题，macOS 和 Windows 都有。标签上的 <strong>×</strong> 可去掉。Linux 上不附带任何内容。</td></tr>
+<tr><th scope="row">选中的文字</th><td>在 Windows 和 macOS 上，程序向辅助技术报告选区时可用；macOS 会要求在<strong>辅助功能</strong>中允许 OpenProgram。不发送按键，也不使用剪贴板；密码框不报告内容。最多 20,000 个字符；<strong>×</strong> 可去掉。</td></tr>
 <tr><th scope="row">窗口的图片</th><td>在 Windows 上，按下图片按钮后附上。发送时截取，被其他窗口遮住的部分也包含。</td></tr>
 </tbody>
 </table>
@@ -290,8 +292,11 @@
 </tbody>
 </table>
 <h3 id="terminal-tabs">Terminal 标签页</h3>
-<p>点 Terminal 标签页顶部的 shell 名称，可以用另一个 shell 打开新标签页，或为新终端选择<strong>默认 shell</strong>。Windows 上列出已安装的 PowerShell 7、Windows PowerShell、命令提示符、Git Bash 和每个 WSL 发行版；macOS 和 Linux 上列出已安装的 shell。</p>
-<p>App 重启后，输入过内容的终端会显示之前的文本和一行说明原程序已结束的提示，然后启动新的 shell。Windows 上向上滚动即可看到。关闭标签页、<strong>清屏</strong>和<strong>重启进程</strong>会删除这些文本。</p>
+<p>点 Terminal 标签页顶部的 shell 名称，可以用另一个 shell 打开新标签页，或为新终端选择<strong>默认 shell</strong>。Claude Code 标签页有同样的菜单，用来选择启动它的 shell；<strong>自动</strong>表示使用系统的 shell。</p>
+<p>Windows 上列出已安装的 PowerShell 7、Windows PowerShell、命令提示符、Git Bash 和每个 WSL 发行版；macOS 和 Linux 上列出已安装的 shell。</p>
+<p>App 重启后，输入过内容的终端会显示之前的文本和一行说明原程序已结束的提示，然后在原 shell 最后所在的文件夹启动新的 shell。Windows 上向上滚动即可看到文本。</p>
+<p>该文件夹已不存在，或 shell 没有报告文件夹时，新 shell 在项目文件夹启动。关闭标签页、<strong>清屏</strong>和<strong>重启进程</strong>会删除这些文本。</p>
+<p>Windows 上文本按你的 Windows 用户加密；macOS 和 Linux 上只有你的用户能读取这些文件。不想保留时，关闭<strong>设置 → 通用 → 终端 → 重启后保留终端文本</strong>，已保留的文本也会删除。</p>
 <h3>共享 Terminal</h3>
 <p>选 Terminal 资源附加其视图。Agent 和用户共享 shell、目录、环境和输出；隐藏视图不终止 shell。</p>
 <table class="stack fixed">
@@ -375,7 +380,8 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">主题</th><th scope="col">规则</th></tr></thead>
 <tbody>
-<tr><th scope="row">可识别</th><td>VS Code、Cursor、Windsurf、Antigravity、Kiro、Trae、VSCodium、Zed、JetBrains IDE、Android Studio、Visual Studio、Sublime Text、Notepad++、Kate、gedit；没有其他编辑器时，文件用记事本或 TextEdit</td></tr>
+<tr><th scope="row">可识别</th><td>VS Code、Cursor、Windsurf、Antigravity、Kiro、Trae、VSCodium、Zed、JetBrains IDE、Android Studio、Visual Studio、Sublime Text、Notepad++、Kate、gedit；没有其他编辑器时，文件用记事本或 TextEdit。安装在不常见文件夹中的编辑器通过 Windows 注册表或 macOS bundle id 查找</td></tr>
+<tr><th scope="row">其他编辑器</th><td><strong>设置 → 通用 → 代码编辑器 → 添加编辑器…</strong>：填写名称和命令，例如 <code translate="no">"C:\Tools\ed.exe" --line {line} {file}</code>。<code translate="no">{file}</code>、<code translate="no">{line}</code> 和 <code translate="no">{column}</code> 会被替换；没有 <code translate="no">{file}</code> 时，路径加在末尾。Mac 上的程序可以是 <code translate="no">.app</code>。在终端中运行的编辑器在这里没有窗口；不接受 <code translate="no">.cmd</code> 或 <code translate="no">.bat</code> 文件</td></tr>
 <tr><th scope="row">文件</th><td>回复中的路径、文件卡片、改动的文件和文件树的右键菜单中的<strong>在 … 中打开</strong>；文件查看器和审阅中的按钮</td></tr>
 <tr><th scope="row">行</th><td>回复写出的行（<code translate="no">app.py:12</code>）、审阅中的第一处改动，或文件查看器中光标或选区所在的行。除 GNOME 文本编辑器、记事本和 TextEdit 外，各编辑器都会定位到该行</td></tr>
 <tr><th scope="row">文件夹</th><td>侧边栏中项目的菜单、文件树中文件夹的菜单，以及右键输入框上方的项目或工作目录</td></tr>
@@ -388,12 +394,13 @@
 <thead class="sr"><tr><th scope="col">位置</th><th scope="col">作用</th></tr></thead>
 <tbody>
 <tr><th scope="row">任务栏按钮</th><td>这台电脑上有会话运行时显示滚动的进度条，并显示需要你处理的对话数，与侧边栏铃铛上的数字相同。应当发出通知而没有窗口在前台时，按钮会闪烁；关闭通知后不再闪烁。</td></tr>
-<tr><th scope="row"><strong>用 OpenProgram 打开</strong></th><td>位于资源管理器中文件夹、文件夹空白处、驱动器和文件的右键菜单，每次一项。Windows 11 把它放在<strong>显示更多选项</strong>里。打开文件夹会在该项目中新建对话。打开文件会新建对话，在旁边打开该文件，并把文件写进输入框；对话的项目是包含该文件的项目，没有则用文件所在的文件夹。</td></tr>
-<tr><th scope="row">标签栏右端的图钉按钮</th><td>让该窗口保持在其他程序上方，直到再次点击或关闭窗口。拖到独立窗口的对话有自己的图钉按钮。</td></tr>
-<tr><th scope="row"><strong>设置 → 通用 → 启动</strong></th><td>登录 Windows 时打开 App。默认关闭。任务管理器的<strong>启动应用</strong>里禁用了 App 时，这个开关也显示为关闭。</td></tr>
+<tr><th scope="row"><strong>用 OpenProgram 打开</strong></th><td>位于资源管理器中文件夹、文件夹空白处、驱动器和文件的右键菜单，每次一项。Windows 11 把它放在<strong>显示更多选项</strong>里。打开文件夹会在该项目中新建对话。打开文件会新建对话，在旁边打开该文件，并把文件写进输入框；对话的项目是包含该文件的项目，没有则不设项目。</td></tr>
+<tr><th scope="row">标签栏右端的图钉按钮</th><td>让该窗口保持在其他程序上方，直到再次点击，App 重启后仍然保持。拖到独立窗口的对话有自己的图钉按钮。</td></tr>
+<tr><th scope="row"><strong>设置 → 通用 → Windows 集成</strong></th><td>显示或隐藏<strong>用 OpenProgram 打开</strong>，以及登录 Windows 时打开 App。登录时打开默认关闭。任务管理器的<strong>启动应用</strong>里禁用了 App 时，这个开关也显示为关闭。</td></tr>
 </tbody>
 </table>
-<p class="note">安装程序只为你的 Windows 用户添加资源管理器菜单项，卸载时与登录启动项一起移除。托盘菜单在所有系统上都使用 <strong>设置 → 通用 → 语言</strong> 中选择的语言。</p>
+<p class="note">App 只为你的 Windows 用户添加资源管理器菜单项，使用 App 的语言；不运行安装程序的更新之后也会添加。卸载时与登录启动项一起移除。托盘菜单在所有系统上都使用 <strong>设置 → 通用 → 语言</strong> 中选择的语言。</p>
+<p>在 Mac 上，把文件夹或文件拖到 App 的程序坞图标上，或在访达的<strong>打开方式</strong>中选择 OpenProgram，效果与资源管理器菜单相同。</p>
 <h2>通知与防休眠</h2>
 <p>在 <strong>设置 → 通用 → 通知</strong> 按电脑设置。浏览器界面两者都没有。</p>
 <table class="stack fixed">

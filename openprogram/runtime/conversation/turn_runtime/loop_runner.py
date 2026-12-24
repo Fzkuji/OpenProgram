@@ -430,6 +430,11 @@ def resolve_agent_runtime(
         getattr(model, "id", None),
         getattr(model, "api", None),
     )
+    if "image" not in (model.input or []) and req.source == "process_exit" and req.attachments:
+        # The result of a background tool call: its text names each image's
+        # file. The entries stay, by which the reply shows the images.
+        req.attachments = [{key: value for key, value in item.items() if key != "data"}
+                           if item.get("type") == "image" else item for item in req.attachments]
     if "image" not in (model.input or []) and any(
         isinstance(attachment, dict) and attachment.get("type") == "image"
         and attachment.get("data") for attachment in (req.attachments or [])
@@ -879,6 +884,7 @@ def _new_turn_agent_context(
     # the checkpointed resolved prompt instead.
     from openprogram.runtime.context.prompt_assembly.system_prompt_node import record_system_prompt
     from openprogram.runtime.context.prompt_assembly import turn_context
+    from openprogram.runtime.conversation.turn_runtime import hook_context
     owner = owns_conversation_contract(req)
     if owner:
         # Only the conversation's own turn writes the branch's contract.
@@ -979,11 +985,12 @@ def _new_turn_agent_context(
         beside = turn_context.put(beside, turn_context.SECTION, ident,
                                   devices_note(devices_before, devices_now), catalog=devices_now)
     beside = _view_notes(req, beside, getattr(prep, "turn_view", None), owner=owner)
+    beside, asked = hook_context.beside(req, beside, getattr(prep, "turn_view", None), cancel_event=cancel_event)
     # ``memory_map_notes`` records whether this turn's requests render the
     # memory section's notes, so a resumed turn renders exactly what it sent.
-    if user_msg_id and (beside != entries or bool(stored.get("memory_map_notes")) != notes_on):
+    if user_msg_id and (asked or beside != entries or bool(stored.get("memory_map_notes")) != notes_on):
         db.merge_node_metadata(req.session_id, user_msg_id, {
-            **turn_context.node_metadata(beside), "memory_map_notes": notes_on})
+            **turn_context.node_metadata(beside), **asked, "memory_map_notes": notes_on})
     if turn_compaction_out is not None:
         from openprogram.runtime.conversation.turn_runtime.turn_compaction import turn_compaction_for
         turn_compaction_out["compact_turn"] = turn_compaction_for(
@@ -1351,11 +1358,13 @@ def _agent_loop_config(req, *, agent_profile, model, transform_context,
     # custom error / system entries) — agent.py already provides this.
     from openprogram.runtime.agent.loop.driver import _default_convert_to_llm
     from openprogram.models.providers.settings.fast import resolve_service_tier
+    from openprogram.runtime.conversation.session_settings.session_model import auto_backups
     from openprogram.runtime.permissions.policy import nobody_answers
 
     turn_options = agent_profile.get('_agent_turn_options') or {}
     return AgentLoopConfig(
         model=model,
+        backup_models=auto_backups(req, model),
         max_iterations=turn_options.get('max_iterations'),
         tool_choice=turn_options.get('tool_choice'),
         parallel_tool_calls=turn_options.get('parallel_tool_calls'),
@@ -1483,7 +1492,7 @@ def _start_agent_stream(req, context, config, continuation, loop_cancel, stream_
         for att in (req.attachments or []):
             if not isinstance(att, dict):
                 continue
-            if att.get("type") == "image":
+            if att.get("type") == "image" and att.get("data"):
                 try:
                     content_blocks.append(ImageContent(
                         data=att.get("data") or "",
@@ -1706,6 +1715,9 @@ def run_loop_blocking(
             turn_compaction_out=turn_compaction,
         )
     else:
+        from openprogram.runtime.conversation.turn_runtime import hook_context
+        if refused := hook_context.ask_about_message(req, cancel_event):
+            return hook_context.refuse(req, refused, db=db, ordered_blocks_out=ordered_blocks_out)
         context = _new_turn_agent_context(
             req, history, on_event, db=db, agent_profile=agent_profile,
             model=model, tools=tools, system_prompt=system_prompt,

@@ -588,8 +588,21 @@ class MeshExecutionBackend(Backend):
         entries = res.get("entries")
         return list(entries) if isinstance(entries, list) else []
 
+    def find_files(self, rel_path: str, pattern: str, *, include_ignored: bool = False) -> list[str] | None:
+        """The files under ``rel_path`` that a glob matches, newest first, as paths from the project folder.
+
+        ``None`` from a computer whose version does not search by glob.
+        """
+        res = self._file_op("list", rel_path, pattern=pattern, options={"find": True, "include_ignored": include_ignored})
+        files = res.get("files")
+        return [str(name) for name in files] if isinstance(files, list) else None
+
     def stat_file(self, rel_path: str) -> dict[str, Any]:
         return self._file_op("stat", rel_path)
+
+    def grep_result(self, pattern: str, rel_path: str = "", **options: Any) -> dict[str, Any]:
+        """The answer to a search: ``matches``, and under ``incomplete`` why files were left out."""
+        return self._file_op("grep", rel_path, pattern=pattern, options=options or None)
 
     def grep_files(
         self,
@@ -597,8 +610,7 @@ class MeshExecutionBackend(Backend):
         rel_path: str = "",
         **options: Any,
     ) -> list[dict[str, Any]]:
-        res = self._file_op("grep", rel_path, pattern=pattern, options=options or None)
-        matches = res.get("matches")
+        matches = self.grep_result(pattern, rel_path, **options).get("matches")
         return list(matches) if isinstance(matches, list) else []
 
     def code_graph(

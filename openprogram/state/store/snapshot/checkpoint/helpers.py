@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from . import workspace_scan
-from .paths import names_one_file, recorded_path
+from .paths import is_elsewhere, names_one_file, recorded_path
 from .prompt_checkpoints import PromptCheckpoints, current_mutation_sequence, writers_after
 from .store import CheckpointStore, pair_moves
 from .workspace_scan import SeenFile
@@ -423,6 +423,18 @@ def _moved_files(
     )
 
 
+def note_unrecorded_changes(reason: str) -> None:
+    """Say that the running turn may have changed files no scan looks for: ``other_machine`` or
+    ``third_party_agent`` (``PromptCheckpoints.note_shell_gaps``)."""
+    try:
+        with _locked_checkpoint() as active:
+            if active is not None:
+                store, turn_id, _shim = active
+                PromptCheckpoints(store.session_dir).note_shell_gaps(turn_id, {reason}, [])
+    except Exception:
+        _log.debug("unrecorded changes not noted", exc_info=True)
+
+
 def record_bash_mutations(
     workdir: str | Path | None, pre_state: dict[str, Any] | None, *, still_running: bool = False,
 ) -> list[str]:
@@ -527,8 +539,8 @@ def record_bash_mutations(
 
 
 def checkpoint_before_mesh_edit(uri: str, before_bytes: bytes | None) -> bool:
-    """Track pre-edit ``mesh://`` file state in PromptCheckpoints before remote write."""
-    if not str(uri).startswith("mesh://"):
+    """Track a file's state in PromptCheckpoints before a write to a paired computer or a project's machine."""
+    if not is_elsewhere(uri):
         return False
     try:
         with _locked_checkpoint() as active:
@@ -566,9 +578,11 @@ def checkpoint_after_mesh_edit(
     before_bytes: bytes | None,
     after_bytes: bytes | None,
     operation: str = "modify",
+    mode: str = "",
 ) -> bool:
-    """Commit remote ``mesh://`` mutation into CheckpointStore for unified rewind recovery."""
-    if not str(uri).startswith("mesh://"):
+    """Commit such a write into CheckpointStore for unified rewind recovery. ``mode`` is the octal
+    file mode, for a deleted file to come back with it."""
+    if not is_elsewhere(uri):
         return False
     try:
         with _locked_checkpoint() as active:
@@ -582,6 +596,7 @@ def checkpoint_after_mesh_edit(
                 after_bytes=after_bytes,
                 is_mesh=True,
                 operation=operation,
+                **({"before_mode": mode} if mode else {}),
             )
             _register(shim, turn_id, propagate=False)
             return True

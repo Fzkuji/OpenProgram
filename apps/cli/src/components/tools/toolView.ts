@@ -140,7 +140,10 @@ function argOf(kind: ToolKind, args: Record<string, unknown>, raw?: string): str
   }
 }
 
-const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
+const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : word.endsWith('ch') ? 'es' : 's'}`;
+
+/** What `glob` and `grep` write beside the files: `[More results follow …]`, `[outside worktree] …`. */
+const SEARCH_NOTE = /^\[(?:outside worktree\].*|.*\])$/;
 
 /** Output folded to FOLD_LINES with a count of the rest. */
 function folded(
@@ -265,11 +268,23 @@ export function toolView(call: ToolCall, opts: { expanded?: boolean; expandKey?:
     case 'search':
     case 'list': {
       if (call.status === 'running') { view.lines = [summary('Searching…')]; return view; }
-      const hits = lines.filter((l) => l && l !== 'No matches');
+      if (kind === 'search' && /^Error: /.test(result ?? '')) {
+        view.lines = folded(lines, expanded, expandKey, 'error', call.totalLines);
+        return view;
+      }
       const contentMode = str(args.output_mode) === 'content';
+      // Beside the files or lines found, `glob` and `grep` write how many there are, `No matches`, and notes in brackets.
+      const total = kind === 'search' ? /^# (\d+) matches/.exec(lines.find((l) => l.startsWith('# ')) ?? '')?.[1] : undefined;
+      const hits = kind === 'list' ? lines.filter(Boolean)
+        : lines.filter((l) => l && l !== '--' && !/^No matches( for |$| \()/.test(l) && !/^# \d+ matches/.test(l) && !SEARCH_NOTE.test(l));
+      const notes = kind === 'list' ? [] : lines.filter((l) => SEARCH_NOTE.test(l));
+      // A line of context has `-` where a match has `:`, and is none.
+      const found = contentMode ? hits.filter((l) => !/^.+?-\d+-/.test(l) || /:\d+:/.test(l)).length : total ? Number(total) : hits.length;
       const noun = kind === 'list' ? 'entry' : contentMode ? 'match' : 'file';
-      const count = noun === 'entry' ? `${hits.length} ${hits.length === 1 ? 'entry' : 'entries'}` : plural(hits.length, noun);
-      view.lines = [summary(hits.length ? `${kind === 'list' ? 'Listed' : 'Found'} ${count}` : 'No matches')];
+      const more = notes.some((l) => l.startsWith('[More results follow')) ? ' or more' : '';
+      const count = noun === 'entry' ? `${found} ${found === 1 ? 'entry' : 'entries'}` : plural(found, noun);
+      view.lines = [summary(hits.length ? `${kind === 'list' ? 'Listed' : 'Found'} ${count}${more}` : 'No matches')];
+      if (!more) view.lines.push(...notes.map((text) => ({ kind: 'text' as const, text, tone: 'muted' as const })));
       if (expanded) view.lines.push(...hits.map((text) => ({ kind: 'text' as const, text, tone: 'muted' as const })));
       return view;
     }

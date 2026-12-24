@@ -191,7 +191,9 @@ def test_one_shot_structured_failure_raises_its_code(monkeypatch):
         cli_chat.run_cli_chat(oneshot="answer", resume="local_x", tui=False, response_format=SCHEMA)
 
 
-def _run_one_shot_in_pty(*, response_format, reply):
+def _run_one_shot_in_pty(*, response_format, reply, errors):
+    """What the terminal on stdout receives. stderr, which carries the progress
+    lines, goes to a pipe or, where one console holds both, to the file ``errors``."""
     script = textwrap.dedent(
         f"""
         import time
@@ -233,6 +235,7 @@ def _run_one_shot_in_pty(*, response_format, reply):
     env["COLORTERM"] = "truecolor"
     env.pop("NO_COLOR", None)
     if sys.platform == "win32":
+        script = f"import sys\nsys.stderr = open({str(errors)!r}, 'w', encoding='utf-8')\n{script}"
         terminal = InteractivePty([sys.executable, "-c", script], env=env)
         chunks = []
         try:
@@ -253,7 +256,7 @@ def _run_one_shot_in_pty(*, response_format, reply):
         # before the child output. A real terminal consumes them; strip them
         # here so the assertion compares the user-visible text.
         output = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", output)
-        return output, "", returncode
+        return output, errors.read_text(encoding="utf-8"), returncode
 
     master_fd, slave_fd = pty.openpty()
     tty.setraw(slave_fd)
@@ -292,20 +295,22 @@ def _run_one_shot_in_pty(*, response_format, reply):
     )
 
 
-def test_one_shot_structured_result_is_json_only_on_tty():
+def test_one_shot_structured_result_is_json_only_on_tty(tmp_path):
     stdout, stderr, returncode = _run_one_shot_in_pty(
         response_format={"type": "object"},
         reply={"answer": 3},
+        errors=tmp_path / "stderr.txt",
     )
     assert returncode == 0, stderr
     assert stdout == '{"answer":3}\n'
     assert json.loads(stdout) == {"answer": 3}
 
 
-def test_one_shot_text_is_only_the_reply_on_tty():
+def test_one_shot_text_is_only_the_reply_on_tty(tmp_path):
     stdout, stderr, returncode = _run_one_shot_in_pty(
         response_format=None,
         reply="plain answer",
+        errors=tmp_path / "stderr.txt",
     )
     assert returncode == 0, stderr
     assert stdout == "plain answer\n"

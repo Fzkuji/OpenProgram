@@ -1055,7 +1055,7 @@ async def _dispatch_tool_calls(
                     })
             except Exception:
                 _log.debug("post-edit verification skipped for %s", tool_call.name, exc_info=True)
-        result = call.finish(_rewrite_tool_result(tool_call, result, attached))
+        result = call.finish(await call.ask_after(_rewrite_tool_result(tool_call, result, attached)))
         if not skipped_repeat:
             if execution.started and failure_policy.may_change_state(
                 call.tool, call.checked, failed=result.is_error,

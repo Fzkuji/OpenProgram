@@ -2,11 +2,11 @@
 from __future__ import annotations
 
 import json
-import stat
 
 import pytest
 
 from openprogram.models.gateway.agents import engine
+from tests.support.private_files import assert_owner_only
 
 V1 = "http://127.0.0.1:18100/gateway/openai/v1"
 
@@ -41,7 +41,7 @@ def test_paimon_litellm_and_restore(paimon) -> None:
 
 def test_paimon_new_file_is_private_and_goes(paimon) -> None:
     engine.connect("paimon", {"model": "openai/gpt-5"})
-    assert stat.S_IMODE(paimon.stat().st_mode) == 0o600
+    assert_owner_only(paimon)
     engine.disconnect("paimon")
     assert not paimon.exists()
 

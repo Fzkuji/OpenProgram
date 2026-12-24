@@ -10,15 +10,17 @@ A running Goal has no gap between its turns, so its next turn carries the
 notices instead (:func:`claim_for_turn`).
 
 An MCP tool call that went on in the background (``extensions/mcp/background.py``)
-is such a record too; its notice hands over the call's result.
+is such a record too; its notice hands over the call's result, images included.
 """
 from __future__ import annotations
 
 import asyncio
+import base64
 import logging
 import threading
 import time
 from collections.abc import Callable
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -35,6 +37,8 @@ _OUTPUT_TAIL = 2000
 _READ_TAIL_BYTES = 4 * _OUTPUT_TAIL + 4
 #: How much of a tool call's result its notice carries.
 _RESULT_CHARS = 20_000
+#: How many images of a tool call's result its notice carries; the text names all.
+_RESULT_IMAGES = 20
 _log = logging.getLogger(__name__)
 
 
@@ -81,6 +85,24 @@ def _notice(record: dict, processes: ProcessStore) -> str:
     if record.get("kind") == "mcp":
         return _call_notice_text(record, processes.output(record["id"]))
     return notice_text(record, processes.output(record["id"], last=_READ_TAIL_BYTES))
+
+
+def _notice_images(record: dict) -> list[dict]:
+    """The images of a tool call's result as attachments of its notice, each
+    with its file, in the size a model is sent."""
+    from openprogram.models.providers.shared import image_scaling
+
+    attachments = []
+    for image in (record.get("images") or [])[:_RESULT_IMAGES]:
+        try:
+            raw = Path(image["path"]).read_bytes()
+            fitted, _note = image_scaling.fit_attachment(
+                {"type": "image", "data": base64.b64encode(raw).decode("ascii"), "media_type": image["mime"]})
+        except (OSError, KeyError, image_scaling.Unreadable):
+            _log.info("an image of background call %s is not sent", record.get("id"), exc_info=True)
+            continue
+        attachments.append({**fitted, "path": image["path"]})
+    return attachments
 
 
 def _is_cancelled_execution(execution) -> bool:
@@ -196,6 +218,7 @@ def deliver(record: dict, processes: ProcessStore) -> bool:
         record["session_id"], source_name=_SOURCE, key=f"{_SOURCE}:{record['id']}", store=store,
         target=lambda: _delivery_target(record, processes, store),
         text=lambda: _notice(record, processes),
+        attachments=lambda: _notice_images(record),
         # Not marked reported, the next sweep delivers it again.
         admitted=lambda: processes.update(record["id"], reported=True),
     )
@@ -204,6 +227,7 @@ def deliver(record: dict, processes: ProcessStore) -> bool:
 def admit_notice(
     session_id: str, *, source_name: str, key: str, store, target: Callable[[], tuple],
     text: Callable[[], str], admitted: Callable[[], Any],
+    attachments: Callable[[], list[dict]] | None = None,
 ) -> bool:
     """Start a turn of the runtime's own in ``session_id`` with the settings of
     its last chat request; False while the conversation cannot take one.
@@ -231,7 +255,8 @@ def admit_notice(
                    detached=detached_from_window(SimpleNamespace(**request)),
                    user_text=text(),
                    source=source_name, user_msg_id=message_id, user_already_persisted=False,
-                   history_override=None, attachments=None, spawn_caller=None,
+                   history_override=None, attachments=(attachments() if attachments else None) or None,
+                   spawn_caller=None,
                    goal_context=None, goal_trigger=False, goal_verification=None,
                    goal_previous_execution=None, surface_context=None)
     request.pop("branch_from", None)

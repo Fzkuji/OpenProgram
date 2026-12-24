@@ -33,7 +33,7 @@ async function fixture(t, run) {
         const mention = useFileMention({ input, setInput, textareaRef: ref });
         const keydown = useComposerKeyDown({ input, setInput, fileMention: mention, historyRecall: { historyIndex: -1, recallPrevious: () => false }, slash: { visible: false }, selectSlashCommand: () => { throw Error('unexpected slash'); }, submit: () => { submits++; } });
         latest = { mention, input, setInput, keydown };
-        return React.createElement(React.Fragment, null, React.createElement('textarea', { ref, value: input, onChange: e => setInput(e.target.value), onKeyDown: keydown }), React.createElement(FileMenu, { items: mention.fileMatches, selectedIndex: mention.fileMenuIndex, position: mention.fileMenuPos, onHover: mention.setFileMenuIndex, onPick: mention.pickFile, loading: mention.fileMenuLoading, query: mention.atToken?.partial ?? '' }));
+        return React.createElement(React.Fragment, null, React.createElement('textarea', { ref, value: input, onChange: e => setInput(e.target.value), onKeyDown: keydown }), React.createElement(FileMenu, { items: mention.fileMatches, selectedIndex: mention.fileMenuIndex, position: mention.fileMenuPos, onHover: mention.setFileMenuIndex, onPick: mention.pickFile, loading: mention.fileMenuLoading, query: mention.atToken?.partial ?? '', problem: mention.fileMenuProblem }));
     }
     const host = document.createElement('div');
     document.body.append(host);
@@ -116,6 +116,21 @@ test('completed empty and failed searches retain ordinary Enter and native Tab b
         await f.key('Enter');
     }
     assert.equal(f.submits(), 2);
+}));
+test('the menu says why files are missing instead of that nothing matches', t => fixture(t, async (f) => {
+    const answer = async (query, body) => {
+        await f.set(query);
+        await f.tick();
+        await act(async () => { f.requests.at(-1).resolve(body); });
+        return f.document.querySelector('[role=listbox]').textContent;
+    };
+    const unreachable = await answer('@a', Response.json({ matches: [], incomplete: 'UNREACHABLE', detail: 'machine box is off' }));
+    assert.match(unreachable, /cannot be reached.*machine box is off/);
+    assert.doesNotMatch(unreachable, /Nothing matches/);
+    const partial = await answer('@ab', Response.json({ matches: [{ path: 'ab.txt', is_dir: false }], incomplete: 'TIMEOUT' }));
+    assert.match(partial, /ab\.txt.*not all files were searched/);
+    assert.match(await answer('@abc', new Response('', { status: 500 })), /Search failed/);
+    assert.match(await answer('@abcd', Response.json({ matches: [] })), /Nothing matches/);
 }));
 test('an obsolete response cannot replace the new query results', t => fixture(t, async (f) => {
     await f.set('@old');

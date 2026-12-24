@@ -34,6 +34,16 @@ from typing import Callable, Iterable
 from openprogram.host._platform.filesystem import deep_directory, filesystem_path, on_disk_path
 
 
+#: How the path of a file that is not on this computer's disk starts: on a paired computer, or on the
+#: machine a project's folder is on (``machine://<id>/<absolute path there>``).
+ELSEWHERE = ("mesh://", "machine://")
+
+
+def is_elsewhere(path: object) -> bool:
+    """Whether a recorded path names a file that is not on this computer's disk."""
+    return str(path).startswith(ELSEWHERE)
+
+
 def session_backup_root(session_dir: Path) -> Path:
     """What files were before the conversation changed them: beside its record, so it goes where the record goes.
 
@@ -70,16 +80,16 @@ def recorded_path(path: str, seen: dict[str, str] | None = None) -> str:
     A tool names a file the way the model wrote it and a shell scan names it
     the way the disk does. On Windows the two differ by separator, case and
     8.3 names for one file (:func:`filesystem.on_disk_path`). POSIX paths and
-    ``mesh://`` URIs are recorded as given.
+    the paths of files elsewhere are recorded as given.
     """
-    if os.name != "nt" or path.startswith("mesh://"):
+    if os.name != "nt" or is_elsewhere(path):
         return path
     return on_disk_path(path, seen)
 
 
 def path_key(path: str) -> str:
     """What two recorded paths of one file have in common."""
-    if os.name != "nt" or path.startswith("mesh://"):
+    if os.name != "nt" or is_elsewhere(path):
         return path
     return os.path.normcase(on_disk_path(path))
 
@@ -92,7 +102,7 @@ def file_key(path: str, seen: dict[str, str] | None = None) -> str:
     no longer names a file that is gone, so its paths are compared without
     case: a file renamed from ``a.py`` to ``A.py`` and then deleted is one file.
     """
-    if os.name != "nt" or path.startswith("mesh://"):
+    if os.name != "nt" or is_elsewhere(path):
         return path
     listed = on_disk_path(path, seen)
     return listed if os.path.lexists(filesystem_path(listed)) else os.path.normcase(listed)
@@ -102,7 +112,7 @@ def names_one_file(first: str, second: str) -> bool:
     """Whether two recorded paths name one file."""
     if first == second:
         return True
-    if os.name != "nt" or first.startswith("mesh://") or second.startswith("mesh://"):
+    if os.name != "nt" or is_elsewhere(first) or is_elsewhere(second):
         return False
     one, other = (os.path.normcase(os.path.abspath(path)) for path in (first, second))
     # Only an 8.3 name, which has a tilde, needs the disk to be told apart.

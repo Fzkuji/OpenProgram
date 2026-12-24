@@ -2,12 +2,16 @@
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
+  CaseSensitive,
   Check,
   ChevronDown,
   ChevronUp,
   Copy,
+  FileText,
+  FolderGit2,
   Highlighter,
   ListFilter,
+  Regex,
   ScanSearch,
   Search,
   X,
@@ -22,7 +26,8 @@ import { Button } from "@/components/ui/button";
 import { Toggle } from "@/components/ui/toggle";
 import styles from "../files-panel.module.css";
 
-export type ExplorerSearchMode = "filter" | "highlight";
+/** Names, as a list of the matches or marked in the tree; or the text in the files. */
+export type ExplorerSearchMode = "filter" | "highlight" | "contents";
 
 export { copyText } from "@/lib/clipboard";
 
@@ -78,9 +83,15 @@ export function ExplorerHeader({
   onModeChange,
   fuzzy,
   onFuzzyChange,
+  includeIgnored = false,
+  onIncludeIgnoredChange,
+  textOptions,
+  folder = "",
+  onFolderClear,
   resultCount,
   resultIndex,
   onMoveResult,
+  onOpenResult,
   hideSearch = false,
 }: {
   leading?: ReactNode;
@@ -97,9 +108,23 @@ export function ExplorerHeader({
   onModeChange: (mode: ExplorerSearchMode) => void;
   fuzzy: boolean;
   onFuzzyChange: (fuzzy: boolean) => void;
+  /** Whether the search also covers what .gitignore ignores, and installed packages and caches.
+   *  The option shows where a change of it is handled. */
+  includeIgnored?: boolean;
+  onIncludeIgnoredChange?: (include: boolean) => void;
+  /** The options of a search for text in the files. The mode shows where they are given. */
+  textOptions?: {
+    matchCase: boolean; onMatchCaseChange: (matchCase: boolean) => void;
+    regex: boolean; onRegexChange: (regex: boolean) => void;
+  };
+  /** The folder the search is limited to, "" for the whole project. */
+  folder?: string;
+  onFolderClear?: () => void;
   resultCount: number;
   resultIndex: number;
   onMoveResult: (delta: number) => void;
+  /** Enter in the search field. */
+  onOpenResult?: () => void;
   hideSearch?: boolean;
 }) {
   const { text } = useTranslation();
@@ -116,7 +141,7 @@ export function ExplorerHeader({
   useEffect(() => () => clearRevealTimer(), []);
   useEffect(() => {
     if (searchOpen) searchRef.current?.focus();
-  }, [searchOpen]);
+  }, [searchOpen, folder, mode]);
 
   const closeSearch = () => {
     onQueryChange("");
@@ -125,6 +150,14 @@ export function ExplorerHeader({
   const filterLabel = text("Filter", "筛选");
   const highlightLabel = text("Highlight", "高亮");
   const fuzzyLabel = text("Fuzzy", "模糊");
+  const ignoredLabel = text("Ignored files", "忽略的文件");
+  const contentsLabel = text("Text in files", "文件内容");
+  const caseLabel = text("Match case", "区分大小写");
+  const regexLabel = text("Regular expression", "正则表达式");
+  const contents = mode === "contents" && !!textOptions;
+  const placeholder = contents ? text("Search text in files", "搜索文件内容") : text("Search", "搜索");
+  const folderName = folder.split("/").pop();
+  const ignoredTip = text("Also search files that .gitignore ignores, and node_modules and caches", "同时搜索 .gitignore 忽略的文件，以及 node_modules 和缓存");
 
   return (
     <div className={styles.treeHeader}>
@@ -197,16 +230,25 @@ export function ExplorerHeader({
       <div
         className={`${styles.treeSearchPanel} ${searchOpen ? styles.treeSearchPanelOpen : ""}`}
         aria-hidden={!searchOpen}
+        data-search-options={textOptions ? 6 : onIncludeIgnoredChange ? 4 : 3}
       >
         <div className={styles.treeSearchBox}>
           <Search className={styles.treeSearchLeading} aria-hidden="true" />
+          {folder ? (
+            <HoverTip label={text(`Only in ${folder}. Click to search the whole project`, `仅在 ${folder} 中。点击以搜索整个项目`)}>
+              <Button type="button" variant="elevated" size="xs" className="max-w-[45%] min-w-0 shrink-0" tabIndex={searchOpen ? 0 : -1}
+                aria-label={text(`Only in ${folder}. Search the whole project`, `仅在 ${folder} 中。搜索整个项目`)} onClick={onFolderClear}>
+                <span className="truncate">{folderName}</span><X aria-hidden="true" />
+              </Button>
+            </HoverTip>
+          ) : null}
           <input
             ref={searchRef}
             className={styles.treeSearchInput}
             value={query}
             onChange={(event) => onQueryChange(event.target.value)}
-            placeholder={text("Search", "搜索")}
-            aria-label={text("Search", "搜索")}
+            placeholder={placeholder}
+            aria-label={placeholder}
             tabIndex={searchOpen ? 0 : -1}
             onKeyDown={(event) => {
               if (event.key === "Escape") closeSearch();
@@ -216,6 +258,9 @@ export function ExplorerHeader({
               } else if (event.key === "ArrowDown" && resultCount) {
                 event.preventDefault();
                 onMoveResult(1);
+              } else if (event.key === "Enter" && !event.nativeEvent.isComposing && resultCount && onOpenResult) {
+                event.preventDefault();
+                onOpenResult();
               }
             }}
           />
@@ -246,13 +291,48 @@ export function ExplorerHeader({
                 <span data-search-toggle-label="">{highlightLabel}</span>
               </Toggle>
             </HoverTip>
+            {textOptions ? (
+              <HoverTip label={contentsLabel}>
+                <Toggle size="sm" pressed={mode === "contents"} tabIndex={searchOpen ? 0 : -1} aria-label={contentsLabel} onPressedChange={() => onModeChange("contents")}>
+                  <FileText aria-hidden="true" />
+                  <span data-search-toggle-label="">{contentsLabel}</span>
+                </Toggle>
+              </HoverTip>
+            ) : null}
           </div>
-          <HoverTip label={fuzzyLabel}>
-            <Toggle size="sm" pressed={fuzzy} tabIndex={searchOpen ? 0 : -1} aria-label={fuzzyLabel} onPressedChange={onFuzzyChange}>
-              <ScanSearch aria-hidden="true" />
-              <span data-search-toggle-label="">{fuzzyLabel}</span>
-            </Toggle>
-          </HoverTip>
+          <div className="flex items-center gap-[2px]" role="group" aria-label={text("Search options", "搜索选项")}>
+            {onIncludeIgnoredChange ? (
+              <HoverTip label={ignoredTip}>
+                <Toggle size="sm" pressed={includeIgnored} tabIndex={searchOpen ? 0 : -1} aria-label={ignoredLabel} onPressedChange={onIncludeIgnoredChange}>
+                  <FolderGit2 aria-hidden="true" />
+                  <span data-search-toggle-label="">{ignoredLabel}</span>
+                </Toggle>
+              </HoverTip>
+            ) : null}
+            {contents ? (
+              <>
+                <HoverTip label={caseLabel}>
+                  <Toggle size="sm" pressed={textOptions.matchCase} tabIndex={searchOpen ? 0 : -1} aria-label={caseLabel} onPressedChange={textOptions.onMatchCaseChange}>
+                    <CaseSensitive aria-hidden="true" />
+                    <span data-search-toggle-label="">{caseLabel}</span>
+                  </Toggle>
+                </HoverTip>
+                <HoverTip label={regexLabel}>
+                  <Toggle size="sm" pressed={textOptions.regex} tabIndex={searchOpen ? 0 : -1} aria-label={regexLabel} onPressedChange={textOptions.onRegexChange}>
+                    <Regex aria-hidden="true" />
+                    <span data-search-toggle-label="">{regexLabel}</span>
+                  </Toggle>
+                </HoverTip>
+              </>
+            ) : (
+              <HoverTip label={fuzzyLabel}>
+                <Toggle size="sm" pressed={fuzzy} tabIndex={searchOpen ? 0 : -1} aria-label={fuzzyLabel} onPressedChange={onFuzzyChange}>
+                  <ScanSearch aria-hidden="true" />
+                  <span data-search-toggle-label="">{fuzzyLabel}</span>
+                </Toggle>
+              </HoverTip>
+            )}
+          </div>
         </div>
       </div>
       )}

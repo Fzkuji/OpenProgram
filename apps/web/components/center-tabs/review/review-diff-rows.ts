@@ -125,6 +125,18 @@ export function rowLine(row: Pick<DiffLine, "kind" | "oldNo" | "newNo">): { side
     : { side: "new", line: Number(row.newNo) };
 }
 
+/** The line of the working file a diff row stands at: a removed line counts
+ *  as the one that follows it, as in hunkFirstChange. */
+export function workingLine(rows: readonly Pick<DiffLine, "kind" | "newNo">[], index: number): number {
+  for (let at = index; at < rows.length && rows[at].kind !== "hunk"; at += 1) {
+    if (rows[at].kind === "add" || rows[at].kind === "ctx") return Number(rows[at].newNo);
+  }
+  for (let at = index - 1; at >= 0 && rows[at].kind !== "hunk"; at -= 1) {
+    if (rows[at].kind === "add" || rows[at].kind === "ctx") return Number(rows[at].newNo) + 1;
+  }
+  return 1;
+}
+
 function commentBlock(rel: string, side: "old" | "new", line: number | string, quote: string, comment: string): string {
   const where = side === "old" ? `\`${rel}\` line ${line} (removed)` : `\`${rel}\` line ${line}`;
   const quoted = (quote || " ").split("\n").map((text) => `> ${text}`).join("\n");

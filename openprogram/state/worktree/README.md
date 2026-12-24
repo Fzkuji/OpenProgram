@@ -25,6 +25,7 @@ repositories. See ``docs/design/runtime/agent-worktree.md`` Part 1 D4.
 
 - **`context.py`** — ``_current_worktree_path`` ContextVar
 - **`folder_git.py`** — Per-folder Git state for the composer's git pills
+- **`github_problems.py`** — What a refusal of ``gh`` or of a push to GitHub means
 - **`include_sync.py`** — ``.worktreeinclude``
 - **`manager.py`** — WorktreeManager
 - **`merge_train.py`** — Multi-worktree merge train: overlap matrix, isolated integration worktree, and 3-way conflict extraction

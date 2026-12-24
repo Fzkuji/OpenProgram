@@ -66,6 +66,9 @@ _HOP = frozenset({
     "forwarded", "x-forwarded-for", "x-forwarded-host", "x-forwarded-proto", "x-forwarded-port", "x-real-ip",
     "origin",
 })
+#: Microsoft Entra ID refuses a request that names a resource beside a scope.
+_NO_RESOURCE_HOSTS = frozenset({"login.microsoftonline.com", "login.microsoftonline.us",
+                                "login.partner.microsoftonline.cn"})
 #: Token endpoint errors that mean the refresh token, or the client it was
 #: given to, won't be taken again (magpie ``dead``).
 _DEAD_CODES = frozenset({"invalid_grant", "invalid_client", "bad_refresh_token", "incorrect_client_credentials"})
@@ -317,9 +320,9 @@ async def _token_request(cfg: Any, data: dict[str, Any]) -> tuple[int, Any, floa
         if secret:
             form["client_secret"] = str(secret)
     resource = _resource(data)
-    if resource:
-        form["resource"] = resource
     endpoint = _token_endpoint(cfg, data)
+    if resource and _host(endpoint) not in _NO_RESOURCE_HOSTS:
+        form["resource"] = resource
     async with _client(endpoint, same_host=_host(endpoint) == _host(cfg.url)) as client:
         reply = await client.post(endpoint, data=form, headers=headers)
         status = reply.status_code

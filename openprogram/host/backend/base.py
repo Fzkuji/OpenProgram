@@ -164,6 +164,12 @@ class Backend(abc.ABC):
             the calling tool doesn't surface raw exceptions to the LLM
         """
 
+    def marked(self, command: str) -> tuple[str, dict | None]:
+        """What to run for ``command`` so that a stop can reach it, and the launch (as
+        :meth:`spawn_spec` gives one) that ends it on its machine; None where ending the
+        started process ends the command."""
+        return command, None
+
     def spawn_spec(self, command: str, cwd: str | None = None) -> dict:
         """Resolve a launch in the caller's backend and sandbox context.
 
@@ -187,6 +193,12 @@ class Backend(abc.ABC):
         raise NotImplementedError(
             f"backend {self.backend_id!r} doesn't support spawn() yet"
         )
+
+    def program_client(self, command: str) -> tuple[list[str], dict[str, str] | None]:
+        """``(argv, environment)`` of the client that runs ``command`` in a POSIX ``sh`` on the
+        machine and carries its three streams (``host.backend.program``); no environment is this
+        process's own. ``RuntimeError`` when the machine cannot be used now."""
+        raise NotImplementedError(f"backend {self.backend_id!r} does not carry a program's streams")
 
     def snapshot(self, name: str | None = None) -> dict[str, Any]:
         """Capture an immutable filesystem snapshot of this sandbox backend."""

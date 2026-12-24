@@ -65,7 +65,7 @@ test("BROW-07 & BROW-12: split-pane top handle clearance and review narrow conta
 
   const reviewDiffCss = readRel("components/center-tabs/review/review-diff.module.css");
   assert.match(reviewDiffCss, /@container\s+review\s*\(max-width:\s*560px\)/, "review diff adapts inset at narrow width");
-  assert.match(reviewDiffCss, /@media\s*\(hover:\s*none\)/, "review diff keeps comment button usable on touch devices");
+  assert.match(readRel("components/center-tabs/review/review-diff.tsx"), /lineActions\} flex [^`]*@media\(hover:none\)/, "review diff keeps the buttons of a line usable on touch devices");
 });
 
 installLoader({

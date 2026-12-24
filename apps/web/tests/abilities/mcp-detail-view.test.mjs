@@ -61,7 +61,7 @@ test("PROD-03: DetailView shows DelayedLoading when detail is null and responsiv
     return new Response("{}", { status: 200 });
   };
 
-  const view = await render(h(DetailView, { server: baseServer, detail: null, onRestart: () => {} }));
+  const view = await render(h(DetailView, { server: baseServer, detail: null, onChanged: () => {} }));
   await view.act(settle);
 
   assert.ok(view.container.querySelector('[data-slot="delayed-loading"]'), "shows DelayedLoading skeleton instead of bare text");
@@ -99,7 +99,7 @@ test("PROD-03: ToolRow expands via MotionDrawer to display full description and 
     ],
   };
 
-  const view = await render(h(DetailView, { server: baseServer, detail, onRestart: () => {} }));
+  const view = await render(h(DetailView, { server: baseServer, detail, onChanged: () => {} }));
   await view.act(settle);
 
   const toggle = view.container.querySelector('button[aria-expanded]');
@@ -121,7 +121,7 @@ test("PROD-03: ToolRow expands via MotionDrawer to display full description and 
 test("a server that is not connected says why, and the call limit says whether it is the default", async () => {
   globalThis.fetch = async () => new Response("{}", { status: 200 });
   const show = async (server) => {
-    const view = await render(h(DetailView, { server: { ...baseServer, ...server }, detail: null, onRestart() {} }));
+    const view = await render(h(DetailView, { server: { ...baseServer, ...server }, detail: null, onChanged() {} }));
     const text = view.container.textContent;
     await view.unmount();
     return text;
@@ -141,8 +141,61 @@ test("a server in standby is neither starting nor failed, and a local one says w
   globalThis.fetch = async () => new Response("{}", { status: 200 });
   for (const [keepRunning, said] of [[false, /Runningwhen used/], [true, /Runningalways/]]) {
     const server = { ...baseServer, type: "local", command: ["uvx", "files"], keep_running: keepRunning };
-    const view = await render(h(DetailView, { server, detail: null, onRestart() {} }));
+    const view = await render(h(DetailView, { server, detail: null, onChanged() {} }));
     assert.match(view.container.textContent, said);
     await view.unmount();
   }
+});
+
+test("a waiting sign-in shows its page and can be cancelled, also after the page was loaded again", async () => {
+  globalThis.fetch = async () => new Response(JSON.stringify({ outdated: {} }), { status: 200 });
+  let cancelled = 0;
+  const server = { ...baseServer, ready: false, sign_in_url: "https://auth.example.com/authorize" };
+  const view = await render(h(DetailView, { server, detail: server, onChanged() {}, onCancel() { cancelled += 1; } }));
+  assert.ok(view.container.querySelector('a[href="https://auth.example.com/authorize"]'));
+  const cancel = [...view.container.querySelectorAll("button")].find((node) => node.textContent.trim() === "Cancel");
+  await view.act(() => { cancel.dispatchEvent(new window.Event("click", { bubbles: true })); });
+  assert.equal(cancelled, 1);
+  await view.rerender(h(DetailView, { server: baseServer, detail: baseServer, onChanged() {}, onCancel() {} }));
+  assert.doesNotMatch(view.container.textContent, /Waiting for your sign-in/);
+  await view.unmount();
+});
+
+test("a local server says when it stops", async () => {
+  globalThis.fetch = async () => new Response(JSON.stringify({ outdated: {} }), { status: 200 });
+  const local = { ...baseServer, type: "local", url: undefined, command: ["npx", "x"], auth: undefined, headers: undefined, keep_running: false, idle_limit_minutes: 5 };
+  const view = await render(h(DetailView, { server: local, detail: local, onChanged() {} }));
+  assert.match(view.container.textContent, /stops after 5 min without use/);
+  await view.unmount();
+});
+
+test("a server of one project says so, and where it starts", async () => {
+  globalThis.fetch = async () => new Response("{}", { status: 200 });
+  const server = { ...baseServer, type: "local", command: ["uvx", "files"], projects: [{ id: "p1", name: "api", path: "/work/api" }], cwd: "/work/api" };
+  const view = await render(h(DetailView, { server, detail: null, onChanged() {} }));
+  assert.match(view.container.textContent, /Only inapi.*Starts in\/work\/api/);
+  await view.unmount();
+});
+
+test("another account: the present status stays after a refused sign-in, and nothing is connected a second time", async () => {
+  const connected = { ...baseServer, source_catalog_url: null, auth: { kind: "oauth", authenticated: true } };
+  const answer = { ...connected, sign_in_error: "the sign-in was refused" };
+  const asked = [], changed = [];
+  globalThis.fetch = async (url, init) => { asked.push([init?.method, String(url)]); return new Response(JSON.stringify(answer)); };
+  const view = await render(h(DetailView, { server: connected, detail: null, onChanged: (server) => changed.push(server) }));
+  const button = [...view.container.querySelectorAll("button")].find((node) => node.textContent === "Sign in again");
+  await view.act(async () => { button.dispatchEvent(new window.Event("click", { bubbles: true })); await settle(); });
+  assert.deepEqual(asked, [["POST", "/api/mcp/servers/github-mcp/auth/reauth"]]);
+  assert.deepEqual(changed, [answer]);
+  await view.unmount();
+});
+
+test("a server that needs a client of the user's own names the place to enter it instead of another sign-in", async () => {
+  globalThis.fetch = async () => new Response("{}");
+  const reason = "the server registers no clients by itself: enter a client ID registered with its maker";
+  const server = { ...baseServer, source_catalog_url: null, ready: false, error: "x", error_kind: "needs_reauth", error_detail: reason };
+  const view = await render(h(DetailView, { server, detail: null, onChanged: () => {} }));
+  assert.match(view.container.textContent, /Another OAuth client is needed.*registers no clients.*under Edit/);
+  assert.equal([...view.container.querySelectorAll("button")].some((node) => /authenticate/.test(node.textContent)), false);
+  await view.unmount();
 });

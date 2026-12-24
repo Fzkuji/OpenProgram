@@ -6,6 +6,8 @@ import struct
 from datetime import date, timedelta
 from pathlib import Path
 
+import pytest
+
 from openprogram.state.memory.management.transaction import workspace_revision
 from openprogram.state.memory.retrieval.bm25 import (
     MemoryBM25Index,
@@ -63,6 +65,7 @@ def test_inverted_bm25_parity_and_recency_decay(tmp_path):
 
 
 def test_disk_embedding_cache_only_encodes_misses(tmp_path):
+    pytest.importorskip("numpy")  # comes with the embedding model, which is installed apart
     class _SpyEncoder:
         model_name = "test-mini-v1"
 
@@ -116,6 +119,7 @@ def test_disk_embedding_cache_only_encodes_misses(tmp_path):
 
 
 def test_embedding_cache_recovers_from_corrupt_or_mismatched_blobs(tmp_path):
+    pytest.importorskip("numpy")  # comes with the embedding model, which is installed apart
     class _FixedEncoder:
         model_name = "fixed-dim-3"
 

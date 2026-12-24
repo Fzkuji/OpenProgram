@@ -54,6 +54,7 @@ interface ChatInputRowProps {
   fileMenuIndex: number;
   setFileMenuIndex: (n: number | ((prev: number) => number)) => void;
   fileMenuLoading: boolean;
+  fileMenuProblem: ReturnType<typeof useFileMention>["fileMenuProblem"];
   fileMenuPos: { left: number; top: number; bottom?: number } | null;
   pickFile: (item: FileMatch) => void;
 }
@@ -78,6 +79,7 @@ export function ChatInputRow({
   fileMenuIndex,
   setFileMenuIndex,
   fileMenuLoading,
+  fileMenuProblem,
   fileMenuPos,
   pickFile,
 }: ChatInputRowProps) {
@@ -140,6 +142,7 @@ export function ChatInputRow({
           onPick={pickFile}
           loading={fileMenuLoading}
           query={atToken?.partial ?? ""}
+          problem={fileMenuProblem}
         />
       </div>
     </>

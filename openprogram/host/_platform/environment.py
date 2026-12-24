@@ -330,17 +330,11 @@ def fast_windows_drive_to_wsl(path: str) -> str | None:
 _WSL_SHARE_RE = _re.compile(r"^[\\/]{2}(?:wsl\.localhost|wsl\$)[\\/]([^\\/]+)(.*)$", _re.IGNORECASE)
 
 
-def windows_path_in_wsl(path: str) -> str | None:
-    """How a WSL distribution names ``path`` when it is spelled the Windows way, else ``None``.
-
-    A folder of the distribution as Windows opens it
-    (``\\\\wsl.localhost\\Ubuntu\\home\\me``) loses its prefix, and a drive
-    (``C:\\work``) becomes its mount below ``/mnt``. Nothing is started.
-    """
+def wsl_share(path: str) -> tuple[str, str] | None:
+    """``(distribution, Linux path)`` of a folder in WSL as Windows opens it
+    (``\\\\wsl.localhost\\Ubuntu\\home\\me``), else ``None``. Nothing is started."""
     match = _WSL_SHARE_RE.match(str(path))
-    if match:
-        return match.group(2).replace("\\", "/") or "/"
-    return fast_windows_drive_to_wsl(path)
+    return (match.group(1), match.group(2).replace("\\", "/") or "/") if match else None
 
 
 @_functools.lru_cache(maxsize=64)

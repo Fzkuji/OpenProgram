@@ -29,7 +29,7 @@ from typing import Any, Optional
 from openprogram.state.store.record.database import Damaged, Deleted, NeedsNewer
 from openprogram.state.store.record.record import conversations_root, open_record
 
-from .model import PROVIDER_TO_AGENT
+from .model import agent_of
 from .reading import Wanted
 
 SPACE = "source"
@@ -139,7 +139,7 @@ def is_deleted(store: Any, session_id: str) -> bool:
 def runs_in(store: Any, session_id: str, provider: str, thread: Optional[str]) -> Iterator[None]:
     """One write of a conversation whose turn runs in the session ``thread`` of ``provider``'s agent: it is
     named among its sources, so that it is not brought in a second time, also once this one was deleted."""
-    agent = PROVIDER_TO_AGENT.get(provider)
+    agent = agent_of(provider)
     pair = store._open(session_id, create_if_missing=True) if thread and agent and hasattr(store, "_open") else None
     if pair is None:
         yield

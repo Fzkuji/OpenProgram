@@ -160,6 +160,7 @@
 <tr><th scope="row">已做</th><td>复制和它的脚本、App 里的服务端、配对、演示模式、内联键盘审批与提问、原生 Telegram 对话设置/改动/文件/OpenProgram 设置、多电脑切换，以及上面列出的界面。</td></tr>
 <tr><th scope="row">Telegram 独有的界面</th><td>Telegram 里在这边没有对应物的部分（通话、动态、Premium、钱包）代码还在；用户够得到的那些，已按<a href="#left-out">上文</a>的办法关掉。</td></tr>
 <tr><th scope="row">文件</th><td>ISO BMFF 视频（<code translate="no">.mp4</code>、<code translate="no">.mov</code>）从 <code translate="no">mvhd</code>/<code translate="no">tkhd</code> 解析时长与尺寸，按 Telegram 原生视频气泡展示。超过 32 MB 的文件会被拒绝，和电脑拒绝它一样；附件提示文案已同步改为 32 MB。手机发出心跳后 10 秒内没有收到任何内容，就认为连接已断。心跳排在上传后面，所以途中每有 64 KiB 就多等一秒。</td></tr>
+<tr><th scope="row">文件搜索</th><td>文件界面还没有搜索，只列出文件夹。网页的手机布局可以搜索名称和内容。</td></tr>
 <tr><th scope="row">多台电脑</th><td>设备页列出已配对电脑、标出当前使用的一台，并支持直接点击切换。</td></tr>
 <tr><th scope="row">通知</th><td>商店 App 的推送要经苹果的服务，所需的密钥不能放在用户的电脑上，所以需要一个小中继。App 关闭时不发任何通知。</td></tr>
 <tr><th scope="row">Android</th><td>还没开始；Telegram 的 Android App 是同样的许可证。</td></tr>

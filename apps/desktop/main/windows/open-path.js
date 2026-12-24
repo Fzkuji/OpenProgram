@@ -1,7 +1,9 @@
 "use strict";
 // Folders and files that the system asks the App to open. "Open with
 // OpenProgram" in the Explorer menu (build/installer.nsh) starts the App with
-// `--open-path=<path>`; a running App receives it as a second instance.
+// `--open-path=<path>`; a running App receives it as a second instance. macOS
+// names what is dropped on the Dock icon or opened with "Open With" in an
+// `open-file` event, for the types in package.json (CFBundleDocumentTypes).
 
 const fs = require("fs");
 const path = require("path");
@@ -39,13 +41,13 @@ async function describeOpenPath(value, { stat = fs.promises.stat, isAbsolute = p
 function createOpenPaths({ argv = [], deliver, describe = describeOpenPath, platform = process.platform }) {
   const waiting = [];
   let started = false;
-  function add(arguments_) {
-    const value = parseOpenPathArg(arguments_, platform);
-    if (!value) return false;
+  function open(value) {
+    if (typeof value !== "string" || !value || value.includes("\0")) return false;
     waiting.push(value);
     if (started) void flush().catch(() => { /* no window could be opened */ });
     return true;
   }
+  const add = (arguments_) => open(parseOpenPathArg(arguments_, platform));
   async function flush() {
     while (waiting.length) {
       const target = await describe(waiting.shift());
@@ -55,6 +57,7 @@ function createOpenPaths({ argv = [], deliver, describe = describeOpenPath, plat
   add(argv);
   return {
     add,
+    open,
     start() {
       started = true;
       return flush();

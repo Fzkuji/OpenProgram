@@ -192,6 +192,20 @@ def _goal_command(session_ctx: dict, raw_args: str):
     return goal_builtin_handler(session_ctx, raw_args)
 
 
+def _import_command(session_ctx: dict, raw_args: str):
+    """``/import``: the setup of the other agents on this computer."""
+    from openprogram.operations.app_import.command import import_command
+
+    return import_command(session_ctx, raw_args)
+
+
+def _pull_requests_command(session_ctx: dict, raw_args: str):
+    """``/pull-requests``: the open pull requests of the conversation's repository."""
+    from openprogram.operations.pull_request_command import pull_requests_command
+
+    return pull_requests_command(session_ctx, raw_args)
+
+
 def _register_runtime_moments() -> None:
     from openprogram.host import runtime_facts, system_access
     from openprogram.runtime.agent.loop import hooks as loop_hooks
@@ -224,6 +238,20 @@ def _register_runtime_moments() -> None:
             "start a persistent Goal: it works, rests and continues by itself "
             "until its deadline (24 hours unless a time is given)"),
         argument_hint="[24h] prompt",
+    )
+    commands.register_shared_builtin(
+        "import",
+        handler=_import_command,
+        description="bring over the setup of other agents on this computer, or take an import back",
+        argument_hint="[all | claude-code | claude-desktop | codex | cursor | antigravity | hermes | history | undo]",
+    )
+    commands.register_shared_builtin(
+        "pull-requests",
+        handler=_pull_requests_command,
+        description=(
+            "list the open pull requests of this repository, show one, "
+            "or switch the automatic repair of its failed checks"),
+        argument_hint="[all | mine | review | closed] [words] | number [repair on|off | ready | draft | close | reopen]",
     )
     import openprogram.extensions  # noqa: F401 -- fills the runtime's ports for skills and commands
 

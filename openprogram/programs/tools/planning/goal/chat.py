@@ -1442,6 +1442,13 @@ def _resume_failed(session_id: str, execution_id: str, count: int) -> dict | Non
     if (not continues_after_failure(session_id, goal) or goal.get("execution_id") != execution_id
             or int(goal.get("automatic_resumes") or 0) != count):
         return None
+    return _resume_counted(session_id, execution_id, goal, count)
+
+
+def _resume_counted(session_id: str, execution_id: str, goal: dict, count: int) -> dict | None:
+    """Resume the Goal whose turn failed as its next resume in a row; its
+    identity for the next turn, None when it cannot go on. A failed
+    verification turn has its completion candidate submitted again."""
     candidate = goal.get("verification") or {}
     verifying = candidate.get("status") == "pending" and candidate.get("execution_id") == execution_id
     goal = resume(session_id)
@@ -1534,16 +1541,14 @@ def _resume_after_limit(session_id: str, execution_id: str) -> dict | None:
     goal = goals.load_goal(session_id)
     if not _waits_for_limit(goal, execution_id):
         return None
-    count = int(goal.get("automatic_resumes") or 0)
-    goal = resume(session_id)
-    goal["automatic_resumes"] = count + 1
-    publish(session_id, goal)
-    return identity(goal) if goal.get("status") == "active" else None
+    return _resume_counted(session_id, execution_id, goal, int(goal.get("automatic_resumes") or 0))
 
 
-def continue_after_limit(session_id: str, execution_id: str) -> bool:
+def continue_after_limit(session_id: str, execution_id: str, changed: dict | None = None) -> bool:
     """Go on with the Goal whose turn a usage limit ended, now that the limit
     has reset (``conversation/limit_continuation.py`` counts and waits).
+    ``changed`` is what the person chose for the branch meanwhile
+    (``branch_config.changed_choices``): the next turn takes it over.
     False when that Goal was continued, edited, ended or spent meanwhile."""
     from openprogram.runtime.execution import default_store
     try:
@@ -1552,7 +1557,7 @@ def continue_after_limit(session_id: str, execution_id: str) -> bool:
         return False
     if expected is None:
         return False
-    start_next(default_store(), execution_id, expected=expected)
+    start_next(default_store(), execution_id, expected=expected, **({"changed": changed} if changed else {}))
     return True
 
 
@@ -1688,7 +1693,8 @@ def _continuation_ready(store, session_id: str, previous_execution_id: str, expe
         return True
 
 
-def _yield_to_user(store, previous_execution_id: str, expected: dict, session_id: str) -> bool:
+def _yield_to_user(store, previous_execution_id: str, expected: dict, session_id: str,
+                   changed: dict | None = None) -> bool:
     """Wait off-thread for a queued user message; True when this call must stop.
 
     The user's turn supersedes the continuation through admission (it moves
@@ -1701,7 +1707,7 @@ def _yield_to_user(store, previous_execution_id: str, expected: dict, session_id
     def retry():
         time.sleep(0.5)
         try:
-            start_next(store, previous_execution_id, expected=expected)
+            start_next(store, previous_execution_id, expected=expected, changed=changed)
         except Exception:
             logging.getLogger(__name__).exception("Deferred Goal continuation failed")
     threading.Thread(target=retry, daemon=True, name="goal-chat-yield").start()
@@ -1732,8 +1738,9 @@ def _free_run_slot(session_id: str, owner: str, admission) -> None:
     run_slot.finish(session_id, owner, execution_id=admission.execution_id)
 
 
-def start_next(store, previous_execution_id: str, *, expected: dict):
-    """Use the original trusted chat envelope; never elevate its authority."""
+def start_next(store, previous_execution_id: str, *, expected: dict, changed: dict | None = None):
+    """Use the original trusted chat envelope; never elevate its authority.
+    ``changed`` holds settings the person chose for the branch since."""
     import asyncio
     import threading
     from openprogram.runtime.conversation.production_driver import CanonicalAgentAdapter
@@ -1746,8 +1753,11 @@ def start_next(store, previous_execution_id: str, *, expected: dict):
     sid = source.session_id
     if not _continuation_ready(store, sid, previous_execution_id, expected):
         return
-    if _yield_to_user(store, previous_execution_id, expected, sid):
+    if _yield_to_user(store, previous_execution_id, expected, sid, changed):
         return
+    if changed:
+        from openprogram.runtime.conversation.session_settings.branch_config import with_choices
+        request = with_choices(request, changed)
     key = "goal:" + json.dumps([previous_execution_id, expected], sort_keys=True)
     from . import verification
     with locked(sid):

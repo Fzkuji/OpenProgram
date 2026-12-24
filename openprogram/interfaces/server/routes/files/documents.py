@@ -243,7 +243,12 @@ def register(app):
     @router.get("/api/documents/office-preview")
     async def get_office_preview(path: str, project_id: str = "", session_id: str = ""):
         def load_preview():
+            from .office_fallback import extract_office_preview
             if project_id:
+                from openprogram.interfaces.server.websocket_actions.files.remote import content
+                there = _on_its_machine(project_id, lambda remote: content(remote, path)[0])
+                if there is not None:
+                    return extract_office_preview(there, path)
                 target, _ = resolve_document(project_id, path)
             else:
                 from openprogram.state import attachments
@@ -253,8 +258,23 @@ def register(app):
                 )
                 if target is None:
                     raise HTTPException(status_code=403, detail="path not allowed")
-            from .office_fallback import extract_office_preview
             return extract_office_preview(target)
+        return await _office_preview(load_preview)
+
+    @router.post("/api/documents/office-preview")
+    async def post_office_preview(request: Request, path: str):
+        """The preview of the bytes sent: an earlier version of a file, which no path names."""
+        try:
+            raw = await _raw_body(request)
+        except DocumentHistoryError as exc:
+            return _error(exc)
+
+        def load_preview():
+            from .office_fallback import extract_office_preview
+            return extract_office_preview(raw, path)
+        return await _office_preview(load_preview)
+
+    async def _office_preview(load_preview: Callable[[], dict]):
         try:
             return JSONResponse(await asyncio.to_thread(load_preview), headers={"Cache-Control": "no-store"})
         except DocumentHistoryError as exc:
@@ -262,7 +282,7 @@ def register(app):
         except Exception as exc:
             from .office_fallback import OfficeFallbackError
             if isinstance(exc, OfficeFallbackError):
-                raise HTTPException(status_code=exc.status_code, detail=str(exc))
+                return JSONResponse({"error": str(exc), "code": exc.code}, status_code=exc.status_code)
             raise
 
     app.include_router(router)

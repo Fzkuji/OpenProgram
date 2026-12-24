@@ -103,7 +103,11 @@
 <tbody>
 <tr><th scope="row"><code translate="no">stat</code></th><td>一条 <code translate="no">test</code> 命令：存在、目录、大小</td></tr>
 <tr><th scope="row"><code translate="no">read_bytes</code></th><td><code translate="no">cat</code>，上限 32 MiB</td></tr>
-<tr><th scope="row"><code translate="no">write_bytes</code></th><td><code translate="no">mkdir -p</code>，在同一文件夹写临时文件，再 <code translate="no">mv</code> 覆盖目标</td></tr>
+<tr><th scope="row"><code translate="no">write_bytes</code></th><td><code translate="no">mkdir -p</code>，在同一文件夹写临时文件，权限与被替换的文件相同，再 <code translate="no">mv</code> 覆盖目标；符号链接仍指向原来的位置</td></tr>
+<tr><th scope="row">编码</th><td><code translate="no">state/files/text_encoding.py</code>，和本地文件一样：字节顺序标记、UTF-8，或 Windows 上的 ANSI 代码页。编辑保留编码、标记和换行符</td></tr>
+<tr><th scope="row">撤销</th><td>改动前后的字节以 <code translate="no">machine://&lt;id&gt;/&lt;path&gt;</code> 存入本轮的检查点；撤销前先检查那台机器上的文件，之后又变化过的文件不恢复。那里的 shell 命令和第三方 agent 的改动不记录：它们在 <code translate="no">shell_gaps</code> 里留下原因 <code translate="no">other_machine</code> 或 <code translate="no">third_party_agent</code>，由回退对话框说明</td></tr>
+<tr><th scope="row">停止</th><td><code translate="no">Backend.marked</code> 给受管命令的环境加一个标记，并给出结束带该标记进程的启动参数。命令被停止或中断时，监督进程执行它，并结束客户端</td></tr>
+<tr><th scope="row">WSL 里的 Windows 路径</th><td>由 <code translate="no">wslpath</code> 给出发行版挂载磁盘的位置（<code translate="no">wsl.conf</code> 可以更改）；每个发行版只问一次</td></tr>
 <tr><th scope="row">退出码 255</th><td>ssh 或 wsl.exe 自身失败：<code translate="no">ConnectionError</code>，作为错误报告，不当文件内容</td></tr>
 <tr><th scope="row"><code translate="no">glob</code></th><td>在远端 <code translate="no">find</code>，再用由 glob 转换的正则过滤。GNU <code translate="no">-printf</code> 取 mtime，BSD <code translate="no">stat</code> 兜底</td></tr>
 <tr><th scope="row"><code translate="no">grep</code></th><td>有 <code translate="no">rg</code> 就用它，否则 <code translate="no">grep -rE</code>，用 <code translate="no">head</code> 截断</td></tr>
@@ -114,8 +118,13 @@
 </tbody>
 </table>
 
+<h2 id="outside-agents">第三方 agent</h2>
+<p>引擎用 <code translate="no">harnesses.machine.of_turn</code> 查对话的文件夹在哪里。在 WSL 发行版里或 SSH 主机上时，它通过 <code translate="no">Backend.program_client</code> 给出的客户端，以 <code translate="no">Program</code>（<code translate="no">host/backend/program.py</code>）在那里启动 agent。程序的标准输入和输出就是 <code translate="no">wsl.exe</code> 或 <code translate="no">ssh</code> 的，文件夹和环境变量在那台机器上设置，环境里带一个标记。</p>
+<p>停止时先结束带这个标记的所有进程，再断开连接。如何查找 agent、登录和路由，见 <a href="../../integrations/harness-engines.zh.html#machines">Harness 引擎</a>。</p>
+
 <h2 id="remote-git">Git 标签</h2>
-<p><code translate="no">git_folder_status</code> 和 <code translate="no">git_switch_branch</code> 可带 <code translate="no">machine_id</code>。<code translate="no">folder_git.on_machine</code> 随后把每条 git 命令交给 <code translate="no">RemoteFS.run</code>，由那台机器上的 git 读取文件夹。这样的状态带 <code translate="no">remote</code>，不含工作树和 PR；创建它们会被拒绝。机器不响应按 git 未完成处理，不当作没有仓库的文件夹。</p>
+<p><code translate="no">git_folder_status</code> 和 <code translate="no">git_switch_branch</code> 可带 <code translate="no">machine_id</code>。<code translate="no">folder_git.on_machine</code> 随后把每条 <code translate="no">git</code> 和 <code translate="no">gh</code> 命令交给 <code translate="no">RemoteFS.run</code>，由那台机器上的程序读取文件夹、在那里的仓库旁边创建工作树，并用那里的登录创建 PR。</p>
+<p>审阅使用同一条连接：<code translate="no">turn_files.machine_folder.MachineFolder</code> 表示由所在机器的 Git 读取的文件夹。机器不响应按 git 未完成处理，不当作没有仓库的文件夹。</p>
 
 <h2 id="composer">输入框</h2>
 <table class="stack fixed">
@@ -128,16 +137,14 @@
 <p class="note">胶囊是输入框设置 channel 的唯一位置。菜单和胶囊共用 <code translate="no">channel-choices.ts</code>，跟随输入框所在窗格（<code translate="no">useBoundChat</code>）。<code translate="no">channelHealth</code> 是独立的 store 切片。</p>
 
 <h2 id="implementation-status">实现状态</h2>
-<p>已实现：运行环境作为机器注册表上的角色，由项目决定；<code translate="no">local</code>、<code translate="no">ssh</code>、<code translate="no">wsl</code>、<code translate="no">docker</code> 四种方式的 Shell；<code translate="no">openprogram machines</code>、向导步骤、设置 → 设备、WebSocket 动作；远程文件工具；远程机器上的 git 标签；按对话的 Docker 容器，按标签删除。</p>
+<p>已实现：运行环境作为机器注册表上的角色，由项目决定；<code translate="no">local</code>、<code translate="no">ssh</code>、<code translate="no">wsl</code>、<code translate="no">docker</code> 四种方式的 Shell；<code translate="no">openprogram machines</code>、向导步骤、设置 → 设备、WebSocket 动作；带撤销的远程文件工具；远程机器上的第三方 agent、git 标签、审阅、工作树和 PR；按对话的 Docker 容器，按标签删除。</p>
 <p>未实现：</p>
 <ul>
 <li>云环境</li>
-<li>在 WSL 发行版里或 SSH 主机上启动第三方 agent 引擎</li>
-<li>从远程文件夹的 git 标签创建工作树和 PR</li>
-<li>结束已停止的命令在 SSH 主机上或 WSL 发行版里留下的进程</li>
+<li>反向隧道：SSH 主机上的 agent 借它访问 OpenProgram 的模型</li>
 <li>用真实发行版检查 <code translate="no">wsl</code> 方式：测试在 <code translate="no">wsl.exe</code> 处用替身</li>
 <li>密码或交互式 SSH 登录</li>
-<li>远程文件的检查点或撤销；revert 不恢复它们</li>
+<li>撤销 shell 命令或第三方 agent 在 SSH 主机上或 WSL 发行版里的改动</li>
 <li>把项目移到另一台机器</li>
 <li>机器被删除或关闭时，等 worker 重启后仍在运行的受监督进程结束再删实例；重启之后它们不计数</li>
 </ul>

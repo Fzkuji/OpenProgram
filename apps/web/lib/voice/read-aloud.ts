@@ -9,17 +9,21 @@
  *
  * A voice conversation (lib/voice/conversation.ts) reads through the same
  * player: `openReading` takes text that is still being written, and
- * `pauseReading` holds the voice while the user may be speaking.
+ * `pauseReading` holds the voice while the user may be speaking. A dictation
+ * in any window holds it as well: the microphone would hear it.
  */
 import { create } from "zustand";
 
 import { cachedFetch } from "@/lib/prefs/settings-cache";
-import { errorDetailText } from "@/lib/net/error-text";
 import { showToast } from "@/lib/format-utils/toast";
 import { translateText } from "@/lib/i18n";
 import { VOICE_STATUS_URL } from "@/lib/settings/settings-urls";
 
+import { dictating, onDictating } from "./microphone-use";
+import { encodeWav } from "./segmenter";
 import { speakableText, speechLanguage, splitForSpeech } from "./speakable-text";
+import { readerFailureText } from "./speech-service";
+import { systemVoiceFor } from "./system-voice";
 
 interface ReadAloudState {
   /** The message being read; null when none is. */
@@ -38,11 +42,19 @@ const ENGINE_CHARS = 1200;
 /** The reading under way; a later one or Stop makes it stale. */
 let reading = 0;
 let audio: HTMLAudioElement | null = null;
+/** The one element that plays: a phone's browser lets it play later once it has played during a press. */
+let element: HTMLAudioElement | null = null;
+/** The address of the piece it plays now; "" while it plays none. */
+let playing = "";
 let request: AbortController | null = null;
 /** The text still to be read. */
 let source: TextSource | null = null;
 /** Set while the reading is paused; it settles when the reading goes on. */
 let pause: { over: Promise<void>; end: () => void } | null = null;
+/** Why it is paused: the user speaks in the voice conversation, or someone dictates. */
+type Holder = "speaker" | "dictation";
+const holders = new Set<Holder>();
+let watching = false;
 /** Ends the system voice's current utterance where it is. */
 let cutUtterance: (() => void) | null = null;
 
@@ -95,8 +107,10 @@ export function openReading(id: string): SpokenText {
 }
 
 /** Hold the voice at once; `resumeReading` goes on where it stopped. */
-export function pauseReading(): void {
-  if (pause || useReadAloud.getState().id === null) return;
+export function pauseReading(by: Holder = "speaker"): void {
+  if (useReadAloud.getState().id === null) return;
+  holders.add(by);
+  if (pause) return;
   let end = () => {};
   const over = new Promise<void>((resolve) => { end = resolve; });
   pause = { over, end };
@@ -107,8 +121,9 @@ export function pauseReading(): void {
   useReadAloud.setState({ sounding: false });
 }
 
-export function resumeReading(): void {
-  if (!pause) return;
+export function resumeReading(by: Holder = "speaker"): void {
+  holders.delete(by);
+  if (!pause || holders.size) return;
   pause.end();
   pause = null;
   if (!audio) return;
@@ -123,6 +138,7 @@ export function stopReading(): void {
   source = null;
   pause?.end();
   pause = null;
+  holders.clear();
   cutUtterance = null;
   request?.abort();
   request = null;
@@ -130,6 +146,7 @@ export function stopReading(): void {
     audio.pause();
     audio.dispatchEvent(new Event("stopped"));
     audio = null;
+    playing = "";
   }
   if (typeof window !== "undefined") window.speechSynthesis?.cancel();
   useReadAloud.setState({ id: null, sounding: false });
@@ -140,6 +157,8 @@ export async function toggleReading(id: string, markdown: string): Promise<void>
   const wasReading = useReadAloud.getState().id === id;
   stopReading();
   if (wasReading) return;
+  // The voice service may answer long after the press.
+  unlockVoices();
   const text = speakableText(markdown);
   if (!text) {
     showToast(translateText("There is no text to read aloud.", "没有可以朗读的文字。"), { tone: "info" });
@@ -154,6 +173,11 @@ export async function toggleReading(id: string, markdown: string): Promise<void>
 async function read(id: string, text: TextSource): Promise<void> {
   const mine = reading;
   useReadAloud.setState({ id });
+  if (!watching) {
+    watching = true;
+    onDictating((on) => { if (on) pauseReading("dictation"); else resumeReading("dictation"); });
+  }
+  if (dictating()) pauseReading("dictation");
   try {
     if (await engineChosen()) await playEngine(text, mine);
     else await speakSystem(text, mine);
@@ -175,6 +199,20 @@ async function engineChosen(): Promise<boolean> {
   } catch {
     return false;
   }
+}
+
+/** Lets a phone's browser read aloud later without another press: it allows
+ *  speech and audio only after a first use made during one. */
+export function unlockVoices(): void {
+  if (typeof window === "undefined" || !navigator.maxTouchPoints) return;
+  if (!element && typeof Audio !== "undefined") {
+    element = new Audio(URL.createObjectURL(new Blob([encodeWav(new Float32Array(160), 16_000)], { type: "audio/wav" })));
+    void element.play().catch(() => {});
+  }
+  if (!window.speechSynthesis || typeof SpeechSynthesisUtterance === "undefined" || window.speechSynthesis.speaking) return;
+  const silent = new SpeechSynthesisUtterance(" ");
+  silent.volume = 0;
+  window.speechSynthesis.speak(silent);
 }
 
 /** Whether the browser has a system voice; its list can arrive late. */
@@ -222,6 +260,8 @@ function utter(piece: string, mine: number): Promise<number> {
     };
     cutUtterance = cut;
     utterance.lang = speechLanguage(piece, navigator.language);
+    const voice = systemVoiceFor(utterance.lang, synthesis.getVoices?.() ?? []);
+    if (voice) utterance.voice = voice;
     utterance.onboundary = (event) => { said = event.charIndex; };
     utterance.onend = () => resolve(piece.length);
     // A reading that was stopped ends with "canceled" or "interrupted".
@@ -238,8 +278,10 @@ async function pieceAudio(text: string, signal: AbortSignal): Promise<Blob> {
     signal,
   });
   if (response.ok) return response.blob();
-  const body = await response.json().catch(() => ({})) as { error?: unknown; detail?: unknown };
-  throw new Error(errorDetailText(body.error || body.detail, `HTTP ${response.status}`));
+  const body = await response.json().catch(() => ({})) as {
+    error?: unknown; detail?: unknown; code?: unknown; service?: unknown;
+  };
+  throw new Error(readerFailureText(body, `HTTP ${response.status}`, translateText));
 }
 
 async function playEngine(text: TextSource, mine: number): Promise<void> {
@@ -263,19 +305,27 @@ async function playEngine(text: TextSource, mine: number): Promise<void> {
 
 function play(blob: Blob): Promise<void> {
   const url = URL.createObjectURL(blob);
-  const player = new Audio(url);
+  const player = element ??= new Audio();
+  const over = new AbortController();
+  const heard = { signal: over.signal };
   audio = player;
+  playing = url;
+  player.src = url;
   return new Promise<void>((resolve, reject) => {
-    player.addEventListener("ended", () => resolve());
-    player.addEventListener("stopped", () => resolve());
-    player.addEventListener("error", () => reject(new Error(translateText("the audio could not be played", "音频无法播放"))));
+    player.addEventListener("ended", () => resolve(), heard);
+    player.addEventListener("stopped", () => resolve(), heard);
+    player.addEventListener("error", () => reject(new Error(translateText("the audio could not be played", "音频无法播放"))), heard);
     player.play().catch((error: unknown) => {
-      if (audio !== player) resolve();
+      // Stopped, or already on the next piece.
+      if (playing !== url) resolve();
       // A pause before the audio began: resumeReading plays it.
       else if (!pause) reject(error);
     });
   }).finally(() => {
+    over.abort();
     URL.revokeObjectURL(url);
-    if (audio === player) audio = null;
+    if (playing !== url) return;
+    playing = "";
+    audio = null;
   });
 }

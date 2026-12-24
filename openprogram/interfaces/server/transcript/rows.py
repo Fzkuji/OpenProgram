@@ -171,6 +171,9 @@ def _assistant_row(row: dict, row_id: str, timestamp: Any, running: bool) -> dic
         # The provider's credentials that took over before the reply started.
         "credentialNotices": _notices(row.get("credential_notices")),
         "modelRef": _model_ref(row),
+        # Why Auto chose it, and the models that failed before it answered.
+        "autoChoice": _choice(row.get("auto_choice")),
+        "modelSwitch": _tried(row.get("model_switch")),
         "streamSeq": _number(row.get("stream_seq")),
         "thinking": thinking, "tools": tools or None, "blocks": blocks or None,
         "function": row.get("function") or None,
@@ -210,6 +213,29 @@ def _model_ref(row: dict) -> str | None:
     """``provider/model`` of the model that wrote a reply; None on a row that names neither."""
     provider, model = row.get("provider"), row.get("model")
     return f"{provider}/{model}" if isinstance(provider, str) and provider and isinstance(model, str) and model else None
+
+
+def _stored_json(value: Any) -> Any:
+    if isinstance(value, str):
+        try:
+            return json.loads(value)
+        except ValueError:
+            return None
+    return value
+
+
+def _choice(value: Any) -> dict | None:
+    value = _stored_json(value)
+    if not isinstance(value, dict) or not value.get("why"):
+        return None
+    return {"tier": str(value.get("tier") or ""), "why": str(value["why"])}
+
+
+def _tried(value: Any) -> list[dict] | None:
+    value = _stored_json(value)
+    kept = [{"model": str(item["model"]), "reason": str(item.get("reason") or "")}
+            for item in (value if isinstance(value, list) else []) if isinstance(item, dict) and item.get("model")]
+    return kept or None
 
 
 def _notices(value: Any) -> list[dict] | None:

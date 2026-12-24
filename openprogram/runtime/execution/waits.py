@@ -205,7 +205,16 @@ def announce_question(data: Mapping[str, Any], publish: Callable[[dict], None] |
     try:
         (publish or emit_ws_frame)({"type": "question.asked", "data": data})
     finally:
-        emit_safe("question.asked", "agent", dict(data), {"session": data.get("session_id") or ""})
+        session = {"session": data.get("session_id") or ""}
+        emit_safe("question.asked", "agent", dict(data), session)
+        # Claude Code's Notification hooks hear of it; ``kind`` is what their matchers name.
+        approval = data.get("kind") == "approval"
+        emit_safe("notification.emit", "agent", {
+            "title": "Approval needed" if approval else "Question",
+            "message": str(data.get("prompt") or data.get("tool") or ""), "level": "info",
+            "kind": "permission_prompt" if approval else "agent_needs_input",
+            "session_id": data.get("session_id") or "",
+        }, session)
 
 
 def resolve_wait_workspace_id(wait_rec: Any, exec_rec: Any = None, *, fallback: str = "default") -> str:

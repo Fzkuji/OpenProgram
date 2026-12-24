@@ -6,6 +6,7 @@ import types
 import pytest
 
 from openprogram.interfaces.server.routes import dictation as routes
+from openprogram.programs.tools.computer_use.computer_use.desktop import dictation as desktop_dictation
 from openprogram.programs.tools.computer_use.computer_use.desktop.cross_platform.base import NotDispatched
 from openprogram.programs.tools.computer_use.computer_use.desktop.windows import dictation, front_window, win32
 
@@ -31,7 +32,7 @@ class Element:
 def desktop(monkeypatch):
     """A window in front with a text field, and a record of what would have been typed."""
     state = types.SimpleNamespace(front=42, element=Element(), window_class="Notepad", selected="", elevated=False,
-                                  done=[])
+                                  done=[], pastes=True)
     user32 = types.SimpleNamespace(GetForegroundWindow=lambda: state.front, GetAsyncKeyState=lambda _vk: 0,
                                    IsWindow=lambda hwnd: hwnd != 99)
     monkeypatch.setattr(win32, "_user32", lambda: user32)
@@ -51,7 +52,7 @@ def desktop(monkeypatch):
     monkeypatch.setattr(front_window, "app_name", lambda _hwnd: "Notepad")
     monkeypatch.setattr(front_window, "selected_text", lambda _hwnd: state.selected)
     monkeypatch.setattr(dictation, "_type", lambda text: state.done.append(("type", text)))
-    monkeypatch.setattr(dictation, "_paste", lambda text: state.done.append(("paste", text)))
+    monkeypatch.setattr(dictation, "_paste", lambda text: state.done.append(("paste", text)) or state.pastes)
     monkeypatch.setattr(dictation._Forward, "restore", staticmethod(
         lambda hwnd: (state.done.append(("front", hwnd)), setattr(state, "front", hwnd))))
     return state
@@ -62,6 +63,24 @@ def test_a_line_is_typed_and_text_with_line_breaks_is_pasted(desktop):
     assert dictation.insert("one\r\ntwo")["inserted"]
     assert dictation.insert("new", paste=True)["inserted"]
     assert desktop.done == [("type", "hello"), ("paste", "one\ntwo"), ("paste", "new")]
+
+
+def test_a_program_that_does_not_read_the_text_took_nothing(desktop):
+    desktop.pastes = False
+    assert dictation.insert("new", paste=True) == {"inserted": False, "reason": "not-pasted"}
+
+
+def test_a_key_of_a_shortcut_is_read_while_it_is_down(desktop, monkeypatch):
+    held = set()
+    user32 = win32._user32()
+    monkeypatch.setattr(user32, "GetAsyncKeyState", lambda code: -0x8000 if code in held else 0)
+    monkeypatch.setattr(user32, "VkKeyScanW", lambda char: {"d": 0x44, ";": 0xBA}.get(char, -1), raising=False)
+    for key, code in (("D", 0x44), (";", 0xBA), ("Space", 0x20), ("F9", 0x78), ("Plus", 0xBB)):
+        down = dictation.key_state(key)
+        assert down() is False
+        held.add(code)
+        assert down() is True
+    assert dictation.key_state("MediaPlayPause") is None
 
 
 @pytest.mark.parametrize("change, reason", [
@@ -135,12 +154,38 @@ def test_a_rewrite_keeps_the_whitespace_around_the_text(monkeypatch):
     from openprogram.models.providers.streaming import background_llm
     asked = []
     monkeypatch.setattr(background_llm, "build_background_llm",
-                        lambda kind, limit: lambda system, user: asked.append(user) or "Better.\n")
+                        lambda kind, limit, whole: lambda system, user: asked.append(user) or "Better.\n")
     assert routes.rewrite("  worse.\n", "improve ") == "  Better.\n"
     assert asked == ["Request: improve\n\n<selected_text>\nworse.\n</selected_text>"]
-    monkeypatch.setattr(background_llm, "build_background_llm", lambda kind, limit: lambda system, user: " ")
-    with pytest.raises(RuntimeError):
+    monkeypatch.setattr(background_llm, "build_background_llm", lambda kind, limit, whole: lambda system, user: " ")
+    with pytest.raises(routes.RewriteError) as none:
         routes.rewrite("worse", "improve")
+    assert none.value.code == "no_text"
+    monkeypatch.setattr(background_llm, "build_background_llm", lambda kind, limit, whole: None)
+    with pytest.raises(routes.RewriteError) as none:
+        routes.rewrite("worse", "improve")
+    assert none.value.code == "no_model"
+
+
+@pytest.mark.parametrize("reason, whole", [("stop", True), ("length", False)])
+def test_a_reply_cut_off_at_the_output_limit_is_never_the_new_text(monkeypatch, reason, whole):
+    from openprogram.models import providers
+    from openprogram.models.providers.catalog import models
+    from openprogram.models.providers.streaming import background_llm
+
+    async def stream(_model, _context, _options):
+        yield types.SimpleNamespace(type="text_delta", delta="Half of the")
+        yield types.SimpleNamespace(type="done", reason=reason)
+    monkeypatch.setattr(background_llm, "background_model", lambda: ("maker", "model"))
+    monkeypatch.setattr(models, "get_model", lambda *_: object())
+    monkeypatch.setattr(providers, "stream_simple", stream)
+    if whole:
+        assert routes.rewrite("a text", "longer") == "Half of the"
+        return
+    with pytest.raises(routes.RewriteError, match="output limit") as cut:
+        routes.rewrite("a text", "longer")
+    assert cut.value.code == "cut_off"
+    assert background_llm.build_background_llm("title")("", "") == "Half of the", "other callers take what there is"
 
 
 def test_the_routes_answer_the_local_owner_only(monkeypatch):
@@ -153,23 +198,38 @@ def test_the_routes_answer_the_local_owner_only(monkeypatch):
     client = TestClient(app)
     monkeypatch.setattr(dictation, "target", lambda: {"window": 1})
     monkeypatch.setattr(dictation, "insert", lambda text, **rest: {"inserted": True, "reason": "", "got": [text, rest]})
-    calls = [("GET", "/api/dictation/target", None), ("POST", "/api/dictation/insert", {"text": "hello"}),
+    calls = [("GET", "/api/dictation/target", None), ("GET", "/api/dictation/held?key=D", None),
+             ("POST", "/api/dictation/insert", {"text": "hello"}),
              ("POST", "/api/dictation/rewrite", {"text": "a", "request": "b"})]
     monkeypatch.setattr(routes, "_local_owner", lambda request: JSONResponse({}, status_code=403))
-    assert [client.request(method, url, json=body).status_code for method, url, body in calls] == [403] * 3
+    assert [client.request(method, url, json=body).status_code for method, url, body in calls] == [403] * 4
 
     monkeypatch.setattr(routes, "_local_owner", lambda request: None)
-    monkeypatch.setattr(routes.platform, "system", lambda: "Windows")
+    monkeypatch.setattr(desktop_dictation, "_system", lambda: dictation)
     assert client.get("/api/dictation/target").json() == {"target": {"window": 1}}
     assert client.post("/api/dictation/insert", json={"text": "hello"}).json()["got"] == [
         "hello", {"window": 0, "selection": "", "paste": False}]
-    monkeypatch.setattr(routes.platform, "system", lambda: "Darwin")
+
+    # Held for a moment, then released; held longer than one request waits; a key nobody can read.
+    readings = iter([True, True, False])
+    monkeypatch.setattr(dictation, "key_state", lambda key: lambda: next(readings))
+    held = client.get("/api/dictation/held?key=D").json()
+    assert (held["known"], held["down"]) == (True, False) and held["seconds"] > 0
+    monkeypatch.setattr(dictation, "key_state", lambda key: lambda: True)
+    monkeypatch.setattr(routes, "HELD_SECONDS", 0.05)
+    assert client.get("/api/dictation/held?key=D").json()["down"] is True
+    monkeypatch.setattr(dictation, "key_state", lambda key: None)
+    assert client.get("/api/dictation/held?key=D").json() == {"known": False, "down": False, "seconds": 0.0}
+
+    monkeypatch.setattr(desktop_dictation, "_system", lambda: None)
     assert client.get("/api/dictation/target").json() == {"target": None}
+    assert client.get("/api/dictation/held?key=D").json()["known"] is False
     assert client.post("/api/dictation/insert", json={"text": "hello"}).json() == {
         "inserted": False, "reason": "unsupported"}
 
     def no_model(_text, _request):
-        raise LookupError("No model has been used yet.")
+        raise routes.RewriteError("no_model", "No model has been used yet.")
     monkeypatch.setattr(routes, "rewrite", no_model)
     answer = client.post("/api/dictation/rewrite", json={"text": "a", "request": "b"})
-    assert (answer.status_code, answer.json()) == (422, {"error": "No model has been used yet."})
+    assert (answer.status_code, answer.json()) == (
+        422, {"error": "No model has been used yet.", "code": "no_model"})

@@ -146,6 +146,7 @@ export function RewindDialog() {
             </p>
           </div>
         ) : null}
+        {!showSelect && gap ? <p className="text-fs-xs text-text-muted">{gap}</p> : null}
         {slow ? (
           <p className="text-fs-sm text-text-muted" role="status">
             {text(

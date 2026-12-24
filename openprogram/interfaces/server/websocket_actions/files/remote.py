@@ -16,11 +16,12 @@ import hashlib
 import posixpath
 import shlex
 import time
+from collections.abc import Iterator
 from typing import Optional
 
-from . import shared as _shared
+from openprogram.state.files.text_encoding import UndecodableText, UnwritableText, decoded, file_text, wide_encoding
 
-_IGNORED = sorted(_shared._SEARCH_IGNORED_DIRS)
+from . import shared as _shared
 
 
 class Remote:
@@ -137,35 +138,24 @@ def ignored(remote: Remote, paths: list[str]) -> set[str]:
     return set(out.decode("utf-8", "replace").split("\0"))
 
 
-def search(remote: Remote, path: str, limit: int) -> tuple[list[tuple[str, int, float, str]], tuple]:
-    """Every entry under ``path`` (ignored folders pruned) as ``(kind, size, mtime, relative)``."""
-    prune = " -o ".join(f"-name {_q(name)}" for name in _IGNORED)
-    gnu = (f"find . \\( {prune} \\) -prune -o -mindepth 1 -printf '%y\\t%s\\t%T@\\t%P\\n' 2>/dev/null "
-           f"| head -n {int(limit) + 1}")
-    bsd = (f"echo '#find'; find . \\( {prune} \\) -prune -o -mindepth 1 -type d -print 2>/dev/null "
-           f"| awk '{{print \"d\\t\" substr($0, 3)}}' | head -n {int(limit) + 1}; "
-           f"find . \\( {prune} \\) -prune -o -mindepth 1 -type f -print 2>/dev/null "
-           f"| awk '{{print \"f\\t\" substr($0, 3)}}' | head -n {int(limit) + 1}")
-    code, out, err = remote.shell(
-        f"cd -- {_q(remote.full(path))} && if find . -maxdepth 0 -printf '' 2>/dev/null; "
-        f"then {gnu}; else {bsd}; fi", timeout=60)
-    if code != 0:
-        raise FileNotFoundError(err.strip() or f"not a folder: {path!r}")
-    lines = out.splitlines()
-    rows: list[tuple[str, int, float, str]] = []
-    if lines and lines[0] == "#find":
-        for line in lines[1:]:
-            kind, _, name = line.partition("\t")
-            if name:
-                rows.append(("dir" if kind == "d" else "file", 0, 0.0, name))
-    else:
-        rows = _rows(out)
-    if len(rows) > limit:
+def search(remote: Remote, path: str, limit: int, *,
+           include_ignored: bool = False) -> tuple[list[tuple[str, int, float, str]], tuple]:
+    """The files a search under ``path`` covers and their folders, as ``(kind, size, mtime, relative)``."""
+    from openprogram.host.machines import search as machine_search
+    found = machine_search.files(remote.fs, remote.full(path), include_ignored=include_ignored, limit=limit + 1)
+    if len(found) > limit:
         from .query import _QueryLimitError
         raise _QueryLimitError
+    rows = [("file", file.size, file.mtime, file.path) for file in found]
+    folders = {parent for file in found for parent in _parents(file.path)}
+    rows += [("dir", 0, 0.0, folder) for folder in sorted(folders)]
     rel = [(kind, size, mtime, f"{path}/{name}" if path else name) for kind, size, mtime, name in rows]
-    basis = tuple(sorted((name, kind, size, mtime) for kind, size, mtime, name in rel))
-    return rel, basis
+    return rel, tuple(sorted((name, kind, size, mtime) for kind, size, mtime, name in rel))
+
+
+def _parents(path: str) -> Iterator[str]:
+    while path := path.rpartition("/")[0]:
+        yield path
 
 
 # ---- files ----------------------------------------------------------------------
@@ -183,7 +173,7 @@ def read_file(remote: Remote, path: str) -> dict:
         result: dict = {"size": info.size, "mtime": _mtime(remote, full)}
         if info.size > _shared._READ_MAX_BYTES:
             code, head, _ = remote.fs._run(f"head -c {_shared._BINARY_SNIFF_BYTES} -- {_q(full)}")
-            if b"\x00" in head:
+            if b"\x00" in head and wide_encoding(head) is None:
                 result["binary"] = True
             else:
                 result["too_large"] = True
@@ -191,10 +181,14 @@ def read_file(remote: Remote, path: str) -> dict:
         raw = remote.fs.read_bytes(full)
     except (OSError, ConnectionError) as exc:
         return {"error": f"{type(exc).__name__}: {exc}"}
-    if b"\x00" in raw[:_shared._BINARY_SNIFF_BYTES]:
+    head = raw[:_shared._BINARY_SNIFF_BYTES]
+    if b"\x00" in head and wide_encoding(head) is None:
         result["binary"] = True
         return result
-    result["content"] = raw.decode("utf-8", errors="replace")
+    try:
+        result["content"] = file_text(raw).text
+    except UndecodableText:
+        result["content"] = decoded(raw)  # To look at; a save of it is refused.
     result["revision"] = hashlib.sha256(raw).hexdigest()
     return result
 
@@ -277,19 +271,26 @@ def write_file(remote: Remote, path: str, content: str, expected_revision: Optio
     rel, error = relative(path)
     if error or not rel:
         return {"error": error or "path is required"}
-    raw = content.encode("utf-8")
-    if len(raw) > _shared._WRITE_MAX_BYTES:
-        return {"error": "content exceeds 5 MB"}
     full = remote.full(rel)
     try:
         info = remote.fs.stat(full)
         if info.is_dir:
             return {"error": f"not a file: {path!r}"}
+        # One too large to have been opened as text here is replaced by UTF-8.
+        kept = remote.fs.read_bytes(full) if info.exists and (
+            expected_revision is not None or info.size <= _shared._READ_MAX_BYTES) else b""
         if expected_revision is not None:
-            current = hashlib.sha256(remote.fs.read_bytes(full)).hexdigest() if info.exists else None
+            current = hashlib.sha256(kept).hexdigest() if info.exists else None
             if current != expected_revision:
                 return {"conflict": True, "error_code": "CONFLICT"}
+        before = file_text(kept if len(kept) <= _shared._READ_MAX_BYTES else b"")
+        encoded = before.encoded(content.removeprefix("\ufeff") if before.mark else content)
+        raw = encoded.encode("utf-8") if isinstance(encoded, str) else encoded
+        if len(raw) > _shared._WRITE_MAX_BYTES:
+            return {"error": "content exceeds 5 MB"}
         remote.fs.write_bytes(full, raw)
+    except (UndecodableText, UnwritableText) as exc:
+        return {"error": f"{posixpath.basename(full)} {exc}"}
     except (OSError, ConnectionError) as exc:
         return {"error": f"{type(exc).__name__}: {exc}"}
     revision = hashlib.sha256(raw).hexdigest()

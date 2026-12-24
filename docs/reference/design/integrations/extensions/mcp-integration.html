@@ -81,7 +81,7 @@
 <li>Sent back as shown it is the stored address; a changed address must be whole.</li>
 <li><code translate="no">POST /api/mcp/test</code> with <code translate="no">"stored": name</code> tests an edit with the credentials the server keeps.</li>
 </ul>
-<p class="note">Same rule for <code translate="no">auth.token</code> and <code translate="no">auth.client_secret</code>. Changing <code translate="no">auth.kind</code> drops the other kind's secret. The Web UI opens secret inputs empty and lists stored names only.</p>
+<p class="note">Same rule for <code translate="no">auth.token</code> and <code translate="no">auth.client_secret</code>. Changing <code translate="no">auth.kind</code> drops the other kind's secret. An address on another host is refused (400) until every stored header value, token and client secret is entered again or deleted. The Web UI opens secret inputs empty and lists stored names only.</p>
 <details>
 <summary>Serialization and storage</summary>
 <table class="stack fixed">
@@ -108,6 +108,7 @@
 <tr><th scope="row"><code translate="no">background.py</code></th><td>Long calls that go on after the turn's wait</td></tr>
 <tr><th scope="row"><code translate="no">tool_cache.py</code></th><td>The tools, prompts and instructions each local server last listed</td></tr>
 <tr><th scope="row"><code translate="no">registry.py</code></th><td>Global manager</td></tr>
+<tr><th scope="row"><code translate="no">authorization_servers.py</code></th><td>What the authorization servers of Google and Microsoft do differently from the MCP specification</td></tr>
 <tr><th scope="row"><code translate="no">connectors.py</code></th><td>The services the MCP page connects with one button</td></tr>
 <tr><th scope="row"><code translate="no">oauth_flow.py</code></th><td>OAuth 2.1 PKCE consent and loopback callback</td></tr>
 <tr><th scope="row"><code translate="no">token_storage.py</code></th><td><code translate="no">PersistentOAuthProvider</code>: tokens, client registration, server metadata</td></tr>
@@ -125,7 +126,7 @@
 <tr><th scope="row">Status and tool registry</th><td>Starting and failed clients show actual ready, error and auth fields, masked secrets, no premature tools</td></tr>
 <tr><th scope="row">Successful connection</th><td>Namespaced tools and prompts become available</td></tr>
 <tr><th scope="row">Local server with a kept tool list</th><td>Not started: its tools and prompts are registered from <code translate="no">tool_cache.py</code> and its status is <code translate="no">standby</code>. The first request starts it (<code translate="no">MCPClient._wake</code>); its answer to <code translate="no">tools/list</code> then replaces the kept one. <code translate="no">keep_running</code> starts it with the worker.</td></tr>
-<tr><th scope="row">Idle local server</th><td><code translate="no">stop_idle_servers</code> ends the process after 30 minutes and returns the client to standby. A running request, a followed task or a listener for resource updates counts as use.</td></tr>
+<tr><th scope="row">Idle local server</th><td><code translate="no">stop_idle_servers</code> ends the process after 30 minutes, or the <code translate="no">idle_minutes</code> of its entry, and returns the client to standby. A running request, a followed task or a listener for resource updates counts as use.</td></tr>
 <tr><th scope="row">A server started by a package runner</th><td>In the sandbox the home directory is read-only, so <code translate="no">npx</code>, <code translate="no">uvx</code> and the like get a download cache of their own under <code translate="no">mcp/cache/</code> in the state directory, which they may write.</td></tr>
 <tr><th scope="row">Shutdown during startup</th><td>Startup cancelled and drained; clients, supervisors, callback resources and registrations released; no late registration</td></tr>
 <tr><th scope="row">Owner deletes or disables a queued server</th><td>Stays absent or disabled; no new process or tools; a management replacement wins over the startup snapshot</td></tr>
@@ -237,15 +238,26 @@
 <li>The browser opens for consent only when someone connects the server, from the App or the CLI. A connection nobody waits for ends at once as <code translate="no">needs_reauth</code>: the worker's start, a plugin's or an imported server (<code translate="no">oauth_flow.unattended</code>), a reconnect, and a request of a tool call or a scheduled run on a connection that is open (<code translate="no">SignInNeeded</code>).</li>
 <li>The time a user takes to sign in does not count against <code translate="no">timeout_seconds</code>; it has its own limit of 240 s. While it runs, the server's status has <code translate="no">sign_in_url</code>; <code translate="no">/api/mcp/auth/pending</code> lists the page for a worker without a browser.</li>
 <li>A sign-in that is refused or not finished ends as <code translate="no">needs_reauth</code> and is not retried, since a retry would open the browser again.</li>
+<li>While a connected server signs in anew, the token file keeps the present sign-in (<code translate="no">former</code>), which a cancel, a refusal or a restart brings back.</li>
+<li>Stored tokens belong to one address and one client ID (<code translate="no">FileTokenStorage.keep_only_for</code>); with another they are deleted.</li>
+<li>With a configured client the sign-in comes before the first request, since a server may list its tools to anybody and refuse only the calls. A configured <code translate="no">scope</code> is asked for as it is, not replaced by the server's list.</li>
 <li>The transport reaches the MCP server's origin alone. The sign-in's requests to an authorization server on another host leave as <code translate="no">mcp.oauth.sign_in</code>: public HTTPS addresses only.</li>
 <li>Removing a server deletes its stored sign-in and its kept tool list. Disabling it keeps both.</li>
 </ul>
+<table class="stack">
+<thead><tr><th scope="col"><code translate="no">POST /api/mcp/servers/{name}/…</code></th><th scope="col">Effect on a waiting sign-in</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">auth/callback</code></th><td>Finishes it with <code translate="no">{"address": …}</code>, the redirect address another device ended on. Its <code translate="no">state</code> has to be the one of this sign-in, as for the loopback listener.</td></tr>
+<tr><th scope="row"><code translate="no">auth/cancel</code></th><td>Ends it; the waiting request answers 409. A server added for this sign-in is removed, unless its entry holds a client the user registered. Any other goes back to its configuration without a browser.</td></tr>
+</tbody>
+</table>
 </details>
 <details>
 <summary>Services with a Connect button</summary>
 <ul>
-<li><code translate="no">connectors.py</code> lists the makers' own remote servers that a user can connect with an account of their own. The browser sign-in needs a server that registers a client that asks (RFC 7591) and a maker that does not limit this to named clients; otherwise the entry takes a token the user creates.</li>
-<li>Not listed, because the maker asks for an application registered by OpenProgram or approves clients one by one: <a href="https://developers.google.com/workspace/guides/configure-mcp-servers">Gmail, Google Drive and Calendar</a>, <a href="https://learn.microsoft.com/en-us/microsoft-agent-365/tooling-servers-overview">Microsoft 365</a>, <a href="https://docs.slack.dev/ai/slack-mcp-server/">Slack</a>, <a href="https://help.dropbox.com/integrations/connect-dropbox-mcp-server">Dropbox</a>. Zapier covers these through the user's Zapier account.</li>
+<li><code translate="no">connectors.py</code> lists the makers' own remote servers that a user can connect with an account of their own. A browser sign-in needs a server that registers a client that asks (RFC 7591) and a maker that does not limit this to named clients; otherwise the entry takes a token the user creates, or an OAuth client the user registers with the maker.</li>
+<li><code translate="no">client</code> of an entry says where that client is made: the maker's page, the steps in both languages, the redirect address, and whether there is a secret. The redirect port is fixed (<code translate="no">OWN_CLIENT_PORT</code>), because the address is registered before the first sign-in. <code translate="no">auth.client_of: name</code> takes the client of another configured server of the same maker, so that its secret is not sent to a client of the API.</li>
+<li>Not listed, because the maker approves clients one by one: <a href="https://help.dropbox.com/integrations/connect-dropbox-mcp-server">Dropbox</a>. Zapier covers it through the user's Zapier account.</li>
 <li><code translate="no">GET /api/mcp/catalog/suggested</code> returns the list as <code translate="no">connectors</code>; connecting is an ordinary <code translate="no">POST /api/mcp/servers</code>.</li>
 </ul>
 </details>
@@ -259,7 +271,10 @@
 <ul>
 <li>A background call is a record in the managed process store with <code translate="no">kind: "mcp"</code> and the worker as its supervisor. The Running panel, <code translate="no">write_stdin</code>, Stop and the notice turn at its end therefore work as for a background command.</li>
 <li>Stop cancels the request (<code translate="no">notifications/cancelled</code>) or the task (<code translate="no">tasks/cancel</code>).</li>
-<li>When the worker ends, a remote server's task goes on and its record keeps the task's id; <code translate="no">resume</code> follows it at the next start. Other calls end with the connection, and their notice says that the outcome is unknown.</li>
+<li>A remote server's task is followed through whichever connection the server has: <code translate="no">registry</code> tells <code translate="no">background.server_connected</code> of each one. Without a connection the record says what it waits for. When the worker ends, the record keeps the task's id, its session and a digest of the address; <code translate="no">resume</code> follows it at the next start.</li>
+<li>A server without accounts knows a task only in the session that created it. If the new session does not know the task, it is asked for with the former <code translate="no">Mcp-Session-Id</code>.</li>
+<li>Other calls end with the connection, and their notice says that the outcome is unknown. A server that is removed, switched off or given another address ends its calls at once (<code translate="no">background.end_calls</code>).</li>
+<li>Images of a result are kept among the conversation's files. The record lists them, the notice attaches them for a model that takes images, and the reply shows them.</li>
 <li>Only the turn of a conversation hands calls over. A sub-agent's run ends with its turn, so it waits; so does a script outside the worker.</li>
 </ul>
 

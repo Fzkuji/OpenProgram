@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from openprogram.models.gateway import edit
+from tests.support.private_files import assert_owner_only
 
 MODELS = [
     {"id": "deepseek/deepseek-chat", "name": "DeepSeek Chat", "provider": "deepseek", "context_window": 128000,
@@ -437,8 +438,13 @@ def test_cursor_local_found_and_switched(home, monkeypatch) -> None:
     assert status["config"]["applied"] and status["switch"] and not status["config"]["drift"]
     from openprogram.models.gateway.agents import lifecycle
     assert lifecycle.rewire() == [] and len(sets) == 2  # set again as the Worker starts
-    launch = cursor_local.launch_command("/A/it's.app", base, "k")
-    assert launch.startswith(f"CURSOR_LOCAL_AGENT_BASE_URL={base} ") and "'\\''" in launch
+    with monkeypatch.context() as system:
+        system.setattr(cursor_local.sys, "platform", "darwin")
+        assert cursor_local.launch_command("/A/it's.app", base, "k") == (
+            f"CURSOR_LOCAL_AGENT_BASE_URL={base} CURSOR_LOCAL_AGENT_API_KEY=k '/A/it'\\''s.app'")
+        system.setattr(cursor_local.sys, "platform", "win32")  # PowerShell
+        assert cursor_local.launch_command("C:\\it's.exe", base, "k") == (
+            f'$env:CURSOR_LOCAL_AGENT_BASE_URL="{base}"; $env:CURSOR_LOCAL_AGENT_API_KEY="k"; & \'C:\\it\'\'s.exe\'')
     engine.disconnect("cursor_local")
     assert sets[-1] is None and not cursor_local.mark_path().exists()
 
@@ -468,9 +474,11 @@ def test_key_files_are_private_from_the_start(home, monkeypatch) -> None:
     finally:
         os.umask(old)
     path = home / ".config" / "environment.d" / "t.conf"
-    assert path.read_text() == "A=1\nB=secret\n" and (path.stat().st_mode & 0o777) == 0o600
+    assert path.read_text() == "A=1\nB=secret\n"
+    assert_owner_only(path)
     mark = cursor_local.mark_path()
-    assert (mark.stat().st_mode & 0o777) == 0o600 and "secret" not in mark.read_text()
+    assert_owner_only(mark)
+    assert "secret" not in mark.read_text()
 
 
 # Antigravity

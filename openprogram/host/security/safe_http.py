@@ -462,11 +462,6 @@ _SPECS = (
         ),
         accepted_mime_prefixes=("audio/", "application/octet-stream"),
     ),
-    _api(
-        "tts.edge_sdk",
-        URLTrustClass.CONFIGURED_SERVICE,
-        sdk_disposition=SDKDisposition.DISABLED,
-    ),
     _api("webui.mcp.catalog", URLTrustClass.CONFIGURED_SERVICE),
     _api("webui.model_listing.fixed", URLTrustClass.FIXED_PUBLIC_SERVICE),
     _api("webui.model_listing.configured", URLTrustClass.CONFIGURED_SERVICE),

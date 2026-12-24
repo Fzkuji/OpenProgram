@@ -59,6 +59,9 @@ def _open_session(session_id: str):
 
 
 def _relative(path: str, root: Path | None) -> str:
+    if path.startswith("machine://"):
+        from .machine_folder import name_in_project
+        return name_in_project(path)
     if root is not None:
         try:
             return Path(path).resolve().relative_to(root).as_posix()

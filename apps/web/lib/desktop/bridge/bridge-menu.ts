@@ -23,6 +23,7 @@ import { findCenterTabGroup } from "@/lib/tabs/center-tab-groups";
 import "@/lib/net/ws/ws-events";
 import { getSocket } from "@/lib/net/ws/socket";
 import { showActionsEnabled } from "@/lib/browser/control/browser-control";
+import { navigate } from "@/lib/nav/navigate";
 import { desktopBridge } from "./bridge-api";
 import { handleRecordCommand, type RecordCommand } from "../recording/pane-recorder";
 import { receiveBrowserResource, showCenterSurface, subscribeAgentPageGlow, subscribeWebTabPopups } from "./bridge-events";
@@ -96,6 +97,8 @@ export function installDesktopMenuHandlers(): void {
   subscribeScreenshots(bridge);
   // Before Quick Entry, whose subscription tells the App that this page listens.
   subscribeOpenPath(bridge);
+  // From the dictation box and its notifications (apps/desktop/main/windows/dictation.js).
+  bridge.onOpenSettings?.((page) => { if (/^[a-z-]{1,40}$/.test(page)) navigate(`/settings/${page}`); });
   subscribeQuickEntry(bridge);
   bridge.webTab.onState((state) => persistNativeWebTabState(state));
   window.addEventListener("op:browser-connection", (event: Event) => {

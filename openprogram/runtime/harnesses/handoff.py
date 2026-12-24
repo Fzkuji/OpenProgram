@@ -302,15 +302,47 @@ def with_outside_notes(req: Any, text: str) -> str:
     return f"{text}\n\n{notes}" if notes else text
 
 
-def read_records(db: Any, session_id: str, provider: str) -> dict:
+def read_records(db: Any, session_id: str, provider: str, machine: Optional[str] = None) -> dict:
+    """The conversation's thread records by branch. ``machine`` leaves only those of threads kept on
+    that machine ("" is this computer): an agent elsewhere does not have them."""
     row = db.get_session(session_id) or {}
     threads = row.get(_SESSION_FIELD) or {}
     records = threads.get(provider) if isinstance(threads, dict) else None
-    return dict(records) if isinstance(records, dict) else {}
+    found = dict(records) if isinstance(records, dict) else {}
+    if machine is None:
+        return found
+    return {key: record for key, record in found.items()
+            if not isinstance(record, dict) or not record.get("thread_id")
+            or str(record.get("machine") or "") == machine}
 
 
 #: How many of a thread's turn ids a record keeps as written by an engine.
 _OWN_TURNS_KEPT = 1000
+
+
+def _left_threads(before: Any, now: Optional[str] = None) -> list[str]:
+    """The threads this branch had before the one it has now: the agent keeps them, and a
+    private conversation removes them at its end."""
+    before = before if isinstance(before, dict) else {}
+    left = [str(thread) for thread in before.get("left_threads") or []]
+    had = before.get("thread_id")
+    return [*left, str(had)] if had and now and had != now and str(had) not in left else left
+
+
+def threads_of(session: Any) -> list[dict]:
+    """Every thread the agents made for a conversation: ``{"provider", "id", "cwd", "machine"}``."""
+    kept = (session or {}).get(_SESSION_FIELD) or {}
+    found: dict[tuple[str, str], dict] = {}
+    for provider, records in (kept.items() if isinstance(kept, dict) else ()):
+        for record in (records.values() if isinstance(records, dict) else ()):
+            if not isinstance(record, dict) or record.get("shared"):
+                continue        # the person's own session, which the app has too
+            for thread in (*(record.get("left_threads") or ()), record.get("thread_id")):
+                if thread:
+                    found[provider, str(thread)] = {"provider": provider, "id": str(thread),
+                                                    "cwd": str(record.get("cwd") or ""),
+                                                    "machine": str(record.get("machine") or "")}
+    return list(found.values())
 
 
 def write_record(db: Any, session_id: str, provider: str, key: str, record: dict) -> None:
@@ -324,6 +356,8 @@ def write_record(db: Any, session_id: str, provider: str, key: str, record: dict
         # The engine went on here: the thread now holds this branch's turns, so
         # another branch forks it instead of taking it as the app's shared one.
         merged = {**old, **record, **({"shared": False} if old.get("shared") else {})}
+        if earlier := _left_threads(records.get(key), record.get("thread_id")):
+            merged["left_threads"] = earlier
         if "seen" in record and "prior" not in record:
             # Only a failed turn's record keeps where it was before.
             merged.pop("prior", None)
@@ -356,7 +390,8 @@ def reset_branch(db: Any, session_id: str, provider: str, key: str) -> None:
     def update(current: dict) -> dict:
         threads = dict(current or {})
         records = dict(threads.get(provider) or {})
-        records[key] = {"compacted": True}
+        left = _left_threads(records.get(key), "compacted")
+        records[key] = {"compacted": True, **({"left_threads": left} if left else {})}
         threads[provider] = records
         return threads
 

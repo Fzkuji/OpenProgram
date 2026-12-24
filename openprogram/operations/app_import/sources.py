@@ -1,10 +1,13 @@
 """Where each app keeps its setup, read as :class:`~.found.Found` items.
 
 Claude Code (``$CLAUDE_CONFIG_DIR``, ``~/.claude`` and ``~/.claude.json``),
-Codex (``$CODEX_HOME``, ``~/.codex``), Cursor (``~/.cursor`` and the editor's
-own store), Antigravity (``~/.gemini``) and Hermes (``$HERMES_HOME``).
-Sign-in files are not opened. Every reader leaves out what is not there; a
-file that is there and cannot be read is named in the scan's ``unreadable``.
+Claude Desktop (``claude_desktop_config.json`` and its extensions), Codex (``$CODEX_HOME``,
+``~/.codex``), Cursor (``~/.cursor`` and the editor's own store),
+Antigravity (``~/.gemini``) and Hermes (``$HERMES_HOME``); then the folders
+of projects (``project_folders``). Sign-in files are not opened. Every
+reader leaves out what is not there; a file that is there and cannot be read
+is named in the scan's ``unreadable``, and what is there and has no
+counterpart here is counted in its ``left_out``.
 """
 from __future__ import annotations
 
@@ -24,7 +27,11 @@ from openprogram.state.files.text_encoding import read_text, text_or_none
 from openprogram.state.store.session.external_import import cursor, hermes
 from openprogram.state.store.session.external_import.model import ANTIGRAVITY, CLAUDE_CODE, CODEX, CURSOR, HERMES
 
-from .found import COMMAND, INSTRUCTIONS, MCP, MEMORY, SETTING, SKILL, Found, without_secrets
+from . import desktop_extensions, hooks, models, plugin_packages, project_folders
+from .found import (
+    CLAUDE_DESKTOP, COMMAND, INSTRUCTIONS, MCP, MEMORY, PROJECTS, SETTING, SKILL, Found, without_secrets,
+)
+from .rules import codex_rules, translated
 from .servers import converted
 
 _log = logging.getLogger(__name__)
@@ -36,7 +43,6 @@ MAX_TEXT_BYTES = 1024 * 1024
 #: One record of memory holds about this many characters of a longer note.
 MEMORY_CHARS = 1500
 _IMPORT_LINE = re.compile(r"(?m)^[ \t]*@(\S+)[ \t]*$")
-_SHELL_RULE = re.compile(r"Bash(\(.*\))?", re.DOTALL)
 #: Folders of a skill that hold no part of it.
 _NOT_COPIED = frozenset({".git", "node_modules", "__pycache__", ".venv", ".DS_Store"})
 #: The key Cursor's editor keeps the User Rules under.
@@ -46,8 +52,21 @@ _CURSOR_RULES = "aicontext.personalContext"
 class Unreadable(list):
     """The files that are there and could not be read: ``{"app", "path"}``."""
 
+    def __init__(self) -> None:
+        super().__init__()
+        #: What has no counterpart here: ``{"app", "kind", "count", "reason"}``.
+        self.left_out: list[dict[str, Any]] = []
+
     def add(self, app: str, path: Path) -> None:
-        self.append({"app": app, "path": str(path)})
+        if (row := {"app": app, "path": str(path)}) not in self:
+            self.append(row)
+
+    def leave_out(self, app: str, kind: str, count: int, reason: str) -> None:
+        for row in self.left_out:
+            if (row["app"], row["kind"], row["reason"]) == (app, kind, reason):
+                row["count"] += count
+                return
+        self.left_out.append({"app": app, "kind": kind, "count": count, "reason": reason})
 
 
 def _document(app: str, path: Path, unreadable: Unreadable, parse: Callable[[str], Any] = json.loads) -> dict[str, Any]:
@@ -87,7 +106,17 @@ def _markdown_below(folder: Path, suffixes: tuple[str, ...] = (".md",)) -> list[
 
 # --- the kinds ------------------------------------------------------------
 
-def _servers(app: str, servers: Any, source: Path, *, folder: str = "") -> Iterator[Found]:
+def _started_in(cwd: str, folder: str) -> str:
+    """The folder a server starts in, "" for one only its app can tell."""
+    if not cwd:
+        return folder
+    path = Path(cwd.replace("${workspaceFolder}", folder or "${workspaceFolder}")).expanduser()
+    path = path if path.is_absolute() or not folder else Path(folder) / path
+    return str(path) if path.is_absolute() else ""
+
+
+def _servers(app: str, servers: Any, source: Path, *, folder: str = "", key: str = "") -> Iterator[Found]:
+    """``folder`` is the project the servers are for, ``key`` the file there that names them."""
     for name, raw in (servers.items() if isinstance(servers, dict) else ()):
         name = str(name)
         server = converted(name, raw)
@@ -95,18 +124,21 @@ def _servers(app: str, servers: Any, source: Path, *, folder: str = "") -> Itera
             continue
         entry = server.clean
         notes: list[dict[str, Any]] = []
-        if folder:
-            notes.append({"code": "one_folder", "folder": folder})
-        if server.cwd:
-            notes.append({"code": "cwd", "folder": server.cwd})
+        if entry["type"] == "local":
+            started_in = _started_in(server.cwd, folder)
+            if started_in:
+                server.entry["cwd"] = entry["cwd"] = started_in
+            elif server.cwd:
+                notes.append({"code": "cwd", "folder": server.cwd})
         if not server.entry["enabled"] and not server.missing:
             notes.append({"code": "off"})
-        if entry["type"] != "local" and not entry["headers"] and "auth" not in entry:
+        if "auth" in entry:
             notes.append({"code": "sign_in"})
         detail = " ".join(entry["command"]) if entry["type"] == "local" else entry["url"]
-        yield Found(app, MCP, f"{name}@{folder}" if folder else name, name, str(source), detail=detail[:200],
+        place = f"{key}/{name}" if key else name
+        yield Found(app, MCP, f"{place}@{folder}" if folder else place, name, str(source), detail=detail[:200],
                     payload=server, secrets=server.secrets, missing=server.missing, notes=notes,
-                    suggested=not folder)
+                    suggested=not folder, folder=folder)
 
 
 def skill_files(folder: Path) -> Optional[dict[str, bytes]]:
@@ -258,12 +290,40 @@ def _claude_folders(document: dict[str, Any]) -> dict[str, str]:
             for folder in (projects if isinstance(projects, dict) else {})}
 
 
-def claude_code(unreadable: Unreadable) -> Iterator[Found]:
+def claude_document(unreadable: Unreadable) -> tuple[Path, dict[str, Any]]:
+    """Claude Code's own file, with its servers and the folders it worked in."""
     from openprogram.models.gateway.agents.claude_code import claude_global, home
 
+    main = claude_global(home(), own=not os.environ.get("CLAUDE_CONFIG_DIR"))
+    return main, _document(CLAUDE_CODE, main, unreadable)
+
+
+def codex_config(unreadable: Unreadable) -> tuple[Path, dict[str, Any]]:
+    """Codex's folder and its ``config.toml``."""
+    import tomllib
+
+    root = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex").expanduser()
+    return root, _document(CODEX, root / "config.toml", unreadable, tomllib.loads)
+
+
+def claude_desktop(unreadable: Unreadable) -> Iterator[Found]:
+    from openprogram.models.gateway.agents import desktop_dirs
+
+    data = desktop_dirs.find().data
+    path = data / "claude_desktop_config.json"
+    if path.is_file():
+        yield from _servers(CLAUDE_DESKTOP, _document(CLAUDE_DESKTOP, path, unreadable).get("mcpServers"), path)
+    for name, server, folder in desktop_extensions.read(data, lambda p: _document(CLAUDE_DESKTOP, p, unreadable)):
+        for item in _servers(CLAUDE_DESKTOP, {name: server}, folder / "manifest.json", key="extensions"):
+            item.notes.append({"code": "extension"})
+            yield item
+
+
+def claude_code(unreadable: Unreadable) -> Iterator[Found]:
+    from openprogram.models.gateway.agents.claude_code import home
+
     root = home()
-    main = claude_global(root, own=not os.environ.get("CLAUDE_CONFIG_DIR"))
-    document = _document(CLAUDE_CODE, main, unreadable)
+    main, document = claude_document(unreadable)
     settings = _document(CLAUDE_CODE, root / "settings.json", unreadable)
     yield from _servers(CLAUDE_CODE, document.get("mcpServers"), main)
     projects = document.get("projects")
@@ -279,7 +339,11 @@ def claude_code(unreadable: Unreadable) -> Iterator[Found]:
     folders = _claude_folders(document)
     for project in _children(root / "projects"):
         yield from _claude_memory(project, folders.get(project.name, ""))
+    yield from plugin_packages.claude_code(CLAUDE_CODE, root, settings, unreadable.leave_out)
+    if settings.get("disableAllHooks") is not True:
+        yield from hooks.read(CLAUDE_CODE, settings.get("hooks"), root / "settings.json", unreadable.leave_out)
     yield from _claude_settings(root, settings, document)
+    yield from models.read(CLAUDE_CODE, settings.get("model"), root / "settings.json")
 
 
 def _claude_memory(project: Path, folder: str) -> Iterator[Found]:
@@ -309,42 +373,55 @@ def _claude_settings(root: Path, settings: dict[str, Any], document: dict[str, A
     if "vim" in (settings.get("editorMode"), document.get("editorMode")):
         yield Found(CLAUDE_CODE, SETTING, "editorMode", "Vim", str(root / "settings.json"), detail="vim_mode",
                     payload={"key": "editor.vim_mode", "value": True})
-    permissions = settings.get("permissions")
+    permissions = settings.get("permissions") if isinstance(settings.get("permissions"), dict) else {}
     for behavior in ("deny", "ask", "allow"):
-        rules = permissions.get(behavior) if isinstance(permissions, dict) else None
-        if not isinstance(rules, list):
-            continue
-        kept = [rule for rule in map(_rule, rules) if rule]
-        if not kept:
-            continue
-        clean = [rule for rule in kept if not without_secrets(rule)[1]]
-        left = len(rules) - len(clean)
-        yield Found(CLAUDE_CODE, SETTING, f"permissions.{behavior}", behavior, str(root / "settings.json"),
+        rules = permissions.get(behavior)
+        if isinstance(rules, list) and rules:
+            kept, left = translated(rules, behavior, root)
+            yield from _permission_rules(CLAUDE_CODE, behavior, kept, left, root / "settings.json")
+    mode = _CLAUDE_MODES.get(str(permissions.get("defaultMode") or ""))
+    if mode:
+        yield Found(CLAUDE_CODE, SETTING, "defaultMode", mode, str(root / "settings.json"), detail="permission_mode",
+                    payload={"key": "tools.default_permission_mode", "value": mode}, suggested=False)
+
+
+#: Claude Code's modes that every conversation can start in here.
+_CLAUDE_MODES = {"default": "ask", "plan": "plan", "auto": "auto", "bypassPermissions": "bypass"}
+
+
+def _permission_rules(app: str, behavior: str, rules: list[str], left: int, source: Path) -> Iterator[Found]:
+    clean = [rule for rule in rules if not without_secrets(rule)[1]]
+    left += len(rules) - len(clean)
+    if clean:
+        yield Found(app, SETTING, f"permissions.{behavior}", behavior, str(source),
                     detail=f"permission_{behavior}", payload={"rules": clean, "behavior": behavior},
                     notes=[{"code": "rules", "rules": clean, "left_out": left}],
                     # What may run without a question is the person's to say again.
                     suggested=behavior != "allow")
 
 
-def _rule(rule: Any) -> str:
-    """Claude Code's rule as one here: a command's, and a tool's of an MCP server."""
-    if not isinstance(rule, str):
-        return ""
-    rule = rule.strip()
-    if _SHELL_RULE.fullmatch(rule):
-        return "bash" + rule[len("Bash"):]
-    if not rule.startswith("mcp__") or "(" in rule:
-        return ""
-    # A server's tools are ``<server>__<tool>`` here; a server alone stands for all of them.
-    server, _, tool = rule.removeprefix("mcp__").partition("__")
-    return f"{server}__{tool or '*'}" if server else ""
+def _codex_rules(root: Path, unreadable: Unreadable) -> Iterator[Found]:
+    found: dict[str, list[str]] = {"deny": [], "ask": [], "allow": []}
+    left = 0
+    for path in _children(root / "rules"):
+        if path.suffix != ".rules" or not (text := _text(path)):
+            continue
+        try:
+            rules, count = codex_rules(text)
+        except (SyntaxError, ValueError):
+            unreadable.add(CODEX, path)
+            continue
+        left += count
+        for behavior, here in rules.items():
+            found[behavior] += [rule for rule in here if rule not in found[behavior]]
+    for behavior, rules in found.items():
+        yield from _permission_rules(CODEX, behavior, rules, 0, root / "rules")
+    if left:
+        unreadable.leave_out(CODEX, SETTING, left, "rule")
 
 
 def codex(unreadable: Unreadable) -> Iterator[Found]:
-    import tomllib
-
-    root = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex").expanduser()
-    config = _document(CODEX, root / "config.toml", unreadable, tomllib.loads)
+    root, config = codex_config(unreadable)
     yield from _servers(CODEX, config.get("mcp_servers"), root / "config.toml")
     yield from _skills(CODEX, root / "skills")
     if root.is_dir():
@@ -360,6 +437,15 @@ def codex(unreadable: Unreadable) -> Iterator[Found]:
     path = next((p for p in (memories / "MEMORY.md", memories / "memory_summary.md") if _text(p)), None)
     if path is not None:
         yield from _memory(CODEX, "memories", path.name, path, _records(_text(path)))
+    yield from plugin_packages.codex(CODEX, root, config, unreadable.leave_out)
+    features = config.get("features") if isinstance(config.get("features"), dict) else {}
+    if features.get("hooks") is not False:
+        # Both files count for Codex.
+        for source, value in ((root / "hooks.json", _document(CODEX, root / "hooks.json", unreadable).get("hooks")),
+                              (root / "config.toml", config.get("hooks"))):
+            yield from hooks.read(CODEX, value, source, unreadable.leave_out)
+    yield from _codex_rules(root, unreadable)
+    yield from models.read(CODEX, config.get("model"), root / "config.toml")
 
 
 def cursor_app(unreadable: Unreadable) -> Iterator[Found]:
@@ -372,6 +458,8 @@ def cursor_app(unreadable: Unreadable) -> Iterator[Found]:
     yield from _instructions(CURSOR, "User Rules", _cursor_rules(store), store)
     for path in _markdown_below(root / "rules", (".md", ".mdc")):
         yield from _instructions(CURSOR, path.relative_to(root).as_posix(), _rule_text(path), path)
+    yield from hooks.read_cursor(CURSOR, _document(CURSOR, root / "hooks.json", unreadable).get("hooks"),
+                                 root / "hooks.json", unreadable.leave_out)
     settings = _document(CURSOR, _cli / "cli-config.json", unreadable)
     if isinstance(settings.get("editor"), dict) and settings["editor"].get("vimMode") is True:
         yield Found(CURSOR, SETTING, "editor.vimMode", "Vim", str(_cli / "cli-config.json"), detail="vim_mode",
@@ -428,9 +516,12 @@ def hermes_agent(unreadable: Unreadable) -> Iterator[Found]:
 
 
 READERS: dict[str, Callable[[Unreadable], Iterator[Found]]] = {
-    CLAUDE_CODE: claude_code, CODEX: codex, CURSOR: cursor_app, ANTIGRAVITY: antigravity, HERMES: hermes_agent,
+    CLAUDE_CODE: claude_code, CLAUDE_DESKTOP: claude_desktop, CODEX: codex, CURSOR: cursor_app,
+    ANTIGRAVITY: antigravity, HERMES: hermes_agent, PROJECTS: project_folders.read,
 }
 
 
 def fingerprint(value: Any) -> str:
+    if isinstance(value, dict):
+        value = sorted(value.items())  # A folder's files come in another order on another disk.
     return hashlib.sha256(repr(value).encode("utf-8", "replace")).hexdigest()

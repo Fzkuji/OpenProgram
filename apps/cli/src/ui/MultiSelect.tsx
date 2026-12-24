@@ -33,13 +33,15 @@ export interface MultiSelectProps<V = string> {
   options: MultiSelectOption<V>[];
   onSubmit: (values: V[]) => void;
   onCancel?: () => void;
+  /** → on a row: show what is behind it. The selection stays open. */
+  onShow?: (value: V) => void;
   maxVisible?: number;
 }
 
 const FOOTER = 'space toggle · ↑↓ move · enter confirm · esc cancel';
 
 export function MultiSelect<V = string>({
-  title, options, onSubmit, onCancel, maxVisible = 12,
+  title, options, onSubmit, onCancel, onShow, maxVisible = 12,
 }: MultiSelectProps<V>): React.ReactElement {
   const colors = useColors();
   const { columns: cols, rows: termRows } = useTerminalSize();
@@ -76,6 +78,11 @@ export function MultiSelect<V = string>({
     const n = Math.max(1, filteredPairs.length);
     if (key.upArrow) return setIndex((i) => (i - 1 + n) % n);
     if (key.downArrow) return setIndex((i) => (i + 1) % n);
+    if (key.rightArrow && onShow) {
+      const row = filteredPairs[index]?.o;
+      if (row) onShow(row.value);
+      return;
+    }
     if (input === ' ') {
       const orig = filteredPairs[index]?.i;
       if (orig === undefined) return;
@@ -144,7 +151,8 @@ export function MultiSelect<V = string>({
   if (below > 0) lines.push(`  ${cB('↓')} ${cM(`${below} more`)}`);
 
   lines.push('');
-  const footerText = innerWidth >= stringWidth(FOOTER) ? FOOTER : 'space · ↑↓ · enter · esc';
+  const footer = onShow ? FOOTER.replace(' · enter', ' · → show · enter') : FOOTER;
+  const footerText = innerWidth >= stringWidth(footer) ? footer : `space · ↑↓${onShow ? ' · → show' : ''} · enter · esc`;
   lines.push(cM(fitCells(footerText, innerWidth, false)));
 
   return (

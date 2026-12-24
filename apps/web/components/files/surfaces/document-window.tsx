@@ -249,10 +249,13 @@ function DocumentToolbarActions({
   );
 }
 
-export function DocumentWindow({ projectId, path, sessionId, readOnly = false, sectionNavigation, previewSessionId, onPageOpened, onGone }: {
+export function DocumentWindow({ projectId, path, sessionId, readOnly = false, sectionNavigation, previewSessionId, line, lineSequence = 0, onPageOpened, onGone }: {
   projectId: string; path: string; sessionId?: string; readOnly?: boolean; sectionNavigation?: FileSectionNavigation;
   /** The chat this file previews for; an HTML page opens beside it. */
   previewSessionId?: string;
+  /** Text files: shows the source at this line. ``lineSequence`` changes when it is asked for again. */
+  line?: number;
+  lineSequence?: number;
   onPageOpened?: () => void;
   /** A window outside the tabs (an attachment preview) closes itself when the file is gone. */
   onGone?: () => void;
@@ -304,6 +307,15 @@ export function DocumentWindow({ projectId, path, sessionId, readOnly = false, s
     setError(null);
     setEditorOpened(false);
   }, [projectId, path, sessionId, restingMode]);
+  // The line asked for, until another view is chosen.
+  const [leftLine, setLeftLine] = useState<string | null>(null);
+  const lineKey = line ? `${projectId}\n${path}\n${line}\n${lineSequence}` : null;
+  const shownLine = lineKey !== null && leftLine !== lineKey ? line! : null;
+  const [askedLine, setAskedLine] = useState(lineKey);
+  if (askedLine !== lineKey) {
+    setAskedLine(lineKey);
+    if (lineKey !== null) { setMode(restingMode); setSelected(null); }
+  }
   const selectionRequest = useRef(0);
   const sectionNavigationRef = useRef(sectionNavigation);
   useEffect(() => { sectionNavigationRef.current = sectionNavigation; }, [sectionNavigation]);
@@ -341,6 +353,7 @@ export function DocumentWindow({ projectId, path, sessionId, readOnly = false, s
   const isHtml = format.richFormat === "html";
   const canSplit = !fixedText && format.supportsSplit && isText;
   const isSplit = canSplit && mode === "split" && !selected;
+  const atLine = shownLine !== null && isText && mode === restingMode && !selected && !!state.snapshot;
 
   useEffect(() => {
     let active = true;
@@ -493,7 +506,13 @@ export function DocumentWindow({ projectId, path, sessionId, readOnly = false, s
         useCenterTabs.getState().openFileTab(projectId, target);
       }
     } catch (failure) {
-      if (!abort.signal.aborted) setError(failure instanceof Error ? failure.message : String(failure));
+      if (!abort.signal.aborted) setError(failure instanceof Error && failure.name === "OfficeNotInstalledError"
+        ? text("Converting needs Office document support. Install it from the bar above the document, then convert again.", "转换需要 Office 文档支持。请在文档上方的提示栏中安装，然后再次转换。")
+        : failure instanceof Error && failure.name === "OfficeDisabledError"
+        ? text("ONLYOFFICE is turned off. Turn it on in Applications, then convert again.", "ONLYOFFICE 已关闭。请在“应用”中开启，然后再次转换。")
+        : failure instanceof Error && /^local_\w+_required$/.test(failure.message)
+        ? text("A file is converted on the computer that runs OpenProgram.", "请在运行 OpenProgram 的电脑上转换文件。")
+        : failure instanceof Error ? failure.message : String(failure));
     } finally { if (!abort.signal.aborted) setConverting(false); }
   }
   function convert() {
@@ -554,7 +573,7 @@ export function DocumentWindow({ projectId, path, sessionId, readOnly = false, s
   async function showCurrent() {
     await perform(async () => {
       if ((isOffice || (isSvg && mode === "edit")) && !readOnly) await controller.flush();
-      selectionRequest.current++; setSelected(null); setMode(restingMode);
+      selectionRequest.current++; setSelected(null); setMode(restingMode); setLeftLine(lineKey);
     });
   }
   async function switchMode(nextMode: "preview" | "split" | "edit" | "source" | "html-preview") {
@@ -562,6 +581,7 @@ export function DocumentWindow({ projectId, path, sessionId, readOnly = false, s
       await perform(() => controller.flush());
     }
     setSelected(null);
+    setLeftLine(lineKey);
     if (nextMode === "edit" || nextMode === "split" || (isSvg && nextMode === "source")) setEditorOpened(true);
     setMode(nextMode);
   }
@@ -630,7 +650,7 @@ export function DocumentWindow({ projectId, path, sessionId, readOnly = false, s
           aria-pressed={mode === "preview" && !selected} aria-label={text("Source", "源代码")} data-tip={text("Source", "源代码")}
           onClick={() => void showCurrent()}><Code size={14} aria-hidden /><span className="sr-only">{text("View", "视图")}</span></button>
           : <button type="button" className={styles.iconButton}
-          aria-pressed={mode === "preview" && !selected} aria-label={text("Preview", "预览")} data-tip={text("Preview", "预览")}
+          aria-pressed={mode === "preview" && !selected && !(atLine && format.richFormat)} aria-label={text("Preview", "预览")} data-tip={text("Preview", "预览")}
           onClick={() => void showCurrent()}><Eye size={14} aria-hidden /><span className="sr-only">{text("Preview", "预览")}</span></button>}
         {isHtml && <button type="button" className={styles.iconButton} disabled={!state.snapshot || state.restoring || state.renaming}
           aria-pressed={mode === "html-preview" && !selected} aria-label={text("Page preview", "网页视图")} data-tip={text("Page preview", "网页视图")}
@@ -766,7 +786,7 @@ export function DocumentWindow({ projectId, path, sessionId, readOnly = false, s
         </Suspense>
       </div>}
 
-      {isPdf && currentBytes ? <><div className="h-full min-h-0 overflow-auto" hidden={Boolean(selected)}><PdfSurface saveStatus={state.status} key={state.editorRevision} controller={controller} bytes={currentBytes} path={path} readOnly={readOnly} hideDownload /></div>{selected && <div className="h-full min-h-0 overflow-auto"><FileViewer projectId={projectId} path={path} abs={readOnly} sessionId={sessionId} sourceBlob={selected.blob} inDocumentWindow snapshot={{ project_id: projectId, path, binary: true, size: selected.blob.size, mtime: 0 }} /></div>}</> : isOffice && currentBytes ? <><div className="h-full min-h-0 overflow-auto" hidden={Boolean(selected)}><OfficeSurface key={state.editorRevision} controller={controller} bytes={currentBytes} path={path} readOnly={readOnly || !office?.editable} mode={mode === "edit" ? "edit" : "preview"} /></div>{selected && <div className="h-full min-h-0 overflow-auto"><OfficeSurface key={`${selected.version ?? "disk"}:${selected.side ?? "after"}`} controller={controller} bytes={selected.blob} path={path} readOnly={true} mode="preview" /></div>}</> : selected ? <div className="h-full min-h-0 overflow-auto"><FileViewer projectId={projectId} path={path} abs={readOnly} sessionId={sessionId} sourceBlob={selected.blob} inDocumentWindow
+      {isPdf && currentBytes ? <><div className="h-full min-h-0 overflow-auto" hidden={Boolean(selected)}><PdfSurface saveStatus={state.status} key={state.editorRevision} controller={controller} bytes={currentBytes} path={path} readOnly={readOnly} hideDownload /></div>{selected && <div className="h-full min-h-0 overflow-auto"><FileViewer projectId={projectId} path={path} abs={readOnly} sessionId={sessionId} sourceBlob={selected.blob} inDocumentWindow snapshot={{ project_id: projectId, path, binary: true, size: selected.blob.size, mtime: 0 }} /></div>}</> : isOffice && currentBytes ? <><div className="h-full min-h-0 overflow-auto" hidden={Boolean(selected)}><OfficeSurface key={state.editorRevision} controller={controller} bytes={currentBytes} path={path} readOnly={readOnly || !office?.editable} mode={mode === "edit" ? "edit" : "preview"} /></div>{selected && <div className="h-full min-h-0 overflow-auto"><OfficeSurface key={`${selected.version ?? "disk"}:${selected.side ?? "after"}`} controller={controller} bytes={selected.blob} path={path} readOnly={true} mode="preview" earlier /></div>}</> : selected ? <div className="h-full min-h-0 overflow-auto"><FileViewer projectId={projectId} path={path} abs={readOnly} sessionId={sessionId} sourceBlob={selected.blob} inDocumentWindow
         snapshot={{ project_id: projectId, path, content: selected.content, binary: !isText, size: selected.blob.size, mtime: 0 }} /></div> : <div className={isSplit ? `${styles.splitPane} grid grid-cols-2 h-full min-h-0 overflow-hidden` : "h-full min-h-0 overflow-auto"}>
       {!isRaster && editorOpened && (!otherEncoding || isSvg) && <div hidden={(isSvg ? mode !== "source" : mode !== "edit" && !isSplit) || Boolean(selected)} style={isSplit ? undefined : { height: "100%" }}>
         {fixedText && isSvg ? (
@@ -789,7 +809,9 @@ export function DocumentWindow({ projectId, path, sessionId, readOnly = false, s
         </Suspense>
       </div>}
       <div hidden={(mode === "edit" && (isRaster || isSvg || editorOpened)) || (isSvg && mode === "source") || (isHtml && (mode === "html-preview" || isSplit)) || Boolean(selected)} style={isSplit ? undefined : { height: "100%" }}>
-        {(snapshot || isMedia) ? <FileViewer projectId={projectId} path={path} abs={readOnly} sessionId={sessionId}
+        {atLine ? (
+          decodedBytes ? <NumberedCode key={lineKey} content={content} path={path} line={shownLine} /> : null
+        ) : (snapshot || isMedia) ? <FileViewer projectId={projectId} path={path} abs={readOnly} sessionId={sessionId}
           sectionNavigation={(mode === "preview" || mode === "split") && (decodedBytes === currentBytes || editedBytes.current === currentBytes) ? sectionNavigation : undefined}
           onDraftChange={!fixedText ? (value) => {
             setContent(value);

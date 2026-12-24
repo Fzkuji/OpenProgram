@@ -7,16 +7,20 @@
 <pre translate="no"><code>any caller ─ stream / stream_simple / agent_loop ─ _prepare_and_deliver ─ provider
                                        redact Context  ──────────▶
                                        restore events  ◀──────────</code></pre>
-<p class="note">The one function every model call passes: conversation turns, summaries, sub-agents, classifiers and planners. It lies inside <a href="../reliability/llm-fault-tolerance.html">failover</a>, so callers only ever see real values. A stream function a caller brings to the agent loop is wrapped by <code translate="no">redacting_stream_fn</code>. Code: <code translate="no">openprogram/models/providers/request_hygiene/redaction.py</code>, <code translate="no">secret_shapes.py</code>.</p>
+<p class="note">The one function every model call passes: conversation turns, summaries, sub-agents, classifiers and planners. It lies inside <a href="../reliability/llm-fault-tolerance.html">failover</a>, so callers only ever see real values. A stream function a caller brings to the agent loop is wrapped by <code translate="no">redacting_stream_fn</code>. Code: <code translate="no">openprogram/models/providers/request_hygiene/redaction.py</code>.</p>
 <pre translate="no"><code>agent ─ /gateway/… ─ masked ─ route ─ UpstreamCall ─ restoring_stream ─ agent</code></pre>
-<p class="note">The <a href="../../integrations/model-gateway.html">model gateway</a> applies the same setting to an outside agent's request before routing it: <code translate="no">masked</code> redacts off the event loop, and the agent gets real values back through <code translate="no">restoring_stream</code>. A remote compaction (<code translate="no">/responses/compact</code>) that holds a secret is refused, and Codex compacts with an ordinary turn. Code: <code translate="no">openprogram/models/gateway/masking.py</code>.</p>
+<p class="note">The <a href="../../integrations/model-gateway.html">model gateway</a> applies the same setting to an outside agent's request before routing it: <code translate="no">masked</code> redacts off the event loop, and the agent gets real values back through <code translate="no">restoring_stream</code>. Code: <code translate="no">openprogram/models/gateway/masking.py</code>.</p>
+<pre translate="no"><code>agent ─ /gateway/… ─ masked_json / masked_bytes ─ provider
+                     restored_bytes  ◀───────────</code></pre>
+<p class="note">Bodies the gateway passes on in the provider's own protocol: a provider's native API, ChatGPT's own models for Codex (HTTP and WebSocket), a remote compaction, embeddings, rerank, images, videos, speech and decisions. Realtime masks each text frame (<code translate="no">realtime.Mask</code>). A body with nothing to hide, and the answer to it, pass byte for byte. Code: <code translate="no">request_hygiene/raw_requests.py</code>.</p>
 
 <h2 id="redacting">Redacting</h2>
 <table class="stack">
 <thead><tr><th scope="col">Kind</th><th scope="col">Shapes</th><th scope="col">Placeholder</th></tr></thead>
 <tbody>
-<tr><th scope="row">Whole-token secrets</th><td>private key blocks, <code translate="no">sk-ant-…</code>, <code translate="no">sk-…</code>, <code translate="no">sk_live_…</code>, <code translate="no">ghp_…</code>, <code translate="no">github_pat_…</code>, <code translate="no">glpat-…</code>, <code translate="no">AKIA…</code>, <code translate="no">AIza…</code>, <code translate="no">GOCSPX-…</code>, <code translate="no">ya29.…</code>, <code translate="no">xox?-…</code>, <code translate="no">xapp-…</code>, <code translate="no">hf_…</code>, <code translate="no">npm_…</code>, <code translate="no">pypi-…</code>, <code translate="no">gsk_…</code>, <code translate="no">xai-…</code>, <code translate="no">pplx-…</code>, <code translate="no">SG.…</code>, Telegram bot tokens, JWTs</td><td><code translate="no">[[SECRET_id]]</code></td></tr>
+<tr><th scope="row">Whole-token secrets</th><td>private key blocks, <code translate="no">sk-ant-…</code>, <code translate="no">sk-…</code>, <code translate="no">sk_live_…</code>, <code translate="no">ghp_…</code>, <code translate="no">github_pat_…</code>, <code translate="no">glpat-…</code>, <code translate="no">AKIA…</code>, <code translate="no">AIza…</code>, <code translate="no">GOCSPX-…</code>, <code translate="no">ya29.…</code>, <code translate="no">xox?-…</code>, <code translate="no">xapp-…</code>, <code translate="no">hf_…</code>, <code translate="no">npm_…</code>, <code translate="no">pypi-…</code>, <code translate="no">gsk_…</code>, <code translate="no">xai-…</code>, <code translate="no">pplx-…</code>, <code translate="no">SG.…</code>, Telegram bot tokens, JWTs, and tokens of NVIDIA, Replicate, Tavily, DigitalOcean, Shopify, Databricks, Linear, Notion, Atlassian, Figma, Supabase, Grafana, HashiCorp Vault and Postman</td><td><code translate="no">[[SECRET_id]]</code></td></tr>
 <tr><th scope="row">Assigned values</th><td>The value after a name ending in <code translate="no">password</code>, <code translate="no">passwd</code>, <code translate="no">pwd</code>, <code translate="no">passphrase</code>, <code translate="no">secret</code>, <code translate="no">token</code>, <code translate="no">api_key</code>, <code translate="no">secret_key</code>, <code translate="no">access_key</code>, <code translate="no">private_key</code>, <code translate="no">密码</code>, <code translate="no">密钥</code>, <code translate="no">令牌</code>, such as <code translate="no">DB_PASSWORD=…</code>, <code translate="no">"apiKey": "…"</code>, <code translate="no">--token …</code>; after <code translate="no">Bearer</code> and <code translate="no">Basic</code>; the password in <code translate="no">scheme://user:password@host</code>; a tool argument with such a name</td><td><code translate="no">[[SECRET_id]]</code></td></tr>
+<tr><th scope="row">The user's own</th><td>A value, or a pattern with <code translate="no">*</code> and <code translate="no">?</code>. No regular expression: a slip in one could stop every request</td><td><code translate="no">[[SECRET_id]]</code></td></tr>
 <tr><th scope="row">Email addresses</th><td><code translate="no">local@domain.tld</code>, with <code translate="no">privacy.redact_emails</code> on</td><td><code translate="no">[[EMAIL_id]]</code></td></tr>
 </tbody>
 </table>
@@ -29,10 +33,10 @@
 <tr><th scope="row">Precision</th><td>An assigned value counts only when it looks random. Variables, calls, type names, templates, paths, plain words and documentation examples (<code translate="no">sk-ant-xxxx</code>, <code translate="no">your-api-key</code>) stay as they are</td></tr>
 <tr><th scope="row">Every occurrence</th><td>A value found once is replaced everywhere in the request, also where nothing around it marks it as a secret</td></tr>
 <tr><th scope="row">Signed thinking</th><td>Only values known from elsewhere in the request are replaced, so a signature stays valid</td></tr>
-<tr><th scope="row">Placeholder id</th><td>Eight hexadecimal digits of an HMAC of the value, under a key in the profile's <code translate="no">run-state/redaction.key</code>. One value has one placeholder in every request: prompt caches stay valid, and sealed reasoning still names the right value after older messages are dropped</td></tr>
+<tr><th scope="row">Placeholder id</th><td>Eight hexadecimal digits of an HMAC of the value, under a key in the profile's <code translate="no">secrets/redaction.key</code>. One value has one placeholder in every request: prompt caches stay valid, and sealed reasoning still names the right value after older messages are dropped</td></tr>
 <tr><th scope="row">Instruction</th><td>A request with a placeholder ends its system prompt with a paragraph that tells the model to copy placeholders exactly</td></tr>
 <tr><th scope="row">Nothing to redact</th><td>The request passes through unchanged</td></tr>
-<tr><th scope="row">Other users</th><td><code translate="no">remove_secrets</code> applies its own list of shapes (<code translate="no">state/secrets/removal.py</code>) with a fixed <code translate="no">[secret removed]</code> and no vault, for <a href="../../runtime/session/external-import.html">imported sessions</a>, which must never hold the value</td></tr>
+<tr><th scope="row">One list of shapes</th><td><code translate="no">state/secrets/shapes.py</code>. Imports, exports, recordings, the diagnostic file and the checks on outgoing calls read it too, with a fixed <code translate="no">[secret removed]</code> and no vault. A contract test compares the chat's display masking (<code translate="no">secret-mask.ts</code>) with it</td></tr>
 </tbody>
 </table>
 
@@ -40,15 +44,46 @@
 <p>Each event is copied with real values: <code translate="no">partial</code>, <code translate="no">text_end</code> and <code translate="no">thinking_end</code> content, <code translate="no">toolcall_end.tool_call</code>, the <code translate="no">done</code> or <code translate="no">error</code> message. Tools run with real values and the transcript stores them.</p>
 <p>A placeholder can split across deltas (<code translate="no">"[["</code>, <code translate="no">"SECRET_3f9a"</code>, <code translate="no">"1c2b]]"</code>). <code translate="no">_DeltaRestorer</code> keeps, per block, a tail that may be the start of one and prepends it to the next delta. In a tool call's deltas, which are JSON text, the value is escaped for JSON. The <code translate="no">*_end</code> event flushes it as one last delta. A delta's <code translate="no">partial</code> is cut before such a tail too.</p>
 
+<p><code translate="no">fitted</code> looks at the text before a placeholder:</p>
+<ul>
+<li>Inside a quoted string of JSON or source code a private key's line breaks and a password's quotes are escaped, once more for JSON inside JSON.</li>
+<li>In a patch each line of a key gets its <code translate="no">+</code>, in an indented block its indentation.</li>
+<li>A key read from a JSON file gets its line breaks back in a file of its own.</li>
+<li>In a tool call's shell command (<code translate="no">fitted_command</code>) a value inside quotes has its quotes, variables and escapes escaped, as bash or PowerShell needs it. A here-document takes the value as it is.</li>
+</ul>
+<p>A tool call whose arguments still name a placeholder does not run (<code translate="no">misnamed_placeholder</code>, asked by <code translate="no">GuardedToolCall</code>): one of no known value, or a known one without its brackets. The model reads the reason and copies the placeholder again. A placeholder the conversation's own messages or files hold as text, such as this page, is no error.</p>
+
 <h2 id="lifetime">Lifetime</h2>
-<p>One vault per provider call, built from the real-valued history. The process also remembers up to 4096 replaced values, in memory only, for a reply that names a value whose source has left the conversation.</p>
+<p>One vault per provider call, built from the real-valued history. The process also remembers up to 4096 replaced values for a reply that names a value whose source has left the conversation.</p>
+<p>A request with sealed text (signed thinking, encrypted reasoning, a remote compaction) also stores its values, encrypted with the placeholder key, so the next process can restore them. Each conversation keeps its own copy. It ends with the conversation, or 30 days after the conversation last sent a request with sealed text.</p>
+
+<h2 id="records-and-allowances">Records and allowances</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Part</th><th scope="col">What it does</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">state/secrets/hidden.py</code></th><td><code translate="no">run-state/hidden-secrets.sqlite</code>: kind, name, place, times and an HMAC for each value of a conversation; counts by day; the encrypted values. Never in a backup. A private chat is kept in memory, and only its counts are stored</td></tr>
+<tr><th scope="row"><code translate="no">state/secrets/choices.py</code></th><td><code translate="no">secrets/request-redaction.sqlite</code>: the user's own entries, and allowed values as an HMAC with a scope. In a backup only with credentials. An entry that cannot be decrypted, or a file that cannot be read, is named in Settings and by <code translate="no">openprogram redaction</code>, because it hides nothing</td></tr>
+<tr><th scope="row">Allowed once</th><td>In memory, bound to the first turn that asks; a request outside a turn, such as a title, neither gets nor uses it</td></tr>
+<tr><th scope="row">Clients</th><td><code translate="no">operations/request_redaction.py</code> for the chat (<code translate="no">/api/session/{id}/hidden-secrets</code>), Settings (<code translate="no">/api/request-redaction</code>), <code translate="no">openprogram redaction</code> and <code translate="no">/redaction</code> in the terminal. No answer holds a value. Windows read again on the <code translate="no">hidden_secrets</code> topic</td></tr>
+</tbody>
+</table>
+
+<h2 id="precision">Precision</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Measure</th><th scope="col">Result</th></tr></thead>
+<tbody>
+<tr><th scope="row">False alarms</th><td>None in the 6,700 text files (1.6 million lines) of this repository outside its tests. 6 in 7,800 files (1.8 million lines) of installed Python packages, each a made-up credential in documentation</td></tr>
+<tr><th scope="row">Found</th><td>99.7% of 6,000 random tokens in 30 makers' formats. 94 to 100% of random values of 16 characters or more behind a name; 80% of 12-character passwords with symbols</td></tr>
+</tbody>
+</table>
 
 <h2 id="limits">Limits</h2>
 <ul>
 <li>A secret in free text with no recognisable shape or name is sent as is, and so is a password made of plain words.</li>
-<li>Turns the gateway passes on unread are not redacted: ChatGPT's own models for Codex signed in to ChatGPT, a provider's native API and Realtime. An agent that connects to its provider directly does not pass OpenProgram.</li>
-<li>Embedding, image, speech and web search requests are not redacted.</li>
-<li>After a restart, a value that only sealed reasoning still names cannot be restored.</li>
-<li>A model that rewrites a placeholder, such as <code translate="no">[[SECRET 3f9a1c2b]]</code>, gets that text back unchanged.</li>
+<li>An agent that connects to its provider directly does not pass OpenProgram, so its requests cannot be changed.</li>
+<li>Files sent as files (a form's upload, audio, images) are not read.</li>
+<li>In a shell command an unquoted value with characters the shell reads is not quoted. The instruction asks the model for single quotes.</li>
+<li>A model that rewrites a placeholder in its text, such as <code translate="no">[[SECRET 3f9a1c2b]]</code>, leaves that text there.</li>
+<li>The iPhone app has the setting, not the list of a chat's hidden secrets.</li>
 <li>Values only a provider-side tool sees, such as hosted web search, never pass through the <code translate="no">Context</code>.</li>
 </ul>

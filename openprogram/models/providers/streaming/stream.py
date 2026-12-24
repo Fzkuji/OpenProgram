@@ -132,12 +132,7 @@ async def _prepare_and_deliver(
     from .local_server import ensure_running
     from ..request_hygiene import redaction
 
-    vault = None
-    if redaction.redaction_enabled():
-        vault = redaction.new_vault()
-        context = redaction.redact_context(context, vault)
-        if redaction.nothing_to_restore(vault):
-            vault = None
+    context, vault = await asyncio.to_thread(redaction.prepared, context)
 
     check_dispatch(opts.signal)
     await ensure_running(model)

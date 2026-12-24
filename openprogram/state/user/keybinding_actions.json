@@ -67,6 +67,7 @@
     { "id": "chat.findNext", "group": "chat", "context": "chat", "surfaces": ["web"], "keys": ["mod+g"], "title": { "en": "Next match", "zh": "下一个匹配" } },
     { "id": "chat.findPrevious", "group": "chat", "context": "chat", "surfaces": ["web"], "keys": ["mod+shift+g"], "title": { "en": "Previous match", "zh": "上一个匹配" } },
     { "id": "chat.sideQuestion", "group": "chat", "context": "chat", "surfaces": ["web"], "keys": ["mod+;"], "title": { "en": "Ask a side question", "zh": "旁支提问" } },
+    { "id": "chat.voiceConversation", "group": "chat", "context": "chat", "surfaces": ["web"], "keys": ["mod+shift+;"], "title": { "en": "Start or end a voice conversation", "zh": "开始或结束语音对话" } },
 
     { "id": "input.submit", "group": "input", "context": "input", "surfaces": ["web", "tui"], "keys": ["enter"], "title": { "en": "Send · during a reply, add to it", "zh": "发送 · 回复进行中时补充进去" } },
     { "id": "input.queue", "group": "input", "context": "input", "surfaces": ["web"], "keys": ["mod+enter"], "keysMac": ["mod+enter", "ctrl+enter"], "title": { "en": "Queue for the next turn (during a reply)", "zh": "排到下一轮（回复进行中时）" } },

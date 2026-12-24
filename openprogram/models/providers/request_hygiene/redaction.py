@@ -4,20 +4,26 @@ Before a request leaves, every API key, token, password and private key in the
 system prompt, messages and tool definitions is replaced by a placeholder such
 as ``[[SECRET_3f9a1c2b]]``. The reply gets the real values back in text,
 thinking and tool-call arguments, so the transcript and the tools the model
-calls see the original values. ``secret_shapes`` says what counts as a secret.
+calls see the original values. ``state/secrets/shapes.py`` says what counts as
+a secret, ``state/secrets/choices.py`` what the user added and what the model
+may see, and ``state/secrets/hidden.py`` keeps what was hidden where, without
+the values.
 
 It applies where every model call passes (``streaming/stream.py``,
 :func:`restored_events`), to the stream function a caller of the agent loop
 brings (:func:`redacting_stream_fn`) and to the model gateway's requests
-before they are routed (``models/gateway/masking.py``). A request that was
-redacted already holds nothing more to replace and passes through.
+before they are routed (``models/gateway/masking.py``). Requests that are no
+conversation, or that are passed on as an agent wrote them, are
+``raw_requests.py``'s. A request that was redacted already holds nothing more
+to replace and passes through.
 
 A placeholder is made from its value: an HMAC under a key kept in this
-profile's ``run-state`` folder. A value has the same placeholder in every
+profile (``choices.placeholder_key``). A value has the same placeholder in every
 request, whatever stands before it, so prompt caches keep working and text the
 provider wrote or sealed earlier (signed thinking, encrypted reasoning, a
-server-side summary) still names the right value. The values are kept in
-memory only, for requests that no longer contain them (:data:`_seen`).
+server-side summary) still names the right value. For requests that no longer
+contain them, values are kept in memory (:data:`_seen`), and those of a request
+with sealed text also encrypted in the profile (``hidden.kept``).
 
 On unless ``privacy.redact_requests`` is off. Mail addresses are replaced only
 with ``privacy.redact_emails`` on.
@@ -25,20 +31,18 @@ with ``privacy.redact_emails`` on.
 
 from __future__ import annotations
 
-import hashlib
-import hmac
 import json
-import os
 import re
-import secrets
 import threading
+import time
 import weakref
 from collections import OrderedDict
 from typing import Any, AsyncIterator, Callable, Iterator
 
 from pydantic import BaseModel
 
-from .secret_shapes import field_secret, secret_values
+from openprogram.state.secrets import choices, hidden
+from openprogram.state.secrets.shapes import Secret, field_secret, find_secrets
 
 _EMAIL = re.compile(r"(?<![\w.+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}\b")
 _PLACEHOLDER = re.compile(r"\[\[(?:SECRET|EMAIL)_[0-9a-f]{8}\]\]")
@@ -65,87 +69,148 @@ _SKIP_FIELDS = frozenset({
     "cache_control", "redacted", "raw", "caller",
 })
 
+# Names of strings a provider sealed, in a request's own JSON: never words.
+_SEALED_NAMES = frozenset({"encrypted_content", "signature", "thoughtSignature", "thought_signature", "b64_json"})
+
 # Every value replaced so far in this process, by its placeholder: a reply may
 # name one from sealed reasoning whose source has left the conversation.
 _SEEN_MOST = 4096
 _seen: "OrderedDict[str, str]" = OrderedDict()
-# What secret_values found in a long text, by its length and hash: a
+# What find_secrets found in a long text, by its length and hash: a
 # conversation's texts are read again for every request.
 _FOUND_MOST = 8192
-_found: "OrderedDict[tuple[int, int], tuple[str, ...]]" = OrderedDict()
+_found: "OrderedDict[tuple[int, int], tuple[Secret, ...]]" = OrderedDict()
 # Messages already replaced, by the id of the original (_replaced).
 _MESSAGES_MOST = 2048
 _messages: "OrderedDict[int, tuple[weakref.ref[Any], frozenset[str], Any]]" = OrderedDict()
+# Placeholders a reply named that stand for no known value, and those that are
+# text of a request themselves (a page about redaction): only the first are
+# errors in a tool call (misnamed_placeholder).
+_unknown: "OrderedDict[str, None]" = OrderedDict()
+_literal: "OrderedDict[str, None]" = OrderedDict()
 _lock = threading.Lock()
 _key: tuple[str, bytes] | None = None
 
 
 def _placeholder_key() -> bytes:
-    """This profile's key for placeholders, made on first use. A run that may
-    not touch the profile, or a folder that cannot be written, gets one for
-    this process."""
-    global _key
-    from openprogram.state.paths import get_state_dir
-    from openprogram.state.standalone import profile_closed
-
-    closed = profile_closed()
-    path = None if closed else get_state_dir() / "run-state" / "redaction.key"
-    with _lock:
-        if _key is not None and _key[0] == str(path or ""):
-            return _key[1]
-        key = b""
-        if path is not None:
-            try:
-                path.parent.mkdir(parents=True, exist_ok=True)
-                try:
-                    key = path.read_bytes()
-                except FileNotFoundError:
-                    from openprogram.host._platform.filesystem import publish_new_file
-
-                    part = path.with_name(f".redaction-{secrets.token_hex(8)}")
-                    descriptor = os.open(part, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
-                    with os.fdopen(descriptor, "wb") as handle:
-                        handle.write(secrets.token_bytes(32))
-                    try:
-                        publish_new_file(part, path)
-                    except FileExistsError:
-                        pass  # another process made it first
-                    finally:
-                        part.unlink(missing_ok=True)
-                    key = path.read_bytes()
-            except OSError:
-                key = b""
-        if len(key) != 32:
-            key = secrets.token_bytes(32)
-        _key = (str(path or ""), key)
-        return key
+    return choices.placeholder_key()
 
 
-def _values_in(text: str) -> tuple[str, ...]:
+def _secrets_in(text: str) -> tuple[Secret, ...]:
     if len(text) < 512:
-        return tuple(secret_values(text))
+        return tuple(find_secrets(text))
     known = (len(text), hash(text))
     with _lock:
         hit = _found.get(known)
         if hit is not None:
             _found.move_to_end(known)
             return hit
-    values = tuple(secret_values(text))
+    found = tuple(find_secrets(text))
     with _lock:
-        _found[known] = values
+        _found[known] = found
         while len(_found) > _FOUND_MOST:
             _found.popitem(last=False)
-    return values
+    return found
+
+
+# A placeholder stands inside a quoted string of source code or JSON: after an
+# opening quote that follows ``:``, ``=`` with spaces around it, ``=>`` or an
+# opening bracket. ``KEY="…"`` of a shell script takes a value as it is.
+_QUOTED = re.compile(r"""(?:[:,(\[{]\s{0,8}|\s=\s{1,8}|=>\s{0,8})(\\*)"\Z""")
+# The start of the line a placeholder stands in, where a value's other lines
+# need it too: a line a patch adds or removes, or an indented line of its own.
+_LINE_START = re.compile(r"(?:\A|\n)(?:(\+)[^\n]*|(-)|([ \t]+))\Z")
+# A placeholder a model changed: without its brackets, or with a space.
+_ALTERED = re.compile(r"(?<![A-Za-z0-9_])SECRET[_ -]([0-9a-f]{8})(?![A-Za-z0-9_])")
+#: How much of the text before a placeholder tells where it stands.
+_BEFORE = 200
+
+
+def fitted(value: str, before: str) -> str:
+    """``value`` as it has to stand after ``before``: a private key's line
+    breaks and a password's quotes escaped inside a string of JSON or source
+    code, the lines of a key given a patch's ``+`` or a block's indentation,
+    and a key taken from a string with its line breaks put back where it
+    stands alone. Every other value stands as it was found."""
+    if "\n" in value or re.search(r'(?<!\\)"', value):
+        quoted = _QUOTED.search(before)
+        if quoted is not None:
+            for _ in range(1 + len(quoted.group(1))):
+                value = json.dumps(value, ensure_ascii=False)[1:-1]
+            return value
+        line = _LINE_START.search(before)
+        start = next(filter(None, line.groups()), "") if line is not None else ""
+        following = value.split("\n")[1:]
+        if start and following and not all(text.startswith(start) for text in following):
+            return value.replace("\n", "\n" + start)
+    elif value.startswith("-----BEGIN") and "\\n" in value and (not before or before.endswith("\n")):
+        return value.replace("\\r", "").replace("\\n", "\n")
+    return value
+
+
+# A document written inside a command: what stands there is no shell word.
+_DOCUMENT = re.compile(r"<<|@['\"]\s*\n")
+
+
+def fitted_command(value: str, before: str, *, powershell: bool) -> str:
+    """``value`` as it has to stand in a shell command after ``before``, so
+    that the program gets the value itself: what a quoted word reads as its
+    end, a variable or an escape is escaped."""
+    quote = "" if _DOCUMENT.search(before) else _open_quote(before, powershell=powershell)
+    if quote == "'":
+        return fitted(value, before[-_BEFORE:]).replace("'", "''" if powershell else "'\\''")
+    if quote == '"' and "\n" not in value:
+        if before.endswith('\\"'):  # JSON in the word
+            value = json.dumps(value, ensure_ascii=False)[1:-1]
+        return re.sub(r'([`"$])', r"`\1", value) if powershell else re.sub(r'([\\"$`])', r"\\\1", value)
+    return fitted(value, before[-_BEFORE:])
+
+
+def _open_quote(before: str, *, powershell: bool) -> str:
+    """The quote a shell command that starts with ``before`` goes on inside, or ``""``."""
+    quote, skip = "", False
+    for char in before:
+        if skip:
+            skip = False
+        elif quote == "'":
+            quote = "" if char == "'" else quote
+        elif char == ("`" if powershell else "\\"):
+            skip = True
+        elif char == quote:
+            quote = ""
+        elif not quote and char in "'\"":
+            quote = char
+    return quote
+
+
+def _string_before(text: str) -> str:
+    """What stands before the end of ``text`` in the JSON string it breaks
+    off in, decoded; ``text`` is the end of a longer JSON text."""
+    opening = None
+    for match in re.finditer(r'\\.|"', text, re.DOTALL):
+        if match.group(0) == '"':
+            opening = match.end() if opening is None or opening == -1 else -1
+    part = text[opening:] if opening not in (None, -1) else text
+    for start in range(min(7, len(part) + 1)):  # the cut may stand inside an escape
+        try:
+            return json.loads(f'"{part[start:]}"')
+        except ValueError:
+            continue
+    return ""
 
 
 class Vault:
     """The real values one provider call replaced, by their placeholders."""
 
-    def __init__(self, *, emails: bool = False) -> None:
+    def __init__(self, *, emails: bool = False, allowed: frozenset[str] = frozenset()) -> None:
         self._emails = emails
+        self._allowed = allowed
+        self._shown: set[str] = set()  # values the user lets the model see
         self._by_value: dict[str, str] = {}
         self._by_placeholder: dict[str, str] = {}
         self._pattern: re.Pattern[str] | None = None
+        #: What was found, by placeholder id: ``hidden.note`` takes it.
+        self.found: dict[str, dict[str, Any]] = {}
 
     def __bool__(self) -> bool:
         return bool(self._by_value)
@@ -153,17 +218,22 @@ class Vault:
     def values(self) -> frozenset[str]:
         return frozenset(self._by_value)
 
-    def add(self, value: str, kind: str = "SECRET") -> None:
+    def add(self, value: str, kind: str = "named", *, name: str = "", place: str = "") -> None:
         """Replace ``value`` from now on, wherever it stands."""
-        if value in self._by_value:
+        if value in self._by_value or value in self._shown:
             return
-        mac = hmac.new(_placeholder_key(), value.encode("utf-8", "surrogatepass"), hashlib.sha256).hexdigest()
+        mac = choices.digest(value, _placeholder_key())
+        if mac in self._allowed:
+            self._shown.add(value)
+            return
+        prefix = "EMAIL" if kind == "email" else "SECRET"
         for at in range(0, len(mac) - 8):
-            placeholder = f"[[{kind}_{mac[at:at + 8]}]]"
+            placeholder = f"[[{prefix}_{mac[at:at + 8]}]]"
             if self._by_placeholder.get(placeholder, value) == value:
                 break
         self._by_value[value] = placeholder
         self._by_placeholder[placeholder] = value
+        self.found[placeholder] = {"value": value, "digest": mac, "kind": kind, "name": name, "place": place}
         self._pattern = None
         with _lock:
             _seen[placeholder] = value
@@ -171,13 +241,17 @@ class Vault:
             while len(_seen) > _SEEN_MOST:
                 _seen.popitem(last=False)
 
-    def collect(self, text: str) -> None:
+    def collect(self, text: str, place: str = "") -> None:
         """Take every secret in ``text`` into the vault."""
-        for value in _values_in(text):
-            self.add(value)
+        if place != "reply" and "[[" in text:
+            _remember(_literal, _PLACEHOLDER.findall(text))
+        for value, name in choices.own_values(text):
+            self.add(value, "own", name=name, place=place)
+        for secret in _secrets_in(text):
+            self.add(secret.value, secret.kind, name=secret.name, place=place)
         if self._emails and "@" in text:
             for match in _EMAIL.finditer(text):
-                self.add(match.group(0), "EMAIL")
+                self.add(match.group(0), "email", place=place)
 
     def hide(self, text: str) -> str:
         """``text`` with every value of the vault as its placeholder, also
@@ -199,20 +273,83 @@ class Vault:
         value = self._by_placeholder.get(placeholder)
         if value is None:
             with _lock:
-                value = _seen.get(placeholder, placeholder)
+                value = _seen.get(placeholder)
+        if value is None:
+            value = hidden.kept(placeholder)
+            if value is None:
+                _remember(_unknown, [placeholder])
+                return placeholder
+            with _lock:
+                _seen[placeholder] = value
         return value
 
-    def restore(self, text: str) -> str:
+    def restore(self, text: str, before: str = "") -> str:
+        """``text`` with the real values. ``before``: the end of the text it
+        continues."""
         if not text or "[[" not in text:
             return text
-        return _PLACEHOLDER.sub(lambda m: self._value(m.group(0)), text)
+        return _PLACEHOLDER.sub(lambda m: fitted(
+            self._value(m.group(0)), (before + text[max(0, m.start() - _BEFORE):m.start()])[-_BEFORE:]), text)
 
-    def restore_json(self, text: str) -> str:
+    def restore_json(self, text: str, before: str = "") -> str:
         """:meth:`restore` inside a JSON text: a private key's line breaks and
         a password's quotes keep it valid."""
         if not text or "[[" not in text:
             return text
-        return _PLACEHOLDER.sub(lambda m: json.dumps(self._value(m.group(0)), ensure_ascii=False)[1:-1], text)
+
+        def value(match: re.Match[str]) -> str:
+            ahead = (before + text[max(0, match.start() - _BEFORE):match.start()])[-_BEFORE:]
+            return json.dumps(fitted(self._value(match.group(0)), _string_before(ahead)), ensure_ascii=False)[1:-1]
+        return _PLACEHOLDER.sub(value, text)
+
+
+    def restore_command(self, command: str) -> str:
+        """:meth:`restore` in a shell command (:func:`fitted_command`)."""
+        from openprogram.host._platform.command_shell import resolve_shell
+
+        def value(match: re.Match[str]) -> str:
+            real = self._value(match.group(0))
+            if real == match.group(0) or real.isalnum():
+                return real
+            return fitted_command(real, command[:match.start()], powershell=bool(resolve_shell().is_powershell))
+        return _PLACEHOLDER.sub(value, command)
+
+
+def _remember(held: "OrderedDict[str, None]", placeholders: list[str]) -> None:
+    with _lock:
+        for placeholder in placeholders:
+            held[placeholder] = None
+            held.move_to_end(placeholder)
+        while len(held) > _SEEN_MOST:
+            held.popitem(last=False)
+
+
+def misnamed_placeholder(arguments: Any) -> str:
+    """Why a tool call must not run as the model wrote it: its arguments
+    still name a placeholder, which would end up in a file or a command in
+    place of the value. ``""`` for every other call, also where the
+    placeholder is text the conversation holds itself."""
+    if isinstance(arguments, dict):
+        return next(filter(None, map(misnamed_placeholder, arguments.values())), "")
+    if isinstance(arguments, (list, tuple)):
+        return next(filter(None, map(misnamed_placeholder, arguments)), "")
+    if not isinstance(arguments, str) or "SECRET" not in arguments and "[[EMAIL_" not in arguments:
+        return ""
+    for placeholder in _PLACEHOLDER.findall(arguments):
+        with _lock:
+            wrong = placeholder in _unknown and placeholder not in _literal
+        if wrong:
+            return (f"{placeholder} stands for no value in this conversation, so nothing was run. Read the file or "
+                    "message that holds the value again and copy its placeholder exactly. If this text itself is "
+                    "meant, send the same call again.")
+    for match in _ALTERED.finditer(_PLACEHOLDER.sub("", arguments)):
+        placeholder = f"[[SECRET_{match.group(1)}]]"
+        with _lock:
+            known = placeholder in _seen
+        if known:
+            return (f"The arguments hold {match.group(0)!r}, which is not replaced by the value, so nothing was run. "
+                    f"Write {placeholder} exactly, brackets included.")
+    return ""
 
 
 def map_strings(value: Any, fn: Callable[[str], str]) -> Any:
@@ -247,9 +384,11 @@ def _model_texts(value: Any, field: str = "") -> Iterator[tuple[str, str]]:
     :func:`map_strings` walks them; ``name`` is the dict key a string stands
     under, or empty. Signed thinking is left out: a value the model made up
     there was the provider's own already, and changing it breaks the
-    signature. A value known from elsewhere is still replaced in it."""
+    signature. A value known from elsewhere is still replaced in it. Files
+    in base64 are left out too."""
     if isinstance(value, str):
-        yield field, value
+        if not (value.startswith("data:") and ";base64," in value[:200]):
+            yield field, value
     elif isinstance(value, BaseModel):
         if getattr(value, "thinking_signature", None):
             return
@@ -257,8 +396,11 @@ def _model_texts(value: Any, field: str = "") -> Iterator[tuple[str, str]]:
             if name not in _SKIP_FIELDS:
                 yield from _model_texts(getattr(value, name))
     elif isinstance(value, dict):
+        if value.get("signature") and "thinking" in value or value.get("thought") and value.get("thoughtSignature"):
+            return
+        file = any(name in value for name in ("mime_type", "mimeType", "media_type"))
         for name, item in value.items():
-            if name != "encrypted_content":  # sealed by a provider, never words
+            if name not in _SEALED_NAMES and not (file and name == "data"):
                 yield from _model_texts(item, name if isinstance(name, str) else "")
     elif isinstance(value, list):
         for item in value:
@@ -278,27 +420,34 @@ class _DeltaRestorer:
 
     def __init__(self, vault: Vault) -> None:
         self._vault = vault
-        self._pending: dict[tuple[str, int], str] = {}
+        self._pending: dict[Any, str] = {}
+        self._before: dict[Any, str] = {}
 
-    def feed(self, kind: str, index: int, delta: str) -> str:
+    def feed(self, kind: str, index: Any, delta: str) -> str:
         key = (kind, index)
         text = self._pending.pop(key, "") + delta
         cut = _unfinished_tail(text)
         if cut < len(text):
             self._pending[key] = text[cut:]
             text = text[:cut]
-        return self._restored(kind, text)
+        return self._restored(kind, index, text)
 
-    def flush(self, kind: str, index: int) -> str:
-        return self._restored(kind, self._pending.pop((kind, index), ""))
+    def flush(self, kind: str, index: Any) -> str:
+        return self._restored(kind, index, self._pending.pop((kind, index), ""))
 
-    def _restored(self, kind: str, text: str) -> str:
+    def holds(self, kind: str, index: Any) -> bool:
+        return (kind, index) in self._pending
+
+    def _restored(self, kind: str, index: Any, text: str) -> str:
+        before = self._before.get((kind, index), "")
+        self._before[(kind, index)] = (before + text)[-_BEFORE:]
         # A tool call's deltas are pieces of its arguments' JSON text.
-        return self._vault.restore_json(text) if kind == "toolcall" else self._vault.restore(text)
+        return self._vault.restore_json(text, before) if kind == "toolcall" else self._vault.restore(text, before)
 
     def reset(self) -> None:
         """Forget every held tail: the reply they belonged to is void."""
         self._pending.clear()
+        self._before.clear()
 
 
 def _without_unfinished_tail(message: Any, index: int) -> Any:
@@ -319,19 +468,31 @@ def _without_unfinished_tail(message: Any, index: int) -> Any:
     return message.model_copy(update={"content": content})
 
 
-def collect_secrets(value: Any, vault: Vault) -> None:
+def collect_secrets(value: Any, vault: Vault, place: str = "") -> None:
     """Take every secret in ``value`` (a context, a JSON body) into ``vault``."""
     for name, text in _model_texts(value):
-        vault.collect(text)
+        vault.collect(text, place)
         secret = field_secret(name, text) if name else ""
         if secret:
-            vault.add(secret)
+            vault.add(secret, "named", name=name, place=place)
+
+
+def _collect_context(context: Any, vault: Vault) -> None:
+    """:func:`collect_secrets` of each part, noting which part it was. The
+    conversation comes first: a value it shares with a tool's description is
+    the conversation's."""
+    for message in context.messages:
+        role = getattr(message, "role", "")
+        place = {"user": "message", "assistant": "reply", "toolResult": "tool_result"}.get(role, "request")
+        collect_secrets(message, vault, place)
+    collect_secrets(context.system_prompt or "", vault, "instructions")
+    collect_secrets(context.tools, vault, "tools")
 
 
 def redact_context(context: Any, vault: Vault) -> Any:
     """``context`` with its secrets as placeholders, and the model told how to
     use them; ``context`` itself when it holds none."""
-    collect_secrets(context, vault)
+    _collect_context(context, vault)
     if not vault:
         return context
     system = vault.hide(context.system_prompt or "")
@@ -367,9 +528,88 @@ def redacted_text(text: str) -> str:
     return new_vault().redact(text) if redaction_enabled() else text
 
 
-def nothing_to_restore(vault: Vault) -> bool:
-    """No reply can hold a placeholder: this process has made none."""
-    return not vault and not _seen
+def _sealed(value: Any) -> bool:
+    """Whether a request carries text only its provider can read."""
+    if isinstance(value, BaseModel):
+        return any(getattr(value, name, None) for name in ("thinking_signature", "encrypted_content")) or any(
+            _sealed(getattr(value, name)) for name in type(value).model_fields if name not in _SKIP_FIELDS)
+    if isinstance(value, dict):
+        return bool(value.get("encrypted_content") or value.get("signature") or value.get("thoughtSignature")) \
+            or any(_sealed(item) for item in value.values() if isinstance(item, (dict, list, BaseModel)))
+    if isinstance(value, list):
+        return any(_sealed(item) for item in value)
+    return False
+
+
+# Conversations whose kept values this process has read, and the day it did.
+_recalled: dict[str, str] = {}
+
+
+def _recall(session: str) -> None:
+    """Read what an earlier process kept for ``session``'s sealed text, before its first
+    request of a day; what is read counts as used."""
+    today = time.strftime("%Y-%m-%d")
+    if not session or _recalled.get(session) == today:
+        return
+    _recalled[session] = today
+    kept = hidden.kept_values(session)
+    if kept:
+        hidden.still_used(session)
+    for placeholder, value in kept.items():
+        with _lock:
+            _seen.setdefault(placeholder, value)
+
+
+def nothing_to_restore(vault: Vault, request: Any = None) -> bool:
+    """No reply can hold a placeholder: the request has none, this process
+    has made none, and nothing in it is sealed."""
+    return not vault and not _seen and not _sealed(request)
+
+
+def note_hidden(vault: Vault, request: Any, *, agent: str = "", keep: bool = False) -> None:
+    """Record what this request hid: under its conversation, or under
+    ``agent`` for one of the model gateway. The values are not recorded."""
+    if not vault:
+        return
+    session = f"{hidden.AGENT}{agent}" if agent else _session()
+    private = bool(session) and not agent and _is_private(session)
+    hidden.note(session, vault.found, private=private, keep=keep or _sealed(request))
+
+
+def prepared(context: Any) -> tuple[Any, Vault | None]:
+    """A conversation's request as it leaves, and the vault its reply is
+    restored with: ``None`` when there is nothing to put back. It reads the
+    disk and long texts, so a caller on an event loop runs it on a thread."""
+    if not redaction_enabled():
+        return context, None
+    vault = new_vault()
+    sent = redact_context(context, vault)
+    if _sealed(context):
+        _recall(_session())
+    if nothing_to_restore(vault, context):
+        return context, None
+    note_hidden(vault, context)
+    return sent, vault
+
+
+def _session() -> str:
+    from ..usage_port import request_context
+
+    return getattr(request_context(), "session_id", None) or ""
+
+
+def _session_field(session: str, name: str) -> Any:
+    """A field of the conversation's record; ``None`` when it has none, or there is no such conversation."""
+    from openprogram.state.store.session.session_store import default_store
+
+    return (default_store().get_session(session) or {}).get(name)
+
+
+def _is_private(session: str) -> bool:
+    try:
+        return bool(_session_field(session, "private"))
+    except Exception:  # noqa: BLE001 - not known: treated as private, so nothing of it is stored
+        return True
 
 
 def redacting_stream_fn(base_stream_fn: Callable[..., Any]) -> Callable[..., Any]:
@@ -377,13 +617,27 @@ def redacting_stream_fn(base_stream_fn: Callable[..., Any]) -> Callable[..., Any
     back restored events. A request with nothing to redact passes through."""
 
     def _fn(model: Any, context: Any, options: Any):
-        vault = new_vault()
-        redacted = redact_context(context, vault)
-        if nothing_to_restore(vault):
+        redacted, vault = prepared(context)
+        if vault is None:
             return base_stream_fn(model, context, options)
         return restoring_stream(base_stream_fn(model, redacted, options), vault)
 
     return _fn
+
+
+def _commands_restored(value: Any, vault: Vault) -> Any:
+    """``value`` (a tool call, or a message with some) with the real values in the shell commands its calls run."""
+    arguments = getattr(value, "arguments", None)
+    if isinstance(arguments, dict):
+        commands = {name: vault.restore_command(text) for name in ("command", "cmd")
+                    if isinstance(text := arguments.get(name), str) and "[[" in text}
+        return value.model_copy(update={"arguments": {**arguments, **commands}}) if commands else value
+    content = getattr(value, "content", None)
+    if isinstance(content, list):
+        blocks = [_commands_restored(block, vault) for block in content]
+        if any(new is not old for new, old in zip(blocks, content)):
+            return value.model_copy(update={"content": blocks})
+    return value
 
 
 async def restored_events(inner: Any, vault: Vault) -> AsyncIterator[Any]:
@@ -405,7 +659,7 @@ async def restored_events(inner: Any, vault: Vault) -> AsyncIterator[Any]:
         update: dict[str, Any] = {}
         for name in ("partial", "message", "error", "tool_call", "server_tool", "value"):
             if hasattr(ev, name):
-                update[name] = map_strings(getattr(ev, name), restore)
+                update[name] = map_strings(_commands_restored(getattr(ev, name), vault), restore)
         if isinstance(getattr(ev, "content", None), str):
             update["content"] = restore(ev.content)
         if ev.type in ("text_delta", "thinking_delta", "toolcall_delta"):
@@ -473,18 +727,38 @@ def redaction_enabled() -> bool:
     return _setting("redact_requests", True)
 
 
+def _project() -> str:
+    session = _session()
+    try:
+        return str(_session_field(session, "project_id") or "") if session else ""
+    except Exception:  # noqa: BLE001 - not known: nothing allowed for a project applies
+        return ""
+
+
 def new_vault() -> Vault:
-    """An empty vault that follows the settings."""
-    return Vault(emails=_setting("redact_emails", False))
+    """An empty vault that follows the settings and what the user allows here."""
+    from ..usage_port import request_context
+
+    allowed = choices.allowed_digests(_project)
+    here = request_context()
+    session, execution = getattr(here, "session_id", None), getattr(here, "execution_id", None)
+    if session and execution:
+        allowed |= hidden.once_digests(session, execution)
+    return Vault(emails=_setting("redact_emails", False), allowed=allowed)
 
 
 __all__ = [
     "NOTE",
     "Vault",
     "collect_secrets",
+    "fitted",
+    "fitted_command",
     "map_strings",
+    "misnamed_placeholder",
     "new_vault",
+    "note_hidden",
     "nothing_to_restore",
+    "prepared",
     "redact_context",
     "redacted_text",
     "redacting_stream_fn",

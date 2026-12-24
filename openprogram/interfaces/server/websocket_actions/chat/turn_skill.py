@@ -102,6 +102,7 @@ def _expand_skill_command(req: _ChatRequest) -> tuple[str, str] | None:
         req.skill_activation = (
             f"Activating skill: **{skill_name}**\n\n"
             f"{skill_md}\n\n"
+            f"{_skill_files_note(resolved, req.session_id)}"
             f"---\n\n"
         )
         # allowed-tools enforcement — if the skill declares an explicit
@@ -113,6 +114,25 @@ def _expand_skill_command(req: _ChatRequest) -> tuple[str, str] | None:
     except Exception as _skill_err:
         return "skill_load_failed", f"/skill load failed: {_skill_err}"
     return None
+
+
+def _skill_files_note(skill, session_id: str | None) -> str:
+    """Where the files beside SKILL.md are, as the ``skill`` tool says it; "" for a skill without any."""
+    import os
+
+    from openprogram.extensions.skills.loader import skill_resource_tree
+    from openprogram.host.machines import MachineError, resolve_for_session
+
+    if not skill_resource_tree(skill):
+        return ""
+    try:
+        remote = resolve_for_session(session_id).remote_shell if session_id else False
+    except MachineError:
+        remote = False
+    if remote:
+        return (f"The files of this skill are on this computer. Call the skill tool with name={skill.name!r}: "
+                "it copies them to the machine this conversation works on and gives their directory there.\n\n")
+    return f"The directory of this skill is {os.path.dirname(skill.path)}\n\n"
 
 
 def _skill_model_text(req: _ChatRequest) -> str | None:

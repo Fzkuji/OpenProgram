@@ -1,8 +1,12 @@
 import { execFile } from 'child_process';
+import { homedir } from 'node:os';
+import { resolve } from 'node:path';
 import { BackendClient } from '../ws/client.js';
 import type { ForkPayload, RetryPayload, SteerPayload } from '../ws/wire.generated.js';
 import type { PermissionMode, PickerKind, ThinkingEffort } from '../screens/repl/types.js';
 import { allSlashCommands } from './registry.js';
+import { askWorker } from './controlRequests.js';
+import { cancelSignIn, connectServer, serverLine, serverText, signInAgain, type McpServer } from './mcpConnect.js';
 import { backendBase, backendFetch, openInBrowser, webUiUrls } from '../utils/backend.js';
 
 /** An execution command typed as a slash command, with its payload. */
@@ -37,6 +41,8 @@ export interface SlashContext {
   setThinkingEffort?: (effort: ThinkingEffort) => void;
   /** Current permission tier shown on the bottom bar and sent with chat turns. */
   currentPermissionMode?: PermissionMode;
+  /** `/model TEXT`: Auto, provider/model, or the id or name of an enabled model. */
+  switchModel: (text: string) => void;
   /** Set the permission tier. */
   setPermissionMode?: (mode: PermissionMode) => void;
   /** Toggle the terminal-bell-on-long-turn-complete flag. */
@@ -121,34 +127,34 @@ const tokenize = (s: string): string[] => {
   return tokens;
 };
 
+const expandHome = (path: string): string => path.replace(/^~(?=$|[\\/])/, homedir());
+
+/** The project an MCP server is limited to, by id, name or folder; `all` for none. */
+async function projectNamed(client: BackendClient, wanted: string): Promise<{ ids: string[] } | { error: string }> {
+  if (wanted.toLowerCase() === 'all') return { ids: [] };
+  const reply = await askWorker<{ projects?: Array<{ id: string; name?: string; path?: string | null }> }>(
+    client, { action: 'list_projects' }, 'projects_list', 20_000,
+  );
+  if (!reply.ok) return { error: reply.reason };
+  const projects = reply.data.projects ?? [];
+  const folder = resolve(expandHome(wanted));
+  const same = (a: string, b: string) => (process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b);
+  for (const found of [
+    projects.filter((project) => project.id === wanted),
+    projects.filter((project) => project.path && same(resolve(project.path), folder)),
+    projects.filter((project) => project.name === wanted),
+  ]) if (found.length === 1) return { ids: [found[0]!.id] };
+  return { error: `'${wanted}' is no project here. /project lists them.` };
+}
+
 const requestError = (error: unknown): string =>
   error instanceof Error ? error.message : String(error);
-
-type McpServer = {
-  name: string;
-  enabled: boolean;
-  ready: boolean;
-  /** Not running; the first call of one of its tools starts it. */
-  standby?: boolean;
-  error: string | null;
-  /** What is known of the error's cause. */
-  error_detail?: string | null;
-  tool_count: number;
-  tools?: string[];
-};
 
 /** One row of the schema-driven settings list from /api/settings. */
 type SettingRow = {
   key: string;
   value?: unknown;
   choices?: string[];
-};
-
-const mcpState = (server: McpServer): string => {
-  if (!server.enabled || server.error === 'disabled') return 'disabled';
-  if (server.ready) return 'ready';
-  if (server.standby) return 'standby';
-  return server.error ? `error: ${server.error_detail || server.error}` : 'starting';
 };
 
 /**
@@ -394,11 +400,10 @@ export function handleSlash(line: string, ctx: SlashContext): boolean {
     case 'model': {
       // /model with no arg → picker; /model <id> → direct switch.
       if (args.length < 1) {
-        ctx.client.send({ action: 'list_models' });
         ctx.openPicker('model');
         return true;
       }
-      ctx.client.send({ action: 'switch_model', model: args[0]!, session_id: ctx.currentConversation });
+      ctx.switchModel(args.join(' '));
       return true;
     }
 
@@ -427,7 +432,6 @@ export function handleSlash(line: string, ctx: SlashContext): boolean {
               `${provider}: fetched ${d.fetched} models, added ${d.added} new ` +
               `(total custom: ${d.total_custom})`,
             );
-            ctx.client.send({ action: 'list_models' });
           }
         })
         .catch((e) => ctx.pushSystem(`Fetch error: ${e}`));
@@ -883,10 +887,8 @@ export function handleSlash(line: string, ctx: SlashContext): boolean {
             const data = await response.json() as { servers?: McpServer[] };
             const servers = data.servers ?? [];
             ctx.pushSystem(servers.length
-              ? `MCP servers:\n${servers.map((server) =>
-                `${server.ready || server.standby ? '✓' : '✗'} ${server.name} — ${mcpState(server)} (${server.tool_count} tools)`,
-              ).join('\n')}`
-              : 'MCP servers: none configured.');
+              ? `MCP servers:\n${servers.map(serverLine).join('\n')}`
+              : 'MCP servers: none configured. /mcp connect lists services to connect.');
           })
           .catch((error) => ctx.pushSystem(`MCP list failed: ${requestError(error)}`));
         return true;
@@ -899,10 +901,7 @@ export function handleSlash(line: string, ctx: SlashContext): boolean {
         void backendFetch(`${base}/${encodeURIComponent(name)}`)
           .then(async (response) => {
             if (!response.ok) throw new Error(`HTTP ${response.status}`);
-            const server = await response.json() as McpServer;
-            ctx.pushSystem(
-              `MCP server: ${server.name}\nstate: ${mcpState(server)}\ntools: ${(server.tools ?? []).join(', ') || 'none'}`,
-            );
+            ctx.pushSystem(serverText(await response.json() as McpServer));
           })
           .catch((error) => ctx.pushSystem(`MCP show failed: ${requestError(error)}`));
         return true;
@@ -912,30 +911,48 @@ export function handleSlash(line: string, ctx: SlashContext): boolean {
           ctx.pushSystem(`Usage: /mcp ${verb} <name>`);
           return true;
         }
-        const result = verb === 'restart' ? 'restarted' : `${verb}d`;
+        if (verb !== 'disable') {
+          const done = verb === 'restart' ? 'restarted' : 'enabled';
+          void connectServer(name, { path: `/api/mcp/servers/${encodeURIComponent(name)}/${verb}`, method: 'POST' }, ctx.pushSystem, done);
+          return true;
+        }
         void backendFetch(`${base}/${encodeURIComponent(name)}/${verb}`, { method: 'POST' })
           .then((response) => {
             if (!response.ok) throw new Error(`HTTP ${response.status}`);
-            ctx.pushSystem(`MCP server ${name} ${result}.`);
+            ctx.pushSystem(`MCP server ${name} ${verb}d.`);
           })
           .catch((error) => ctx.pushSystem(`MCP ${verb} failed for ${name}: ${requestError(error)}`));
         return true;
       }
+      if (verb === 'cancel') {
+        if (name) void cancelSignIn(name, ctx.pushSystem);
+        else ctx.pushSystem('Usage: /mcp cancel <name>  (stop waiting for a sign-in)');
+        return true;
+      }
+      if (verb === 'signin') {
+        if (name) void signInAgain(name, ctx.pushSystem);
+        else ctx.pushSystem('Usage: /mcp signin <name>  (sign in again, also with another account)');
+        return true;
+      }
       if (verb === 'add') {
         if (!name) {
-          ctx.pushSystem('Usage: /mcp add <name> <command> [args…] [--env KEY=VALUE] [--timeout N] [--disabled]');
+          ctx.pushSystem('Usage: /mcp add <name> <command> [args…] [--env KEY=VALUE] [--timeout N] [--disabled]\n'
+            + '       /mcp add <name> <https://address> [--bearer TOKEN] [--disabled]   a remote server; without a token it signs in in the browser');
           return true;
         }
         const command: string[] = [];
         const env: Record<string, string> = {};
         let timeout = 30;
         let enabled = true;
+        let token = '';
         for (let i = 2; i < args.length; i++) {
           const value = args[i]!;
           if (value === '--disabled') {
             enabled = false;
           } else if (value === '--timeout' && args[i + 1]) {
             timeout = Number(args[++i]);
+          } else if (value === '--bearer' && args[i + 1]) {
+            token = args[++i]!;
           } else if (value === '--env' && args[i + 1]) {
             const item = args[++i]!;
             const split = item.indexOf('=');
@@ -952,29 +969,40 @@ export function handleSlash(line: string, ctx: SlashContext): boolean {
           ctx.pushSystem('MCP add requires a command and a positive --timeout.');
           return true;
         }
-        void backendFetch(base, {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ name, type: 'local', command, env, enabled, timeout_seconds: timeout }),
-        })
-          .then(async (response) => {
-            if (!response.ok) throw new Error(`HTTP ${response.status}`);
-            ctx.pushSystem(`MCP server ${name} added.`);
-          })
-          .catch((error) => ctx.pushSystem(`MCP add failed for ${name}: ${requestError(error)}`));
+        const isRemote = command.length === 1 && /^https?:\/\//i.test(command[0]!);
+        void connectServer(name, {
+          path: '/api/mcp/servers', method: 'POST',
+          body: isRemote
+            ? { name, type: 'http', url: command[0], auth: token ? { kind: 'bearer', token } : { kind: 'oauth', client_name: 'OpenProgram' }, enabled, timeout_seconds: timeout }
+            : { name, type: 'local', command, env, enabled, timeout_seconds: timeout },
+        }, ctx.pushSystem, 'added');
         return true;
       }
       if (verb === 'edit') {
         const [field, ...values] = args.slice(2);
         if (!name || !field || !values.length) {
-          ctx.pushSystem('Usage: /mcp edit <name> <command|timeout|tool-timeout|enabled|url|env> <value…>');
+          ctx.pushSystem('Usage: /mcp edit <name> <command|timeout|tool-timeout|enabled|keep-running|idle-minutes|url|env|project|cwd> <value…>\n'
+            + 'project takes a name or a folder, or `all`; cwd, tool-timeout and idle-minutes take `default` too.');
           return true;
         }
         let body: Record<string, unknown> | null = null;
+        if (field === 'project') {
+          void projectNamed(ctx.client, values.join(' ')).then((project) => {
+            if ('error' in project) ctx.pushSystem(`MCP edit failed for ${name}: ${project.error}`);
+            else void connectServer(name, { path: `/api/mcp/servers/${encodeURIComponent(name)}`, method: 'PATCH', body: { projects: project.ids } }, ctx.pushSystem, 'updated');
+          });
+          return true;
+        }
+        if (field === 'cwd') body = { cwd: values[0] === 'default' ? '' : resolve(expandHome(values.join(' '))) };
         if (field === 'command') body = { type: 'local', command: values };
-        const seconds = Number(values[0]);
+        const isDefault = /^(tool-timeout|idle-minutes)$/.test(field) && values[0] === 'default';
+        const seconds = isDefault ? null : Number(values[0]);
         if (field === 'timeout') body = { timeout_seconds: seconds };
         if (field === 'tool-timeout') body = { tool_timeout_seconds: seconds };
+        if (field === 'idle-minutes') body = { idle_minutes: seconds };
+        if (field === 'keep-running' && /^(on|off|true|false)$/i.test(values[0]!)) {
+          body = { keep_running: /^(on|true)$/i.test(values[0]!) };
+        }
         if (field === 'enabled' && /^(true|false)$/i.test(values[0]!)) {
           body = { enabled: values[0]!.toLowerCase() === 'true' };
         }
@@ -983,20 +1011,11 @@ export function handleSlash(line: string, ctx: SlashContext): boolean {
           const split = values[0]!.indexOf('=');
           if (split > 0) body = { env: { [values[0]!.slice(0, split)]: values[0]!.slice(split + 1) } };
         }
-        if (!body || (field.endsWith('timeout') && !(Number.isFinite(seconds) && seconds > 0))) {
+        if (!body || (/timeout$|^idle/.test(field) && seconds !== null && !(Number.isFinite(seconds) && seconds > 0))) {
           ctx.pushSystem(`Invalid MCP edit field/value: ${field} ${values.join(' ')}`);
           return true;
         }
-        void backendFetch(`${base}/${encodeURIComponent(name)}`, {
-          method: 'PATCH',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify(body),
-        })
-          .then((response) => {
-            if (!response.ok) throw new Error(`HTTP ${response.status}`);
-            ctx.pushSystem(`MCP server ${name} updated.`);
-          })
-          .catch((error) => ctx.pushSystem(`MCP edit failed for ${name}: ${requestError(error)}`));
+        void connectServer(name, { path: `/api/mcp/servers/${encodeURIComponent(name)}`, method: 'PATCH', body }, ctx.pushSystem, 'updated');
         return true;
       }
       if (verb === 'remove' || verb === 'rm' || verb === 'delete') {
@@ -1012,7 +1031,7 @@ export function handleSlash(line: string, ctx: SlashContext): boolean {
           .catch((error) => ctx.pushSystem(`MCP remove failed for ${name}: ${requestError(error)}`));
         return true;
       }
-      ctx.pushSystem('Usage: /mcp [list|show|add|edit|remove|restart|enable|disable] [name]');
+      ctx.pushSystem('Usage: /mcp [list|show|connect|add|edit|remove|restart|enable|disable|signin|finish|cancel] [name]');
       return true;
     }
 

@@ -1,6 +1,6 @@
 <title>Private chat</title>
 <meta name="description" content="How a conversation that is deleted when it is closed is kept out of every place that stores conversations.">
-<meta name="covers" content="openprogram/interfaces/server/server_runtime/private_chats.py apps/web/lib/chat/private-chats.ts apps/web/lib/chat/private-chat-end.ts">
+<meta name="covers" content="openprogram/interfaces/server/server_runtime/private_chats.py apps/web/lib/chat/private-chats.ts apps/web/lib/chat/private-chat-end.ts openprogram/runtime/harnesses/session_removal.py apps/web/components/chat/composer/state/use-private-chat.ts openprogram/interfaces/cli/print_mode/print_private.py">
 <h1>Private chat</h1>
 <p>A private chat is an ordinary conversation with the session field <code translate="no">private</code>, set with its first message. It runs like any other and is deleted when it is closed. Use: <a href="../../../../interfaces/web.html#private-chat">Web UI</a>.</p>
 
@@ -23,8 +23,12 @@
 <tr><th scope="row">Pinned resources, browser pages</th><td>Removed at the end</td><td><code translate="no">session-resources.db</code></td></tr>
 <tr><th scope="row">Conversations its agent starts, copies and forks</th><td>Private too. One an agent started ends with it</td><td><code translate="no">private_of</code></td></tr>
 <tr><th scope="row">Sessions of Claude Code, Codex, Antigravity CLI</th><td>Kept while it is open, to resume; then deleted for good, tried again while the tool still has the file open. Waiting ids: <code translate="no">private-chats.json</code></td><td><code translate="no">models/usage/harnesses/manage.py</code></td></tr>
+<tr><th scope="row">Sessions of agents over ACP</th><td>Deleted with <code translate="no">session/delete</code> where the agent offers it (<code translate="no">sessionCapabilities.delete</code>), also on another machine; else with the agent's own command: <code translate="no">gemini --delete-session</code>, <code translate="no">hermes sessions delete</code>, <code translate="no">opencode session delete</code></td><td><code translate="no">runtime/harnesses/session_removal.py</code></td></tr>
 <tr><th scope="row">Claude Code's own memory</th><td>Off for its turns</td><td><code translate="no">CLAUDE_CODE_DISABLE_AUTO_MEMORY</code></td></tr>
+<tr><th scope="row">Codex's own memory</th><td>Neither read nor written for its threads</td><td><code translate="no">memories.use_memories</code>, <code translate="no">memories.generate_memories</code></td></tr>
+<tr><th scope="row">Side questions</th><td>In the window's memory, not in its storage</td><td><code translate="no">lib/chat/side-question.ts</code></td></tr>
 <tr><th scope="row">Browser storage: drafts, queue, attachments, long pastes, view state</th><td>Not written; the ids alone are stored</td><td><code translate="no">lib/chat/private-chats.ts</code></td></tr>
+<tr><th scope="row">Terminal input history and drafts</th><td>Kept in the process; not written</td><td><code translate="no">apps/cli/src/screens/repl/usePrivateChat.ts</code></td></tr>
 <tr><th scope="row">Usage ledger, trace analytics</th><td>Kept: ids, model, token counts, cost, no text</td><td>–</td></tr>
 </tbody>
 </table>
@@ -33,17 +37,24 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Case</th><th scope="col">What happens</th></tr></thead>
 <tbody>
-<tr><th scope="row">Its tab is closed</th><td>The window that held it waits 5 seconds, looks whether another window has the tab, then sends <code translate="no">delete_session</code></td></tr>
+<tr><th scope="row">A window has it open</th><td>The window says so with <code translate="no">private_chats_open</code>, on every connection and change; its ids are dropped when the connection ends</td></tr>
+<tr><th scope="row">Its tab is closed</th><td>The window that held it waits 5 seconds, looks whether another window has the tab, then sends <code translate="no">delete_session</code> with <code translate="no">unless_open</code>. The server answers <code translate="no">open</code> and keeps it while any other connection has it</td></tr>
 <tr><th scope="row">The window has no connection</th><td>Sent when the connection is back</td></tr>
-<tr><th scope="row">The Worker starts</th><td>Every private chat of the Worker before it is deleted</td></tr>
-<tr><th scope="row">24 hours without a turn</th><td>Deleted, unless a turn is running</td></tr>
+<tr><th scope="row">The terminal leaves it, or ends</th><td>Sent at once for a chat started there, also when the program gets a signal. Without an answer it says that the Worker deletes the chat later</td></tr>
+<tr><th scope="row">A <code translate="no">--print --private</code> call has written its output</th><td>Deleted by the Worker that ran the turn, or by the calling process when it ran the turn itself (<code translate="no">print_mode/print_private.py</code>). While the call waits it says that it has the chat open, also after a Worker restart</td></tr>
+<tr><th scope="row">The Worker starts</th><td>Windows and terminals connect again and name what they show; those chats go on. The others are deleted 5 minutes after the start</td></tr>
+<tr><th scope="row">24 hours without a turn</th><td>Deleted, unless a turn is running or a window has it open</td></tr>
+<tr><th scope="row">On a touch phone</th><td>Its tab stays after Back. Projects lists it under Open private chats, where it is opened again or ended (<code translate="no">components/phone/phone-private-chats.tsx</code>)</td></tr>
 </tbody>
 </table>
 
+<h2 id="hint">Agents that keep their copy</h2>
+<p><code translate="no">GET /api/harnesses</code> marks an installed agent whose session cannot be removed with <code translate="no">keepsPrivateCopy</code>. The hint of the button, of the mark and of the phone's switch names the agent the chat runs in, or every installed one of them while none is chosen.</p>
+<p>Whether an agent offers <code translate="no">session/delete</code> is known after its server has started once. Until then it counts as keeping its copy.</p>
+
 <h2 id="status">Implementation status</h2>
 <ul>
-<li>Sessions kept by Cursor, Hermes, DeepSeek Harness, Gemini CLI, the Antigravity app and every agent that runs over ACP (Grok Build, OpenCode, Pi, Goose, GitHub Copilot CLI, and those the person added) are not removed.</li>
-<li>Codex's own memory setting is left as the person set it.</li>
+<li>Cursor, the Antigravity app and Goose have no documented way to delete one session without a question on the terminal, so their copy stays.</li>
+<li>No per-session memory switch in Hermes and Gemini CLI (<a href="../../../../interfaces/web.html#private-chat">what the person can do</a>).</li>
 <li>While the chat is open, the index of outside agents' sessions may hold its first message.</li>
-<li>The terminal interface has no way to start one.</li>
 </ul>

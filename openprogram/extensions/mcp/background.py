@@ -11,22 +11,27 @@ button, ``write_stdin`` waits for it, and its end starts a notice turn
 (``runtime/conversation/process_notices.py``). This process is the supervisor
 of these records: it answers their doorbell and carries out a stop.
 
-A task of a remote server goes on when OpenProgram ends. Its record keeps the
-task's id, and :func:`resume` follows it again at the next start. Any other
-call ended with the connection, which its record then says.
+A task of a remote server goes on without a connection. It is followed through
+whichever connection the server has: a new one after a reconnect or a restart
+(:func:`server_connected`), also when a sign-in has to come first. When
+OpenProgram ends, its record keeps the task's id and :func:`resume` follows it
+at the next start. Any other call ended with the connection, which its record
+then says. A server that is removed or switched off ends its calls at once
+(:func:`end_calls`).
 """
 from __future__ import annotations
 
 import asyncio
 import concurrent.futures
 import contextlib
+import hashlib
 import json
 import logging
 import os
 import selectors
 import threading
 import time
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 from openprogram.host._platform.asyncio import worker_loop
 
@@ -41,9 +46,25 @@ CALL_WAIT_SECONDS = 120.0
 #: The least time between two progress lines written to a record.
 _RECORD_PROGRESS_SECONDS = 2.0
 _MAX_ARGUMENTS = 2000
+#: How long a remote task waits for a connection to its server. The server is
+#: asked to keep it that long (``client._TASK_TTL_MS``).
+_WAIT_FOR_SERVER_SECONDS = 24 * 3600.0
+#: How long a connected server may leave the question for a task unanswered.
+_UNANSWERED_SECONDS = 600.0
+#: How long the server is given to take the cancellation of its tasks.
+_CANCEL_SECONDS = 3.0
 
 #: ``kind`` of these records in the process store.
 RECORD_KIND = "mcp"
+
+
+#: Every call under way, by which a change of its server reaches it.
+_under_way: set["_Call"] = set()
+_under_way_lock = threading.Lock()
+
+
+class ServerGone(RuntimeError):
+    """The call's server was removed, switched off or replaced."""
 
 
 class Moved:
@@ -63,26 +84,108 @@ class _Call:
         self.title = title
         self.loop = loop
         self.task_id: Optional[str] = None
+        #: The session that created the task (``MCPClient.session_id``).
+        self.session_id: Optional[str] = None
         self.record_id: Optional[str] = None
         self.future: concurrent.futures.Future
         self._updates = updates
         self._caller = asyncio.get_running_loop()
         self._recorded_at = 0.0
+        self._address = client.config.url
+        self._reconnected = asyncio.Event()
+        self._gone = asyncio.Event()
+        self._gone_reason = ""
+        self._answered_at = 0.0
+        #: What the record says while no connection exists.
+        self.waiting_for = ""
 
     def start(self, arguments: dict | None, *, as_task: bool) -> None:
         async def carry_out():
             if as_task:
-                return await self.client.call_tool_task(
-                    self.tool_name, arguments, timeout_s=float("inf"),
-                    on_created=self._created, on_status=self._status)
+                created = await self.client.start_tool_task(self.tool_name, arguments)
+                self.session_id = self.client.session_id
+                self._created(created.taskId)
+                return await self._follow_to_end(created)
             return await self.client.call_tool(self.tool_name, arguments, on_progress=self._heard)
 
-        self.future = asyncio.run_coroutine_threadsafe(carry_out(), self.loop)
+        self._run(carry_out)
 
-    def follow(self, task_id: str) -> None:
-        self.task_id = task_id
-        self.future = asyncio.run_coroutine_threadsafe(
-            self.client.follow_task(task_id, on_status=self._status), self.loop)
+    def follow(self, task_id: str, session_id: str | None) -> None:
+        self.task_id, self.session_id = task_id, session_id
+        self._run(lambda: self._follow_to_end(None))
+
+    def _run(self, work: Callable[[], Any]) -> None:
+        async def until_done():
+            """The result of ``work``, or the end of its server, whichever comes first."""
+            answer, gone = asyncio.ensure_future(work()), asyncio.ensure_future(self._gone.wait())
+            try:
+                await asyncio.wait({answer, gone}, return_when=asyncio.FIRST_COMPLETED)
+                if not answer.done():
+                    raise ServerGone(self._gone_reason)
+                return answer.result()
+            finally:
+                for task in (answer, gone):
+                    task.cancel()
+                await asyncio.gather(answer, gone, return_exceptions=True)
+                with _under_way_lock:
+                    _under_way.discard(self)
+
+        with _under_way_lock:
+            _under_way.add(self)
+        self.future = asyncio.run_coroutine_threadsafe(until_done(), self.loop)
+
+    def end(self, reason: str) -> None:
+        """Called on the call's loop: its server is not there any more."""
+        self._gone_reason = reason
+        self._gone.set()
+
+    def continue_through(self, client: Any) -> None:
+        """Called on the call's loop: ``client`` is connected to the call's server."""
+        if client.config.url != self._address:
+            self.end("the address of the MCP server was changed while this call ran")
+            return
+        self.client = client
+        self._reconnected.set()
+
+    async def _follow_to_end(self, first: Any) -> Any:
+        """The task's result, through whichever connection its server has."""
+        from .client import unreachable
+
+        if not self.client.config.is_remote:  # the task ends with its process
+            return await self.client.follow_task(self.task_id, first=first, on_status=self._status)
+        self._answered_at = time.monotonic()
+        while True:
+            client = self.client
+            self._reconnected.clear()
+            if first is not None or client.is_ready:
+                await self._say_waiting("")
+                try:
+                    return await client.follow_task(
+                        self.task_id, first=first, on_status=self._status, unreachable_s=0.0,
+                        session_id=self.session_id)
+                except Exception as exc:
+                    if not unreachable(exc):
+                        raise
+                    first = None
+                    if client is self.client and client.is_ready:
+                        if time.monotonic() - self._answered_at > _UNANSWERED_SECONDS:
+                            raise
+                        await asyncio.sleep(1.0)  # connected, and the question was not answered
+            if self.client is client and not client.is_ready:
+                needs_sign_in = getattr(client, "error_kind", None) == "needs_reauth"
+                await self._say_waiting(
+                    f"waiting for a {'sign-in to' if needs_sign_in else 'connection to'} {client.config.name}")
+                try:
+                    await asyncio.wait_for(self._reconnected.wait(), _WAIT_FOR_SERVER_SECONDS)
+                except TimeoutError:
+                    raise ServerGone("the MCP server was not connected again within 24 hours") from None
+
+    async def _say_waiting(self, text: str) -> None:
+        if text == self.waiting_for:
+            return
+        self.waiting_for = text
+        if self.record_id is not None:
+            await asyncio.to_thread(_supervisor().say, self.record_id, text)
 
     def give_up(self) -> None:
         """Stop waiting, and tell the server to stop working."""
@@ -92,7 +195,7 @@ class _Call:
 
     async def _cancel_task(self) -> None:
         try:
-            await self.client.cancel_task(self.task_id)
+            await self.client.cancel_task(self.task_id, session_id=self.session_id)
         except Exception:  # noqa: BLE001 - it may have ended meanwhile, or cannot be cancelled
             _log.info("MCP task %s was not cancelled", self.task_id, exc_info=True)
 
@@ -103,6 +206,7 @@ class _Call:
             threading.Thread(target=_supervisor().note_task, args=(self,), daemon=True).start()
 
     async def _status(self, _status: str, message: str | None) -> None:
+        self._answered_at = time.monotonic()
         if message:
             await self._heard(0, None, message)
 
@@ -188,7 +292,8 @@ class _Supervisor:
             session_id=session_id, execution_id=execution_id, tool_call_id=tool_call_id, cwd=None, backend_id="mcp",
             command=f"{namespace_tool_name(server, running.tool_name)} {shown[:_MAX_ARGUMENTS]}")
         self._follow(record["id"], running, title=f"{running.title or running.tool_name} ({server})"[:120],
-                     kind=RECORD_KIND, mcp={"server": server, "tool": running.tool_name, "task_id": running.task_id})
+                     kind=RECORD_KIND, mcp={"server": server, "tool": running.tool_name, "task_id": running.task_id,
+                                            "session": running.session_id, "address": _address_digest(running.client)})
         return record["id"]
 
     def take_over(self, record: dict, running: _Call) -> None:
@@ -196,10 +301,13 @@ class _Supervisor:
         self._follow(record["id"], running, lost_at=None)
 
     def _follow(self, record_id: str, running: _Call, **fields: Any) -> None:
-        self.store.update(record_id, status="running", background=True, **self._identity(), **fields)
+        said = {"last_line": running.waiting_for} if running.waiting_for else {}
+        self.store.update(record_id, status="running", background=True, **self._identity(), **said, **fields)
         with self._lock:
             self._calls[record_id] = running
         running.record_id = record_id
+        if running.waiting_for != said.get("last_line", ""):
+            self.say(record_id, running.waiting_for)  # it changed meanwhile
         follow = asyncio.run_coroutine_threadsafe(self._until_its_end(record_id, running), running.loop)
         self._follows.add(follow)
         follow.add_done_callback(self._follows.discard)
@@ -211,19 +319,23 @@ class _Supervisor:
         places = getattr(running.client, "_call_sem", None) if running.task_id is None else None
         if places is not None:
             places.release()
-        status, code, text = "exited", 0, ""
+        status, code, text, kept = "exited", 0, "", {}
         try:
             result = await asyncio.wrap_future(running.future)
             converted = convert_call_result(result, server=running.client.config.name, tool_name=running.tool_name)
             code = 1 if converted.is_error else 0
-            text = "\n".join(_block_text(block) for block in converted.content)
+            if any(_is_image(block) for block in converted.content):
+                text, images = await asyncio.to_thread(self._with_images, record_id, converted.content)
+                kept = {"images": images} if images else {}
+            else:
+                text = "\n".join(_block_text(block) for block in converted.content)
         except asyncio.CancelledError:
             if not running.future.cancelled():
                 raise  # this loop ends
             status, code = "stopped", None
         except Exception as exc:  # noqa: BLE001 - the failure is the call's answer
             code, text = 1, f"[mcp error] {type(exc).__name__}: {exc}"
-        await asyncio.to_thread(self._end, record_id, status, code, text)
+        await asyncio.to_thread(self._end, record_id, status, code, text, **kept)
         if places is not None:
             await places.acquire()
 
@@ -231,9 +343,32 @@ class _Supervisor:
         try:
             record = self.store.get(running.record_id)
             if record is not None:
-                self.store.update(running.record_id, mcp={**record["mcp"], "task_id": running.task_id})
+                self.store.update(running.record_id, mcp={**record["mcp"], "task_id": running.task_id,
+                                                                    "session": running.session_id})
         except Exception:  # noqa: BLE001 - only a restart would have used it
             _log.warning("the task of background call %s was not recorded", running.record_id, exc_info=True)
+
+    def _with_images(self, record_id: str, content: list) -> tuple[str, list[dict]]:
+        """The result as text, and its images kept in the conversation's files.
+        The text names each by its path, for a model that takes no image."""
+        record = self.store.get(record_id) or {}
+        folder = _conversation_folder(record.get("session_id"))
+        lines, images = [], []
+        for block in content:
+            kept = _kept_image(folder, block) if _is_image(block) else None
+            if kept is not None:
+                images.append(kept)
+                lines.append(f"[{kept['mime']}, kept at {kept['path']}]")
+            else:
+                lines.append(_block_text(block))
+        return "\n".join(lines), images
+
+    def say(self, record_id: str, text: str) -> None:
+        """Show ``text`` as the call's last line."""
+        try:
+            self.store.update(record_id, last_line=text)
+        except Exception:  # noqa: BLE001 - the row is a view of the call
+            _log.debug("the state of background call %s not recorded", record_id, exc_info=True)
 
     def progress(self, record_id: str, progress: float, total: float | None, message: str | None) -> None:
         try:
@@ -243,13 +378,13 @@ class _Supervisor:
         except Exception:  # noqa: BLE001 - the row is a view of the call
             _log.debug("progress of background call %s not recorded", record_id, exc_info=True)
 
-    def _end(self, record_id: str, status: str, code: int | None, text: str) -> None:
+    def _end(self, record_id: str, status: str, code: int | None, text: str, **facts: Any) -> None:
         """Write how the call ended; whoever comes first does."""
         with self._lock:
             if self._calls.pop(record_id, None) is None:
                 return
         try:
-            end_record(self.store, record_id, status, code, text)
+            end_record(self.store, record_id, status, code, text, **facts)
         except KeyError:
             pass  # the record was removed
         self._bell.ring()
@@ -290,10 +425,37 @@ class _Supervisor:
             running.future.cancel()
 
 
-def end_record(store: Any, record_id: str, status: str, code: int | None, text: str) -> None:
+def end_record(store: Any, record_id: str, status: str, code: int | None, text: str, **facts: Any) -> None:
     if text:
         store.append_output(record_id, text.encode("utf-8", "replace") + b"\n")
-    store.update(record_id, status=status, exit_code=code, ended_at=time.time(), progress=None)
+    store.update(record_id, status=status, exit_code=code, ended_at=time.time(), progress=None, **facts)
+
+
+def _is_image(block: Any) -> bool:
+    return getattr(block, "type", None) == "image" and isinstance(getattr(block, "data", None), str)
+
+
+def _conversation_folder(session_id: str | None) -> Any:
+    if not session_id:
+        return None
+    try:
+        from openprogram.runtime.context.session_database import default_db
+        return default_db()._session_dir(session_id)  # noqa: SLF001
+    except Exception:  # noqa: BLE001 - the text says that there was an image
+        _log.warning("no folder for the images of a background MCP call", exc_info=True)
+        return None
+
+
+def _kept_image(folder: Any, block: Any) -> dict[str, str] | None:
+    from openprogram.state.store.session.files import media
+
+    kept = media.save(folder, block.data, block.mime_type)
+    return None if kept is None else {"path": kept["path"], "mime": kept["mime"]}
+
+
+def _address_digest(client: Any) -> str:
+    """Names the server's address without what it may hold of a credential."""
+    return hashlib.sha256(client.config.url.encode("utf-8", "surrogatepass")).hexdigest()[:16]
 
 
 def _block_text(block: Any) -> str:
@@ -313,6 +475,32 @@ def _supervisor() -> _Supervisor:
         if _current is None:
             _current = _Supervisor()
         return _current
+
+
+def _calls_of(server: str) -> list[_Call]:
+    with _under_way_lock:
+        return [call for call in _under_way if call.client.config.name == server]
+
+
+def server_connected(client: Any) -> None:
+    """``client`` is connected: tasks of its server are followed through it.
+    Called at each connection, from any thread."""
+    if not client.config.is_remote or not client.is_ready:
+        return
+    for call in _calls_of(client.config.name):
+        if call.task_id is not None and call.loop.is_running():
+            call.loop.call_soon_threadsafe(call.continue_through, client)
+
+
+async def end_calls(client: Any, reason: str) -> None:
+    """End the calls of a server that goes away, and have it cancel their tasks."""
+    calls = _calls_of(client.config.name)
+    for call in calls:
+        call.loop.call_soon_threadsafe(call.end, reason)
+    tasks = [client.cancel_task(call.task_id, session_id=call.session_id) for call in calls if call.task_id is not None and client.is_ready]
+    if tasks:
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True), _CANCEL_SECONDS)
 
 
 def suspend() -> None:
@@ -335,15 +523,15 @@ def _left_behind() -> list[dict]:
 
 
 async def resume(get_client: Any) -> None:
-    """Follow the tasks a former process left on remote servers; its other calls ended with it."""
-    from .client import available
-
+    """Follow the tasks a former process left on remote servers; its other calls ended with it.
+    A server that is not connected yet, as before a sign-in, is waited for."""
     for record in await asyncio.to_thread(_left_behind):
         about = record.get("mcp") or {}
         client = get_client(about.get("server"))
-        if about.get("task_id") and client is not None and client.config.is_remote and available(client):
+        if (about.get("task_id") and client is not None and client.config.is_remote and client.config.enabled
+                and about.get("address") in (None, _address_digest(client))):
             running = _Call(client, about["tool"], asyncio.get_running_loop())
-            running.follow(about["task_id"])
+            running.follow(about["task_id"], about.get("session"))
             try:
                 await asyncio.to_thread(_supervisor().take_over, record, running)
             except KeyError:  # its conversation was deleted meanwhile
@@ -356,4 +544,5 @@ async def resume(get_client: Any) -> None:
                 "OpenProgram ended while this call ran. Whether the server finished it is not known.")
 
 
-__all__ = ["CALL_WAIT_SECONDS", "Moved", "RECORD_KIND", "TASK_WAIT_SECONDS", "call", "resume", "suspend"]
+__all__ = ["CALL_WAIT_SECONDS", "Moved", "RECORD_KIND", "ServerGone", "TASK_WAIT_SECONDS", "call", "end_calls",
+           "resume", "server_connected", "suspend"]

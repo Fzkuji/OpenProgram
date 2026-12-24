@@ -183,7 +183,7 @@ _PAYLOAD_ENVELOPE_KEYS = frozenset({"version", "kind", "request", "tool_name", "
 _ADDED_REQUEST_DEFAULTS = {
     "last_round_text": "", "resumes_message_id": None, "automation": None,
     "recall_query": None, "detached": False, "starts_goal": False,
-    "channel_origin": None,
+    "channel_origin": None, "limit_continuation": None, "auto_choice": None, "model_switch": None,
 }
 
 

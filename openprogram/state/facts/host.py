@@ -24,6 +24,7 @@ FACTS = frozenset({
     "project_machine",
     "environment_refusal",
     "remote_folder",
+    "file_there",
     "read_violation",
 })
 
@@ -65,6 +66,12 @@ def remote_folder(machine: Any, path: str) -> str | None:
     return provider(machine, path)
 
 
+def file_there(operation: str) -> Callable[..., Any] | None:
+    """What reads (``inspect``) or writes (``apply``) a file named ``machine://<id>/<path>``."""
+    provider = _providers.get("file_there")
+    return provider(operation) if provider else None
+
+
 def read_violation(path: str) -> str | None:
     """Why the sandbox in force refuses to read ``path``, or None."""
     provider = _providers.get("read_violation")
@@ -74,6 +81,7 @@ def read_violation(path: str) -> str | None:
 __all__ = [
     "FACTS",
     "environment_refusal",
+    "file_there",
     "machine",
     "project_machine",
     "read_violation",

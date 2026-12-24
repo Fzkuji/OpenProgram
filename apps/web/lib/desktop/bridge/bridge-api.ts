@@ -43,11 +43,16 @@ export interface DesktopBridge {
   setLanguage?(language: string): void;
   /** Folders and files the system asks the App to open. Absent in older shells. */
   onOpenPath?(cb: (target: OpenPathPayload) => void): () => void;
+  /** A settings page the App asks for, as "voice". Absent in older shells. */
+  onOpenSettings?(cb: (page: string) => void): () => void;
   /** Keep this window above the others; without a value, whether it is. Windows only. */
   pinWindow?(pinned?: boolean): Promise<boolean>;
   /** Open the App at sign-in; without a value, whether it does. Windows only;
    *  null where this App cannot be started so (a source checkout). */
   startAtLogin?(enabled?: boolean): Promise<boolean | null>;
+  /** "Open with OpenProgram" in the Explorer menu; without a value, whether it is
+   *  on. Windows only; null where this App has no such entry (a source checkout). */
+  explorerMenu?(enabled?: boolean): Promise<boolean | null>;
   /** Close this window (last tab closed → close window). */
   closeWindow?(): void;
   /** Move this window by a pixel delta (single-tab drag = move window). */
@@ -241,14 +246,17 @@ export interface DictationRun {
 
 export interface DesktopDictationApi {
   current(): Promise<DictationRun | null>;
-  /** Write the text at the cursor; null when done, else why it is on the clipboard instead. */
-  insert(payload: { id: number; text: string }): Promise<string | null>;
+  /** Write the text at the cursor; null when done, else why it is on the clipboard instead.
+   *  With `keep` the box stays open after the text was written, and the answer is "written". */
+  insert(payload: { id: number; text: string; keep?: boolean }): Promise<string | null>;
   /** The box shows an error and closes by itself a little later. */
   failed(id: number): void;
   close(): void;
+  /** Close the box and open a settings page in the App's window. Absent in older shells. */
+  openSettings?(page: string): void;
   /** A new run, or null when the box closed. */
   onRun(cb: (run: DictationRun | null) => void): () => void;
-  /** The shortcut was pressed again: the recording is done. */
+  /** The shortcut was pressed again, or released after it was held: the recording is done. */
   onFinish(cb: () => void): () => void;
 }
 
@@ -264,11 +272,23 @@ export interface CodeEditorList {
   editors: CodeEditor[];
   /** The id of the editor in use: the one chosen last, else the first found. */
   current: string | null;
+  /** The user's own editor, also while its program is missing. Absent in older shells. */
+  custom?: CustomCodeEditor | null;
+}
+
+/** An editor described by a command line with `{file}`, `{line}` and `{column}`. */
+export interface CustomCodeEditor {
+  name: string;
+  command: string;
 }
 
 export interface DesktopEditorsApi {
   list(): Promise<CodeEditorList>;
   choose(id: string): Promise<CodeEditorList>;
+  /** Add, change or (null) remove the user's own editor; `error` names what is wrong. Absent in older shells. */
+  setCustom?(editor: CustomCodeEditor | null): Promise<CodeEditorList & { ok: boolean; error?: string }>;
+  /** The system's dialog for a program; null when it was closed. */
+  pickProgram?(): Promise<string | null>;
   /** Open an absolute path, a file or a folder; false when nothing started. */
   open(path: string, options?: { editor?: string; line?: number; column?: number }): Promise<boolean>;
 }

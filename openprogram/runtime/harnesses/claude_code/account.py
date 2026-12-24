@@ -240,6 +240,34 @@ def key_env(config_dir: Optional[str] = None, cwd: Optional[str] = None) -> Opti
     return {"ANTHROPIC_API_KEY": key}
 
 
+def key_env_there(machine: Any, cwd: str) -> Optional[dict[str, str]]:
+    """:func:`key_env` for the Claude Code of a WSL distribution, which is this computer; None for
+    one on an SSH host, where no key of this computer goes."""
+    from openprogram.runtime.harnesses.claude_code import client
+    if machine.method != "wsl" or not (key := client.settings_key()):
+        return None
+    from openprogram.runtime.harnesses.models import read_harness
+    if read_harness("claude-code", machine=machine).get("ownSignIn") is not False:
+        return None
+    from openprogram.host.machines.remote import RemoteFS
+    fs = RemoteFS(machine)
+    for name in ("settings.json", "settings.local.json"):
+        try:
+            doc = json.loads(fs.read_bytes(f"{cwd.rstrip('/')}/.claude/{name}"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(doc, dict) and _signs_in(doc):
+            return None
+    return {"ANTHROPIC_API_KEY": key}
+
+
+def read_again_there(machine: Any) -> None:
+    """:func:`read_again` for the Claude Code of another machine."""
+    from openprogram.runtime.harnesses.models import read_harness
+    threading.Thread(target=read_harness, args=("claude-code",), kwargs={"refresh": True, "machine": machine},
+                     daemon=True, name="claude-code-account").start()
+
+
 def read_again(config_dir: Optional[str] = None) -> None:
     """Ask again in the background; a turn that begins meanwhile waits for that answer."""
     expire(config_dir)

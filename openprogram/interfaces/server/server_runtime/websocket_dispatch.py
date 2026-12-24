@@ -50,6 +50,13 @@ CONCURRENT_ACTIONS = frozenset({
     # Each waits for GitHub.
     "git_pull_requests",
     "git_pull_request",
+    "git_pull_request_changes",
+    "git_pull_request_prepare",
+    "git_pull_request_edit",
+    "git_pull_request_state",
+    "git_pull_request_review",
+    "git_pull_request_ready",
+    "git_pull_request_update",
     "git_pull_request_comment",
     "git_pull_request_thread",
     "git_pull_request_merge",
@@ -64,10 +71,12 @@ CONCURRENT_ACTIONS = frozenset({
     "project_file_info",
     "project_file_tree",
     "project_file_search",
+    "project_text_search",
     # Reading a harness can start its process; nothing waits behind it.
     "list_harnesses",
     # Updating a harness runs its installer for up to minutes.
     "update_harness",
+    "check_harness",
     # Cursor replay and session subscriptions never block ordered turns.
     "subscribe_sessions",
     "replay_frames",
@@ -460,7 +469,7 @@ async def _websocket_handler(ws):
                     # The connection's protocol and focus are recorded before
                     # any side task runs, as they would be in order.
                     _note_history_protocol(ws, cmd)
-                    if action == "search_messages":
+                    if action in _SUPERSEDED_SEARCHES:
                         _note_search(ws, cmd)
                     if action == "mark_session_read":
                         ws._focused_session_id = cmd.get("session_id") or None
@@ -518,6 +527,12 @@ async def _websocket_handler(ws):
         from openprogram.interfaces.server.websocket_actions.webtab import release_connection
 
         release_connection(ws)
+        from openprogram.interfaces.server.server_runtime import private_chats
+
+        private_chats.release(ws)
+        from openprogram.interfaces.server.websocket_actions.session.lifecycle import stop_side_questions
+
+        stop_side_questions(ws)
         await interface.application_windows(ws, {})
         from openprogram.interfaces.server.websocket_actions import embedded_window
 
@@ -679,16 +694,19 @@ def _note_shown(ws, cmd: dict) -> None:
         ws.take_text_of(session_id for session_id in shown if isinstance(session_id, str))
 
 
+#: Searches that a newer query of the same field ends.
+_SUPERSEDED_SEARCHES = frozenset({"search_messages", "project_file_search", "project_text_search"})
+
 #: How many search fields of one connection are remembered for superseding.
 _MAX_SEARCH_SCOPES = 8
 
 
 def _note_search(ws, cmd: dict) -> None:
-    """Record a ``search_messages`` frame when it is received.
+    """Record a frame of ``_SUPERSEDED_SEARCHES`` when it is received.
 
     Searches of a connection run one after another. ``search_scope`` names the
     search field a query was typed in; a newer query of the same field makes
-    the ones still waiting unnecessary. A frame without it is always run.
+    the ones before it unnecessary, waiting or running. A frame without it is always run.
     """
     scope = cmd.get("search_scope")
     if not isinstance(scope, str) or not scope:

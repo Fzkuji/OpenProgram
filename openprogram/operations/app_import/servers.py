@@ -42,6 +42,8 @@ class Converted:
     secrets: list[str] = field(default_factory=list)
     missing: list[str] = field(default_factory=list)
     cwd: str = ""
+    #: The server as its app writes it; a change of it is offered as an update.
+    written: Any = field(default=None, repr=False)
 
 
 def looks_secret(text: str) -> bool:
@@ -132,7 +134,7 @@ def converted(name: str, raw: Any, environ: Optional[Mapping[str, str]] = None) 
     if values.missing or values.secrets:
         clean["enabled"] = False
     cwd = raw.get("cwd")
-    return Converted(entry, clean, values.secrets, values.missing, cwd if isinstance(cwd, str) else "")
+    return Converted(entry, clean, values.secrets, values.missing, cwd if isinstance(cwd, str) else "", raw)
 
 
 def _local(raw: dict[str, Any], values: _Values, entry: dict[str, Any], clean: dict[str, Any]) -> None:
@@ -177,7 +179,9 @@ def _remote(raw: dict[str, Any], address: str, values: _Values, entry: dict[str,
         named = name.lower() in _SECRET_HEADERS or is_secret_field_name(name)
         headers[name], kept[name] = values.of(name, value, named=named)
     same = {"type": "sse" if sse else "http"}
-    if raw.get("auth") == "oauth" or isinstance(raw.get("oauth"), dict):
+    if not written:
+        # Without a credential of its own the server is asked: one that needs a
+        # sign-in answers 401 and gets the button for it, any other one connects.
         same["auth"] = {"kind": "oauth"}
     entry.update(same, url=full, headers=headers)
     clean.update(same, url=shown or (_bare_address(full) if _HTTP_ADDRESS.match(full) else address), headers=kept)

@@ -167,3 +167,36 @@ def test_until_filter(client):
     d = client.get(f"/api/usage/summary?until={base + 1 * DAY}").json()
     assert d["totals"]["events"] == 2  # chat + exec on day 0
     assert d["totals"]["total_tokens"] == 660
+
+
+def test_the_sources_are_named_in_both_languages(client):
+    d = client.get("/api/usage/summary").json()
+    assert {row["kind"]: row["name"]["en"] for row in d["by_kind"]} == {
+        "chat": "Conversations", "exec": "Programs", "tool": "Tools that ask a model"}
+    assert d["kind_names"]["chat"] == {"en": "Conversations", "zh": "对话"}
+
+
+def test_every_kind_a_call_site_names_has_a_name():
+    import ast
+    import subprocess
+    from pathlib import Path
+
+    from openprogram.models.usage import event
+
+    assert event.call_kind_name("harness:codex") == "External agents · codex"
+    assert event.call_kind_name("memory:organize", 1) == "记忆 · 整理"
+    assert event.call_kind_name("something_new") == "something_new"
+    root = Path(__file__).resolve().parents[4]
+    listed = subprocess.run(["git", "grep", "-l", "-i", "call_kind", "--", "openprogram/*.py"], cwd=root,
+                            capture_output=True, text=True, check=True).stdout.split()
+    found = {value for name, value in vars(event).items() if name.startswith("CALL_KIND_") and isinstance(value, str)}
+    for path in listed:
+        for node in ast.walk(ast.parse((root / path).read_text(encoding="utf-8"))):
+            value = (node.value if isinstance(node, ast.keyword) and node.arg == "call_kind" else
+                     node.value if isinstance(node, ast.Assign) and any(
+                         isinstance(target, ast.Name) and target.id == "CALL_KIND" for target in node.targets) else
+                     node.args[0] if isinstance(node, ast.Call) and node.args and isinstance(node.func, ast.Name)
+                     and node.func.id == "build_background_llm" else None)
+            if isinstance(value, ast.Constant) and isinstance(value.value, str):
+                found.add(value.value)
+    assert found - event.CALL_KIND_NAMES.keys() == set()

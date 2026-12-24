@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sys
 from dataclasses import asdict
 from types import SimpleNamespace
 
@@ -292,6 +293,7 @@ def test_cli_presets_apply_and_global_check(tmp_path, monkeypatch, capsys):
 # ── 8. Sandbox daemon socket blocking, hook attribution & audit reader ───────
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="a Seatbelt profile names the sockets of macOS")
 def test_sandbox_blocks_privileged_daemon_sockets(tmp_path, monkeypatch):
     from openprogram.host import sandbox as _sb
 

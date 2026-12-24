@@ -56,3 +56,9 @@ test("commands that need a conversation warn and keep the draft without one", ()
 test("/rewind with arguments warns and keeps the draft", () => {
   assert.deepEqual(run("/rewind", "3").ok, false);
 });
+
+test("/voice starts or ends the voice conversation and sends nothing", () => {
+  let toggled = 0;
+  assert.deepEqual(run("/voice", "", { toggleVoice: () => { toggled += 1; } }), { ok: true, sent: [], toasts: [] });
+  assert.equal(toggled, 1);
+});

@@ -726,9 +726,10 @@ RECORDS_AT_ONCE = 40
 _OTHER_LINK = re.compile(r"\[\[([^\]]+)\]\]|\[([^\]]+)\]\((?!https?://)[^)]*\)")
 
 
-def save_records(c: Caller, texts: list[str], kind: str) -> None:
+def save_records(c: Caller, texts: list[str], kind: str) -> list[str]:
     """Keeps records another app has already written, at most ``RECORDS_AT_ONCE``,
-    as one change: in the memory of ``c``'s project, else the personal one."""
+    as one change: in the memory of ``c``'s project, else the personal one.
+    Returns their ids, by which :func:`forget` takes them back."""
     _enabled()
     lines = []
     for text in texts:
@@ -737,7 +738,7 @@ def save_records(c: Caller, texts: list[str], kind: str) -> None:
         if line:
             lines.append(line)
     if not lines:
-        return
+        return []
     from openprogram.state.memory import store
     root = c.project.root if c.project is not None else store.ensure()
     source = _said(c, "\n\n".join(lines))
@@ -747,6 +748,8 @@ def save_records(c: Caller, texts: list[str], kind: str) -> None:
             memory_changes=[{"op": "create_record", "content": line, "time": None, "destination": destination,
                              "sources": [{"source": source, "label": "import"}]} for line in lines],
             commit_message=f"memory: {len(lines)} records of {c.agent} imported", current_ref=source)
+    layer = "project:" if c.project is not None else ""
+    return [layer + said[1:said.index("]")] for line in lines if (said := _already(root, line))]
 
 
 def _already(root: Path, text: str) -> str:

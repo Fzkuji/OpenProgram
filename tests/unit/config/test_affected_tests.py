@@ -240,11 +240,14 @@ def test_cli_shared_sources_also_keep_their_existing_web_checks(tmp_path):
         "apps/web/lib/keybindings/core.ts": "",
         "apps/web/lib/vim/vim.ts": "",
         "apps/web/lib/chat/transcript/model/rows.ts": "",
+        "apps/web/lib/git/pull-requests.ts": "",
+        "apps/web/lib/models/auto-model.ts": "",
         "apps/web/tests/keys.test.mjs": "import '../lib/keybindings/core.ts';",
         "openprogram/state/user/keybinding_actions.json": "{}",
     })
     for change in ("apps/web/lib/keybindings/core.ts", "apps/web/lib/vim/vim.ts",
-                   "apps/web/lib/chat/transcript/model/rows.ts",
+                   "apps/web/lib/chat/transcript/model/rows.ts", "apps/web/lib/git/pull-requests.ts",
+                   "apps/web/lib/models/auto-model.ts",
                    "openprogram/state/user/keybinding_actions.json"):
         selection = select([change], tmp_path, files)
         assert CLI_TEST in commands(selection, tmp_path) and not selection.uncovered

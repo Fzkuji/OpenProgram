@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
 
@@ -139,4 +140,4 @@ def test_openclaw_paths(agent_home, monkeypatch) -> None:
     monkeypatch.setenv("OPENCLAW_STATE_DIR", "~/state")
     assert module.config_path() == agent_home / "oc" / "state" / "openclaw.json"  # ~ is OPENCLAW_HOME
     monkeypatch.setenv("OPENCLAW_CONFIG_PATH", "/x/openclaw.json")
-    assert str(module.config_path()) == "/x/openclaw.json"
+    assert module.config_path() == Path("/x/openclaw.json")

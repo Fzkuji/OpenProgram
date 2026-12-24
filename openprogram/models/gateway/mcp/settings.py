@@ -51,6 +51,7 @@ WRITABLE = {
     "search.default_provider": "the search a model that can't search the web is searched for with",
     "model_fallback.mode": "whether a request that fails on its model is sent on to the fallback models",
     "model_fallback.models": "the models a failed request is sent on to, in order",
+    "auto_model.exclude": "the enabled models Auto does not choose",
     "models.prompt_cache_ttl": "how long a provider keeps a prompt's cache",
     "context.auto_compact_percent": "how full a context window is before it is compacted",
     "context.auto_compact_token_limit": "the tokens at which a conversation is compacted at the latest, 0 for no limit",

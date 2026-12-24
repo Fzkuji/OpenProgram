@@ -11,7 +11,7 @@ installLoader();
 installDom({ pathname: "/chat" });
 
 const { lineInView } = await import("../../../lib/files/code-editors.ts");
-const { hunkFirstChange } = await import("../../../components/center-tabs/review/review-diff-rows.ts");
+const { hunkFirstChange, reviewRows, workingLine } = await import("../../../components/center-tabs/review/review-diff-rows.ts");
 
 function host(html) {
   const element = document.createElement("div");
@@ -40,4 +40,9 @@ test("a hunk opens at its first change", () => {
   assert.equal(hunkFirstChange({ new_start: 10, lines: [" a", " b", "-c", "+d"] }), 12);
   assert.equal(hunkFirstChange({ new_start: 1, lines: ["+a"] }), 1);
   assert.equal(hunkFirstChange({ new_start: 0, lines: ["-a"] }), 1);
+});
+
+test("each row of a diff names its line in the working file", () => {
+  const rows = reviewRows("@@ -10,4 +10,3 @@\n a\n-b\n-c\n+d\n e\n@@ -40,2 +39,1 @@\n f\n-g\n@@ -1,1 +0,0 @@\n-h\n");
+  assert.deepEqual(rows.map((row, index) => (row.kind === "hunk" ? "@" : workingLine(rows, index))), ["@", 10, 11, 11, 11, 12, "@", 39, 40, "@", 1]);
 });

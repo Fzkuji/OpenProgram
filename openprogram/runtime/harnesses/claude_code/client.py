@@ -137,6 +137,13 @@ def _login_dirs() -> list[str]:
         return resolved
 
 
+def forget_login_path() -> None:
+    """Ask the login shell again at the next search: a program was installed."""
+    global _login
+    with _login_lock:
+        _login = (0.0, [])
+
+
 def which_in_login_shell(name: str) -> Optional[str]:
     """Locate ``name`` on the cached login shell PATH (macOS/Linux) without spawning
     a fresh login shell per harness; on Windows, on the PATH the registry has now and in
@@ -367,10 +374,13 @@ def child_env(extra: Optional[dict[str, str]] = None) -> dict[str, str]:
 class ClaudeProcess:
     """One ``claude -p`` in stream-JSON mode."""
 
-    def __init__(self, argv: list[str], *, cwd: Optional[str] = None, env: Optional[dict[str, str]] = None) -> None:
+    def __init__(self, argv: list[str], *, cwd: Optional[str] = None, env: Optional[dict[str, str]] = None,
+                 program: Any = None) -> None:
         self.argv = argv
         self.cwd = cwd
         self.env = env
+        #: ``host.backend.program.Program`` when it runs on another machine; folder and environment are set there.
+        self.program = program
         self.messages: "queue.Queue[dict]" = queue.Queue()
         self._process: Optional[subprocess.Popen] = None
         self._stderr: deque[str] = deque(maxlen=40)
@@ -387,16 +397,22 @@ class ClaudeProcess:
 
     def start(self) -> None:
         from openprogram.host._platform.process_ownership import process_tree_popen_kwargs
-        env = child_env(self.env)
-        try:
-            argv = launch.start_argv(self.argv, env)
-        except launch.CommandLineError as exc:
-            raise ClaudeError(str(exc)) from exc
-        self._process = subprocess.Popen(
-            argv, cwd=self.cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            env=env, text=True, encoding="utf-8", errors="replace", bufsize=1,
-            **process_tree_popen_kwargs(),
-        )
+        options = {"text": True, "encoding": "utf-8", "errors": "replace", "bufsize": 1, **process_tree_popen_kwargs()}
+        if self.program is not None:
+            try:
+                self._process = self.program.popen(**options)
+            except RuntimeError as exc:
+                raise ClaudeError(str(exc)) from exc
+        else:
+            env = child_env(self.env)
+            try:
+                argv = launch.start_argv(self.argv, env)
+            except launch.CommandLineError as exc:
+                raise ClaudeError(str(exc)) from exc
+            self._process = subprocess.Popen(
+                argv, cwd=self.cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                env=env, **options,
+            )
         self._stderr_reader = threading.Thread(target=self._read_stderr, name="claude-stderr", daemon=True)
         self._stderr_reader.start()
         threading.Thread(target=self._read, name="claude-reader", daemon=True).start()
@@ -491,6 +507,11 @@ class ClaudeProcess:
             except subprocess.TimeoutExpired:
                 process.kill()
         self._close_pipes(process)
+        if self.program is not None:
+            try:
+                self.program.end()
+            except Exception:  # noqa: BLE001 - the next start for the conversation ends it
+                _log.info("Claude Code not ended on its machine", exc_info=True)
 
     def drop_pending(self) -> None:
         """Forget messages no turn is waiting for (a turn starts on an empty queue)."""
@@ -563,12 +584,17 @@ def stream_args(binary: str) -> list[str]:
             "--thinking", "adaptive", "--thinking-display", "summarized"]
 
 
-def read_listing(binary: str, config_dir: Optional[str] = None) -> dict:
+def read_listing(binary: str, config_dir: Optional[str] = None, machine: Any = None) -> dict:
     """What Claude Code offers and how it is signed in, from its ``initialize`` answer; no turn
-    runs. ``config_dir``: the config folder it is asked on, when not the one a plain ``claude`` uses."""
+    runs. ``config_dir``: the config folder it is asked on, when not the one a plain ``claude`` uses.
+    ``machine``: where ``binary`` is, when that is another machine."""
     import tempfile
     env = {"CLAUDE_CONFIG_DIR": config_dir} if config_dir else None
-    process = ClaudeProcess(stream_args(binary), cwd=tempfile.gettempdir(), env=env)
+    if machine is not None:
+        from openprogram.runtime.harnesses.machine import program
+        process = ClaudeProcess(stream_args(binary), program=program(machine, stream_args(binary), cwd="/tmp"))
+    else:
+        process = ClaudeProcess(stream_args(binary), cwd=tempfile.gettempdir(), env=env)
     process.start()
     try:
         return process.control({"subtype": "initialize"}, timeout=60)

@@ -7,6 +7,7 @@ import { hasPendingFirstAck } from "@/lib/chat/send/pending-user-text";
 import { forgetBranchList } from "@/lib/chat/branch-lists";
 import { forgetConversationDetails } from "@/lib/chat/conversation-details";
 import { forgetSessionGoal } from "@/lib/chat/goal-state";
+import { forgetSideQuestions } from "@/lib/chat/side-question";
 import { forgetQueuedSends, parkQueuedSends } from "@/lib/chat/send/send-queue";
 import { releaseSubAgentTranscripts } from "@/lib/chat/transcript/sub-agent-transcripts";
 import { showToast } from "@/lib/format-utils/toast";
@@ -120,6 +121,7 @@ export function forgetSessionAndRefocus(sessionId: string, options?: { alreadyRe
   forgetConversationDetails(sessionId);
   forgetBranchList(sessionId);
   forgetSessionGoal(sessionId);
+  forgetSideQuestions(sessionId);
   // Before the store changes, so nothing queued is sent to it. The chat may
   // be missing from the loaded part of the list and still have state here.
   if (!options?.alreadyRemoved) {

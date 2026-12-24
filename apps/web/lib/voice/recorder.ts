@@ -4,6 +4,8 @@
  * finished phrase (cut at a pause by PhraseSegmenter) to `onPhrase` as a
  * WAV blob. `onLevel` feeds the waveform strip about 20 times a second.
  */
+import { chosenMicrophone } from "./microphone-choice";
+import { reportDictating, reportDictationEnded } from "./microphone-use";
 import { PhraseSegmenter, encodeWav } from "./segmenter";
 
 const SAMPLE_RATE = 16_000;
@@ -26,16 +28,28 @@ export class VoiceRecorder {
   private segmenter: PhraseSegmenter | null = null;
   private restarted = false;
 
-  /** `deviceId` picks an input other than the system default. */
-  constructor(private readonly callbacks: RecorderCallbacks, private readonly deviceId?: string) {}
+  private readonly callbacks: RecorderCallbacks;
+  private readonly deviceId?: string;
+  private readonly dictates: boolean;
+
+  /** `deviceId` picks an input other than the one of Settings → Voice. `dictates`: what is said is written
+   *  down, so nothing else in any window listens or reads aloud meanwhile (microphone-use.ts). */
+  constructor(callbacks: RecorderCallbacks, deviceId?: string, dictates = false) {
+    this.callbacks = callbacks;
+    this.deviceId = deviceId;
+    this.dictates = dictates;
+  }
 
   async start(): Promise<void> {
+    // Absent on a page without a secure address.
+    if (!navigator.mediaDevices?.getUserMedia) throw new DOMException("no microphone for this page", "SecurityError");
     this.stream = await navigator.mediaDevices.getUserMedia({
       audio: {
         channelCount: 1, echoCancellation: true, noiseSuppression: true,
-        ...(this.deviceId ? { deviceId: { exact: this.deviceId } } : {}),
+        ...(this.deviceId ? { deviceId: { exact: this.deviceId } } : chosenMicrophone()),
       },
     });
+    if (this.dictates) reportDictating();
     const { onEnded } = this.callbacks;
     if (onEnded) for (const track of this.stream.getAudioTracks()) track.addEventListener("ended", () => { if (this.stream) onEnded(); });
     this.context = new AudioContext({ sampleRate: SAMPLE_RATE });
@@ -45,6 +59,7 @@ export class VoiceRecorder {
     // separately served module, and one 64 ms frame callback is cheap.
     this.processor = this.context.createScriptProcessor(FRAME, 1, 1);
     this.processor.onaudioprocess = (event) => {
+      if (this.dictates) reportDictating();
       const frame = new Float32Array(event.inputBuffer.getChannelData(0));
       const result = this.segmenter!.push(frame);
       this.restarted = false;
@@ -54,6 +69,14 @@ export class VoiceRecorder {
     };
     this.source.connect(this.processor);
     this.processor.connect(this.context.destination);
+    // Safari starts a context suspended once the permission question took the
+    // press with it, and interrupts it for a phone call; neither delivers frames.
+    const context = this.context;
+    const run = () => {
+      if (context === this.context && context.state !== "running") void context.resume?.()?.catch(() => {});
+    };
+    context.onstatechange = run;
+    run();
   }
 
   /** Drop what was heard except for the last `keepMs`, and go on listening. */
@@ -80,6 +103,7 @@ export class VoiceRecorder {
   }
 
   private release() {
+    if (this.dictates && this.stream) reportDictationEnded();
     if (this.processor) this.processor.onaudioprocess = null;
     this.source?.disconnect();
     this.processor?.disconnect();
