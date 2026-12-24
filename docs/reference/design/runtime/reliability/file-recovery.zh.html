@@ -3,7 +3,7 @@
 <meta name="covers" content="openprogram/state/store/snapshot/ openprogram/state/store/shadow_git/ openprogram/state/store/document_history.py openprogram/runtime/conversation/rewinds/ openprogram/host/sandbox/recoverable_delete.py openprogram/host/sandbox/trash_retention.py">
 <h1>文件恢复</h1>
 
-<p><strong>计划。命令前后的快照（第 5 步）已经实现，见<a href="#status">实现状态</a>。</strong>内容是如何找回被 Agent 修改或删除的文件。</p>
+<p><strong>计划。命令、代码工具和轮次前后的快照（第 5 步和第 6 步）已经实现，见<a href="#status">实现状态</a>。</strong>内容是如何找回被 Agent 修改或删除的文件。</p>
 
 <h2 id="decision">需要决定的事</h2>
 <p>OpenProgram 是否用一个列表显示所有能找回的文件，并像 OpenCode 那样，在每条命令执行前后各给项目文件夹拍一次快照？</p>
@@ -277,11 +277,14 @@
 
 <h2 id="status">实现状态</h2>
 <p>第 5 步已实现，代码在 <code translate="no">state/store/snapshot/project_snapshots</code>：在命令工具前后建立快照，由 Rewind、Review 里的对比和文档历史读取。<a href="../operations/file-management.zh.html#project-snapshots">命令前后的快照</a>说明了它们。设置项 <code translate="no">execution.file_snapshots</code> 可以改回扫描，也可以两种都运行，并把只有扫描发现的改动写入日志。</p>
-<p>第 5 步尚未完成的部分：</p>
+<p>第 6 步已实现：<code translate="no">execute_code</code>、<code translate="no">ptc_execute</code>、<code translate="no">write_stdin</code>、仍在后台运行的命令、从一轮的第一次编辑到这一轮结束，以及 Claude Code 或 Codex 这类外部智能体的整轮；这些智能体在自己的进程里修改文件。</p>
+<p>尚未完成的部分：</p>
 <ul>
 <li>大小上限、过期清理和用时只在一台 Windows 电脑上测过，最多 20,000 个文件；没有在 macOS 和 Linux 上测，也没有用 100,000 个文件测。</li>
-<li>每一轮第一次编辑之前和这一轮结束时的快照属于第 6 步。其他代码工具用同样的两个函数接入：<code translate="no">prepare_bash_checkpoint</code> 和 <code translate="no">record_bash_mutations</code>。</li>
+<li>一轮只通过不报告文件改动的工具（例如 MCP 服务器的工具）修改文件时，没有第一次编辑，因此也没有快照。</li>
+<li>没有快照时，一轮留下的后台工作在这一轮之后的改动不会记录。</li>
 <li>Rewind 对话框还没有说明某个项目没有快照，也没有说明同一时间哪个对话在运行命令。快照存储已经记录这两项，供第 3 步的列表使用。</li>
 <li>在 Windows 上，程序用同样多的字节覆盖文件并把时间改回原值时不会被发现。扫描同样发现不了。</li>
+<li>文件夹的位置被链接或文件占用时，其中的文件会列出名字，但在占用者移走之前不能恢复。</li>
 </ul>
 <p>其他正在使用的机制见<a href="../security/recoverable-delete.zh.html">可恢复删除</a>和<a href="../operations/file-management.zh.html">文件变更、Review 与恢复</a>。</p>

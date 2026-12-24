@@ -20,9 +20,9 @@ from typing import Any, Callable, Iterator, Optional
 
 _log = logging.getLogger(__name__)
 
-#: How long a turn waits for the first copy of its project.
+#: How long the first turn in a project waits for the first copy of its files.
 FIRST_COPY_SECONDS = 2.0
-#: How long after a stopped turn the files are recorded once more, for an agent that ends its work late.
+#: How long after a stopped or failed turn the files are recorded once more, for an agent that ends its work late.
 STOPPED_SECONDS = 5.0
 
 
@@ -70,12 +70,14 @@ def recorded(req: Any, tool: str, stopped: Callable[[], bool]) -> Iterator[None]
     if folder is not None:
         files.take(folder)
     token = _current.set(files)
+    finished = False
     try:
         yield
+        finished = not stopped()
     finally:
         _current.reset(token)
         files.record(files.goes_on)
-        if files.goes_on and stopped():
+        if files.goes_on and not finished:
             # What the person changes before the next turn is not the agent's.
             later = threading.Timer(STOPPED_SECONDS, _record_the_rest, (req.session_id,))
             later.daemon = True

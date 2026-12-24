@@ -27,8 +27,10 @@ from openprogram.host._platform.filesystem import read_json_or_none
 from openprogram.state.store.snapshot.checkpoint.prompt_checkpoints import current_mutation_sequence
 
 from . import contents
-from .retention import expire_if_due, read_changes, read_running
-from .store import Change, Changes, NoSnapshot, ProjectSnapshots, Snapshot, _write_json, open_store, stores_folder
+from .retention import append_change, expire_if_due, read_changes, read_running
+from .store import (
+    FIRST_SECONDS, LOCK_SECONDS_AFTER, Change, Changes, NoSnapshot, ProjectSnapshots, Snapshot, _write_json, open_store, stores_folder,
+)
 
 _log = logging.getLogger(__name__)
 
@@ -104,7 +106,13 @@ def _marked(store: ProjectSnapshots, point: Point) -> Point:
     running.mkdir(exist_ok=True)
     point = point._replace(mark=running / f"{uuid.uuid4().hex}.json")
     _live.add(point.mark.name)
-    _write_mark(point)
+    try:
+        _write_mark(point)
+        if point.snapshot.id not in store.taken():
+            raise NoSnapshot("expired")  # Between the snapshot and its mark.
+    except BaseException:
+        drop(point)
+        raise
     return point
 
 
@@ -130,7 +138,12 @@ def drop(point: Point) -> None:
 
 
 def left_running(session_id: str) -> list[Point]:
-    """What was left running in a conversation, or was running when its process ended."""
+    """What was left running in a conversation, or was running when its process ended.
+
+    Every turn asks this, so what is due expires too, also once snapshots are switched off.
+    """
+    if stores_folder().is_dir():
+        expire_if_due()
     found = []
     for path in stores_folder().glob("*/running/*.json"):
         row = read_json_or_none(path)
@@ -175,12 +188,12 @@ def record(before: Point, *, tool: str | None = None, still_running: bool = Fals
     changes = Changes([], [], [])
     sequence = current_mutation_sequence()
     try:
-        after = store.take()
+        after = store.take(after=True)
         changes = _without(store.changes(before.snapshot, after), before.unsure)
     finally:
         ended = time.time()
         try:
-            with store.locked():
+            with store.locked(LOCK_SECONDS_AFTER):
                 changes = changes._replace(beside=_beside(store, before))
                 if still_running:
                     going_on = before._replace(left=True)
@@ -196,12 +209,11 @@ def record(before: Point, *, tool: str | None = None, still_running: bool = Fals
                         "unsaved": changes.unsaved[:_LISTED_PATHS], "beside": changes.beside,
                         "still_running": still_running, **({"unsure": sorted(before.unsure)} if before.unsure else {}),
                     }
-                    with (store.folder / "changes.jsonl").open("a", encoding="ascii", newline="\n") as stream:
-                        stream.write(json.dumps(row, ensure_ascii=True) + "\n")
+                    append_change(store.folder, row)
         except (NoSnapshot, OSError):
             _log.warning("the change in %s is not listed", store.root, exc_info=True)
         _live.discard(before.mark.name)
-    expire_if_due()
+    expire_if_due(store)
     return changes
 
 
@@ -235,7 +247,7 @@ def changes_of(folder: str | Path, row: dict) -> Changes:
 
 
 __all__ = [
-    "COMPARE", "Change", "Changes", "NoSnapshot", "Point", "ProjectSnapshots", "SCAN", "SNAPSHOTS",
+    "COMPARE", "Change", "Changes", "FIRST_SECONDS", "NoSnapshot", "Point", "ProjectSnapshots", "SCAN", "SNAPSHOTS",
     "Snapshot", "changes_of", "contents", "drop", "history", "left_running", "mode", "open_store", "record",
     "share", "take", "take_first",
 ]

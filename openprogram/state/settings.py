@@ -323,12 +323,13 @@ SETTINGS: list[SettingSpec] = [
         choice_labels={"snapshots": ("Snapshots of the project", "项目快照"),
                        "compare": ("Both, and log differences", "两种都做并记录差异"),
                        "scan": ("Scan for small files", "扫描小文件")},
-        help="How the files a command deletes or overwrites are kept for Rewind. snapshots: a copy of the "
-             "project folder before and after each command, for 30 days. scan: only files up to 512 KB, "
-             "64 for each command. compare: both, and what only the scan found is written to the log.",
+        help="How the files a command or an outside agent such as Claude Code deletes or overwrites are kept for "
+             "Rewind. snapshots: a copy of the project folder before and after each command or turn, for 30 days. "
+             "scan: only files up to 512 KB, 64 for each command or turn. compare: both, and what only the scan found is written to the log.",
         label_zh="记录命令前后的文件",
-        help_zh="命令删除或覆盖的文件怎样保存，供回退使用。snapshots：每条命令前后各保存一份项目文件夹的快照，保留 30 天。"
-                "scan：只保存 512 KB 以内的文件，每条命令最多 64 个。compare：两种都做，只有扫描发现的改动写入日志。",
+        help_zh="命令或外部智能体（例如 Claude Code）删除或覆盖的文件怎样保存，供回退使用。"
+                "snapshots：每条命令或每一轮前后各保存一份项目文件夹的快照，保留 30 天。"
+                "scan：只保存 512 KB 以内的文件，每条命令或每一轮最多 64 个。compare：两种都做，只有扫描发现的改动写入日志。",
     ),
     SettingSpec(
         key="execution.trash_retention_days", path=("execution", "trash_retention_days"),

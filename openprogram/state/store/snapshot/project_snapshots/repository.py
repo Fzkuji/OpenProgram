@@ -23,6 +23,7 @@ _OPTIONS = tuple(part for option in (
     "core.untrackedCache=false", "core.sparseCheckout=false", "core.splitIndex=false", "core.preloadIndex=true",
     "core.compression=1", "core.fsync=objects,reference", "core.fsyncMethod=batch", "core.hooksPath=/dev/null",
     "core.excludesFile=/dev/null", "core.attributesFile=/dev/null", "core.logAllRefUpdates=false",
+    "pack.threads=4", "pack.windowMemory=32m",  # Packing goes on beside the user's work.
     "gc.auto=0", "maintenance.auto=false", "advice.addEmbeddedRepo=false",
 ) for part in ("-c", option))
 #: Wins over every ``.gitattributes`` of the project.
@@ -37,6 +38,8 @@ READ_SECONDS = 600.0
 #: How much :meth:`Repository.store_contents` holds in memory.
 _HELD_BYTES = 32 * 1024 * 1024
 _READERS = 8
+#: A larger file is left to Git, which reads it in pieces: eight threads hold the contents of 32 files.
+_PACKED_BYTES = 1024 * 1024
 
 
 class GitFailed(RuntimeError):
@@ -75,7 +78,12 @@ class Repository:
         self, *args: str, input: bytes | None = None, ok: tuple[int, ...] = (0,), seconds: float = COMMAND_SECONDS,
         background: bool = False, durable: bool = True,
     ) -> subprocess.CompletedProcess:
-        """Run Git. ``durable=False`` leaves it to the system when what Git writes reaches the disk."""
+        """Run Git. ``durable=False`` leaves it to the system when what Git writes reaches the disk.
+
+        Git goes to the project's folder by itself. It starts above it: on Windows a Git that
+        hangs in the folder would keep the user from renaming or deleting it. Started in a
+        folder of the project, it would read the paths it is given from there.
+        """
         if not durable:
             args = ("-c", "core.fsync=none", *args)
         options: dict = {} if input is not None else {"stdin": subprocess.DEVNULL}
@@ -83,7 +91,7 @@ class Repository:
             options["creationflags"] = low_priority_creation_flags()
         try:
             done = run_with_deadline(self._command(args), input=input, timeout=seconds, env=_environment(),
-                                     cwd=self.root if self.root is not None else plain_path(self.folder), **options)
+                                     cwd=Path(self.root).anchor if self.root is not None else plain_path(self.folder), **options)
         except (OSError, subprocess.SubprocessError) as error:
             raise GitFailed(f"git {' '.join(args)[:80]}: {error}") from error
         if done.returncode not in ok:
@@ -94,7 +102,7 @@ class Repository:
     def store_contents(self, files: Iterable[Path], *, seconds: float) -> None:
         """Store the contents of many files in packs, which takes a fraction of the time of a file for each.
 
-        A file that cannot be read is passed over; whoever names it next finds that out.
+        A file that is large or cannot be read is passed over: whoever names it next stores it or finds that out.
         """
         parts: list[bytes] = []
         held = 0
@@ -108,7 +116,7 @@ class Repository:
 
         def read(path: Path) -> bytes | None:
             try:
-                return path.read_bytes()
+                return path.read_bytes() if os.stat(path).st_size <= _PACKED_BYTES else None
             except OSError:
                 return None
 

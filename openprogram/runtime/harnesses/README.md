@@ -20,6 +20,7 @@ it does, asks the person its approvals and keeps the record.
 - **`permissions.py`** — Shared OpenProgram permission-mode and rule evaluation for external harnesses
 - **`steering.py`** — Messages the person sends while an outside agent's turn runs
 - **`thinking_effort.py`** — Thinking / reasoning-effort picker config + runtime apply helpers
+- **`turn_files.py`** — What an outside agent's turn changes in the files
 - **`usage.py`** — External turn evidence kept separate from host provider receipts
 
 ## Sub-packages

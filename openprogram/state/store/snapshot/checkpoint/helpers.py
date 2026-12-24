@@ -13,7 +13,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
-from openprogram.host._platform.filesystem import resolved_path, under
+from openprogram.host._platform.filesystem import filesystem_path, resolved_path, under
 
 from . import workspace_scan
 from .paths import names_one_file, recorded_path
@@ -239,6 +239,8 @@ def checkpoint_abort_edit(abs_path: str, error: str | None = None) -> None:
 
 
 _BASH_MAX_RECORDED = 64
+#: How long the end of a turn waits for the first copy of its project.
+_FIRST_COPY_SECONDS = 2.0
 
 
 def _scan_bash_workdir(
@@ -378,13 +380,29 @@ class _FirstCopy:
     """The first copy of a project, taken up when it is complete for something that started before."""
 
     def __init__(self, folder: str, shim, turn_id: str, sequence: int, tool: str) -> None:
-        self._take = {"session_id": shim.session_id, "turn_id": turn_id, "sequence": sequence, "tool": tool,
-                      "before": time.monotonic()}
+        self._take = {"session_id": shim.session_id, "turn_id": turn_id, "sequence": sequence, "tool": tool}
         self.root = folder
         self._lock = threading.Lock()
         self._point = None
         self._over = False
-        threading.Thread(target=self._wait, name="first-snapshot-of-a-turn", daemon=True).start()
+        self._waits = True
+        self._waiting = threading.Thread(target=self._wait, name="first-snapshot-of-a-turn", daemon=True)
+
+    def before(self, until: float):
+        """The snapshot, if the copy is complete before ``until`` (:func:`time.monotonic`); else it is taken up later."""
+        from openprogram.state.store.snapshot import project_snapshots
+
+        try:
+            store = project_snapshots.open_store(self.root)
+            store.begin_first_copy(until - time.monotonic())
+        except project_snapshots.NoSnapshot:
+            return None
+        self._waits, store.waited = not store.waited, True
+        self._take["before"] = time.monotonic()
+        self._waiting.start()
+        self._waiting.join(max(0.0, until - time.monotonic()) if self._waits else 0)
+        with self._lock:
+            return self._point
 
     def _wait(self) -> None:
         from openprogram.state.store.snapshot import project_snapshots
@@ -403,8 +421,10 @@ class _FirstCopy:
                 return
         project_snapshots.drop(point)
 
-    def close(self):
-        """The snapshot, if there is one by now."""
+    def close(self, seconds: float):
+        """The snapshot, if there is one within ``seconds``."""
+        if self._waiting.ident is not None:
+            self._waiting.join(seconds if self._waits else 0)
         with self._lock:
             self._over = True
             return self._point
@@ -415,7 +435,7 @@ def _snapshot_before(
 ):
     """``(snapshot, whether it covers workdir)``; no snapshot where there can be none.
 
-    With ``wait``, a first copy that takes longer is a :class:`_FirstCopy`.
+    A first copy of the folder that is not complete is a :class:`_FirstCopy`.
     """
     from openprogram.state.store.snapshot import project_snapshots
 
@@ -423,17 +443,26 @@ def _snapshot_before(
     if folder is None:
         return None, False
     try:
+        if _lies_in(workdir, folder) and not project_snapshots.open_store(folder).complete():
+            # The scan reads the folder first; both at once take longer.
+            return _FirstCopy(folder, shim, turn_id, sequence, tool), False
         point = project_snapshots.take(folder, shim.session_id, turn_id, wait=wait, tool=tool)
-        if wait is None and _turns.get((shim.session_id, turn_id)) is None:
-            _turns[shim.session_id, turn_id] = project_snapshots.share(point, "turn")
+        if wait is None:
+            _share_with_turn(shim, turn_id, point)
         return point, _lies_in(workdir, folder)
     except project_snapshots.NoSnapshot as reason:
-        if reason.reason == "first_copy" and wait is not None and _lies_in(workdir, folder):
-            return _FirstCopy(folder, shim, turn_id, sequence, tool), False
         _log.info("the scan covers this command, there is no snapshot: %s", reason)
     except Exception:
         _log.warning("the scan covers this command, the snapshot failed", exc_info=True)
     return None, False
+
+
+def _share_with_turn(shim, turn_id: str, point) -> None:
+    """Let :func:`finish_turn` compare with the snapshot before the first command of a turn."""
+    from openprogram.state.store.snapshot import project_snapshots
+
+    if _turns.get((shim.session_id, turn_id)) is None:
+        _turns[shim.session_id, turn_id] = project_snapshots.share(point, "turn")
 
 
 def prepare_bash_checkpoint(
@@ -451,27 +480,38 @@ def prepare_bash_checkpoint(
     with its limits, where there is none and for a folder outside the project.
     ``worktree`` is the one the conversation works in, if any. ``tool`` names
     what runs. ``wait`` is for a whole turn of an outside agent: how many
-    seconds it waits for the first copy of a project. When the copy takes
-    longer, the scan covers what changes until it is complete.
+    seconds the first turn in a project waits; a command waits ``FIRST_SECONDS``.
+    When the first copy takes longer, the scan covers what changes until it is
+    complete; that of a turn with the contents it could read in that time.
     """
     if not workdir or os.environ.get("OPENPROGRAM_BASH_CHECKPOINT", "1").strip() == "0":
         return None
+    from openprogram.state.store.snapshot import project_snapshots
+
     try:
         active = _active_turn()
         if active is None:
             return None
         # Read first: a write by another conversation from here on is later.
         sequence = current_mutation_sequence()
+        until = time.monotonic() + (project_snapshots.FIRST_SECONDS if wait is None else wait)
         point, covers = _snapshot_before(*active, workdir, worktree, tool, wait, sequence)
         if covers:
-            from openprogram.state.store.snapshot import project_snapshots
-
             if project_snapshots.mode() != project_snapshots.COMPARE:
                 return {"snapshot": point, "sequence": sequence}
         workspace = workspace_scan.workspace(workdir)
         scan = workspace.scan(max_files)
-        workspace.keep_contents(scan, max_total_bytes)
-        return {"snapshot": point, "scan": scan, "sequence": sequence, "max_files": max_files}
+        # With no copy to wait for, half the time: the next turn reads on from there.
+        workspace.keep_contents(
+            scan, max_total_bytes, None if wait is None else until if isinstance(point, _FirstCopy) else until - wait / 2)
+        state = {"snapshot": point, "scan": scan, "sequence": sequence, "max_files": max_files}
+        if isinstance(point, _FirstCopy) and (copied := point.before(until)) is not None:
+            state.update(snapshot=copied, unsure=copied.unsure or None)
+            if wait is None and not copied.unsure:
+                _share_with_turn(*active, copied)
+            if not copied.unsure and project_snapshots.mode() != project_snapshots.COMPARE:
+                del state["scan"]
+        return state
     except Exception:
         _log.debug("prepare_bash_checkpoint skipped", exc_info=True)
         return None
@@ -654,7 +694,8 @@ def record_bash_mutations(
     recorded: list[str] = []
     covered = None
     if isinstance(pre_state.get("snapshot"), _FirstCopy):
-        pre_state["snapshot"] = pre_state["snapshot"].close()
+        # The turn is over, so this is not the wait of its start; it is due once in a project.
+        pre_state["snapshot"] = pre_state["snapshot"].close(_FIRST_COPY_SECONDS)
         pre_state["unsure"] = pre_state["snapshot"].unsure if pre_state["snapshot"] is not None else None
     if pre_state.get("snapshot") is not None:
         if command is not None:
@@ -730,7 +771,7 @@ def _record_snapshot(
         recorded = store.record_observed_changes(
             turn_id, files, since=since, workspace_root=point.snapshot.root, beside=changes.beside,
             project_locator=_project_locator(shim, files[0].path) if files else None,
-            empty_folders=changes.empty_folders,
+            empty_folders=changes.empty_folders, root_removed=not os.path.isdir(filesystem_path(point.snapshot.root)),
         )
         if recorded:
             _register(shim, turn_id, propagate=False)

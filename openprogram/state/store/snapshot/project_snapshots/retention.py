@@ -25,6 +25,8 @@ _log = logging.getLogger(__name__)
 MAX_AGE_DAYS = 30
 MAX_TOTAL_BYTES = 5 * 1024 ** 3
 INTERVAL_SECONDS = 24 * 3600.0
+#: After so many bytes of new and changed files the stores are gone over before the day is over.
+GROWTH_BYTES = 512 * 1024 ** 2
 STAMP = ".expired"
 #: An object no snapshot names stays this long: another process may be about to name it.
 _UNNAMED = "2.hours.ago"
@@ -48,6 +50,17 @@ def read_changes(folder: Path) -> list[dict]:
     except OSError:
         return []
     return rows
+
+
+def append_change(folder: Path, row: dict) -> None:
+    """Add a change to those of a store. The caller holds the store."""
+    with (folder / "changes.jsonl").open("a+b") as stream:
+        line = json.dumps(row, ensure_ascii=True).encode("ascii") + b"\n"
+        if stream.tell():
+            stream.seek(-1, os.SEEK_END)
+            if stream.read(1) != b"\n":
+                line = b"\n" + line  # The write before was cut off.
+        stream.write(line)
 
 
 def read_running(folder: Path) -> list[dict]:
@@ -113,10 +126,21 @@ def expire(
         _write_json(store.folder / "snapshots.json", {id: moment for id, moment in taken.items() if id not in gone})
         if drop:
             # The size decides what goes next, so it has to be real; nothing is written meanwhile.
-            store.stored.run("gc", "--quiet", "--prune=now", seconds=_GC_SECONDS, background=True)
+            # What is packed is only copied, so that the store is not held for long.
+            store.cleaning = True
+            try:
+                store.stored.run(
+                    "-c", "pack.window=0", "gc", "--quiet", "--prune=now", seconds=_GC_SECONDS, background=True)
+            finally:
+                store.cleaning = False
             return True
-    store.stored.run("gc", "--quiet", f"--prune={_UNNAMED}", seconds=_GC_SECONDS, background=True)
+    _pack(store)
     return True
+
+
+def _pack(store: ProjectSnapshots) -> None:
+    """Pack a store, and remove what no snapshot names; snapshots may be taken meanwhile."""
+    store.stored.run("gc", "--quiet", f"--prune={_UNNAMED}", seconds=_GC_SECONDS, background=True)
 
 
 def _write_lines(path: Path, rows: list[dict]) -> None:
@@ -147,8 +171,15 @@ def bound_total(base: Path, max_bytes: int | None = None) -> None:
     """Drop the oldest changes of the largest store until all together are small enough."""
     limit = MAX_TOTAL_BYTES if max_bytes is None else max_bytes
     sizes = {store: store.stored.size() for store in stores(base)}
+    packed: set[ProjectSnapshots] = set()
     while sizes and sum(sizes.values()) > limit:
         largest = max(sizes, key=sizes.get)
+        if largest not in packed:
+            # Often that alone is enough, and nothing has to go.
+            _pack(largest)
+            packed.add(largest)
+            sizes[largest] = largest.stored.size()
+            continue
         changes = len(read_changes(largest.folder))
         if not changes:
             # What is left is one copy of a project; the next command in it makes that again.
@@ -162,6 +193,8 @@ def bound_total(base: Path, max_bytes: int | None = None) -> None:
 
 def _remove(store: ProjectSnapshots) -> bool:
     with store.locked():
+        if read_running(store.folder):
+            return False
         (store.folder / "folder.json").unlink(missing_ok=True)
         (store.folder / "snapshots.json").unlink(missing_ok=True)
         remove_tree(store.folder / "repository", ignore_errors=True)
@@ -174,7 +207,7 @@ def expire_all(base: Path) -> None:
     for store in stores(base):
         try:
             if not expire(store) and _has_many_loose_objects(store):
-                store.stored.run("gc", "--quiet", f"--prune={_UNNAMED}", seconds=_GC_SECONDS, background=True)
+                _pack(store)
             if not read_changes(store.folder) and max(store.taken().values(), default=0) < time.time() - MAX_AGE_DAYS * 86400:
                 _remove(store)
         except (GitFailed, NoSnapshot, OSError):
@@ -193,16 +226,19 @@ def _has_many_loose_objects(store: ProjectSnapshots) -> bool:
         return False
 
 
-def expire_if_due() -> None:
-    """:func:`expire_all` in the background, at most once a day."""
+def expire_if_due(store: ProjectSnapshots | None = None) -> None:
+    """:func:`expire_all` in the background, once a day and when ``store`` has grown much."""
     stamp = stores_folder() / STAMP
+    grown = store is not None and store.grown > GROWTH_BYTES
     try:
-        if time.time() - stamp.stat().st_mtime < INTERVAL_SECONDS:
+        if time.time() - stamp.stat().st_mtime < INTERVAL_SECONDS and not grown:
             return
     except OSError:
         pass
     if not _running.acquire(blocking=False):
         return
+    if grown:
+        store.grown = 0
     try:
         stamp.parent.mkdir(parents=True, exist_ok=True)
         stamp.touch()
@@ -221,4 +257,4 @@ def _expire_and_release(base: Path) -> None:
         _running.release()
 
 
-__all__ = ["MAX_AGE_DAYS", "MAX_TOTAL_BYTES", "bound_total", "expire", "expire_all", "expire_if_due", "read_changes", "read_running"]
+__all__ = ["MAX_AGE_DAYS", "MAX_TOTAL_BYTES", "append_change", "bound_total", "expire", "expire_all", "expire_if_due", "read_changes", "read_running"]

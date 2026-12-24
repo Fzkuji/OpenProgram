@@ -26,13 +26,15 @@ import time
 import uuid
 from collections import OrderedDict
 from collections.abc import Iterable
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from itertools import batched
 from pathlib import Path
 from typing import NamedTuple
 
 from openprogram.host._platform import locking
 from openprogram.host._platform.filesystem import (
-    filesystem_path, is_link_metadata, plain_path, read_json_or_none, remove_tree, replace_file, resolved_path, under,
+    deep_directory, filesystem_path, is_link_metadata, plain_path, read_json_or_none, remove_tree, replace_file, resolved_path, under,
 )
 from openprogram.state.store.snapshot.checkpoint import workspace_scan
 from openprogram.state.store.snapshot.checkpoint.store import pair_moves
@@ -45,12 +47,18 @@ _log = logging.getLogger(__name__)
 #: How long the first command in a project waits for the first copy of its files.
 FIRST_SECONDS = 5.0
 LOCK_SECONDS = 20.0
+#: The same after a command, whose changes would else be lost to the record: old snapshots may be being removed.
+LOCK_SECONDS_AFTER = 120.0
 _FIRST_COPY_SECONDS = 3600.0
 #: How long a folder that is too large is left to the scan before it is listed again.
 _REFUSED_SECONDS = 600.0
 #: Files larger than this have no line counts, as in the records of the edit tools.
 _COUNTED_BYTES = 1024 * 1024
 _KNOWN_DIGESTS = 100_000
+#: The coarsest clock of a file system, FAT's, counts in two seconds.
+_TIMES_SETTLE_NS = 2_000_000_000
+#: How many threads ask for the times of the files, and how many files one of them asks for at a time.
+_LOOKERS, _LOOKED_AT = 4, 500
 #: From so many new files on, their contents are stored in packs.
 _PACKED_FROM = 200
 
@@ -119,6 +127,30 @@ def _write_json(path: Path, value) -> None:
         temporary.unlink(missing_ok=True)
 
 
+def read_taken(folder: Path) -> dict[str, float]:
+    """When each snapshot in the store ``folder`` was taken.
+
+    The list starts no process. One that a loss of power cut off is made anew
+    from the names of the snapshots in the repository, which are written through.
+    """
+    path = folder / "snapshots.json"
+    value = read_json_or_none(path)
+    if isinstance(value, dict):
+        return value
+    if not (folder / "repository" / "HEAD").is_file():
+        return {}
+    try:
+        lines = Repository(folder / "repository").run(
+            "for-each-ref", "--format=%(objectname) %(refname:lstrip=2)", "refs/snapshots").stdout.decode("ascii").splitlines()
+        found = {id: int(moment) / 10**9 for id, moment in map(str.split, lines)}
+        if found and not isinstance(read_json_or_none(path), dict):
+            _write_json(path, found)
+    except (GitFailed, OSError, ValueError):
+        _log.warning("the list of snapshots in %s cannot be read", folder, exc_info=True)
+        return {}
+    return found
+
+
 class ProjectSnapshots:
     """The store of one project folder. One object per folder and process (:func:`open_store`)."""
 
@@ -134,13 +166,22 @@ class ProjectSnapshots:
         self._first_copy: threading.Thread | None = None
         #: The first copy, when its files were listed, and the paths that changed until it was complete.
         self._copied: tuple[Snapshot, float, frozenset[str]] | None = None
+        self._first_listed = threading.Event()
+        #: Whether something waited for the first copy: what comes next, while it goes on, does not.
+        self.waited = False
         self._refused: tuple[float, str] | None = None
         #: The index file as it was when its paths and its tree were read.
         self._index_state: tuple | None = None
         self._names: frozenset[str] = frozenset()
         #: The files as they were listed for the last snapshot.
         self._seen: dict[str, tuple[int, int, int]] | None = None
+        #: Whether each of them was last written long enough before for any later write to show in its times.
+        self._settled = False
         self.used = time.monotonic()
+        #: How many bytes of new and changed files were stored since the size of all stores was last looked at.
+        self.grown = 0
+        #: Whether old snapshots are being removed, which holds the store for long.
+        self.cleaning = False
         self._tree: str | None = None
         self._last: Snapshot | None = None
         self._digests: OrderedDict[str, tuple[str, int]] = OrderedDict()
@@ -191,24 +232,26 @@ class ProjectSnapshots:
 
     def taken(self) -> dict[str, float]:
         """When each snapshot that is kept was taken."""
-        value = read_json_or_none(self.folder / "snapshots.json")
-        return value if isinstance(value, dict) else {}
+        return read_taken(self.folder)
 
     # --- taking a snapshot ------------------------------------------------------
 
-    def take(self, wait: float = FIRST_SECONDS) -> Snapshot:
+    def take(self, wait: float = FIRST_SECONDS, *, after: bool = False) -> Snapshot:
         """The folder as it is now; raises :class:`NoSnapshot`.
 
         The first call starts the first copy, which goes on in the background
-        when it takes longer than ``wait`` seconds.
+        when it takes longer than ``wait`` seconds. ``after`` says that there
+        is a snapshot this one is to be compared with.
         """
         self._check_refused()
+        if self.cleaning and not after:
+            raise NoSnapshot("failed", "old snapshots are being removed")
         if not self.complete():
             self._start_first_copy().join(wait)
             self._check_refused()
             if not self.complete():
                 raise NoSnapshot("first_copy")
-        with self.locked():
+        with self.locked(LOCK_SECONDS_AFTER if after else LOCK_SECONDS):
             for attempt in range(3):
                 try:
                     return self._take()
@@ -221,7 +264,16 @@ class ProjectSnapshots:
                     if attempt == 1:
                         # An index Git cannot use is built anew. The contents it named are still stored.
                         (self.repository.folder / "index").unlink(missing_ok=True)
+                except OSError as error:  # A full disk, say.
+                    self._index_state = None
+                    raise NoSnapshot("failed", str(error)) from error
         raise AssertionError("unreachable")
+
+    def begin_first_copy(self, seconds: float) -> None:
+        """Start the first copy, and wait until it has listed the files: what changes later is told by that."""
+        self._check_refused()
+        self._start_first_copy()
+        self._first_listed.wait(max(0.0, seconds))
 
     def first_copy(self, before: float) -> tuple[Snapshot, frozenset[str]]:
         """The first copy, once it is complete, and the paths it may hold as they were after ``before``.
@@ -250,8 +302,13 @@ class ProjectSnapshots:
             with self.locked(_FIRST_COPY_SECONDS):
                 if self.complete():
                     return
+                if self._was_complete():
+                    _log.warning("%s was damaged and is written again", self.folder / "folder.json")
+                    self._write_folder()
+                    return
                 listed = self._listed().files  # Refuses the folder before anything is written.
                 listed_at = time.monotonic()
+                self._first_listed.set()
                 for seeded in (True, False):
                     self._index_state = self._last = None
                     (self.folder / "snapshots.json").unlink(missing_ok=True)
@@ -272,12 +329,25 @@ class ProjectSnapshots:
                 self._copied = snapshot, listed_at, frozenset(
                     os.path.join(self.root, *path.split("/")) for path in listed.keys() | now.keys()
                     if listed.get(path) != now.get(path))
-                _write_json(self.folder / "folder.json", {"root": self.root, "complete": True, "created": time.time()})
+                self._write_folder()
         except NoSnapshot as refusal:
             self._refuse(refusal)
         except (GitFailed, OSError) as error:
             _log.warning("no snapshots of %s: %s", self.root, error)
             self._refuse(NoSnapshot("failed", str(error)))
+        finally:
+            self._first_listed.set()  # Nobody waits for a copy that is not made.
+
+    def _write_folder(self) -> None:
+        _write_json(self.folder / "folder.json", {"root": self.root, "complete": True, "created": time.time()})
+
+    def _was_complete(self) -> bool:
+        """Whether the store has a history although ``folder.json`` does not say that its first copy is complete."""
+        try:
+            changes = (self.folder / "changes.jsonl").stat().st_size
+        except OSError:
+            changes = 0
+        return bool((changes or any((self.folder / "running").glob("*.json"))) and self.taken())
 
     def _refuse(self, refusal: NoSnapshot) -> None:
         self._refused = time.monotonic() + _REFUSED_SECONDS, refusal.reason
@@ -304,6 +374,9 @@ class ProjectSnapshots:
             raise refusal from None
         except OSError as error:
             raise NoSnapshot("no_folder", str(error)) from error
+        if not listing.files and not os.path.isdir(filesystem_path(self.root)) and not os.path.isdir(
+                filesystem_path(os.path.dirname(self.root))):
+            raise NoSnapshot("no_folder")  # A drive that is not connected, say; nothing was deleted.
         if shutil.disk_usage(self.folder).free < 2 * listing.bytes:
             raise NoSnapshot("disk_full")
         return listing
@@ -358,13 +431,44 @@ class ProjectSnapshots:
                 found.append(path)
         return found
 
+    def _is_as_listed(self, files: dict[str, tuple[int, int, int]]) -> bool:
+        """Whether each file has the size and time its folder lists.
+
+        On Windows a folder does not list a write into a file that is still
+        open, nor one through another name of the file, until the file is asked.
+        """
+        if os.name != "nt":
+            return True  # The listing asked each file.
+        base = str(deep_directory(self.root))
+
+        def same(some: tuple) -> bool:
+            for path, (size, moment, _made) in some:
+                info = os.lstat(f"{base}\\{path.replace('/', os.sep)}")
+                if (info.st_size, info.st_mtime_ns) != (size, moment):
+                    return False
+            return True
+        try:
+            with ThreadPoolExecutor(_LOOKERS, thread_name_prefix="snapshot-look") as lookers:
+                return all(lookers.map(same, batched(files.items(), _LOOKED_AT)))
+        except OSError:
+            return False
+
     def _take(self, seconds: float = 0) -> Snapshot:
         """The caller holds the store."""
         git = self.repository
         # The first copy is packed when it is complete, and that pack is written through.
         limit = {"seconds": seconds, "durable": False} if seconds else {}
+        began = time.time_ns()
         listing = self._listed()
         files, notes = listing.files, listing.notes
+        last = self._last
+        if (last is not None and self._settled and files == self._seen and (last.tree, last.notes) == (self._tree, notes)
+                and self._index_file() == self._index_state and last.id in self.taken() and self._is_as_listed(files)):
+            return last
+        if not files and not os.path.isdir(filesystem_path(self.root)):
+            # The whole folder is gone, and Git refuses to work without it.
+            self._last = self._write(_EMPTY_TREE, notes)
+            return self._last
         if self._index_file() is None:
             self._names, self._tree = frozenset(), None
         elif self._index_file() != self._index_state:
@@ -387,10 +491,12 @@ class ProjectSnapshots:
             self._tree = git.run("write-tree", **limit).stdout.decode().strip()
             self._names = git.names()
             self._index_state = self._index_file()
+        if self._seen is not None:
+            self.grown += sum(now[0] for path, now in files.items() if self._seen.get(path) != now)
         self._seen = files
+        self._settled = began - max((max(times[1:]) for times in files.values()), default=0) > _TIMES_SETTLE_NS
         if unread:
             notes = notes._replace(unread=tuple(sorted(unread.union(notes.unread))))
-        last = self._last
         if last is None or (last.tree, last.notes) != (self._tree, notes) or last.id not in self.taken():
             last = self._write(self._tree, notes)
             self._last = last
@@ -558,11 +664,16 @@ class ProjectSnapshots:
                 unsaved.append(path_of(name))  # The stored content cannot be read.
                 continue
             if earlier in before.notes.unread or (old is None and not before.notes.knows(earlier)):
-                unsaved.append(path_of(name))
+                if not self._is_still(path_of(name), before.notes.left_out.get(earlier)):
+                    unsaved.append(path_of(name))
                 continue
             then, now = state(before, old_modes, earlier, old), state(after, new_modes, name, new)
+            if after.notes.left_out.get(name) == "away":
+                continue  # Its content was moved off this computer, and reading it would bring it back.
             if name in after.notes.unread or (new is None and not after.notes.knows(name)):
                 now = self._present(path_of(name))
+                if now.get("digest") == then.get("digest") is not None:
+                    continue  # Only no longer covered: the project's Git stopped tracking it, say.
             added, taken = counts.get(name, (None, None))
             large = max(then.get("size", 0), now.get("size", 0)) > _COUNTED_BYTES
             files.append(Change(path_of(name), then, now, added, taken,
@@ -570,10 +681,11 @@ class ProjectSnapshots:
         files = _with_moves(files, self._renames(before.tree, after.tree) if removed and created else {}, path_of)
         reported = {change.path for change in files}
         for name, reason in before.notes.left_out.items():
-            if after.notes.left_out.get(name) != reason and path_of(name) not in reported:
+            if (after.notes.left_out.get(name) != reason and path_of(name) not in reported
+                    and not self._is_still(path_of(name), reason)):
                 unsaved.append(path_of(name))
         unsaved += [path_of(name) for name, reason in after.notes.left_out.items()
-                    if reason[0] == "large" and name not in before.notes.left_out and path_of(name) not in reported]
+                    if reason[0] == "large" and name not in before.notes.left_out and name not in rows]
         unsaved += [path_of(name) for name in after.notes.unread if name not in before.notes.unread]
         empty = [path_of(name) for name in before.notes.empty if not os.path.lexists(filesystem_path(path_of(name)))]
         return Changes(files, sorted(set(unsaved) - reported), empty)
@@ -616,6 +728,15 @@ class ProjectSnapshots:
 
         there = {found: name for name in removed if (found := identity(name))}
         return {name: there[found] for name in created if (found := identity(name)) in there} if there else {}
+
+    @staticmethod
+    def _is_still(path: str, reason: object) -> bool:
+        """Whether the large file a snapshot left out is there as it was."""
+        try:
+            info = os.lstat(filesystem_path(path))
+        except OSError:
+            return False
+        return reason == ["large", info.st_size, info.st_mtime_ns]
 
     @staticmethod
     def _present(path: str) -> dict:

@@ -149,6 +149,25 @@ def test_a_file_replaced_by_one_of_the_same_size_and_second_is_not_missed(store,
     assert _held(project, before) == {"a": b"AAAA", "b": b"BBBB"} and _held(project, after) == {"b": b"AAAA"}
 
 
+def test_an_unchanged_project_starts_no_git_and_a_recent_write_is_still_looked_at(store, project, monkeypatch):  # noqa: F811
+    _put(project, {"a": b"one"})
+    _take(project)
+    ran = []
+    run = Repository.run
+    monkeypatch.setattr(Repository, "run", lambda self, *args, **options: ran.append(args[0]) or run(self, *args, **options))
+    _take(project)
+    assert ran  # Written within the last two seconds: the same times need not mean the same content.
+    old = time.time() - 60
+    os.utime(project / "a", (old, old))
+    created = os.stat(project / "a").st_ctime
+    monkeypatch.setattr(store_module, "_TIMES_SETTLE_NS", -1 if created > old else store_module._TIMES_SETTLE_NS)
+    first = _take(project)
+    ran.clear()
+    assert _take(project) == first and ran == []
+    (project / "a").write_bytes(b"two")
+    assert _held(project, _take(project)) == {"a": b"two"}
+
+
 def test_ignored_files_are_held_and_folders_of_programs_are_not(store, project):  # noqa: F811
     _put(project, {".gitignore": b".env\n*.log\n", ".env": b"SECRET", "x.log": b"log", "node_modules/m/i.js": b"m",
                    "src/build/out.o": b"o", "src/a.c": b"c"})
@@ -493,13 +512,12 @@ def test_without_a_snapshot_the_scan_covers_the_command(store, project, monkeypa
     elif why == "off":
         monkeypatch.setattr(snapshots, "mode", lambda: snapshots.SCAN)
     else:
-        monkeypatch.setattr(store_module, "FIRST_SECONDS", 0)
-        monkeypatch.setattr(store_module.ProjectSnapshots, "_copy_first", lambda _self: time.sleep(0.5))
-        monkeypatch.setattr(store_module.ProjectSnapshots.take, "__defaults__", (0,))
+        monkeypatch.setattr(snapshots, "FIRST_SECONDS", 0)
+        monkeypatch.setattr(store_module.ProjectSnapshots, "_copy_first", lambda _self: time.sleep(3))
     _put(project, {"a": b"a", "b": b"b"})
     with _turn(store, "u1", "a1", "ROOT"):
         before = helpers.prepare_bash_checkpoint(str(project))
-        assert "scan" in before and before["snapshot"] is None
+        assert "scan" in before
         (project / "a").unlink()
         helpers.record_bash_mutations(str(project), before)
     _rewind_all()

@@ -378,6 +378,7 @@ class AntigravityTurn:
         try:
             if self.via == AGY:
                 finished = self._run_agy(db, records, plan, marked)
+                turn_files.goes_on(self.left_work)
             else:
                 try:
                     cid, before = self._open(db, records, plan)

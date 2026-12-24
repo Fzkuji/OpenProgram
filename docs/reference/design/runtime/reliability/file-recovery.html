@@ -3,7 +3,7 @@
 <meta name="covers" content="openprogram/state/store/snapshot/ openprogram/state/store/shadow_git/ openprogram/state/store/document_history.py openprogram/runtime/conversation/rewinds/ openprogram/host/sandbox/recoverable_delete.py openprogram/host/sandbox/trash_retention.py">
 <h1>File recovery</h1>
 
-<p><strong>Plan. The snapshots around commands (step 5) are implemented; see <a href="#status">Implementation status</a>.</strong> Getting back files that an Agent changed or deleted.</p>
+<p><strong>Plan. The snapshots around commands, code tools and turns (steps 5 and 6) are implemented; see <a href="#status">Implementation status</a>.</strong> Getting back files that an Agent changed or deleted.</p>
 
 <h2 id="decision">Decision asked</h2>
 <p>Should OpenProgram show every file it can bring back in one list, and record the project folder in a snapshot before and after each command, as OpenCode does?</p>
@@ -277,11 +277,14 @@
 
 <h2 id="status">Implementation status</h2>
 <p>Step 5 is implemented in <code translate="no">state/store/snapshot/project_snapshots</code>: snapshots around the command tool, read by Rewind, by the comparison in Review and by the document history. <a href="../operations/file-management.html#project-snapshots">Snapshots around a command</a> describes them. The setting <code translate="no">execution.file_snapshots</code> returns to the scan, or runs both and logs what only the scan found.</p>
-<p>Open in step 5:</p>
+<p>Step 6 is implemented: <code translate="no">execute_code</code>, <code translate="no">ptc_execute</code>, <code translate="no">write_stdin</code>, commands left running, the time from the first edit of a turn to its end, and the whole turn of an outside agent such as Claude Code or Codex, whose edits happen in its own process.</p>
+<p>Open:</p>
 <ul>
 <li>The size limits, the expiry and the times were measured on one Windows computer with up to 20,000 files, not on macOS and Linux nor with 100,000 files.</li>
-<li>A snapshot before the first edit of a turn and at its end comes with step 6. The other code tools have the scan's place in the same two functions, <code translate="no">prepare_bash_checkpoint</code> and <code translate="no">record_bash_mutations</code>.</li>
+<li>A turn that changes files only through a tool that says nothing about them, such as an MCP server's, has no first edit and so no snapshot.</li>
+<li>Without a snapshot, changes made after a turn by what it left running are not recorded.</li>
 <li>The Rewind dialog does not say that a project has no snapshots, nor which other conversation ran a command at the same time. The store records both for the list of step 3.</li>
 <li>A program that overwrites a file with as many bytes and sets its old time again is not noticed on Windows. The scan does not notice it either.</li>
+<li>Files of a folder that a link or a file has taken the place of are named but not restored until that is moved away.</li>
 </ul>
 <p>The other mechanisms in use: <a href="../security/recoverable-delete.html">Recoverable delete</a> and <a href="../operations/file-management.html">File changes, Review and recovery</a>.</p>

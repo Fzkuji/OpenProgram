@@ -6,6 +6,7 @@ import importlib
 import os
 import re
 import sys
+import time
 
 import pytest
 
@@ -170,3 +171,4 @@ def test_an_edit_does_not_wait_for_the_first_copy(store, project, monkeypatch): 
         _edit(project / "a.txt", "b\n")
         helpers.finish_turn()
     assert waits[0] == 0 and _recorded(store, "a1") == {"a.txt": ("modify", "exact")}
+    project_snapshots.open_store(project).first_copy(time.monotonic())  # It ends before the test does.

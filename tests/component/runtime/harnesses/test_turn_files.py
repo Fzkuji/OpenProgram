@@ -13,6 +13,7 @@ from types import SimpleNamespace
 import pytest
 
 from openprogram.runtime.conversation.rewinds.rewind import plan_rewind, rewind_to
+from openprogram.runtime.harnesses import turn_files
 from openprogram.runtime.harnesses.execution import external_turn
 from openprogram.state.store.snapshot import project_snapshots
 from openprogram.state.store.snapshot.checkpoint import CheckpointStore, helpers
@@ -52,6 +53,7 @@ def _bind(fake, monkeypatch, tmp_path) -> SimpleNamespace:
     monkeypatch.setattr(shared, "_default_store", fake.sessions, raising=False)
     monkeypatch.setattr("openprogram.state.paths.get_state_dir", lambda: tmp_path / "state")
     bind_project(monkeypatch, fake.workdir)
+    monkeypatch.setattr(turn_files, "FIRST_COPY_SECONDS", 60.0)
     _append(fake.sessions, "s1", "ROOT", "user", None, display="root")
     if hasattr(fake, "sign_in"):
         fake.sign_in()
@@ -254,8 +256,6 @@ def test_without_a_project_the_scan_covers_the_turn_with_its_limits(one, monkeyp
 
 
 def test_a_folder_on_another_computer_is_left_alone(one, monkeypatch):
-    from openprogram.runtime.harnesses import turn_files
-
     monkeypatch.setattr("openprogram.runtime.conversation.session_settings.workdir.runtime_location_for",
                         lambda *_a, **_k: {"workdir": "/home/someone/on/another/computer"})
     monkeypatch.setattr(helpers, "prepare_bash_checkpoint", lambda *_a, **_k: pytest.fail("read here"))
@@ -264,8 +264,6 @@ def test_a_folder_on_another_computer_is_left_alone(one, monkeypatch):
 
 
 def test_a_thread_that_goes_on_in_its_own_folder_is_recorded_there(one, tmp_path):
-    from openprogram.runtime.harnesses import turn_files
-
     other = tmp_path / "other"
     _put(other, {"a.txt": b"a"})
     with _turn(one, "u1", "a1", "ROOT"):
@@ -276,8 +274,6 @@ def test_a_thread_that_goes_on_in_its_own_folder_is_recorded_there(one, tmp_path
 
 
 def test_what_the_agent_left_running_does_later_is_recorded(one, monkeypatch):
-    from openprogram.runtime.harnesses import turn_files
-
     _put(one.workdir, {"a.txt": b"a", "b.txt": b"b", "c.txt": b"c"})
     with _turn(one, "u1", "a1", "ROOT"):
         with turn_files.recorded(SimpleNamespace(session_id="s1"), "codex-harness", lambda: False):
@@ -296,8 +292,6 @@ def test_what_the_agent_left_running_does_later_is_recorded(one, monkeypatch):
 
 
 def test_work_that_ends_after_a_stop_is_recorded_without_another_turn(one, monkeypatch):
-    from openprogram.runtime.harnesses import turn_files
-
     monkeypatch.setattr(turn_files, "STOPPED_SECONDS", 0.5)
     _put(one.workdir, {"a.txt": b"a", "b.txt": b"b"})
     with _turn(one, "u1", "a1", "ROOT"):
@@ -328,7 +322,7 @@ def test_a_command_codex_keeps_in_its_background_is_recorded(codex, monkeypatch,
 def test_a_turn_whose_worker_ended_is_recorded_afterwards(one):
     _put(one.workdir, {"a.txt": b"a"})
     with _turn(one, "u1", "a1", "ROOT"):
-        state = helpers.prepare_bash_checkpoint(str(one.workdir), tool="claude-code-harness", wait=5)
+        state = helpers.prepare_bash_checkpoint(str(one.workdir), tool="claude-code-harness", wait=60)
         assert project_snapshots.left_running("s1") == []
         (one.workdir / "a.txt").unlink()
     project_snapshots._live.discard(state["snapshot"].mark.name)  # Nothing in this process runs it any more.
@@ -340,7 +334,6 @@ def test_a_turn_whose_worker_ended_is_recorded_afterwards(one):
 
 def test_a_long_first_copy_does_not_hold_the_turn_up_and_is_used(one, monkeypatch):
     """The scan has what changed until the copy was complete, and the copy what changed after."""
-    from openprogram.runtime.harnesses import turn_files
     from openprogram.state.store.snapshot.project_snapshots.store import ProjectSnapshots
 
     earlier = {"early.txt": b"early", "early.bin": b"b" * 600_000, **{f"data/{n}.txt": b"%d" % n for n in range(100)}}

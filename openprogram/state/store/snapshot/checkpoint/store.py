@@ -199,7 +199,9 @@ def folder_root(row: dict) -> str | None:
 
     The project's folder as it was recorded, or the folder the command ran in.
     """
-    return (row.get("project_locator") or {}).get("recorded_root") or row.get("workspace_root")
+    root = (row.get("project_locator") or {}).get("recorded_root") or row.get("workspace_root")
+    # A project folder that went with its files is made again in the folder it was in.
+    return os.path.dirname(root) if root and row.get("root_removed") else root
 
 
 def pair_moves(created: dict[str, Any], gone: dict[str, Any]) -> dict[str, str]:
@@ -582,6 +584,7 @@ class CheckpointStore:
     def record_observed_changes(
         self, turn_id: str, changes: list, *, since: int, workspace_root: str,
         project_locator: dict | None = None, beside: tuple[str, ...] = (), empty_folders: list[str] | None = None,
+        root_removed: bool = False,
     ) -> list[str]:
         """Record what a snapshot found around a command in one write, and return the recorded paths.
 
@@ -589,7 +592,8 @@ class CheckpointStore:
         ``diff_state`` and ``moved_from``; their contents stay in the snapshots.
         ``since`` is the workspace sequence at which the snapshot before the
         command was taken; ``project_locator`` is that of the project's folder,
-        without a ``path``. What an edit of this turn accounts for is left to
+        without a ``path``. ``root_removed`` says that the project's folder went
+        with its files. What an edit of this turn accounts for is left to
         that edit's record, as in :meth:`explains_change`.
         """
         if not turn_id or not changes:
@@ -634,6 +638,7 @@ class CheckpointStore:
                 "workspace_root": workspace_root,
                 **({"moved_from": change.moved_from} if change.moved_from else {}),
                 **({"beside": list(beside)} if beside else {}),
+                **({"root_removed": True} if root_removed else {}),
             })
             recorded.append(path)
         self._count_joined(turn_id, joined)

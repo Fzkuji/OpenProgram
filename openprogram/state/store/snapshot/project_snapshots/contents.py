@@ -13,10 +13,10 @@ import uuid
 from collections.abc import Iterable, Iterator
 from pathlib import Path
 
-from openprogram.host._platform.filesystem import read_json_or_none, replace_file
+from openprogram.host._platform.filesystem import replace_file
 
 from .repository import GitFailed, Repository
-from .store import stores_folder
+from .store import read_taken, stores_folder
 
 _log = logging.getLogger(__name__)
 
@@ -43,12 +43,12 @@ def is_kept(state: dict) -> bool:
     try:
         info = os.stat(path)
     except OSError:
-        return False
+        return state["snapshot"].get("id") in read_taken(folder)
     seen = info.st_mtime_ns, info.st_size, info.st_ino
     with _kept_lock:
         found = _kept.get(str(path))
         if found is None or found[0] != seen:
-            found = _kept[str(path)] = seen, frozenset(read_json_or_none(path) or ())
+            found = _kept[str(path)] = seen, frozenset(read_taken(folder))
     return state["snapshot"].get("id") in found[1]
 
 
