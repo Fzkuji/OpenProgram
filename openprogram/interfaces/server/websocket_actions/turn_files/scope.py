@@ -509,8 +509,10 @@ def _history_eligibility(session_id: str, turn_id: str) -> dict:
             "conflicts": plan.get("conflicts", []),
             "unavailable": plan.get("unavailable", []),
             # What the user is told; ``error`` keeps the engine's wording.
-            "reason": {"blocked": "files_changed", "unavailable": "not_recoverable"}.get(
-                plan.get("status", "unavailable"), ""),
+            # Files a command changed are kept, and Rewind offers them one by one.
+            "reason": "changed_by_command" if plan.get("observed") else {
+                "blocked": "files_changed", "unavailable": "not_recoverable",
+            }.get(plan.get("status", "unavailable"), ""),
             "error": plan.get("error"),
             "linked_impacts": ownership["linked"],
         }

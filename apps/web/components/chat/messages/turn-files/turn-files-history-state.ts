@@ -4,6 +4,7 @@ export type TurnHistoryOperation = "undo" | "revert" | "redo" | "reapply";
 export type TurnHistoryReason =
   | "files_changed"
   | "not_recoverable"
+  | "changed_by_command"
   | "inactive_branch"
   | "agent_running"
   | "run_active"

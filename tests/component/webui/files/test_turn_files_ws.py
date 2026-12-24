@@ -1857,6 +1857,22 @@ def test_history_action_hidden_when_current_digest_changed(store, tmp_path):
     assert result["conflicts"] == [str(target)]
 
 
+def test_history_state_says_that_undo_leaves_what_a_command_changed(store, tmp_path):
+    session_id, msg_id = "s_history_command", "a1"
+    _seed(store, session_id, msg_id)
+    target = tmp_path / "part.py"
+    target.write_text("before\n", encoding="utf-8")
+    journal = CheckpointStore(store._session_dir(session_id))
+    journal.backup_before_edit(msg_id, str(target))
+    target.write_text("after\n", encoding="utf-8")
+    journal.commit_after_edit(msg_id, str(target), operation="bash")
+
+    result = tf._history_eligibility(session_id, msg_id)
+
+    assert result["action"] is None
+    assert result["reason"] == "changed_by_command"
+
+
 def test_branch_net_stats_declines_large_repetitive_line_sets(store):
     from openprogram.state.store.snapshot.checkpoint.paths import turn_backup_dir
 
