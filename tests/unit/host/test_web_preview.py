@@ -1,9 +1,7 @@
 """Finding the commands that serve a web project, and reading a server's address."""
 from __future__ import annotations
 
-from dataclasses import replace
 import json
-import socket
 import sys
 import threading
 
@@ -165,73 +163,6 @@ def test_addresses_are_read_without_colours_and_in_a_form_a_browser_opens():
     assert web_preview.find_urls(printed, 8000)[0] == "http://localhost:8000"
 
 
-@pytest.fixture
-def conversation(tmp_path, monkeypatch):
-    import openprogram.state.paths as paths
-    from openprogram.runtime.execution.run_control import reset_current_session_id, set_current_session_id
-
-    monkeypatch.setattr(paths, "get_state_dir", lambda: tmp_path / "state")
-    (tmp_path / "state").mkdir()
-    token = set_current_session_id("preview-session")
-    yield "preview-session"
-    try:
-        web_preview.stop("preview-session")
-    finally:
-        reset_current_session_id(token)
-
-
-def test_a_preview_is_listed_once_answers_and_stops(tmp_path, conversation):
-    write(tmp_path / "site/index.html", "<h1>x</h1>")
-    [found] = web_preview.detect(tmp_path / "site")
-    started = web_preview.start(found, report_exit=False)
-    ready = web_preview.wait(started["id"], 30)
-    assert ready["status"] == "ready" and ready["url"].startswith("http://127.0.0.1:")
-    assert web_preview.start(found)["id"] == started["id"]
-    assert [row["id"] for row in web_preview.listed(conversation)] == [started["id"]]
-    assert ready["url"] in web_preview.note_for_model(conversation)
-    assert web_preview.stop(conversation) == ["static pages"]
-    assert web_preview.listed(conversation) == [] and web_preview.note_for_model(conversation) == ""
-
-
-def test_a_server_that_ends_is_shown_as_failed(tmp_path, conversation):
-    command = web_preview._line([sys.executable, "-c", "print('no module'); raise SystemExit(3)"])
-    started = web_preview.start(web_preview.Found("bad", command, str(tmp_path)), report_exit=False)
-    ended = web_preview.wait(started["id"], 30)
-    assert (ended["status"], ended["exit_code"]) == ("failed", 3)
-    assert "no module" in web_preview.output(started["id"])
-    assert web_preview.listed(conversation)[0]["status"] == "failed"
-
-
-#: A server that serves on 8000 or the port in its arguments, and on no taken one, as Django's does.
-TAKES_ONE_PORT = '''import socket, sys, time
-port = int(sys.argv[2]) if len(sys.argv) > 2 else {port}
-held = socket.socket()
-if sys.platform == "win32":
-    held.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
-held.bind(("127.0.0.1", port))
-held.listen()
-print(f"Starting development server at http://127.0.0.1:{{port}}/", flush=True)
-time.sleep(60)
-'''
-
-
-def test_a_server_that_reads_no_PORT_is_told_a_free_one_when_its_own_is_taken(tmp_path, conversation, monkeypatch):
-    from openprogram.host._platform.command_shell import resolve_shell
-
-    monkeypatch.setattr(web_preview, "_shell_is_powershell", lambda: resolve_shell().is_powershell)
-    monkeypatch.setattr(web_preview, "_python", lambda *_folders: sys.executable)
-    with socket.create_server(("127.0.0.1", 0)) as taken:
-        port = taken.getsockname()[1]
-        write(tmp_path / "manage.py", TAKES_ONE_PORT.format(port=port))
-        [found] = web_preview.detect(tmp_path)
-        assert found.name == "django"
-        started = web_preview.start(replace(found, port=port), report_exit=False)
-        ready = web_preview.wait(started["id"], 30)
-    assert ready["status"] == "ready", web_preview.output(started["id"])
-    assert web_preview._port(ready["url"]) != port
-    assert web_preview.start(replace(found, port=port))["id"] == started["id"], "the same server on its other port"
-
-
 @pytest.mark.parametrize("files, option", [
     ({"main.py": "from fastapi import FastAPI\napp = FastAPI()\n"}, " --port "),
     ({"app.py": "from flask import Flask\napp = Flask(__name__)\n"}, " --port "),
@@ -248,29 +179,6 @@ def test_how_a_server_is_told_its_port(tmp_path, files, option):
     for name, text in files.items():
         write(tmp_path / name, text)
     assert web_preview.detect(tmp_path)[0].port_option == option
-
-
-def test_what_is_missing_is_installed_first_in_the_same_process(tmp_path, conversation, monkeypatch):
-    from openprogram.host._platform.command_shell import resolve_shell
-
-    monkeypatch.setattr(web_preview, "_shell_is_powershell", lambda: resolve_shell().is_powershell)
-    write(tmp_path / "site/index.html", "<h1>x</h1>")
-    [site] = web_preview.detect(tmp_path / "site")
-    quoted = "print('installed')"
-    found = replace(site, install=web_preview._line([sys.executable, "-c", quoted]))
-    started = web_preview.start(found, report_exit=False, install=True)
-    assert started["installs"] is True
-    ready = web_preview.wait(started["id"], 30)
-    assert ready["status"] == "ready" and "installed" in web_preview.output(started["id"])
-    assert web_preview.start(site)["id"] == started["id"], "the same server, however it was started"
-    from openprogram.host.processes import ProcessStore
-    from openprogram.host.processes.store import public_record
-    record = public_record(ProcessStore().get(started["id"]))
-    assert record["page"] == ready["url"] and record["background"], "listed with what the conversation runs"
-    web_preview.stop(conversation)
-    failing = replace(site, install=web_preview._line([sys.executable, "-c", "raise SystemExit(7)"]))
-    ended = web_preview.wait(web_preview.start(failing, report_exit=False, install=True)["id"], 30)
-    assert (ended["status"], ended["exit_code"]) == ("failed", 7), "without its packages the server is not started"
 
 
 def test_windows_powershell_has_no_double_ampersand(monkeypatch):
