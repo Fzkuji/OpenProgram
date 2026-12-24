@@ -149,3 +149,24 @@ test('Telegram-style pagination, incremental upsert, batch ops, and cache cap', 
   assert.equal('messages' in cached[0], false);
   assert.equal('graph' in cached[0], false);
 });
+
+test('the totals follow single changes while older pages are not loaded', async () => {
+  const { useSessionStore, handleSessionsList, handleSessionUpdated, handleSessionsBatchUpdated, handleSessionsBatchDeleted } = await loadBundle();
+  useSessionStore.getState().clearConversations();
+  const totals = () => [useSessionStore.getState().totalActive, useSessionStore.getState().archivedCount];
+  handleSessionsList(
+    [{ id: 't1', title: 'One', created_at: 150, updated_at: 200 }, { id: 't2', title: 'Two', created_at: 120, updated_at: 180 }],
+    { append: false, has_more: true, next_cursor: 100, archived_count: 5, total_active: 250, include_archived: false },
+  );
+  assert.deepEqual(totals(), [250, 5]);
+  handleSessionUpdated({ id: 'new', title: 'New', created_at: 300, updated_at: 300 });
+  assert.deepEqual(totals(), [251, 5], 'a new conversation counts');
+  handleSessionUpdated({ id: 'new', title: 'Renamed', updated_at: 310 });
+  handleSessionUpdated({ id: 'old', title: 'Old', created_at: 40, updated_at: 320 });
+  assert.deepEqual(totals(), [251, 5], 'one of an older page is in the total already');
+  handleSessionUpdated({ id: 't1', archived: true });
+  handleSessionsBatchUpdated({ ids: ['t1', 't2'], patch: { archived: true } });
+  assert.deepEqual(totals(), [249, 7]);
+  handleSessionsBatchDeleted({ session_ids: ['t1', 'new', 'unknown'] });
+  assert.deepEqual(totals(), [248, 6]);
+});
