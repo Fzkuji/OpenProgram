@@ -6,7 +6,7 @@ from contextlib import nullcontext
 from dataclasses import dataclass
 from typing import Any, NoReturn
 
-from . import HELPER_SPAWN_SOURCE, _field, _harness_provider, engine_for, is_removed_agent
+from . import HELPER_SPAWN_SOURCE, _field, _harness_provider, engine_for, is_removed_agent, turn_files
 from .capabilities import ENGINES, EngineCapabilities, acp_engine
 
 
@@ -20,7 +20,7 @@ def external_turn(request: Any) -> ExternalTurn | None:
 
 
 def _note_own_tools(blocks: list[dict]) -> None:
-    """The agent's own tools change files past the record a rewind restores from: the rewind says so."""
+    """On another machine the agent's own tools change files past the record a rewind restores from."""
     from .permissions import is_read_only_acp_call
 
     names = [str(block.get("tool") or "") for block in blocks if isinstance(block, dict)]
@@ -143,13 +143,16 @@ class ExternalTurn:
         tools_given = host_tools.turn(
             req, harness, on_event=kwargs.get("on_event"), cancel_event=cancel_event,
             execution_context=execution_context) if there is None else nullcontext()
+        # What the agent changes on another machine is not recorded: a rewind says so.
+        files = turn_files.recorded(req, self.provider, stopped) if there is None else nullcontext()
         try:
-            with tools_given:
+            with files, tools_given:
                 text, usage, tools = engine.run_turn(
                     req=req, history=history, cancel_event=cancel_event, execution_context=execution_context, **kwargs,
                 )
         finally:
-            _note_own_tools(kwargs.get("ordered_blocks_out") or [])
+            if there is not None:
+                _note_own_tools(kwargs.get("ordered_blocks_out") or [])
         usage = usage or {}
         cancellation = None
         if stopped():

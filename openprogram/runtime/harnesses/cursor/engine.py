@@ -31,7 +31,7 @@ import threading
 import time
 from typing import Any, Optional
 
-from openprogram.runtime.harnesses import handoff, launch, split_ref
+from openprogram.runtime.harnesses import handoff, launch, split_ref, turn_files
 from openprogram.runtime.harnesses.cursor import client
 
 _log = logging.getLogger(__name__)
@@ -290,6 +290,7 @@ class CursorTurn:
 
     def _follow(self, binary: str, text: str, *, retry: bool = True) -> bool:
         """Run the turn and show what it writes; True once it ended or was stopped."""
+        turn_files.ready(self.cwd)
         try:
             run = self.run_ = client.Run(self._argv(binary, text, self.chat_id), binary=binary,
                                          cwd=str(self.cwd))

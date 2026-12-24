@@ -13,6 +13,8 @@ from .store import text_lines
 
 STATS_BUDGET_SECONDS = 3.0
 STATS_MAX_BYTES = 1024 * 1024
+#: Contents of snapshots a plan reads to count lines.
+STATS_MAX_TOTAL = 16 * STATS_MAX_BYTES
 # Facts a target carries for planning; a restore does not act on them.
 _PLANNING_KEYS = {"captured_sequence", "changed_since_edit", "root"}
 
@@ -84,12 +86,15 @@ def first_writes(records: list[dict]) -> dict[str, int]:
     return {path: sequence for path, sequence in first.items() if path not in unknown}
 
 
-def _line_counts(current: dict, target: dict, path: str) -> tuple[int, int] | None:
+def _line_counts(current: dict, target: dict, path: str, contents: dict[str, bytes]) -> tuple[int, int] | None:
     import difflib
 
     def read(state: dict, source: str | None) -> list[str] | None:
         if state.get("kind") in {"absent", "mesh_absent"}:
             return []
+        if state is target and target.get("snapshot"):
+            data = contents.get(str(target.get("digest")))
+            return None if data is None or b"\0" in data else text_lines(data)
         if not source or is_elsewhere(source):
             return None
         source = filesystem_path(source)
@@ -124,6 +129,7 @@ def build_restore_plan(
     capture_current: bool,
     with_stats: bool = True,
     turn_ids_by_path: dict[str, list[str]] | None = None,
+    contents: dict[str, bytes] | None = None,
 ) -> tuple[list[dict], list[dict]]:
     """Return ``(actions, rows)``.
 
@@ -135,6 +141,7 @@ def build_restore_plan(
     Actions are the transaction's input, one for every
     non-skipped row. With ``capture_current`` the present content is saved so
     the transaction can roll back; without it this function writes nothing.
+    ``contents`` are those of targets stored in snapshots, by digest, for the line counts.
     """
     checkpoints = PromptCheckpoints(journal.session_dir)
     session = journal.session_dir.name
@@ -227,7 +234,7 @@ def build_restore_plan(
         })
         counts = None
         if with_stats and not is_mesh and time.monotonic() < deadline:
-            counts = _line_counts(current, target, path)
+            counts = _line_counts(current, target, path, contents or {})
         rows.append({
             "path": path,
             "action": "delete" if target_kind in {"absent", "mesh_absent"} else "restore",

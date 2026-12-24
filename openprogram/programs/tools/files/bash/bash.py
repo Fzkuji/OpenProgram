@@ -97,9 +97,9 @@ def bash(command: str,
             base_wd = current_worktree_path() or os.getcwd()
             eff_wd = os.path.abspath(os.path.join(str(base_wd), str(eff_wd)))
         chk_dir = str(eff_wd)
-        pre_state = prepare_bash_checkpoint(chk_dir)
+        pre_state = prepare_bash_checkpoint(chk_dir, worktree=current_worktree_path())
 
-    still_running = False
+    left: str | None = None
     try:
         try:
             current_owner()
@@ -110,13 +110,14 @@ def bash(command: str,
         if not getattr(backend, "spawns", True):
             return _run_once(command, workdir, tty=tty, prepared=prepared)
         res = _run_session(command, workdir, yield_time_ms, tty, description, on_update=on_update, prepared=prepared)
-        still_running = bool((getattr(res, "details", None) or {}).get("running"))
+        details = getattr(res, "details", None) or {}
+        left = details.get("session_id") if details.get("running") else None
         return res
     finally:
         if getattr(backend, "backend_id", "") in ("ssh", "wsl"):
             note_unrecorded_changes("other_machine")
         else:
-            record_bash_mutations(chk_dir, pre_state, still_running=still_running)
+            record_bash_mutations(chk_dir, pre_state, still_running=left is not None, command=left)
 
 
 def _run_session(command, workdir, yield_time_ms, tty, description=None, *, on_update=None, prepared=None):

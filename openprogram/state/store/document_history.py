@@ -23,6 +23,7 @@ from openprogram.host._platform.filesystem import (
 from openprogram.state.store import reader_floor
 from openprogram.state.store.session.files.session_lock import registry_file_lock
 from openprogram.state.store.snapshot.checkpoint.store import CheckpointStore
+from openprogram.state.store.snapshot.project_snapshots import contents as snapshot_contents
 
 _log = logging.getLogger(__name__)
 
@@ -579,6 +580,8 @@ class DocumentHistory:
                 return None
             if state.get("kind") == "absent":
                 return "absent"
+            if snapshot_contents.is_stored(state):
+                return _revision(state) if snapshot_contents.is_kept(state) else None
             ref = state.get("blob_ref")
             if not isinstance(ref, str) or not ref or Path(ref).name != ref:
                 return None
@@ -723,6 +726,11 @@ class DocumentHistory:
                 raise DocumentHistoryError("model version is not confirmed", "RECOVERY_REQUIRED")
             if state.get("kind") == "absent":
                 raise DocumentHistoryError("file did not exist in this version", "NOT_FOUND")
+            if snapshot_contents.is_stored(state):
+                raw = snapshot_contents.read([state], max_bytes=MAX_BYTES).get(state.get("digest"))
+                if raw is None:
+                    raise DocumentHistoryError("model version is no longer retained", "NOT_FOUND")
+                return raw
             ref = state.get("blob_ref")
             if (state.get("kind") != "regular" or not isinstance(ref, str) or not ref
                     or Path(ref).name != ref or ref in {".", ".."}):

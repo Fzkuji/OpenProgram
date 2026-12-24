@@ -1770,6 +1770,9 @@ def run_loop_blocking(
     finally:
         _turn_over.set()
         _close_turn_loop(loop)
+        from openprogram.state.store.snapshot.checkpoint.helpers import finish_turn
+
+        finish_turn()
 
 
 #: How long what is left on a turn's loop gets to end before the loop closes.

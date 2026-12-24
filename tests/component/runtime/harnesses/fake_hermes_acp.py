@@ -14,6 +14,7 @@ its own (``perm-check-N``, options ``allow_once``, ``allow_session``,
 
 * ``{"update": {...}}`` sends a ``session/update`` of the prompt's session;
 * ``{"permission": "<command>"}`` asks about that command and waits;
+* ``{"run": [...]}`` runs a program to its end, as a tool of the agent does;
 * ``{"wait_cancel": true}`` reads until ``session/cancel`` and ends the prompt as ``cancelled``;
 * ``{"error": "<message>"}`` fails the prompt with that message.
 
@@ -26,6 +27,7 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -166,6 +168,8 @@ def run_prompt(request_id, session_id: str, prompt: list) -> None:
             allowed = outcome.get("optionId", "").startswith("allow")
             update(session_id, {"sessionUpdate": "tool_call_update", "toolCallId": check,
                                 "status": "completed" if allowed else "failed"})
+        elif "run" in step:
+            subprocess.run(step["run"], check=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
         elif step.get("wait_cancel"):
             while read().get("method") != "session/cancel":
                 pass

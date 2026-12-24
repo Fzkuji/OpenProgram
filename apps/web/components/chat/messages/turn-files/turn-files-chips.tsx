@@ -328,8 +328,8 @@ export function TurnFilesChips({
         const kept = data.observed?.length ?? 0;
         if (kept) {
           showToast(text(
-            `Done, except ${kept} ${kept === 1 ? "file" : "files"} that changed while a command ran and may be your own work`,
-            `已完成，但有 ${kept} 个文件在命令运行期间发生过变化，可能是你自己改的，保持原样`,
+            `Done, except ${kept} ${kept === 1 ? "file" : "files"} that changed while a command or an outside agent ran and may be your own work`,
+            `已完成，但有 ${kept} 个文件在命令或外部智能体运行期间发生过变化，可能是你自己改的，保持原样`,
           ));
           return;
         }

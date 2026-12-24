@@ -25,7 +25,7 @@ import threading
 import time
 from typing import Any, Optional
 
-from openprogram.runtime.harnesses import handoff, split_ref
+from openprogram.runtime.harnesses import handoff, split_ref, turn_files
 from openprogram.runtime.harnesses.codex.client import AppServer, AppServerError
 from openprogram.runtime.harnesses.deepseek import client
 from openprogram.runtime.harnesses.machine import id_of
@@ -463,6 +463,7 @@ class DshTurn:
                 finally:
                     self.messages.put({"method": "openprogram/settled"})
 
+            turn_files.ready(self.cwd)
             threading.Thread(target=prompt, name="dsh-prompt", daemon=True).start()
             self._drain()
             if "answer" in outcome:

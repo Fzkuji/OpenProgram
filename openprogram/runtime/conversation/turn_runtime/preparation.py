@@ -529,7 +529,11 @@ def prepare_turn(
         capture_prompt_checkpoint,
         join_prompt_checkpoint,
     )
+    from openprogram.runtime.conversation.turn_runtime.finalize import record_left_running
+
     spawned = req.source == "agent_spawn" or bool(req.spawn_caller or req.spawned_from_session)
+    # Before the prompt's own point: what changed until now is not this turn's.
+    record_left_running(req.session_id, last=not spawned)
     if (
         req.source != "agent_spawn"
         and not is_runtime_prompt(req)

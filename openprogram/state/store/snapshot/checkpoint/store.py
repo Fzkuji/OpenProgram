@@ -35,7 +35,7 @@ from .paths import (
     turn_backup_dir,
     turn_manifest_path,
 )
-from .prompt_checkpoints import current_mutation_sequence, record_writer
+from .prompt_checkpoints import PromptCheckpoints, current_mutation_sequence, record_writer
 from openprogram.host._platform.filesystem import (
     publish_new_file, read_json_or_none, remove_file, replace_file, retry_sharing_violation, sync_directory,
 )
@@ -157,7 +157,7 @@ def _count_changed_lines(
     if not old or not new:
         return len(new), len(old)
     if len(old) * len(new) > _STATS_MAX_PAIRS:
-        counted = _git_line_counts(before, after)
+        counted = _git_line_counts(before, after) if before is not None and after is not None else None
         if counted is not None:
             return counted
         # Without git: lines that only moved are not counted.
@@ -211,7 +211,9 @@ def folder_root(row: dict) -> str | None:
 
     The project's folder as it was recorded, or the folder the command ran in.
     """
-    return (row.get("project_locator") or {}).get("recorded_root") or row.get("workspace_root")
+    root = (row.get("project_locator") or {}).get("recorded_root") or row.get("workspace_root")
+    # A project folder that went with its files is made again in the folder it was in.
+    return os.path.dirname(root) if root and row.get("root_removed") else root
 
 
 def pair_moves(created: dict[str, Any], gone: dict[str, Any]) -> dict[str, str]:
@@ -591,6 +593,108 @@ class CheckpointStore:
             moved_from=moved_from,
         )
 
+    def record_observed_changes(
+        self, turn_id: str, changes: list, *, since: int, workspace_root: str,
+        project_locator: dict | None = None, beside: tuple[str, ...] = (), empty_folders: list[str] | None = None,
+        root_removed: bool = False,
+    ) -> list[str]:
+        """Record what a snapshot found around a command in one write, and return the recorded paths.
+
+        ``changes`` have ``path``, ``before``, ``after``, ``added``, ``removed``,
+        ``diff_state`` and ``moved_from``; their contents stay in the snapshots.
+        ``since`` is the workspace sequence at which the snapshot before the
+        command was taken; ``project_locator`` is that of the project's folder,
+        without a ``path``. ``root_removed`` says that the project's folder went
+        with its files. What an edit of this turn accounts for is left to
+        that edit's record, as in :meth:`explains_change`.
+        """
+        if not turn_id or not changes:
+            return []
+        manifest_path = turn_manifest_path(self.session_dir, turn_id)
+        value = manifest.load(manifest_path)
+        files = value["files"]
+        named = {os.path.normcase(entry["path"]): name for name, entry in files.items()}
+        started, moment = self._next_mutation_sequence(), time.time()
+        sequence = self._next_mutation_sequence()
+        recorded: list[str] = []
+        joined: list[dict] = []
+        for change in changes:
+            path = change.path
+            name = named.get(os.path.normcase(path)) or path_basename(path)
+            entry = files.get(name)
+            if entry is not None and entry.get("status") != "aborted":
+                if entry.get("recoverability") == "exact" and entry.get("status") == "committed":
+                    if entry.get("pending"):
+                        continue  # An edit is being written now and its commit records the result.
+                    if self._same_recorded_state(entry.get("after") or {}, change.after):
+                        if int(entry.get("first_sequence") or 0) > since and not self._same_recorded_state(
+                                entry.get("before") or {}, change.before):
+                            entry["recoverability"] = "observed"
+                        continue
+                entry.pop("pending", None)
+                joined.append(entry)
+            else:
+                entry = files[name] = {
+                    "path": path, "pre_existing": change.before["kind"] != "absent", "before": change.before,
+                    "unavailable_reason": None, "prepared_at": moment, "first_sequence": started,
+                    "read_sequence": since,
+                    **({"project_locator": {**project_locator, "path": Path(
+                        os.path.relpath(path, project_locator["recorded_root"])).as_posix()}} if project_locator else {}),
+                }
+            entry.update({
+                "status": "committed", "recoverability": "observed", "after": change.after,
+                "operation": "create" if change.before["kind"] == "absent"
+                else "delete" if change.after["kind"] == "absent" else "modify",
+                "stats": {"added": change.added, "removed": change.removed, "binary": change.diff_state == "binary"},
+                "diff_state": change.diff_state, "mutation_sequence": sequence, "committed_at": moment,
+                "workspace_root": workspace_root,
+                **({"moved_from": change.moved_from} if change.moved_from else {}),
+                **({"beside": list(beside)} if beside else {}),
+                **({"root_removed": True} if root_removed else {}),
+            })
+            recorded.append(path)
+        self._count_joined(turn_id, joined)
+        if empty_folders:
+            value["empty_folders"] = sorted({*value.get("empty_folders", []), *empty_folders})
+        value["version"] = 2
+        value["backed_at"] = value.get("backed_at") or moment
+        manifest.save(manifest_path, value)
+        return recorded
+
+    def empty_folders(self, turn_ids: Iterable[str]) -> list[str]:
+        """The empty folders that went while commands of these turns ran."""
+        return sorted({
+            folder for turn_id in self.with_history(turn_ids)
+            for folder in manifest.load(turn_manifest_path(self.session_dir, turn_id)).get("empty_folders") or ()})
+
+    def _count_joined(self, turn_id: str, entries: list[dict]) -> None:
+        """Count the lines of files this turn had changed before: from its first state to its last."""
+        from openprogram.state.store.snapshot.project_snapshots import contents
+
+        states = [entry[side] for entry in entries for side in ("before", "after")]
+        read = contents.read(states, max_bytes=16 * _STATS_MAX_BYTES, each=_STATS_MAX_BYTES)
+        deadline = time.monotonic() + 1.0
+
+        def content(state: dict) -> bytes | None:
+            if state.get("kind") == "absent":
+                return b""
+            if state.get("digest") in read or not state.get("blob_ref") or int(state.get("size") or 0) > _STATS_MAX_BYTES:
+                return read.get(state.get("digest"))
+            try:
+                return (turn_backup_dir(self.session_dir, turn_id) / state["blob_ref"]).read_bytes()
+            except OSError:
+                return None
+
+        for entry in entries:
+            before, after = content(entry["before"]), content(entry["after"])
+            if before is None or after is None or time.monotonic() > deadline:
+                entry.update(stats={"added": None, "removed": None, "binary": False}, diff_state="timeout")
+            elif b"\0" in before or b"\0" in after:
+                entry.update(stats={"added": None, "removed": None, "binary": True}, diff_state="binary")
+            else:
+                added, removed = _count_changed_lines(text_lines(before), text_lines(after), None, None)
+                entry.update(stats={"added": added, "removed": removed, "binary": False}, diff_state="available")
+
     def explains_change(
         self, turn_id: str, path: str, before: bytes | None, after: bytes | None, since: int,
     ) -> bool:
@@ -878,6 +982,12 @@ class CheckpointStore:
         refuses another folder or a link in the place of one.
         """
         made: dict[Path, dict] = {}
+
+        def make(folder: Path, whole: dict) -> None:
+            above = {**whole, "components": list(whole["components"])}
+            made[folder] = self._make_folder(str(folder), above)
+            intent.setdefault("made_folders", []).append({"path": str(folder), "parent_chain": above, **made[folder]})
+
         for action in intent["actions"]:
             chain = action["expected_current"].get("parent_chain")
             if not chain or not chain.get("missing"):
@@ -888,13 +998,20 @@ class CheckpointStore:
             for name in chain["missing"]:
                 folder = folder / name
                 if folder not in made:
-                    above = {**whole, "components": list(whole["components"])}
-                    made[folder] = self._make_folder(str(folder), above)
-                    intent.setdefault("made_folders", []).append(
-                        {"path": str(folder), "parent_chain": above, **made[folder]})
+                    make(folder, whole)
                 whole["components"].append(made[folder])
             for state in ("expected_current", "target", "rollback"):
                 action[state]["parent_chain"] = whole
+        # A folder that comes back has the empty folders in it that it had.
+        for path in intent.get("empty_folders") or ():
+            folder = Path(path)
+            above = next((parent for parent in folder.parents if parent in made), None)
+            if above is None or folder in made:
+                continue
+            for name in folder.relative_to(above).parts:
+                above = above / name
+                if above not in made:
+                    make(above, self._capture_parent_chain(str(above)))
         if made:
             save()
 
@@ -985,7 +1102,10 @@ class CheckpointStore:
 
     def _state_with_blob(self, turn_id: str, state: dict) -> dict:
         value = dict(state)
-        if value.get("kind") in {"regular", "mesh_file"}:
+        if value.get("snapshot"):
+            # A rewind copies the content there before it uses it.
+            value["blob_path"] = str(PromptCheckpoints(self.session_dir).blob_path(str(value.get("digest"))))
+        elif value.get("kind") in {"regular", "mesh_file"}:
             value["blob_path"] = str(
                 turn_backup_dir(self.session_dir, turn_id)
                 / str(value.get("blob_ref") or "")
@@ -2386,13 +2506,14 @@ class CheckpointStore:
                 continue
         return restored
 
-    def list_backed_paths(self, turn_id: str) -> list[str]:
+    def list_backed_paths(self, turn_id: str, *, in_snapshots: bool = True) -> list[str]:
+        """The files a turn changed; without ``in_snapshots`` those a snapshot recorded are left out."""
         return [
             entry.get("path", "")
             for _name, entry in manifest.entries(
                 turn_manifest_path(self.session_dir, turn_id),
             )
-            if entry.get("path") and entry.get("status") != "aborted"
+            if entry.get("path") and entry.get("status") != "aborted" and (in_snapshots or "read_sequence" not in entry)
         ]
 
 

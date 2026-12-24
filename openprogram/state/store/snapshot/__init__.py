@@ -6,8 +6,10 @@ keeps it trustworthy.
 
 Contents:
   * ``checkpoint/``    — exact per-turn mutation receipts and recovery
-                         snapshots used by trusted file mutators; Bash is
-                         deliberately excluded from turn attribution.
+                         snapshots used by trusted file mutators; what
+                         changed around a command is marked ``observed``.
+  * ``project_snapshots/`` — the project folder before and after a command,
+                         in a private Git repository.
   * ``read_tracking``  — read-before-edit freshness gate: refuse to write
                          a file the agent never read / that changed on
                          disk since (Claude-Code-style).

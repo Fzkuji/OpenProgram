@@ -325,7 +325,7 @@
 <tr><th scope="row">解析谱系</th><td>从 HEAD 沿 predecessor 到目标非根用户轮次；子树只通过显式归属纳入</td><td>不在活动分支上：拒绝</td></tr>
 <tr><th scope="row">目标状态</th><td>每个发起一轮的 prompt 有一个 checkpoint：<code translate="no">&lt;conversation&gt;/file-undo/checkpoints/&lt;user_msg_id&gt;.json</code> 记录每个被跟踪路径的状态，内容在共享的 <code translate="no">blobs/&lt;sha256&gt;</code>。没列出的路径取其后第一次编辑前记录的状态。没有 checkpoint 的 prompt（旧会话、运行中插入的消息）在读取时折叠 journal，不改写数据。</td><td>捕获失败不阻塞工具，该路径记为 <code translate="no">unavailable</code>。没有可用备份的 prompt（<code translate="no">evicted</code>、<code translate="no">journal_gap</code>、<code translate="no">no_checkpoint</code>）对代码模式返回 <code translate="no">unavailable</code>，仅对话仍可用。</td></tr>
 <tr><th scope="row">计划行</th><td>每个目标和磁盘上的文件比较：<code translate="no">restore</code>、<code translate="no">delete</code> 或带原因的 <code translate="no">skip</code>，附 +A &minus;D（单文件 1 MiB，总预算 3 秒）。只恢复撤回轮次实际写入的路径。范围外的后续修改受保护，包括 Bash、手动、hunk Revert 和 Undo 的修改。规划不写任何东西，session 有 run 时也不跑崩溃恢复。文件所在的文件夹已不存在时，只要记录它时的上级文件夹（项目文件夹，或命令运行的文件夹）还在，就仍然列入计划，应用时创建中间缺少的文件夹。</td><td>任一跳过行都会在修改前阻止整个代码恢复：<code translate="no">other_session</code>（目标状态读取之后，另一会话开始或完成过可信写入；读自 <code translate="no">mutation-locks/last-writers/</code> 下各会话最新写入的按路径索引）、<code translate="no">changed_since_edit</code>（文件已和记录的写入不一致，或这些写入之间夹有其他修改）、<code translate="no">unsafe_path</code>、<code translate="no">parent_missing</code>（项目文件夹也不存在，或文件记录在项目之外）、<code translate="no">no_backup</code>、<code translate="no">changed_while_reading</code>、<code translate="no">only_copy</code>（删除或覆盖它可能会去掉某个无法恢复的文件的最后一份内容）。自有 job 运行中时以 <code translate="no">job_running</code> 阻止。</td></tr>
-<tr><th scope="row">observed 路径</th><td>放在 <code translate="no">observed</code> 里返回，不属于操作，也不属于跳过行，文件保持原样。请求的 <code translate="no">restore_observed</code> 里列出的路径加入操作，因此也进入计划哈希。旧的 Shell 命令记录按 observed 处理。Undo 和 Revert 同样不动它们。<code translate="no">shell_gaps</code> 说明列表可能不完整：<code translate="no">scan_limit</code>（文件数超过<a href="#shell-scan">扫描</a>的覆盖范围）、<code translate="no">background</code>（命令在扫描结束后仍在运行，<code translate="no">bash</code> 返回时扫描就结束）、<code translate="no">other_machine</code>（命令在 SSH 主机上或 WSL 里运行，那里不扫描）或 <code translate="no">third_party_agent</code>（agent 使用自己的工具）。后两种即使没有列出文件也打开对话框。依赖、缓存和构建文件夹不扫描，主目录下的隐藏文件夹、<code translate="no">Library</code> 和 <code translate="no">AppData</code> 也不扫描。</td><td>observed 行不会阻止计划。命令之前的内容<a href="#shell-scan">既没有保留也不在 Git 里</a>的行标为 <code translate="no">no_backup</code>，不能选择。</td></tr>
+<tr><th scope="row">observed 路径</th><td>放在 <code translate="no">observed</code> 里返回，不属于操作，也不属于跳过行，文件保持原样。请求的 <code translate="no">restore_observed</code> 里列出的路径加入操作，因此也进入计划哈希。旧的 Shell 命令记录按 observed 处理。Undo 和 Revert 同样不动它们。<code translate="no">shell_gaps</code> 说明列表可能不完整：<code translate="no">scan_limit</code>（文件数超过<a href="#shell-scan">扫描</a>的覆盖范围）、<code translate="no">background</code>（没有快照，并且命令在扫描结束后仍在运行）、<code translate="no">other_machine</code>（命令在 SSH 主机上或 WSL 里运行，那里不记录）或 <code translate="no">third_party_agent</code>（外部智能体在那里工作过）。后两种即使没有列出文件也打开对话框。依赖、缓存和构建文件夹不扫描，主目录下的隐藏文件夹、<code translate="no">Library</code> 和 <code translate="no">AppData</code> 也不扫描。</td><td>observed 行不会阻止计划。命令之前的内容<a href="#shell-scan">既没有保留也不在 Git 里</a>的行标为 <code translate="no">no_backup</code>，不能选择。</td></tr>
 <tr><th scope="row">被移动的文件</th><td>删除或覆盖被移动文件的行用 <code translate="no">restores</code> 写明它原来的路径。计划包含前者就一定包含后者，连续移动的文件依次类推。编辑工具自己写的副本、而原文件被命令删除时也一样。</td><td>无法回到原路径的被移动文件标为 <code translate="no">only_copy</code>，不能选择；与某个已消失且没有保存内容的文件同名的新文件也一样。撤销一轮时如果会删除或覆盖这样的最后一份内容，结果为 <code translate="no">unavailable</code>。</td></tr>
 <tr><th scope="row">其他分支</th><td>checkpoint 记下属于它的轮次（<code translate="no">turn_ids</code>）；文件在某一轮第一次改它之前的状态，记在这一轮的 checkpoint 里。目标取范围内最早读到的那条记录。另一条 prompt 的轮次也写过的路径，取在那次写入之后、范围内自己第一次写入（轮次日志记录里的 <code translate="no">first_sequence</code>）之前最早读到的记录。已提交的回退撤回过的写入（其 intent 上的 <code translate="no">restores_through</code>）不计入。</td><td>那次写入晚于范围内自己的第一次写入，或两者之间没有读到过记录：<code translate="no">changed_since_edit</code>。见<a href="../execution/control.zh.html#branch-rewind">两个分支</a>。</td></tr>
 <tr><th scope="row">准备意图</th><td>占住 run 槽位，把每个计划路径的当前内容存成 blob，journal 没见过的变化也能回滚；持久化计划 id、预期 HEAD、前后镜像、模式、跳过行；幂等</td><td>在工作区锁内重建计划，hash 不同返回 <code translate="no">stale_plan</code>，零写入</td></tr>
@@ -336,8 +336,30 @@
 </table>
 <p class="note">多文件恢复不是文件系统的单次原子操作。保证来自持久意图、回滚暂存、逐文件原子替换和重启恢复。数千文件的预检分页列出冲突；开始应用后只能完成或回滚。</p>
 
+<h3 id="project-snapshots">命令前后的快照</h3>
+<p>对话绑定了项目时，<code translate="no">project_snapshots</code> 在每条命令、每次代码工具调用和<a href="../../integrations/harness-engines.zh.html#capabilities">外部智能体</a>的每一轮前后记录项目文件夹，改动以 <code translate="no">observed</code> 写入这一轮的记录。记录只写明内容存放在哪里；应用回退时再把内容复制到回退自己的存储里。</p>
+<table class="stack fixed">
+<thead><tr><th scope="col">部分</th><th scope="col">规则</th></tr></thead>
+<tbody>
+<tr><th scope="row">存储</th><td>每个项目文件夹或 worktree 一个私有 Git 仓库，位于状态文件夹的 <code translate="no">project-snapshots/</code>。一个快照是一个没有父提交的提交：包含文件，以及记录文件本身不能说明的信息的 <code translate="no">notes.json</code>。项目自己的仓库只读取：第一次快照时读取它的 index，以及与文件逐字节相同的内容</td></tr>
+<tr><th scope="row">时机</th><td><code translate="no">bash</code>、<code translate="no">execute_code</code> 和 <code translate="no">ptc_execute</code> 前后；一轮的第一次编辑或第一条命令之前，以及这一轮结束时，用来记录没有工具记录的改动；外部智能体的整轮前后，被停止或失败的轮次也一样</td></tr>
+<tr><th scope="row">仍在运行</th><td>命令在调用返回后继续运行时，它最近的一次快照保留在 <code translate="no">running/</code>。<code translate="no">write_stdin</code>、一轮的开始和结束，以及回退计划会建立下一次快照。不同之处记到正在运行的轮次；没有正在运行的轮次时，记到命令运行期间最后的那一轮。</td></tr>
+<tr><th scope="row">智能体继续工作、Worker 结束</th><td>外部智能体在一轮结束后继续工作时也这样处理：直到下一轮开始，或在停止或失败 5 秒之后。Worker 结束时正在运行的内容，在它下次启动时记录</td></tr>
+<tr><th scope="row">覆盖范围</th><td>整个项目，命令在它的某个子文件夹里运行时也一样；<code translate="no">.gitignore</code> 里的文件也包括在内。不包含依赖、缓存和构建文件夹、<code translate="no">.git</code>、链接和超过 10 MB 的文件，Git 跟踪的文件除外</td></tr>
+<tr><th scope="row">内容</th><td>逐字节保存：不应用换行规则、过滤器，也不读取用户的配置。权限位、只读标记和空文件夹写在 notes 里，回退时重新设置</td></tr>
+<tr><th scope="row">未知的内容</th><td>notes 列出不包含和无法读取的内容。这样的文件不会记为新文件，因此不会提议删除它；它变化时列为没有保存内容。文件只是不再属于覆盖范围时，例如 Git 不再跟踪它，不算改动</td></tr>
+<tr><th scope="row">用时</th><td>没有变化时两次快照共 0.15 秒（1,000 个文件）和 1.2 秒（20,000 个文件），在一台使用中的 Windows 电脑上测得。在 Windows 上要逐个查询文件的大小和时间，因为文件夹列表不反映对仍处于打开状态的文件的写入</td></tr>
+<tr><th scope="row">第一次复制</th><td>20,000 个文件的检出需要 2 到 4 秒。需要读取每个文件时最多约半分钟：文件夹不在 Git 下，或 <code translate="no">core.autocrlf</code> 这类换行规则使文件与 Git 存储的内容不同。第一条命令最多等它 5 秒，外部智能体的第一轮最多 2 秒，编辑不等待。时间更长时，复制完成之前的改动由扫描保存，之后的由这份复制保存</td></tr>
+<tr><th scope="row">文件夹被删除</th><td>项目文件夹本身被删除时，其中所有文件都记为已删除，回退会重新创建这个文件夹。它所在的上级文件夹也不存在时，例如驱动器没有连接，不建立快照</td></tr>
+<tr><th scope="row">损坏</th><td>Git 把内容和快照直接写入磁盘。<code translate="no">snapshots.json</code> 和 <code translate="no">folder.json</code> 无法读取时，根据仓库重新生成</td></tr>
+<tr><th scope="row">同时进行</th><td>每个存储一把锁，让所有对话和进程的快照依次进行。两条命令都看到的改动记录在两个对话里，并各自注明另一个对话</td></tr>
+<tr><th scope="row">保留时间</th><td>30 天；仍有对话的某一轮用到它时更久。所有项目合计 5 GB，超过后先清理最大的存储里最早的改动。每天检查一次，一个项目里每有 512 MB 的文件改动也检查一次。清理旧快照期间开始的命令由扫描覆盖</td></tr>
+<tr><th scope="row">没有快照</th><td>主文件夹、没有 Git 的电脑、超过 50,000 个文件或 2 GB、剩余空间不到项目的两倍、Git 出错，或设置项 <code translate="no">execution.file_snapshots</code> 关闭了它。这时由下面的扫描覆盖这条命令。只有命令之后的快照失败时，回退会说明列表里可能缺少文件</td></tr>
+</tbody>
+</table>
+
 <h3 id="shell-scan">Shell 命令前后的扫描</h3>
-<p>命令可能修改任何文件，所以 <code translate="no">workspace_scan.py</code> 在每条命令前后读取所覆盖的每个文件的 stat。stat 没变的部分沿用上次扫描读到的内容：在没有变化的文件夹里，第二条命令不打开文件、不列出文件夹、不启动进程。</p>
+<p>没有快照覆盖命令时，<code translate="no">workspace_scan.py</code> 在每条命令前后读取所覆盖的每个文件的 stat。stat 没变的部分沿用上次扫描读到的内容：在没有变化的文件夹里，第二条命令不打开文件、不列出文件夹、不启动进程。</p>
 <table class="stack fixed">
 <thead><tr><th scope="col">部分</th><th scope="col">规则</th></tr></thead>
 <tbody>

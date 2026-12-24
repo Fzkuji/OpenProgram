@@ -264,8 +264,8 @@ const UNRECORDED = ["third_party_agent", "other_machine"];
 export function shellGapLine(gaps: readonly string[], text: Text): string {
   if (gaps.includes("third_party_agent")) {
     return text(
-      "A third-party agent worked here. Files it changed itself are not restored.",
-      "这里由第三方 Agent 运行过。它自己改过的文件不会恢复。",
+      "A third-party agent worked on another machine. Files it changed there are not restored.",
+      "第三方 Agent 在另一台机器上运行过。它在那里改过的文件不会恢复。",
     );
   }
   if (gaps.includes("other_machine")) {
@@ -278,6 +278,12 @@ export function shellGapLine(gaps: readonly string[], text: Text): string {
     return text(
       "A command kept running in the background. Files it changed later are not listed.",
       "有命令在后台继续运行，它之后改过的文件没有列出。",
+    );
+  }
+  if (gaps.includes("snapshot_failed")) {
+    return text(
+      "The project could not be recorded after a command. Files it changed may not be listed.",
+      "有命令结束后没能记录项目文件夹，它改过的文件可能没有列出。",
     );
   }
   return gaps.length

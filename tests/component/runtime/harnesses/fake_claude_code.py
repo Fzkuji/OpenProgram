@@ -8,6 +8,7 @@ message, each a list of steps:
 * ``{"wait_interrupt": true}`` reads until an ``interrupt`` control request, then ends the turn;
 * ``{"fail": "<text>"}`` ends the turn with an error result;
 * ``{"sleep": 0.5}`` waits;
+* ``{"run": [...]}`` runs a program to its end, as a tool of the agent does;
 * ``{"background": {...}}`` starts a process of its own, as a background task is one, and sends
   that message; ``{"background_ends": true}`` ends the last one started.
 
@@ -112,6 +113,8 @@ def main() -> None:
                 send(json.loads(json.dumps(step["send"]).replace("$SESSION", session or "")))
             elif "sleep" in step:
                 time.sleep(step["sleep"])
+            elif "run" in step:
+                subprocess.run(step["run"], check=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
             elif "background" in step:
                 background.append(subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"],
                                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))

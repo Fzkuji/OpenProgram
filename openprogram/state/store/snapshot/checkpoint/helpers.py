@@ -1,17 +1,23 @@
 """Turn-context helpers used by trusted file-mutating tools."""
 from __future__ import annotations
 
+import hashlib
 import logging
 import os
+import threading
+import time
 from collections.abc import Callable
 from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
+
+from openprogram.host._platform.filesystem import filesystem_path, resolved_path, under
 
 from . import workspace_scan
 from .paths import is_elsewhere, names_one_file, recorded_path
-from .prompt_checkpoints import PromptCheckpoints, current_mutation_sequence, writers_after
+from .prompt_checkpoints import PromptCheckpoints, current_mutation_sequence, writers_after, written_since
 from .store import CheckpointStore, pair_moves
 from .workspace_scan import SeenFile
 
@@ -192,6 +198,7 @@ def checkpoint_before_edit(abs_path: str, content_src: str | None = None) -> boo
     if not abs_path or not os.path.isabs(abs_path):
         return False
     abs_path = recorded_path(abs_path)
+    _snapshot_turn(abs_path)
     with _locked_checkpoint() as active:
         if active is None:
             return False
@@ -232,6 +239,8 @@ def checkpoint_abort_edit(abs_path: str, error: str | None = None) -> None:
 
 
 _BASH_MAX_RECORDED = 64
+#: How long the end of a turn waits for the first copy of its project.
+_FIRST_COPY_SECONDS = 2.0
 
 
 def _scan_bash_workdir(
@@ -241,26 +250,268 @@ def _scan_bash_workdir(
     return scan.files, scan.truncated
 
 
+def _active_turn():
+    """``(session store shim, turn id)`` of the turn that runs here, or ``None``."""
+    from openprogram.state.store import _current_turn_id, _store
+
+    owner = _checkpoint_owner.get()
+    shim, turn_id = owner if owner is not None else (_store.get(), _current_turn_id.get())
+    return (shim, turn_id) if shim is not None and turn_id else None
+
+
+def _snapshot_folder(shim, workdir: str | Path, worktree: str | None) -> str | None:
+    """The folder whose snapshots cover a command in ``workdir``: ``worktree``, or the conversation's project."""
+    from openprogram.state.store.project import project_for_session
+    from openprogram.state.store.project.location import bound_execution_state
+    from openprogram.state.store.project.project_store import folder_is_here
+
+    if worktree and _lies_in(workdir, worktree):
+        return worktree
+    project = project_for_session(shim.session_id)
+    if project is None or not getattr(project, "path", "") or getattr(project, "is_default", False):
+        return None
+    if not folder_is_here(project) or bound_execution_state(project) is not None:
+        return None
+    return os.path.expanduser(str(project.path))
+
+
+def _lies_in(path: str | Path, folder: str | Path) -> bool:
+    return under(os.path.normcase(resolved_path(path)), os.path.normcase(resolved_path(folder)))
+
+
+#: The snapshot from before the first edit or command of each running turn.
+_turns: dict[tuple[str, str], Any] = {}
+
+
+def _snapshot_turn(path: str) -> None:
+    """Take the snapshot :func:`finish_turn` compares with, before the first edit of a turn in its project.
+
+    An edit does not wait for the first copy of a project: without one, the
+    turn has only the records of its tools.
+    """
+    from openprogram.state.store.snapshot import project_snapshots
+    from openprogram.state.worktree.context import current_worktree_path
+
+    active = _active_turn()
+    if active is None or (active[0].session_id, active[1]) in _turns or project_snapshots.mode() == project_snapshots.SCAN:
+        return
+    shim, turn_id = active
+    try:
+        folder = _snapshot_folder(shim, path, current_worktree_path())
+        if folder is None or not _lies_in(path, folder):
+            return
+        _turns[shim.session_id, turn_id] = project_snapshots.take(folder, shim.session_id, turn_id, wait=0, tool="turn")
+    except project_snapshots.NoSnapshot as reason:
+        if reason.reason != "first_copy":
+            _turns[shim.session_id, turn_id] = None
+    except Exception:
+        _turns[shim.session_id, turn_id] = None
+        _log.warning("no snapshot before the first edit of a turn", exc_info=True)
+
+
+def finish_turn() -> None:
+    """Record what else changed in the project until the turn that runs here ends.
+
+    That is what no tool recorded: the work of commands left running and of
+    tools that say nothing about files.
+    """
+    active = _active_turn()
+    if active is None:
+        return
+    shim, turn_id = active
+    point = _turns.pop((shim.session_id, turn_id), None)
+    record_left_running()
+    if point is not None:
+        try:
+            _record_snapshot({"snapshot": point, "sequence": point.sequence}, still_running=False, tool="turn", rest=True)
+        except Exception:
+            _log.warning("the changes until the end of a turn are not recorded", exc_info=True)
+
+
+def record_left_running(session_id: str | None = None, *, last: bool = False) -> list[str]:
+    """Record what changed since something was left running in a conversation, and return the turns it is recorded in.
+
+    That is the turn that runs here, when no ``session_id`` is given, and else
+    the last one that ended while it ran. A command that still runs is asked about again
+    the next time; an outside agent too, until ``last``: its next turn starts.
+    What was running when the process of the Worker ended is recorded once.
+    """
+    from openprogram.state.store import default_store
+    from openprogram.state.store.snapshot import project_snapshots
+
+    active = _active_turn() if session_id is None else None
+    if session_id is None:
+        if active is None:
+            return []
+        session_id = active[0].session_id
+    turns = []
+    try:
+        points = project_snapshots.left_running(session_id)
+        store = default_store() if points else None
+    except Exception:
+        _log.warning("what was left running in %s is not recorded", session_id, exc_info=True)
+        return []
+    for point in points:
+        shim, turn_id = active or (SimpleNamespace(store=store, session_id=session_id), point.turn_id)
+        token = _checkpoint_owner.set((shim, turn_id))
+        try:
+            goes_on = _command_runs(point.command) if point.command else point.left and not last
+            recorded, _root = _record_snapshot(
+                {"snapshot": point._replace(turn_id=turn_id), "sequence": point.sequence},
+                still_running=goes_on, tool=point.tool, rest=True)
+            if recorded and turn_id not in turns:
+                turns.append(turn_id)
+        except Exception:
+            _log.warning("what was left running in %s is not recorded", session_id, exc_info=True)
+        finally:
+            _checkpoint_owner.reset(token)
+    return turns
+
+
+def _command_runs(command: str) -> bool:
+    from openprogram.host.processes import ProcessStore
+    from openprogram.host.processes.store import LIVE
+
+    with ProcessStore().held() as store:
+        return (store.get(command) or {}).get("status") in LIVE
+
+
+class _FirstCopy:
+    """The first copy of a project, taken up when it is complete for something that started before."""
+
+    def __init__(self, folder: str, shim, turn_id: str, sequence: int, tool: str) -> None:
+        self._take = {"session_id": shim.session_id, "turn_id": turn_id, "sequence": sequence, "tool": tool}
+        self.root = folder
+        self._lock = threading.Lock()
+        self._point = None
+        self._over = False
+        self._waits = True
+        self._waiting = threading.Thread(target=self._wait, name="first-snapshot-of-a-turn", daemon=True)
+
+    def before(self, until: float):
+        """The snapshot, if the copy is complete before ``until`` (:func:`time.monotonic`); else it is taken up later."""
+        from openprogram.state.store.snapshot import project_snapshots
+
+        try:
+            store = project_snapshots.open_store(self.root)
+            store.begin_first_copy(until - time.monotonic())
+        except project_snapshots.NoSnapshot:
+            return None
+        self._waits, store.waited = not store.waited, True
+        self._take["before"] = time.monotonic()
+        self._waiting.start()
+        self._waiting.join(max(0.0, until - time.monotonic()) if self._waits else 0)
+        with self._lock:
+            return self._point
+
+    def _wait(self) -> None:
+        from openprogram.state.store.snapshot import project_snapshots
+
+        try:
+            point = project_snapshots.take_first(self.root, **self._take)
+        except project_snapshots.NoSnapshot as reason:
+            _log.info("the scan covers this turn, there is no snapshot: %s", reason)
+            return
+        except Exception:
+            _log.warning("the scan covers this turn, the snapshot failed", exc_info=True)
+            return
+        with self._lock:
+            if not self._over:
+                self._point = point
+                return
+        project_snapshots.drop(point)
+
+    def close(self, seconds: float):
+        """The snapshot, if there is one within ``seconds``."""
+        if self._waiting.ident is not None:
+            self._waiting.join(seconds if self._waits else 0)
+        with self._lock:
+            self._over = True
+            return self._point
+
+
+def _snapshot_before(
+    shim, turn_id: str, workdir: str | Path, worktree: str | None, tool: str, wait: float | None, sequence: int,
+):
+    """``(snapshot, whether it covers workdir)``; no snapshot where there can be none.
+
+    A first copy of the folder that is not complete is a :class:`_FirstCopy`.
+    """
+    from openprogram.state.store.snapshot import project_snapshots
+
+    folder = _snapshot_folder(shim, workdir, worktree) if project_snapshots.mode() != project_snapshots.SCAN else None
+    if folder is None:
+        return None, False
+    try:
+        if _lies_in(workdir, folder) and not project_snapshots.open_store(folder).complete():
+            # The scan reads the folder first; both at once take longer.
+            return _FirstCopy(folder, shim, turn_id, sequence, tool), False
+        point = project_snapshots.take(folder, shim.session_id, turn_id, wait=wait, tool=tool)
+        if wait is None:
+            _share_with_turn(shim, turn_id, point)
+        return point, _lies_in(workdir, folder)
+    except project_snapshots.NoSnapshot as reason:
+        _log.info("the scan covers this command, there is no snapshot: %s", reason)
+    except Exception:
+        _log.warning("the scan covers this command, the snapshot failed", exc_info=True)
+    return None, False
+
+
+def _share_with_turn(shim, turn_id: str, point) -> None:
+    """Let :func:`finish_turn` compare with the snapshot before the first command of a turn."""
+    from openprogram.state.store.snapshot import project_snapshots
+
+    if _turns.get((shim.session_id, turn_id)) is None:
+        _turns[shim.session_id, turn_id] = project_snapshots.share(point, "turn")
+
+
 def prepare_bash_checkpoint(
     workdir: str | Path | None,
     *,
+    worktree: str | None = None,
     max_files: int = workspace_scan.MAX_FILES,
     max_total_bytes: int = workspace_scan.MAX_CONTENT_BYTES,
+    tool: str = "bash",
+    wait: float | None = None,
 ) -> dict[str, Any] | None:
-    """Capture bounded pre-bash file bytes when an active session turn can record rewind history."""
+    """What the files are before a command, when an active session turn can record rewind history.
+
+    A snapshot of the project where there can be one. The scan of ``workdir``,
+    with its limits, where there is none and for a folder outside the project.
+    ``worktree`` is the one the conversation works in, if any. ``tool`` names
+    what runs. ``wait`` is for a whole turn of an outside agent: how many
+    seconds the first turn in a project waits; a command waits ``FIRST_SECONDS``.
+    When the first copy takes longer, the scan covers what changes until it is
+    complete; that of a turn with the contents it could read in that time.
+    """
     if not workdir or os.environ.get("OPENPROGRAM_BASH_CHECKPOINT", "1").strip() == "0":
         return None
-    try:
-        from openprogram.state.store import _current_turn_id, _store
+    from openprogram.state.store.snapshot import project_snapshots
 
-        if _checkpoint_owner.get() is None and (_store.get() is None or not _current_turn_id.get()):
+    try:
+        active = _active_turn()
+        if active is None:
             return None
         # Read first: a write by another conversation from here on is later.
         sequence = current_mutation_sequence()
+        until = time.monotonic() + (project_snapshots.FIRST_SECONDS if wait is None else wait)
+        point, covers = _snapshot_before(*active, workdir, worktree, tool, wait, sequence)
+        if covers:
+            if project_snapshots.mode() != project_snapshots.COMPARE:
+                return {"snapshot": point, "sequence": sequence}
         workspace = workspace_scan.workspace(workdir)
         scan = workspace.scan(max_files)
-        workspace.keep_contents(scan, max_total_bytes)
-        return {"scan": scan, "sequence": sequence, "max_files": max_files}
+        # With no copy to wait for, half the time: the next turn reads on from there.
+        workspace.keep_contents(
+            scan, max_total_bytes, None if wait is None else until if isinstance(point, _FirstCopy) else until - wait / 2)
+        state = {"snapshot": point, "scan": scan, "sequence": sequence, "max_files": max_files}
+        if isinstance(point, _FirstCopy) and (copied := point.before(until)) is not None:
+            state.update(snapshot=copied, unsure=copied.unsure or None)
+            if wait is None and not copied.unsure:
+                _share_with_turn(*active, copied)
+            if not copied.unsure and project_snapshots.mode() != project_snapshots.COMPARE:
+                del state["scan"]
+        return state
     except Exception:
         _log.debug("prepare_bash_checkpoint skipped", exc_info=True)
         return None
@@ -295,11 +546,13 @@ def _bash_differences(
     before: workspace_scan.Scan, after: workspace_scan.Scan, *,
     from_git: Callable[[dict[str, SeenFile]], dict[str, bytes]] = lambda _files: {},
     learn: Callable[[str, SeenFile, bytes], None] = lambda *_read: None,
+    elsewhere: Callable[[str], bool] | None = None,
 ) -> tuple[list[tuple[str, bytes | None, bytes | None, str, str]], list[str]]:
     """``(changes, paths whose content before or after was not kept)``.
 
     ``from_git`` finds the earlier contents of files whose content was not
-    kept; ``learn`` is told what was read of a changed file. New files come
+    kept; ``learn`` is told what was read of a changed file; a path that is
+    recorded ``elsewhere`` is left out. New files come
     last, so that the earlier contents are recorded before the limit is reached.
     """
     changes: list[tuple[str, bytes | None, bytes | None, str, str]] = []
@@ -328,7 +581,7 @@ def _bash_differences(
             path, kept, content, old.mode if old else "0644", new.mode if new else "0644",
         ))
 
-    changed = after.changed_since(before)
+    changed = [path for path in after.changed_since(before) if elsewhere is None or not elsewhere(path)]
     spelled = _earlier_spellings(before, after, changed)
     for path in changed:
         if path in spelled.values():
@@ -436,105 +689,203 @@ def note_unrecorded_changes(reason: str) -> None:
 
 
 def record_bash_mutations(
-    workdir: str | Path | None, pre_state: dict[str, Any] | None, *, still_running: bool = False,
+    workdir: str | Path | None, pre_state: dict[str, Any] | None, *, still_running: bool = False, tool: str = "bash",
+    command: str | None = None,
 ) -> list[str]:
     """Record the files that changed while a shell command ran, as ``observed``.
 
-    The scan shows that a file changed, not who changed it: the user, another
-    program or the command. A rewind lists these paths and puts them back only
-    when asked. ``still_running`` says the command goes on after this scan; its
-    later changes are not looked for, because by then other turns and the user
-    have written in the same folder.
+    A snapshot or a scan shows that a file changed, not who changed it: the
+    user, another program or the command. A rewind lists these paths and puts
+    them back only when asked. ``still_running`` says it goes on, and
+    ``command`` is its command session: with a snapshot,
+    :func:`record_left_running` records its later changes. A scan does not look
+    for them. ``tool`` names what ran.
     """
     if not pre_state or not workdir:
         return []
     recorded: list[str] = []
+    covered = None
+    if isinstance(pre_state.get("snapshot"), _FirstCopy):
+        # The turn is over, so this is not the wait of its start; it is due once in a project.
+        pre_state["snapshot"] = pre_state["snapshot"].close(_FIRST_COPY_SECONDS)
+        pre_state["unsure"] = pre_state["snapshot"].unsure if pre_state["snapshot"] is not None else None
+    if pre_state.get("snapshot") is not None:
+        if command is not None:
+            pre_state["snapshot"] = pre_state["snapshot"]._replace(command=command)
+        try:
+            recorded, covered = _record_snapshot(pre_state, still_running=still_running, tool=tool)
+        except Exception:
+            _log.warning("the changes of a command are not recorded", exc_info=True)
+    if "scan" not in pre_state:
+        return recorded
     try:
-        workspace = workspace_scan.workspace(workdir)
-        after = workspace.scan(pre_state["max_files"])
-        before: workspace_scan.Scan = _paired_by_file(pre_state["scan"], after)
-        truncated = before.truncated or after.truncated
-        changes, unsaved = _bash_differences(
-            before, after, learn=workspace.learn,
-            from_git=lambda files: workspace_scan.contents_from_git(workspace.root, before.index, files),
-        )
-        moved = _moved_files(before, after, changes)
-        # Without the earlier path a rewind could only delete the file at its new one.
-        saved = {change[0] for change in changes}
-        alone = {path for path, old, *_rest in changes if old is None and moved.get(path, path) not in saved}
-        unsaved += sorted(alone)
-        changes = [change for change in changes if change[0] not in alone]
-        workspace_scan.bound_kept()
-        reasons = {name for name, holds in (
-            ("scan_limit", truncated), ("background", still_running),
-        ) if holds}
-        if not changes and not unsaved and not reasons:
-            return []
-        with _locked_checkpoint() as active:
-            if active is None:
-                return []
-            store, turn_id, shim = active
-            follows = _prompt_lineage(shim)
-            checkpoints = PromptCheckpoints(store.session_dir)
-            since = int(pre_state["sequence"])
-            session = store.session_dir.name
-
-            def elsewhere(path: str) -> bool:
-                """Whether an edit tool of another conversation or turn wrote it meanwhile."""
-                writers = {writer for writer, _ in writers_after(path, since)}
-                return bool(writers - {session}) or (session in writers and any(
-                    row.get("recoverability") != "observed" and names_one_file(str(row.get("path") or ""), path)
-                    and int(row.get("mutation_sequence") or 0) > since
-                    for prompt in checkpoints.all() for turn in prompt.get("turn_ids") or []
-                    if turn != turn_id for row in store.list_file_history(turn)
-                ))
-
-            if reasons or unsaved:
-                checkpoints.note_shell_gaps(
-                    turn_id, reasons, [path for path in unsaved if not elsewhere(path)],
-                )
-            for path, old, new, old_mode, new_mode in changes:
-                try:
-                    # The write belongs to the record that edit tool made.
-                    if elsewhere(path) or store.explains_change(turn_id, path, old, new, since):
-                        continue
-                    if old is None:
-                        snap = {"kind": "absent", "captured_sequence": since}
-                    else:
-                        digest = checkpoints.store_bytes_blob(old)
-                        snap = {
-                            "kind": "regular",
-                            "digest": f"sha256:{digest}",
-                            "mode": old_mode,
-                            "size": len(old),
-                            "captured_sequence": since,
-                        }
-                    checkpoints.track_snapshot(
-                        path,
-                        snap,
-                        turn_id=turn_id,
-                        written_since=_written_by_another_prompt(store, path, follows),
-                    )
-                    store.record_external_mutation(
-                        turn_id,
-                        path,
-                        before_bytes=old,
-                        after_bytes=new,
-                        before_mode=old_mode,
-                        after_mode=new_mode,
-                        operation="bash",
-                        project_locator=_project_locator(shim, path),
-                        observed=True,
-                        workspace_root=workspace.root,
-                        moved_from=moved.get(path),
-                    )
-                    recorded.append(path)
-                except Exception:
-                    _log.debug("bash mutation record skipped for %s", path, exc_info=True)
-            if recorded:
-                _register(shim, turn_id, propagate=False)
+        recorded += _record_scan(workdir, pre_state, still_running=still_running, covered=covered)
     except Exception:
         _log.debug("record_bash_mutations failed", exc_info=True)
+    return recorded
+
+
+def _writers_elsewhere(store: CheckpointStore, turn_id: str, since: int, paths: list[str]) -> set[str]:
+    """Those of ``paths`` an edit tool of another conversation or turn wrote after ``since``."""
+    session = store.session_dir.name
+    found: set[str] = set()
+    own: set[str] = set()
+    for path, writers in written_since(paths, since).items():
+        (found if writers - {session} else own).add(path)
+    if own:
+        for prompt in PromptCheckpoints(store.session_dir).all():
+            for turn in prompt.get("turn_ids") or []:
+                for row in store.list_file_history(turn) if turn != turn_id else ():
+                    if row.get("recoverability") != "observed" and int(row.get("mutation_sequence") or 0) > since:
+                        found |= {path for path in own if names_one_file(str(row.get("path") or ""), path)}
+    return found
+
+
+def _record_snapshot(
+    pre_state: dict[str, Any], *, still_running: bool, tool: str, rest: bool = False,
+) -> tuple[list[str], str | None]:
+    """``(recorded paths, the folder a snapshot after the command covers)``.
+
+    With ``rest``, a file the turn has a record of that ends as the file is
+    now stays as it is recorded.
+    """
+    from openprogram.state.store.snapshot import project_snapshots
+
+    point = pre_state["snapshot"]
+    reasons = set()
+    changes = project_snapshots.Changes([], [], [])
+    root = point.snapshot.root
+    try:
+        changes = project_snapshots.record(point, tool=tool, still_running=still_running)
+    except project_snapshots.NoSnapshot as reason:
+        _log.warning("no snapshot after a command in %s: %s", root, reason)
+        reasons.add("snapshot_failed")
+        root = None
+    pre_state["changes"] = changes
+    if not changes.files and not changes.unsaved and not reasons:
+        return [], root
+    with _locked_checkpoint() as active:
+        if active is None:
+            return [], root
+        store, turn_id, shim = active
+        since = int(pre_state["sequence"])
+        elsewhere = _writers_elsewhere(
+            store, turn_id, since, [*(change.path for change in changes.files), *changes.unsaved])
+        if reasons or changes.unsaved:
+            PromptCheckpoints(store.session_dir).note_shell_gaps(
+                turn_id, reasons, [path for path in changes.unsaved if path not in elsewhere])
+        files = [change for change in changes.files if change.path not in elsewhere]
+        if rest and files:
+            state = lambda value: (value.get("kind"), value.get("digest"))
+            known = {os.path.normcase(str(row.get("path"))): state(row.get("after") or {})
+                     for row in store.list_file_history(turn_id)}
+            files = [change for change in files if known.get(os.path.normcase(change.path)) != state(change.after)]
+        recorded = store.record_observed_changes(
+            turn_id, files, since=since, workspace_root=point.snapshot.root, beside=changes.beside,
+            project_locator=_project_locator(shim, files[0].path) if files else None,
+            empty_folders=changes.empty_folders, root_removed=not os.path.isdir(filesystem_path(point.snapshot.root)),
+        )
+        if recorded:
+            _register(shim, turn_id, propagate=False)
+        return recorded, root
+
+
+def _log_differences(snapshots, scanned: list[tuple[str, bytes | None, bytes | None, str, str]]) -> None:
+    """Log each change the scan has and the snapshots do not, or have with another content."""
+    digest = lambda content: None if content is None else f"sha256:{hashlib.sha256(content).hexdigest()}"
+    known = {change.path: (change.before.get("digest"), change.after.get("digest")) for change in snapshots.files}
+    for path, old, new, *_modes in scanned:
+        if known.get(path) != (digest(old), digest(new)):
+            _log.warning("snapshots and scan differ in %s: %s", path, "missed" if path not in known else "other content")
+
+
+def _record_scan(
+    workdir: str | Path, pre_state: dict[str, Any], *, still_running: bool, covered: str | None,
+) -> list[str]:
+    """Record what a scan found; below ``covered`` a snapshot already did, and differences to it are logged."""
+    workspace = workspace_scan.workspace(workdir)
+    after = workspace.scan(pre_state["max_files"])
+    before: workspace_scan.Scan = _paired_by_file(pre_state["scan"], after)
+    truncated = before.truncated or after.truncated
+    # Of what changed until a first copy was complete, only the scan has the state before.
+    unsure = pre_state.get("unsure")
+    held = lambda path: covered is not None and under(path, covered) and path not in (unsure or ())
+    changes, unsaved = _bash_differences(
+        before, after, learn=workspace.learn, elsewhere=None if unsure is None else held,
+        from_git=lambda files: workspace_scan.contents_from_git(workspace.root, before.index, files),
+    )
+    moved = _moved_files(before, after, changes)
+    # Without the earlier path a rewind could only delete the file at its new one.
+    saved = {change[0] for change in changes}
+    alone = {path for path, old, *_rest in changes if old is None and moved.get(path, path) not in saved}
+    unsaved += sorted(alone)
+    changes = [change for change in changes if change[0] not in alone]
+    workspace_scan.bound_kept()
+    reasons = {name for name, holds in (
+        ("scan_limit", truncated), ("background", still_running),
+    ) if holds}
+    if covered is not None:
+        if unsure is None:
+            _log_differences(pre_state["changes"], [change for change in changes if held(change[0])])
+            if under(workspace.root, covered):
+                return []
+        changes = [change for change in changes if not held(change[0])]
+        unsaved = [path for path in unsaved if not held(path)]
+        if unsure is not None:
+            reasons.discard("background")
+    if not changes and not unsaved and not reasons:
+        return []
+    recorded: list[str] = []
+    with _locked_checkpoint() as active:
+        if active is None:
+            return []
+        store, turn_id, shim = active
+        follows = _prompt_lineage(shim)
+        checkpoints = PromptCheckpoints(store.session_dir)
+        since = int(pre_state["sequence"])
+        # The write belongs to the record that edit tool made.
+        elsewhere = _writers_elsewhere(store, turn_id, since, [*(change[0] for change in changes), *unsaved])
+        if reasons or unsaved:
+            checkpoints.note_shell_gaps(turn_id, reasons, [path for path in unsaved if path not in elsewhere])
+        for path, old, new, old_mode, new_mode in changes:
+            try:
+                if path in elsewhere or store.explains_change(turn_id, path, old, new, since):
+                    continue
+                if old is None:
+                    snap = {"kind": "absent", "captured_sequence": since}
+                else:
+                    digest = checkpoints.store_bytes_blob(old)
+                    snap = {
+                        "kind": "regular",
+                        "digest": f"sha256:{digest}",
+                        "mode": old_mode,
+                        "size": len(old),
+                        "captured_sequence": since,
+                    }
+                checkpoints.track_snapshot(
+                    path,
+                    snap,
+                    turn_id=turn_id,
+                    written_since=_written_by_another_prompt(store, path, follows),
+                )
+                store.record_external_mutation(
+                    turn_id,
+                    path,
+                    before_bytes=old,
+                    after_bytes=new,
+                    before_mode=old_mode,
+                    after_mode=new_mode,
+                    operation="bash",
+                    project_locator=_project_locator(shim, path),
+                    observed=True,
+                    workspace_root=workspace.root,
+                    moved_from=moved.get(path),
+                )
+                recorded.append(path)
+            except Exception:
+                _log.debug("bash mutation record skipped for %s", path, exc_info=True)
+        if recorded:
+            _register(shim, turn_id, propagate=False)
     return recorded
 
 

@@ -8,6 +8,8 @@ stored with its cards.
 from __future__ import annotations
 
 import json
+import sys
+from contextlib import contextmanager
 from pathlib import Path
 
 from openprogram.runtime.execution.model import ExecutionStatus
@@ -15,6 +17,7 @@ from tests.component.agent.execution.test_agent_continuation_real import (  # no
     _chat, _pending_question, _question_action, _wait, real_agent_chat,
 )
 from tests.component.runtime.harnesses.fake_program import install
+from tests.support.bound_project import bind_project
 
 FAKE = Path(__file__).with_name("fake_codex_app_server.py")
 
@@ -32,14 +35,15 @@ TURN = [
 ]
 
 
-def test_a_codex_conversation_turn_asks_and_stores_its_reply(real_agent_chat, tmp_path, monkeypatch):  # noqa: F811
+@contextmanager
+def _on_codex(harness, tmp_path, monkeypatch, turn):
+    """The conversation runs on a stand-in Codex that plays ``turn``; gives the log of what was said."""
     import openprogram.runtime.conversation.turn_runtime as dispatcher
     from openprogram.runtime.harnesses.codex import client
 
-    harness = real_agent_chat
     binary = install(tmp_path / "codex", FAKE)
     log = tmp_path / "codex.log"
-    (tmp_path / "scenario.json").write_text(json.dumps([TURN]))
+    (tmp_path / "scenario.json").write_text(json.dumps([turn]))
     monkeypatch.setenv("OPENPROGRAM_CODEX_BINARY", str(binary))
     monkeypatch.setenv("FAKE_CODEX_LOG", str(log))
     monkeypatch.setenv("FAKE_CODEX_SCENARIO", str(tmp_path / "scenario.json"))
@@ -60,24 +64,53 @@ def test_a_codex_conversation_turn_asks_and_stores_its_reply(real_agent_chat, tm
 
     monkeypatch.setattr(dispatcher, "_resolve_model", resolve)
     try:
+        yield log
+    finally:
+        pool.close_all()
+
+
+def _completed(harness):
+    _wait(lambda: harness.store.get_execution(harness.execution_id).status is ExecutionStatus.COMPLETED,
+          detail=lambda: harness.store.get_execution(harness.execution_id).to_dict())
+    return next(item for item in harness.sessions.get_branch(harness.session_id)
+                if str(item.get("id", "")).endswith("_reply"))
+
+
+def test_a_codex_conversation_turn_asks_and_stores_its_reply(real_agent_chat, tmp_path, monkeypatch):  # noqa: F811
+    harness = real_agent_chat
+    with _on_codex(harness, tmp_path, monkeypatch, TURN) as log:
         execution = _chat(harness, permission_mode="ask")
         assert execution.capabilities.names() == frozenset({"steer"})
         question = _pending_question(harness, kind="approval")
         assert question.prompt == "允许执行 bash？"
         _question_action(harness, "question_reply", question.id, answer="allow")
-        _wait(lambda: harness.store.get_execution(harness.execution_id).status is ExecutionStatus.COMPLETED,
-              detail=lambda: harness.store.get_execution(harness.execution_id).to_dict())
-    finally:
-        pool.close_all()
+        reply = _completed(harness)
 
     rows = [json.loads(line) for line in log.read_text().splitlines()]
     answer = next(row for row in rows if row["dir"] == "in" and row.get("id") == 1000)
     assert answer["result"] == {"decision": "accept"}
     assert harness.provider.call_count == 0
-    reply = next(item for item in harness.sessions.get_branch(harness.session_id)
-                 if str(item.get("id", "")).endswith("_reply"))
     assert reply.get("content") == "Made x."
     extra = reply.get("extra")
     blocks = json.loads(extra)["blocks"] if isinstance(extra, str) else (extra or {}).get("blocks")
     assert [block["type"] for block in blocks] == ["tool", "text"]
     assert blocks[0]["tool"] == "bash" and json.loads(blocks[0]["input"])["command"] == "touch x"
+
+
+def test_the_reply_lists_the_files_codex_changed(real_agent_chat, tmp_path, monkeypatch):  # noqa: F811
+    folder = tmp_path / "project"
+    folder.mkdir()
+    (folder / "a.txt").write_bytes(b"one\n")
+    bind_project(monkeypatch, folder)
+    monkeypatch.setattr("openprogram.state.paths.get_state_dir", lambda: tmp_path / "state")
+    monkeypatch.setattr("openprogram.runtime.conversation.session_settings.workdir.runtime_location_for",
+                        lambda *_a, **_k: {"workdir": str(folder)})
+    change = {"run": [sys.executable, "-c", f"open({str(folder / 'a.txt')!r}, 'wb').write(b'one\\ntwo\\n')"]}
+    with _on_codex(real_agent_chat, tmp_path, monkeypatch, [change]):
+        _chat(real_agent_chat)
+        reply = _completed(real_agent_chat)
+    [node] = [node for node in real_agent_chat.sessions._open(real_agent_chat.session_id)[1].nodes_by_id.values()
+              if node.id == reply["id"]]
+    listed = node.metadata["turn_files"]
+    assert [(Path(row["path"]).name, row["op"], row["added"], row["recoverability"]) for row in listed["files"]] == [
+        ("a.txt", "modify", 1, "observed")]

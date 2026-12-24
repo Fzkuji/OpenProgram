@@ -57,7 +57,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Optional
 
-from openprogram.runtime.harnesses import handoff, launch, split_ref, steering
+from openprogram.runtime.harnesses import handoff, launch, split_ref, steering, turn_files
 from openprogram.runtime.harnesses.antigravity import agy, client
 
 _log = logging.getLogger(__name__)
@@ -170,6 +170,7 @@ class AntigravityTurn:
         self.via = APP
         self.key = _thread_key(req, history)
         self.cwd: Optional[str] = None
+        self.left_work = False  # a command or timer Antigravity put into its background
         self.run_: Optional[agy.Run] = None
 
     # -- frames and blocks ------------------------------------------------
@@ -355,6 +356,7 @@ class AntigravityTurn:
             before = _last_step(self._transcript(cid))
             self.first = self._text(handoff.handoff_text(plan.missed) if plan.missed else None,
                                     has_pictures=bool(pictures))
+            turn_files.ready(None)
             client.send(cid, self.first, pictures)
             created = False
         else:
@@ -362,6 +364,7 @@ class AntigravityTurn:
             row = db.get_session(self.req.session_id) or {}
             cid = client.create(title=str(row.get("title") or "") or None, model=_starting_model(self.model_id))
             self.first = self._text(handoff.handoff_text(missed) if missed else None, has_pictures=bool(pictures))
+            turn_files.ready(None)
             client.send(cid, self.first, pictures)
             before, created = -1, True
         self._bind(db, records, cid, created=created, plan=plan)
@@ -380,6 +383,7 @@ class AntigravityTurn:
         try:
             if self.via == AGY:
                 finished = self._run_agy(db, records, plan, marked)
+                turn_files.goes_on(self.left_work)
             else:
                 try:
                     cid, before = self._open(db, records, plan)
@@ -388,7 +392,9 @@ class AntigravityTurn:
                 self.cid = cid
                 marked.append((PROVIDER, cid))
                 handoff.enter_running(marked[0])
+                turn_files.goes_on()  # The app works by itself; a stopped or failed turn need not be over there.
                 self._follow(cid, before)
+                turn_files.goes_on(self.cancel_event.is_set() or self.left_work)
                 finished = True
         finally:
             if self.run_ is not None:
@@ -609,6 +615,7 @@ class AntigravityTurn:
         before = _last_step(self._transcript(self.cid)) if resumed else -1
         there = _folders(brain)
         first_block, base = len(self.blocks), dict(self.usage)
+        turn_files.ready(self.cwd)
         try:
             run = self.run_ = agy.Run(argv, binary=binary, cwd=self.cwd)
         except agy.AgyError as exc:
@@ -721,6 +728,7 @@ class AntigravityTurn:
                 self._start_card(f"{self.cid}:{index}:{k}", str(call.get("name") or "tool"), call.get("args"))
             return not calls and not self.pending
         if source == "MODEL":  # a call's result, in the order they were made
+            self.left_work = self.left_work or antigravity.is_background_handoff(step)
             if self.pending:
                 from openprogram.state.store.session.external_import.model import ANTIGRAVITY
                 from openprogram.state.store.session.external_import.tool_names import named_call

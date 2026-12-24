@@ -568,7 +568,7 @@ def _handle_rewind(args: list[str], console, session_id: str) -> bool:
                 console.print(f"  [dim]{row['path']}[/]")
         gaps = plan.get("shell_gaps") or []
         if "third_party_agent" in gaps:
-            console.print("[dim]A third-party agent worked here. Files it changed itself are not restored.[/]")
+            console.print("[dim]A third-party agent worked on another machine. Files it changed there are not restored.[/]")
         if "other_machine" in gaps:
             console.print("[dim]Commands ran on another machine. Files they changed there are not restored.[/]")
         if set(gaps) & {"background", "scan_limit"}:

@@ -594,14 +594,18 @@ class Workspace:
 
     # --- Contents ----------------------------------------------------------
 
-    def keep_contents(self, scan: Scan, max_total_bytes: int = MAX_CONTENT_BYTES) -> None:
+    def keep_contents(
+        self, scan: Scan, max_total_bytes: int = MAX_CONTENT_BYTES, until: float | None = None,
+    ) -> None:
         """Hold files' contents until the budget is spent, last modified first.
 
         A command most often changes files that were changed recently. In a
         checkout the files Git does not track have the same budget again:
         their contents are nowhere else. A file whose stat is as before keeps
-        the content read then.
+        the content read then. ``until`` is the ``time.monotonic`` after which
+        no further file is read.
         """
+        late = False
         with self.lock:
             if scan.files is self._files and self._kept_for == max_total_bytes:
                 return
@@ -614,7 +618,8 @@ class Workspace:
                 untracked = item.size > left and path not in self._tracked_files
                 if item.size <= min(left_untracked if untracked else left, MAX_FILE_BYTES):
                     content = item.content
-                    if content is None:
+                    late = late or (until is not None and time.monotonic() > until)
+                    if content is None and not late:
                         content = self._read(path, item)
                 if content is not item.content:
                     seen[path] = item._replace(content=content)
@@ -624,7 +629,7 @@ class Workspace:
                     left -= len(content or b"")
                 kept += len(content or b"")
             if scan.files is self._files:
-                self._kept_for, self._content_bytes = max_total_bytes, kept
+                self._kept_for, self._content_bytes = None if late else max_total_bytes, kept
 
     def _read(self, path: str, item: SeenFile) -> bytes | None:
         content = read_seen(path, item)

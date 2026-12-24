@@ -2,7 +2,7 @@
 
 ``risk_tier`` holds the patterns for POSIX commands. This module reads the
 same actions as Windows spells them: a delete of a whole tree
-(``Remove-Item -Recurse``, ``rd /s``), formatting a drive, running a
+(``Remove-Item -Recurse``, ``rd /s``, ``robocopy /MIR``), formatting a drive, running a
 downloaded script (``irm ... | iex``), starting a program as administrator,
 and deleting registry keys. The text may be for any shell, so it is read
 several times: as PowerShell and the POSIX shells pair quotes, as cmd.exe
@@ -40,7 +40,7 @@ _POWERSHELL = frozenset({"powershell", "pwsh"})
 _SHELLS = _POWERSHELL | {"cmd", "bash", "sh", "zsh", "dash", "ksh"}
 _START = frozenset({"start-process", "saps", "start", "[diagnostics.process]::start", "[system.diagnostics.process]::start"})
 # Programs whose arguments decide what they do.
-_READS_ARGUMENTS = _SHELLS | {"wsl", "ssh", "reg", "format", "diskpart"}
+_READS_ARGUMENTS = _SHELLS | {"wsl", "ssh", "reg", "format", "diskpart", "robocopy"}
 # Names that cmd.exe does not know.
 _NOT_IN_CMD = (_DELETE | _DISK | _RUN_TEXT) - _CMD_DELETE - {"rm", "diskpart"}
 # Programs that run the text they are given as a command.
@@ -87,8 +87,12 @@ _DOTNET_DOWNLOAD = re.compile(r"net\.webclient|\.download(?:string|data|file)\b"
 # Every rating needs one of these names in the text, so the rest, such as a
 # large file written through a here-document, is not split into words.
 _NAMED = re.compile(
-    r"(?<![\w-])(?:" + "|".join(sorted(map(re.escape, _DELETE | _DISK | _DOWNLOAD | _POWERSHELL | {"format", "reg", "runas"})))
+    r"(?<![\w-])(?:" + "|".join(sorted(map(
+        re.escape, _DELETE | _DISK | _DOWNLOAD | _POWERSHELL | {"format", "reg", "runas", "robocopy"})))
     + r")(?![\w-])|\]::delete|" + _DOTNET_DOWNLOAD.pattern, re.IGNORECASE)
+
+#: ``/MIR`` and ``/PURGE`` delete what the target has and the source has not, ``/MOVE`` deletes the source.
+_ROBOCOPY_DELETES = re.compile(r"[/-]{1,2}(?:mir|purge|(?P<source>move))", re.IGNORECASE)
 
 _VARIABLE = re.compile(r"\$\{?(?:env:)?(\w+)\}?|%(\w+)%", re.IGNORECASE)
 _FOLDERS = {
@@ -366,6 +370,8 @@ def _pipeline_ratings(pipeline: list[_Segment]) -> list[Rating]:
                 found.append(("high", "privilege escalation (run as administrator)"))
             elif name == "reg" and "".join(words[at + 1:at + 2]).lower() == "delete":
                 found.append(("high", "registry delete"))
+            elif name == "robocopy":
+                found += _robocopy_ratings(words[at + 1:])
             elif name in _POWERSHELL:
                 found += _encoded_ratings(words[at + 1:])
         if any(_DOTNET_DELETE.search(word) for at, word in enumerate(words) if not segment.quoted[at]):
@@ -398,6 +404,18 @@ def _delete_ratings(name: str, rest: list[str], listed: bool, items: list[str]) 
         return []
     # PowerShell joins a parameter and its value with a colon: ``-Path:C:\``.
     if any(is_whole_tree(re.sub(r"^-[A-Za-z]+:", "", word)) for word in (*rest, *items) if word):
+        return [("critical", "destructive drive/home recursive delete")]
+    return [("high", "recursive remove")]
+
+
+def _robocopy_ratings(rest: list[str]) -> list[Rating]:
+    """``robocopy SOURCE TARGET [FILES] [SWITCHES]``, which deletes with three of its switches and lists only with ``/L``."""
+    deletes = [found for word in rest if (found := _ROBOCOPY_DELETES.fullmatch(word))]
+    if not deletes or any(re.fullmatch(r"[/-]{1,2}l", word, re.IGNORECASE) for word in rest):
+        return []
+    folders = [word for word in rest if not re.match(r"//?[a-z]+(?::|$)", word, re.IGNORECASE)][:2]
+    emptied = {folder for found in deletes for folder in (folders[:1] if found["source"] else folders[1:])}
+    if any(map(is_whole_tree, emptied)):
         return [("critical", "destructive drive/home recursive delete")]
     return [("high", "recursive remove")]
 
