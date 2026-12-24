@@ -1,6 +1,5 @@
-/** Text with a UTF-16 byte order mark (what Windows PowerShell 5.1 writes when
- *  its output is redirected) reads as text in the document window, and has no
- *  editor there: saving writes UTF-8. */
+/** The Worker says whether a file holds text and gives it in UTF-8. The document
+ *  window shows and edits that text, and looks at no byte itself. */
 import assert from "node:assert/strict";
 import test from "node:test";
 import { installLoader, STUBS } from "../../_support/load.mjs";
@@ -34,98 +33,113 @@ installDom();
 const { createElement } = await import("react");
 const { DocumentWindow } = await import("../../../components/files/surfaces/document-window.tsx");
 const { DocumentController } = await import("../../../lib/files/document/document-controller.ts");
+const { isTextBlob } = await import("../../../lib/files/document/document-types.ts");
 const { MemoryDraftStore } = await import("../../../lib/files/drafts/file-draft-store.ts");
 const { setDraftStoreAdapterForTests } = await import("../../../lib/files/drafts/file-drafts.ts");
 setDraftStoreAdapterForTests(new MemoryDraftStore());
 
 const TEXT = "name: \u4f60\u597d\r\n";
-function utf16(text, bigEndian = false) {
-  const bytes = new Uint8Array(2 + text.length * 2);
-  const view = new DataView(bytes.buffer);
-  view.setUint16(0, 0xfeff, !bigEndian);
-  for (let i = 0; i < text.length; i++) view.setUint16(2 + i * 2, text.charCodeAt(i), !bigEndian);
-  return bytes;
-}
 class Records { async get() { return null; } async put() { return 1; } async delete() {} }
-const revision = "a".repeat(64);
+const revision = "a".repeat(64), saved = "b".repeat(64);
+/** A controller with a Worker whose file is `disk`. Its raw bytes, given when no text is asked for, are not UTF-8. */
 function open(path, disk, extra = {}) {
-  return new DocumentController({
+  const asked = [], puts = [];
+  const read = (url, { text, encoding }) => {
+    asked.push(url);
+    const headers = { "x-document-revision": revision, "x-document-version": "v", "content-type": "application/octet-stream" };
+    return encoding && url.includes("text=true") ? new Response(text, { headers: { ...headers, "x-document-encoding": encoding } })
+      : new Response(new Uint8Array([0xff, 0xfe, 0xc4, 0xe3]), { headers });
+  };
+  const controller = new DocumentController({
     projectId: "p", path, draftStore: new Records(), ...extra,
-    fetchImpl: async (url) => String(url).includes("/stat?") ? Response.json({ version: "v" })
-      : new Response(disk.bytes, { headers: { "x-document-revision": revision, "x-document-version": "v" } }),
+    fetchImpl: async (url, init) => {
+      if (String(url).includes("/stat?")) return Response.json({ version: "v" });
+      if (init?.method === "PUT") puts.push({ text: await init.body.text(), headers: init.headers });
+      if (init?.method) return Response.json({ ok: true, status: "committed", revision: saved });
+      return read(String(url), String(url).includes("/history/content") ? disk.earlier : disk);
+    },
   });
+  return { controller, asked, puts };
 }
 const settle = (view) => view.act(async () => { for (let i = 0; i < 5; i++) await new Promise((resolve) => setTimeout(resolve, 0)); });
 const buttons = (view) => [...view.container.querySelectorAll("button")].map((button) => button.getAttribute("aria-label"));
 
-test("the bytes after a UTF-16 mark decide between text and binary", async () => {
-  const cases = [
-    [utf16(TEXT), false, "utf-16le"], [utf16(TEXT, true), false, "utf-16be"],
-    [new TextEncoder().encode(TEXT), false, undefined],
-    [new Uint8Array([0xff, 0xfe, 0x00, 0x00, 0x41, 0x00]), true, undefined], // a NUL, as in UTF-32
-    [new Uint8Array([0xff, 0xfe, 0x00, 0xd8, 0x41, 0x00]), true, undefined], // half a surrogate pair
-    [new Uint8Array([0xff, 0xfe, 0x41]), true, undefined], // half a code unit
-  ];
-  for (const [index, [bytes, binary, encoding]] of cases.entries()) {
-    for (const readOnly of [false, true]) {
-      const snapshot = await open(`case-${index}-${readOnly}.txt`, { bytes }, { readOnly }).readDisk();
-      assert.deepEqual([snapshot.binary, snapshot.encoding], [binary, encoding], `case ${index}`);
-    }
-  }
-});
-
-// A known text extension, and one the window recognises by the bytes alone.
-for (const path of ["out.txt", "settings.unknownext"]) {
-  test(`${path} in UTF-16 is shown and has no editor`, async () => {
-    open(path, { bytes: utf16(TEXT) });
-    const view = await render(createElement(DocumentWindow, { projectId: "p", path }));
+// A name that says text, one that says nothing, and a file of a conversation.
+for (const [path, encoding, extra] of [["out.txt", "utf-16-le", {}], ["settings.unknownext", "cp936 (GBK)", {}], ["C:/sent/out.txt", "utf-16-le", { readOnly: true, sessionId: "s" }]]) {
+  test(`${path} in ${encoding} opens with one request${extra.readOnly ? "" : " and stays in that encoding after an edit"}`, async () => {
+    const { controller, asked, puts } = open(path, { text: TEXT, encoding }, extra);
+    const view = await render(createElement(DocumentWindow, { projectId: "p", path, ...extra }));
     await settle(view);
-    const shown = view.container.querySelector("pre");
-    assert.equal(shown.textContent, TEXT);
-    assert.equal(shown.getAttribute("data-binary"), "false");
-    assert.equal(shown.getAttribute("data-writes"), "false");
-    assert.ok(!buttons(view).includes("Edit"));
-    assert.match(view.container.textContent, /UTF-16, read-only/);
+    assert.equal(asked.length, 1);
+    assert.equal(view.container.querySelector("pre").textContent, TEXT);
+    assert.equal(view.container.querySelector("pre").getAttribute("data-binary"), "false");
+    assert.equal(buttons(view).includes("Edit"), !extra.readOnly);
+    if (!extra.readOnly) {
+      await view.act(async () => { controller.update(`${TEXT}\u597d`); await controller.flush(); });
+      await settle(view);
+      assert.deepEqual([puts[0].text, puts[0].headers["x-document-text"]], [`${TEXT}\u597d`, "true"]);
+      assert.equal(controller.getState().snapshot.encoding, encoding);
+      assert.equal(view.container.querySelector("pre").textContent, `${TEXT}\u597d`);
+    }
     await view.unmount();
   });
 }
 
-test("an open editor closes when the file is read again as UTF-16, and returns with UTF-8", async () => {
-  const disk = { bytes: new TextEncoder().encode("before") };
-  const controller = open("log.txt", disk);
+test("the canvas of an SVG hands over a text, and a picture is not asked for as one", async () => {
+  const { controller, puts } = open("drawing.svg", { text: "<svg/>", encoding: "utf-16-le" });
+  await controller.load();
+  controller.attachRichEditor({ setReadonly() {}, async flushPendingSaves() {}, destroy() {}, save: () => controller.stageRichExport("<svg><g/></svg>") });
+  controller.markRichEditorDirty(true);
+  await controller.close();
+  assert.deepEqual([puts[0].text, puts[0].headers["x-document-text"]], ["<svg><g/></svg>", "true"]);
+  const picture = open("photo.png", {});
+  const { encoding, bytes } = await picture.controller.load();
+  assert.deepEqual([encoding, isTextBlob(bytes), picture.asked[0].includes("text=true")], [undefined, false, false]);
+  await picture.controller.close();
+});
+
+test("a text of unknown encoding is shown without an editor, and a file that holds no text as binary", async () => {
+  const disk = { text: "before", encoding: "utf-8" };
+  const { controller } = open("log.txt", disk);
   const view = await render(createElement(DocumentWindow, { projectId: "p", path: "log.txt" }));
   await settle(view);
   const edit = [...view.container.querySelectorAll("button")].find((button) => button.getAttribute("aria-label") === "Edit");
   await view.act(async () => { edit.click(); });
   assert.ok(view.container.querySelector("textarea"));
-  disk.bytes = utf16(TEXT);
+  Object.assign(disk, { text: TEXT, encoding: "unknown" });
   await view.act(() => controller.refresh());
   await settle(view);
   assert.ok(!view.container.querySelector("textarea"));
   const shown = view.container.querySelector("pre");
   assert.equal(shown.textContent, TEXT);
   assert.equal(shown.parentElement.hidden, false);
-  disk.bytes = new TextEncoder().encode("after");
+  assert.equal(shown.getAttribute("data-writes"), "false");
+  assert.ok(!buttons(view).includes("Edit"));
+  assert.match(view.container.textContent, /Unknown encoding, read-only/);
+  disk.encoding = undefined;
+  await view.act(() => controller.refresh());
+  await settle(view);
+  assert.equal(view.container.querySelector("pre").getAttribute("data-binary"), "true");
+  Object.assign(disk, { text: "after", encoding: "utf-8" });
   await view.act(() => controller.refresh());
   await settle(view);
   assert.ok(buttons(view).includes("Edit"));
   await view.unmount();
 });
 
-test("a restored UTF-16 version is still known as UTF-16", async () => {
-  const controller = new DocumentController({
-    projectId: "p", path: "restored.txt", draftStore: new Records(),
-    fetchImpl: async (url) => String(url).includes("/history/content") ? new Response(utf16(TEXT))
-      : Response.json({ ok: true, status: "committed", revision: "b".repeat(64) }),
-  });
-  await controller.hydrate({ bytes: "now", revision });
-  await controller.restore("v1");
-  assert.equal(controller.getState().snapshot.encoding, "utf-16le");
-  await controller.close();
+test("a restored version is shown as its text and has its own encoding", async () => {
+  const { controller } = open("restored.txt", { text: "now", encoding: "utf-8", earlier: { text: TEXT, encoding: "utf-16-le" } });
+  const view = await render(createElement(DocumentWindow, { projectId: "p", path: "restored.txt" }));
+  await settle(view);
+  await view.act(() => controller.restore("v1"));
+  await settle(view);
+  assert.equal(controller.getState().snapshot.encoding, "utf-16-le");
+  assert.equal(view.container.querySelector("pre").textContent, TEXT);
+  await view.unmount();
 });
 
 test("a file opened at a line shows its source there until another view is chosen", async () => {
-  open("notes.md", { bytes: new TextEncoder().encode("# A\n\nfound") });
+  open("notes.md", { text: "# A\n\nfound", encoding: "utf-8" });
   const at = (line, lineSequence) => createElement(DocumentWindow, { projectId: "p", path: "notes.md", line, lineSequence });
   const view = await render(at(3, 1));
   await settle(view);

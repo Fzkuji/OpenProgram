@@ -20,7 +20,7 @@ installLoader({
     "@/lib/files/files-shared": "export const rawFileUrl = () => ''; export const absRawFileUrl = () => '';",
     "@/lib/tabs/center-tabs-store": "export const useCenterTabs = { getState: () => ({ tabs: [], openWebTab: (url) => globalThis.__pages.push(url) }) };",
     "@/lib/files/document/document-controller": [
-      "const state = { status: 'clean', snapshot: { revision: 'r', binary: false, bytes: new Blob(['<p>x</p>']) } };",
+      "const state = { status: 'clean', snapshot: { revision: 'r', encoding: 'utf-8', bytes: new Blob(['<p>x</p>'], { type: 'text/plain' }) } };",
       "export const getOrCreateDocumentController = () => ({ getState: () => state, subscribe: () => () => {}, load: async () => {},",
       "  follow: async () => null, checkForUpdates: async () => {}, hasLocalChanges: () => false });",
     ].join("\n"),

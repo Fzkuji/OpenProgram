@@ -260,7 +260,7 @@ for (const delayed of [false, true]) {
     const path = delayed ? "delayed-binary.md" : "binary.md";
     const bytes = new Uint8Array([0, 1, 2]);
     const controller = new DocumentController({ projectId: "p", path, draftStore: documentRecords(), fetchImpl: () => response });
-    if (!delayed) await controller.hydrate({ bytes, binary: true, revision: "a".repeat(64) });
+    if (!delayed) await controller.hydrate({ bytes, revision: "a".repeat(64) });
     tabs.getState().openFileTab("p", path, { section: "#missing" }); const id = tabs.getState().activeId;
     try {
       await mounted(async (host, root) => {

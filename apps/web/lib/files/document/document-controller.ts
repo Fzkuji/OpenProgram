@@ -2,9 +2,9 @@ import { IndexedDbDocumentDraftStore, type DocumentDraftPending, type DocumentDr
 import { discardFileDraft, loadFileDraft } from "../drafts/file-drafts";
 import { invalidateFileRead } from "../files-shared";
 import { readLocal, removeLocal, writeLocal } from "@/lib/storage/local-storage";
-import type { DocumentControllerOptions, DocumentHistoryPage, DocumentIdentity, DocumentSnapshot, RichDocumentEditor } from "./document-types";
+import { isTextBlob, TEXT_TYPE, type DocumentControllerOptions, type DocumentHistoryPage, type DocumentIdentity, type DocumentSnapshot, type RichDocumentEditor } from "./document-types";
 import { documentControllers as controllers } from "./document-controller-registry";
-import { classifyDocument } from "./text-encoding";
+import { describeFileFormat } from "@/lib/documents/file-formats";
 import { translateText as text } from "@/lib/i18n";
 
 export type DocumentStatus = "idle" | "dirty" | "saving" | "error" | "conflict" | "closed";
@@ -30,7 +30,13 @@ const binaryStore = new IndexedDbDocumentDraftStore();
 const blobOf = (value: Blob | Uint8Array | string): Blob => value instanceof Blob
   ? value.slice(0, value.size, value.type)
   : new Blob([typeof value === "string" ? value : new Uint8Array(value)],
-    typeof value === "string" ? { type: "text/plain;charset=utf-8" } : undefined);
+    typeof value === "string" ? { type: TEXT_TYPE } : undefined);
+/** What the Worker answered. It names an encoding exactly when that is a text. */
+async function contentOf(response: Response): Promise<Pick<DocumentSnapshot, "bytes" | "encoding">> {
+  const encoding = response.headers.get("x-document-encoding") ?? undefined;
+  const bytes = await response.blob();
+  return { bytes: bytes.slice(0, bytes.size, encoding ? TEXT_TYPE : "application/octet-stream"), encoding };
+}
 const revisionValid = (value: unknown): value is string => typeof value === "string" && /^(?:[a-f0-9]{64}|absent)$/.test(value);
 const errorMessage = (error: unknown) => error instanceof Error ? error.message : String(error);
 
@@ -221,7 +227,7 @@ export class DocumentController {
     this.localLoaded = true;
   }
 
-  async hydrate(input: { bytes: Blob | Uint8Array | string; revision: string; mtime?: number; binary?: boolean }): Promise<void> {
+  async hydrate(input: Omit<DocumentSnapshot, "bytes"> & { bytes: Blob | Uint8Array | string }): Promise<void> {
     await this.loadLocal();
     const snapshot = { ...input, bytes: blobOf(input.bytes) };
     if (!this.state.draft && !this.pending) this.baselineRevision = input.revision;
@@ -236,19 +242,14 @@ export class DocumentController {
     const params = identity.kind === "project"
       ? new URLSearchParams({ project_id: identity.projectId, path: identity.path })
       : new URLSearchParams({ session_id: identity.sessionId, path: identity.path });
+    if (describeFileFormat(identity.path).mayBeText) params.set("text", "true");
     const response = await this.fetcher(`${identity.kind === "project" ? "/api/documents/content" : "/api/file-raw"}?${params}`, { cache: "no-store", signal });
     const diskVersion = response.headers.get("x-document-version") || undefined;
     if (!response.ok) throw Object.assign(new Error(text(`Unable to read document (${response.status}).`, `无法读取文件（${response.status}）。`)), { status: response.status });
-    if (identity.kind === "attachment") {
-      const bytes = await response.blob();
-      return { bytes, revision: "", ...await classifyDocument(bytes), diskVersion };
-    }
+    if (identity.kind === "attachment") return { ...await contentOf(response), revision: "", diskVersion };
     const revision = response.headers.get("x-document-revision");
     if (!revisionValid(revision)) throw new Error("The document revision is missing or invalid.");
-    const bytes = await response.blob();
-    // A text suffix does not make arbitrary bytes safely editable. Decode
-    // strictly before allowing an editor to rewrite their encoding.
-    return { bytes, revision, ...await classifyDocument(bytes), diskVersion };
+    return { ...await contentOf(response), revision, diskVersion };
   }
 
   load(): Promise<DocumentSnapshot> {
@@ -383,12 +384,12 @@ export class DocumentController {
         await this.persistCurrent().catch((error) => { this.pending = waiting; throw error; });
         this.setState({ status: "saving", error: null });
         const result = await this.send(operation);
-        // A retained version can be in another encoding than what an editor writes.
-        const restored = operation.kind === "restore" ? await classifyDocument(operation.bytes) : {};
+        // A saved text gets the encoding of its file, a restored version has its own.
+        const encoding = operation.kind === "restore" ? operation.encoding : this.state.snapshot?.encoding;
         this.baselineRevision = result.revision;
         this.pending = undefined;
         const newer = this.state.generation !== operation.generation;
-        this.setState({ snapshot: { bytes: operation.bytes, ...restored, revision: result.revision, mtime: result.mtime },
+        this.setState({ snapshot: { bytes: operation.bytes, encoding, revision: result.revision, mtime: result.mtime },
           draft: newer ? this.state.draft : null, status: newer ? "dirty" : "idle", error: null });
         if (this.identity.kind === "project") invalidateFileRead(this.identity.projectId, this.identity.path);
         await this.persistCurrent();
@@ -514,7 +515,7 @@ export class DocumentController {
         "x-baseline-revision": operation.baseline, "idempotency-key": operation.key,
         "x-editor-id": operation.editor, "x-history-close": String(operation.close),
         // The file keeps its own encoding and line ends.
-        ...(operation.bytes.type.startsWith("text/plain") ? { "x-document-text": "true" } : {}) },
+        ...(isTextBlob(operation.bytes) ? { "x-document-text": "true" } : {}) },
     };
     let response: Response | undefined;
     for (let attempt = 0; attempt < 2; attempt++) {
@@ -606,12 +607,13 @@ export class DocumentController {
     if (!response.ok) throw new Error(text("The history of this file could not be loaded.", "无法加载此文件的历史。"));
     return await response.json() as DocumentHistoryPage;
   }
-  async historyContent(version: string, side: "before" | "after" = "after"): Promise<Blob> {
+  async historyContent(version: string, side: "before" | "after" = "after"): Promise<Pick<DocumentSnapshot, "bytes" | "encoding">> {
     if (this.identity.kind !== "project") throw new Error("History is unavailable for this attachment.");
     const params = new URLSearchParams({ project_id: this.identity.projectId, path: this.identity.path, version, side });
+    if (describeFileFormat(this.identity.path).mayBeText) params.set("text", "true");
     const response = await this.fetcher(`/api/documents/history/content?${params}`);
     if (!response.ok) throw new Error(text("This version could not be read.", "无法读取此版本。"));
-    return response.blob();
+    return contentOf(response);
   }
   restore(version: string, side: "before" | "after" = "after"): Promise<void> {
     if (this.refreshTask) return Promise.reject(new Error(text("Wait until the file has been refreshed.", "请等待文件刷新完成。")));
@@ -622,8 +624,7 @@ export class DocumentController {
     const task = Promise.resolve().then(async () => {
       await this.flushRichEditor();
       await this.drain(true);
-      const bytes = await this.historyContent(version, side);
-      this.pending = { kind: "restore", bytes, baseline: this.baselineRevision,
+      this.pending = { kind: "restore", ...await this.historyContent(version, side), baseline: this.baselineRevision,
         key: crypto.randomUUID(), editor: this.editorId, close: true,
         generation: this.state.generation, version, side };
       await this.persistCurrent();

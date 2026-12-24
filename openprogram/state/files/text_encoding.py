@@ -382,7 +382,8 @@ def with_line_ends(text: str, before: str) -> str:
 
 def as_the_file(text: str, data: bytes) -> bytes:
     """``text``, which a person wrote in place of that of a file that holds ``data``, in the encoding, with the
-    byte order mark and with the line ends of the file. ``UnwritableText`` with a message for the person."""
+    byte order mark and with the line ends of the file. An encoding that only the text of the file declares goes
+    with the declaration, and UTF-8 takes its place. ``UnwritableText`` with a message for the person."""
     try:
         # The person read the text in this encoding, so of those the bytes fit it is the right one.
         before = replace(file_text(data), also=())
@@ -390,8 +391,11 @@ def as_the_file(text: str, data: bytes) -> bytes:
         raise UnwritableText(tr(
             "The encoding of this file is not known, so the change cannot be saved in it. Convert the file to UTF-8 first.",
             "无法确定此文件的编码，因此不能把修改保存进去。请先将文件转换为 UTF-8。")) from None
+    text = with_line_ends(text.removeprefix("\ufeff") if before.mark else text, before.text)
+    if before.declared and declared_encoding(text[:4096].encode("utf-8", "replace")) is None:
+        return text.encode("utf-8")
     try:
-        payload = before.encoded(with_line_ends(text.removeprefix("\ufeff") if before.mark else text, before.text))
+        payload = before.encoded(text)
     except UnwritableText as exc:
         raise UnwritableText(tr(
             f"The encoding {exc.encoding} has no code for: {exc.missing}. Remove these characters, or convert the file to UTF-8 first.",

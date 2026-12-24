@@ -149,6 +149,15 @@ def test_a_new_text_changes_nothing_but_its_lines(place, monkeypatch, kind):
     assert place.get() == changed(raw)
 
 
+def test_the_canvas_writes_an_svg_without_its_declaration(place):
+    svg, declared = "<svg>{}</svg>", '<?xml version="1.0" encoding="{}"?>\n<svg>é</svg>'
+    for raw, saved in ((codecs.BOM_UTF16_LE + declared.format("utf-16").encode("utf-16-le"), codecs.BOM_UTF16_LE + svg.format("à").encode("utf-16-le")),
+                       (declared.format("iso-8859-1").encode("latin-1"), svg.format("à").encode())):
+        place.put(raw)
+        assert place.document(svg.format("à"), digest(raw)).status_code == 200
+        assert place.get() == saved
+
+
 def test_a_file_in_an_unknown_encoding(place, monkeypatch):
     monkeypatch.setattr(text_encoding, "_FALLBACK", "utf-8")
     raw = b"caf\xe9 \xff\xfe\n"

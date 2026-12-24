@@ -55,6 +55,8 @@ export interface DraftStoreAdapter {
 export interface DocumentDraftPending {
   kind: "content" | "restore";
   bytes: Blob;
+  /** Of the version to restore, when that is a text. */
+  encoding?: string;
   baseline: string;
   key: string;
   editor: string;

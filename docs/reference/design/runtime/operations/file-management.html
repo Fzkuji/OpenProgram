@@ -148,8 +148,9 @@
 <tbody>
 <tr><th scope="row">Is it text</th><td>No NUL character in the first 8 KiB, decoded as UTF-16 or UTF-32 after such a mark</td></tr>
 <tr><th scope="row">Line ends of a new text</th><td>A file without CR takes the text as given; one kind holds for the whole text. Of several kinds the lines before the first and after the last difference keep theirs; between them a line keeps the one the same line had, and a new line gets that of the line at its place. <code translate="no">write</code> names the line ends it kept</td></tr>
-<tr><th scope="row">Encoding</th><td>A person's save keeps the one the text was read in. A character it lacks, or a file whose encoding is not known, answers <code translate="no">NOT_STORABLE</code>. An agent's edit is also refused when the bytes fit several code pages that would store it differently. <code translate="no">write</code> replaces a file of unknown encoding with UTF-8 and says so</td></tr>
+<tr><th scope="row">Encoding</th><td>A person's save keeps the one the text was read in. A character it lacks, or a file whose encoding is not known, answers <code translate="no">NOT_STORABLE</code>. An encoding that only the text declares goes with the declaration: a new text without one is stored in UTF-8. An agent's edit is also refused when the bytes fit several code pages that would store it differently. <code translate="no">write</code> replaces a file of unknown encoding with UTF-8 and says so</td></tr>
 <tr><th scope="row">Reading over HTTP</th><td>With <code translate="no">text=true</code> the content, history and attachment routes give a text in UTF-8, and <code translate="no">X-Document-Encoding</code> names its encoding, <code translate="no">unknown</code> when it cannot be stored again. The header is absent for other files. The revision is always that of the file. <code translate="no">X-Document-Text: true</code> marks a save as a whole new text</td></tr>
+<tr><th scope="row">In the page</th><td>It looks at no byte. It asks once, with <code translate="no">text=true</code> when the name may be that of a text (<code translate="no">describeFileFormat</code>). A text is a Blob of type <code translate="no">text/plain</code>, read or handed over by an editor as a string, the SVG canvas included; any other Blob is a finished file. <code translate="no">snapshot.encoding</code> names the encoding of the file; with <code translate="no">unknown</code> the text has no editor</td></tr>
 <tr><th scope="row">A save sent twice</th><td>The idempotency key is looked up first and covers what was sent, so the second answer is the first. A machine keeps no keys: a file that already holds the text counts as saved</td></tr>
 </tbody>
 </table>
@@ -665,7 +666,7 @@
 <tr><th scope="row">Built</th><td>Journal, Undo, Revert, code-and-conversation Rewind, three Review scopes, query snapshots, request identity, durable mutations, bounded cache, drafts, unified file window, History, format adapters, optional Office install, document publication</td></tr>
 <tr><th scope="row" id="pdf-reading-status">PDF</th><td>Reader, annotations and runtime compatibility built</td></tr>
 <tr><th scope="row" id="markdown-reading-status">Markdown</th><td>Rendering and heading navigation built; installed-App acceptance pending</td></tr>
-<tr><th scope="row">Not built</th><td>The page reads a project file with <code translate="no">text=true</code>: until then text that is not UTF-8 has no editor there; Project unlink and its draft cleanup; remote conditional storage</td></tr>
+<tr><th scope="row">Not built</th><td>Project unlink and its draft cleanup; remote conditional storage</td></tr>
 </tbody>
 </table>
 <p class="next"><a href="../../ui/chat/chat-turn-visual-spec.html">Chat turn visual specification</a></p>

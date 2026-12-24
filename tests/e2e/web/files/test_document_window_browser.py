@@ -35,6 +35,7 @@ def browser_page(bundles):
 
         def route(request):
             path = urlsplit(request.request.url).path
+            text = {"x-document-encoding": "utf-8"} if "text=true" in request.request.url else {}
             state["requests"].append(path)
             if path in ("/", "/controller"):
                 script = "controller" if path == "/controller" else "window"
@@ -43,7 +44,7 @@ def browser_page(bundles):
                 request.fulfill(content_type="text/javascript; charset=utf-8", body=bundles[path[1:-3]])
             elif path == "/api/documents/content":
                 if request.request.method == "GET":
-                    request.fulfill(body=state["body"], headers={"x-document-revision": state["revision"], "x-document-version": state["revision"]})
+                    request.fulfill(body=state["body"], headers={"x-document-revision": state["revision"], "x-document-version": state["revision"], **text})
                 else:
                     if state.get("put_status"):
                         request.fulfill(status=state["put_status"], json={"error":"injected publication failure"})
@@ -62,7 +63,7 @@ def browser_page(bundles):
             elif path == "/api/documents/history":
                 request.fulfill(json={"entries": state.get("history_entries", [{"version_id": "version1", "actor": "user"}]), "next_cursor": None, "model_index": state.get("model_index", {"state":"complete"})})
             elif path == "/api/documents/history/content":
-                request.fulfill(body=state.get("history_body", b"history"))
+                request.fulfill(body=state.get("history_body", b"history"), headers=text)
             else:
                 request.fulfill(status=404)
 

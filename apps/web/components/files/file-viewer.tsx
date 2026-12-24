@@ -10,6 +10,7 @@ import { fileName } from "@/lib/files/prose-file-paths";
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { Download } from "lucide-react";
 import { describeFileFormat } from "@/lib/documents/file-formats";
+import { isTextBlob } from "@/lib/files/document/document-types";
 import { siblingPath } from "@/lib/model3d/model-formats";
 import { useTranslation } from "@/lib/i18n";
 import { wsRequest } from "@/lib/net/ws/ws-request";
@@ -130,9 +131,10 @@ export function FileViewer({
 }) {
   const format = describeFileFormat(path);
   // Version endpoints return opaque bytes. SVG image decoding requires its
-  // media type; rendering remains inside img, never inline document markup.
+  // media type, and a text is UTF-8 whatever encoding it names. Rendering
+  // remains inside img, never inline document markup.
   const blobUrl = useMemo(() => sourceBlob ? URL.createObjectURL(format.ext === "svg"
-    ? sourceBlob.slice(0, sourceBlob.size, "image/svg+xml") : sourceBlob) : null, [sourceBlob, format.ext]);
+    ? sourceBlob.slice(0, sourceBlob.size, `image/svg+xml${isTextBlob(sourceBlob) ? ";charset=utf-8" : ""}`) : sourceBlob) : null, [sourceBlob, format.ext]);
   useEffect(() => () => { if (blobUrl) URL.revokeObjectURL(blobUrl); }, [blobUrl]);
   const rawUrl = abs
     ? absRawFileUrl(path, sessionId)

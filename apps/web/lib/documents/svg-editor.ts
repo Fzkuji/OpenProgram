@@ -140,7 +140,6 @@ export async function createBoundSvgEditor(options: {
   container: HTMLElement;
   controller: DocumentController;
   bytes: Blob;
-  fileName: string;
   readonly?: boolean;
   generation?: number;
   signal?: AbortSignal;
@@ -313,7 +312,7 @@ export async function createBoundSvgEditor(options: {
   canvas.on("selection:updated", onSelection);
   canvas.on("selection:cleared", onSelection);
 
-  const exportFile = async () => {
+  const exportText = async () => {
     await nextFrame();
     if (destroyed) throw new Error("The SVG editor was closed.");
     const captured = revision;
@@ -331,11 +330,8 @@ export async function createBoundSvgEditor(options: {
     const withXmlns = /\bxmlns\s*=/i.test(output)
       ? output
       : output.replace(/<svg\b/i, '<svg xmlns="http://www.w3.org/2000/svg"');
-    const file = new File([withXmlns], options.fileName, { type: "image/svg+xml" });
-    if (destroyed) throw new Error("The SVG editor was closed.");
-    if (!options.readonly) await options.controller.stageRichExport(file, generation);
+    if (!options.readonly) await options.controller.stageRichExport(withXmlns, generation);
     dirty = revision !== captured;
-    return file;
   };
 
   const setZoomInternal = (factor: number) => {
@@ -371,7 +367,7 @@ export async function createBoundSvgEditor(options: {
 
   const instance: SvgEditorInstance = {
     save() {
-      const task = saves.then(exportFile);
+      const task = saves.then(exportText);
       saves = task.catch(() => undefined);
       return task;
     },

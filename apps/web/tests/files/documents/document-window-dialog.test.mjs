@@ -60,7 +60,7 @@ function makeController(path, bytes = new Blob(["fake-jpg"], { type: "image/jpeg
   const state = {
     identity: { kind: "project", projectId: "p1", path },
     status: "idle",
-    snapshot: { bytes, mtime: 1, revision: "r1", binary: true },
+    snapshot: { bytes, mtime: 1, revision: "r1" },
     draft: null,
     generation: 1,
     editorRevision: 1,

@@ -1,12 +1,18 @@
 import type { IndexedDbDocumentDraftStore } from "../drafts/file-draft-store";
-import type { Utf16Encoding } from "./text-encoding";
 export type DocumentIdentity =
   | { kind: "project"; projectId: string; path: string }
   | { kind: "attachment"; sessionId: string; path: string; readOnly: true };
 
-/** `encoding` is set only for text in another encoding than UTF-8. An editor
- *  writes UTF-8, so such a document is shown read-only. */
-export interface DocumentSnapshot { bytes: Blob; revision: string; mtime?: number; binary?: boolean; encoding?: Utf16Encoding; diskVersion?: string; }
+/** The type of a Blob that holds a text: what the Worker gave as one, and what
+ *  an editor hands over as a string. It is UTF-8, whatever the file is in. */
+export const TEXT_TYPE = "text/plain;charset=utf-8";
+export const isTextBlob = (blob: Blob): boolean => blob.type.startsWith("text/plain");
+
+/** The Worker's name for the encoding of a text that can be shown, but not stored again as it was. */
+export const UNKNOWN_ENCODING = "unknown";
+
+/** `encoding` is the one the file has when it holds a text; the Worker stores a saved text in it. */
+export interface DocumentSnapshot { bytes: Blob; encoding?: string; revision: string; mtime?: number; diskVersion?: string; }
 export interface DocumentHistoryEntry { version_id: string; project_id: string; path: string; editor_id?: string; actor?: string; created_at?: number; status?: string; before_revision?: string; after_revision?: string; }
 export interface DocumentHistoryPage { entries: DocumentHistoryEntry[]; next_cursor?: string | null; model_index?: { state: "partial" | "complete" | "unavailable"; unavailable_count?: number }; }
 export interface DocumentControllerOptions { projectId?: string; path: string; sessionId?: string; readOnly?: boolean; editorId?: string; fetchImpl?: typeof fetch; draftStore?: IndexedDbDocumentDraftStore; debounceMs?: number; maxDebounceMs?: number; }
