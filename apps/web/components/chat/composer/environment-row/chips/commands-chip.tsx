@@ -3,7 +3,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { useBoundChat } from "@/components/chat/top-bar/bound-chat";
-import { openDetails } from "@/components/phone/phone-nav";
 import { CommandList } from "@/components/project-commands/command-list";
 import { onOpenProjectCommands, openProjectCommands } from "@/components/project-commands/open-commands";
 import { RunDialog } from "@/components/project-commands/run-dialog";
@@ -65,7 +64,10 @@ export function CommandsChip({ quiet = false }: { quiet?: boolean }) {
         "没有在此项目中找到命令。可以在项目设置中添加。"), { link: { label: text("Projects", "项目"), href: "/projects" } });
       return;
     }
-    if (quiet && sessionId) openDetails(sessionId, "commands");
+    if (quiet && sessionId) {
+      // The phone's own page; the desktop's window loads none of the phone's code.
+      void import("@/components/phone/phone-nav").then(({ openDetails }) => openDetails(sessionId, "commands"));
+    }
     else setOpen(true);
   }, [target, shown, error, run, quiet, sessionId, text]);
   useEffect(() => onOpenProjectCommands(chat, answer), [chat, answer]);

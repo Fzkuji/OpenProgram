@@ -11,7 +11,6 @@
  */
 import { create } from "zustand";
 
-import { chooseAction } from "@/components/ui/confirm-dialog";
 import { showToast } from "@/lib/format-utils/toast";
 import { HttpError, jsonFetch } from "@/lib/net/fetch-client";
 import { sendFile } from "@/lib/net/send-file";
@@ -131,6 +130,7 @@ export async function uploadFiles(projectId: string, folder: string, files: Inco
     const clashing = paths.filter((path) => gone.has(path));
     if (clashing.length) {
       const names = clashing.slice(0, 5).join(", ") + (clashing.length > 5 ? text(` and ${clashing.length - 5} more`, ` 以及另外 ${clashing.length - 5} 个`) : "");
+      const { chooseAction } = await import("@/components/ui/confirm-dialog");
       const choice = await chooseAction({
         title: clashing.length === 1
           ? text("A file with this name is already there", "已有同名文件")
