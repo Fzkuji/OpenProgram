@@ -137,7 +137,7 @@ def test_an_argument_list_may_name_a_batch_file(peer, monkeypatch, name):
     assert "line break" in peer([name, "a\nb"])["stderr"]
 
 
-@pytest.mark.parametrize("text", ["if [ -d . ]; then echo yes; fi", "export NAME=value", "ls -la"])
+@pytest.mark.parametrize("text", ["unset NAME && echo yes", "export NAME=value", "ls -la"])
 def test_posix_text_without_git_bash_says_why_it_failed(peer, without_git_bash, text):
     assert "run in PowerShell, not in a POSIX shell" in peer(_shell_text(text))["stderr"]
 

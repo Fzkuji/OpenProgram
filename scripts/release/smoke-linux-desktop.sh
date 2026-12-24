@@ -170,11 +170,12 @@ fi
 
 for image in ubuntu:22.04 ubuntu:24.04; do
   printf '=== %s\n' "$image"
-  docker run --rm --pull always \
+  pulled="$(bash "$(dirname "$script")/pull-image.sh" "$image")"
+  docker run --rm \
     --mount "type=bind,src=$dist,dst=/dist,readonly" \
     --mount "type=bind,src=$script,dst=/smoke-linux-desktop.sh,readonly" \
     --env "OPENPROGRAM_DEB=$deb" \
     --env "OPENPROGRAM_APPIMAGE=$appimage" \
     --env "OPENPROGRAM_APT_MIRROR=$apt_mirror" \
-    "$image" bash /smoke-linux-desktop.sh --inside
+    "$pulled" bash /smoke-linux-desktop.sh --inside
 done
