@@ -1,6 +1,6 @@
 <title>Worker memory</title>
 <meta name="description" content="What a Worker keeps in memory, when each part is let go, and how to see what a running Worker holds.">
-<meta name="covers" content="openprogram/interfaces/server/server_runtime/memory_sample.py openprogram/interfaces/server/server_runtime/thread_sample.py openprogram/state/store/session/conversation.py openprogram/runtime/execution/store/run_tables.py openprogram/runtime/execution/projections/dag.py openprogram/models/providers/catalog/sources/models_dev.py openprogram/programs/applications/browser/pages.py openprogram/state/store/session/files/tool_output_collection.py openprogram/runtime/context/token_accounting/tokens.py openprogram/state/tokenizer/__init__.py openprogram/models/auth/login/login_method_registry.py openprogram/state/user/config.py openprogram/runtime/context/token_accounting/session_stats.py openprogram/extensions/skills/loader.py openprogram/extensions/skills/watcher.py openprogram/operations/self_update/store.py openprogram/programs/_host/watcher.py">
+<meta name="covers" content="openprogram/interfaces/server/server_runtime/memory_sample.py openprogram/interfaces/server/server_runtime/thread_sample.py openprogram/state/store/session/conversation.py openprogram/runtime/execution/store/run_tables.py openprogram/runtime/execution/projections/dag.py openprogram/models/providers/catalog/sources/models_dev.py openprogram/programs/applications/browser/pages.py openprogram/state/store/session/files/tool_output_collection.py openprogram/runtime/context/token_accounting/tokens.py openprogram/state/tokenizer/__init__.py openprogram/runtime/agent/loop/tool_cache.py openprogram/runtime/agent/tool_execution.py openprogram/models/providers/request_hygiene/redaction.py openprogram/programs/tools/code/semble/shared.py openprogram/models/auth/login/login_method_registry.py openprogram/state/user/config.py openprogram/runtime/context/token_accounting/session_stats.py openprogram/extensions/skills/loader.py openprogram/extensions/skills/watcher.py openprogram/operations/self_update/store.py openprogram/programs/_host/watcher.py">
 <h1>Worker memory</h1>
 
 <p>A Worker holds only what something is using. A conversation is not among it: each call reads what it needs from the <a href="../session/storage.html#reading">record</a> and keeps nothing. Everything below is read from files again when asked for, so letting it go loses nothing.</p>
@@ -11,10 +11,14 @@
 <tr><th scope="row">Run tables of a session (<code translate="no">RunTables</code>)</th><td>Up to 5 MB each</td><td>An hour after the session's last change or question, when nothing in it is unfinished (<code translate="no">forget_finished_sessions</code>)</td></tr>
 <tr><th scope="row">The models.dev catalogue</th><td>7 MB</td><td>Never; only the fields that are read are kept, equal values are shared. The file is read one provider at a time (<code translate="no">json_codec.members</code>), so it is never in memory whole; on disk it stays as it was fetched</td></tr>
 <tr><th scope="row">The tokenizer's vocabulary</th><td>37 MB</td><td>Never; the copy in <code translate="no">tiktoken</code>'s library does the work, and the Python dictionary it is built from is emptied</td></tr>
+<tr><th scope="row">Results of read-only tools, for the same call again (<code translate="no">SessionToolResultCache</code>)</th><td>At most 16 million characters in 256 results</td><td>When the file changed, a tool that writes ran, or either limit is passed; the result unused longest goes first</td></tr>
+<tr><th scope="row">Results of tools declared with <code translate="no">cache=True</code></th><td>At most 512 results</td><td>When their <code translate="no">cache_ttl</code> is over, at the next result that is kept</td></tr>
+<tr><th scope="row">Messages with their secrets replaced</th><td>As large as the messages; at most 2,048</td><td>With the message each was made from</td></tr>
+<tr><th scope="row">Code search indexes (<code translate="no">semble</code>)</th><td>The text and embeddings of a folder each; at most 2</td><td>When a third folder is searched, the one unused longest</td></tr>
 </tbody>
 </table>
 
-<p>The Job runner's reconcile pass (<code translate="no">_reconcile_loop</code>) does the letting go; it runs at least once a minute (<a href="change-notification.html">Change notification</a>).</p>
+<p>The Job runner's reconcile pass (<code translate="no">_reconcile_loop</code>) lets the run tables go; it runs at least once a minute (<a href="change-notification.html">Change notification</a>).</p>
 
 <h2 id="restart">The restart pass</h2>
 
@@ -78,5 +82,6 @@
 <li>With 640 conversations and 15 open in the App, a Worker 45 seconds after start takes 130 MB, against 950 MB; its peak is 420 MB, against 1.8 GB. What remains is the open conversations: the App reads each one's resources, which reads the conversation and its run tables.</li>
 <li>While the pass read every conversation, the first requests of a page took seconds (resources 3.9 s, enabled models 3.3 s); the same requests take 60–170 ms once it reads only changed ones.</li>
 <li>Forcing a collection after each conversation did not lower the peak (351 MB against 366 MB over 106 conversations), so the pass reads fewer conversations instead.</li>
+<li>Tool results of 0.4 MB each from 300 conversations take 24 MB, against 112 MB with a limit of 256 results alone.</li>
 </ul>
 </details>
