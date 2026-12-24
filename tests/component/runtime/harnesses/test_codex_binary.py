@@ -2,6 +2,8 @@
 import os
 import sys
 
+import pytest
+
 from openprogram.runtime.harnesses.claude_code import client as claude
 from openprogram.runtime.harnesses.codex import client
 
@@ -23,6 +25,19 @@ def test_codex_on_path_is_used(tmp_path, monkeypatch):
     monkeypatch.setenv("PATH", str(tmp_path))
     assert os.path.normcase(client.binary_path()) == os.path.normcase(found)
     assert client.binary_version(found) == "0.172.0"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="shell scripts")
+@pytest.mark.parametrize("script, version", [
+    ("echo 'env: node: No such file or directory' >&2; exit 127", ""),  # its interpreter is gone
+    ("echo 'needs Node 20.1.0' >&2; exit 1", ""),
+    ("echo 'something else'", ""),
+    ("echo 'codex-cli 0.172.0-alpha.3'", "0.172.0-alpha.3")])
+def test_only_a_version_is_taken_for_one(tmp_path, script, version):
+    program = tmp_path / "codex"
+    program.write_text(f"#!/bin/sh\n{script}\n")
+    program.chmod(0o755)
+    assert client.binary_version(str(program)) == version
 
 
 def test_setting_overrides_path(tmp_path, monkeypatch):

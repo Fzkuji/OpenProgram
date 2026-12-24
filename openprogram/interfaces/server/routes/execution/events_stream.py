@@ -106,11 +106,16 @@ def register(app) -> None:
         )
 
         if ws_filter is not None and session_ids and has_initialized_collab_store():
-            cstore = get_session_collab_store()
-            for sid in session_ids:
-                if cstore.session_has_collaborators(sid) and not cstore.can_principal_access(sid, principal_id):
-                    return JSONResponse({"error": "forbidden"}, status_code=403)
-            if all(cstore.can_principal_access(sid, principal_id) for sid in session_ids):
+            def access(sids=session_ids) -> tuple[bool, bool]:
+                """Whether one of them is closed to this caller, and whether all are open."""
+                cstore = get_session_collab_store()
+                may = {sid: cstore.can_principal_access(sid, principal_id) for sid in sids}
+                return any(cstore.session_has_collaborators(sid) for sid in sids if not may[sid]), all(may.values())
+
+            closed, all_open = await asyncio.to_thread(access)
+            if closed:
+                return JSONResponse({"error": "forbidden"}, status_code=403)
+            if all_open:
                 ws_filter = None
         once = str(request.query_params.get("once") or "").strip().lower() in {
             "1",

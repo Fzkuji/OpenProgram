@@ -22,6 +22,7 @@ from openprogram.host._platform.processes import process_alive
 from openprogram.host.backend.base import RunResult
 from openprogram.host.backend.mesh import MeshExecutionBackend
 from openprogram.host.machines.remote import RemoteFS
+from openprogram.host.sandbox.recoverable_delete import SHIMS_ENV
 from openprogram.operations.mesh import pty_bridge, remote_ops, unified_exec
 from openprogram.operations.mesh.relay_rpc import build_local_mesh_relay_dispatch
 from openprogram.state.mesh_state import MeshStateStore
@@ -43,6 +44,7 @@ def test_the_shell_is_chosen_by_the_computer_that_runs_it(monkeypatch):
     assert argv[0] == GIT_BASH.path and folder == ROOT
     assert "cd -- 'a b' && pwd" in env.values() and env["PATH"] == "p"
     # A command given as a program and its arguments starts without a shell.
+    monkeypatch.setattr("shutil.which", lambda *_: None)  # Python's own asks Windows itself for "win32".
     assert remote_ops._local_argv(["no-such-program", "a b"], {"PATH": "p"}, ROOT) == (
         ["no-such-program", "a b"], {"PATH": "p"}, ROOT)
 
@@ -69,7 +71,7 @@ def test_a_posix_computer_runs_the_command_it_was_sent():
 
 def test_a_posix_login_shell_finds_the_commands_that_keep_deleted_files_first(monkeypatch):
     monkeypatch.setattr(remote_ops.sys, "platform", "linux")
-    env = {"PATH": "p", remote_ops.SHIMS_ENV: "/shims"}
+    env = {"PATH": "p", SHIMS_ENV: "/shims"}
     assert remote_ops._local_argv(_shell_text("rm a"), env, ROOT) == (
         _shell_text('PATH="$OPENPROGRAM_DELETE_SHIMS:$PATH"; export PATH\nrm a'), env, ROOT)
 
@@ -135,7 +137,7 @@ def test_an_argument_list_may_name_a_batch_file(peer, monkeypatch, name):
     assert "line break" in peer([name, "a\nb"])["stderr"]
 
 
-@pytest.mark.parametrize("text", ["test -d . && echo yes", "export NAME=value", "ls -la"])
+@pytest.mark.parametrize("text", ["unset NAME && echo yes", "export NAME=value", "ls -la"])
 def test_posix_text_without_git_bash_says_why_it_failed(peer, without_git_bash, text):
     assert "run in PowerShell, not in a POSIX shell" in peer(_shell_text(text))["stderr"]
 

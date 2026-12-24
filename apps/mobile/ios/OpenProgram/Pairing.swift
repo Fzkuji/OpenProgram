@@ -1,299 +1,366 @@
-import AVFoundation
-import SwiftUI
+import AccountContext
+import AsyncDisplayKit
+import AuthorizationUtils
+import Combine
+import DeviceAccess
+import Display
+import LegacyComponents
+import Markdown
+import OverlayStatusController
+import PresentationDataUtils
+import QrCodeUI
+import SolidRoundedButtonNode
+import SwiftSignalKit
+import TelegramPresentationData
 import UIKit
-import VisionKit
 
-// Pairing a computer: what Telegram has no screen for. The phone has no
-// sign-in; it is paired with a computer by the code the computer shows.
+/// The first screen, while no computer is paired. The phone has no sign-in; it
+/// is paired with a computer by the code the computer shows. It is Telegram's
+/// first screen (AuthorizationSequenceSplashController and its
+/// RMIntroViewController) with this app's name, words and picture: their
+/// places, fonts, colors and buttons. Scanner, progress and alerts are
+/// Telegram's own.
+final class PairingController: ViewController {
+    private let context: AccountContext
+    private var presentationData: PresentationData
+    private var presentationDataDisposable: Disposable?
+    private var observers = Set<AnyCancellable>()
+    private var validLayout: ContainerViewLayout?
+    private var busy = false
 
-/// First screen: one action, scan the code the computer shows.
-struct PairView: View {
-    @EnvironmentObject private var store: ComputerStore
-    @Environment(\.dismiss) private var dismiss
-    var inSheet = false
-    @State private var scanning = false
-    @State private var cameraDenied = false
-    @State private var busy = false
-    @State private var problem: String?
+    private let logo = UIImageView(image: UIImage(named: "Logo"))
+    private let headline = UILabel()
+    private let directions = UILabel()
+    private let scanButton: SolidRoundedButtonNode
+    private let pasteButton = TGModernButton()
+    private let demoButton = TGModernButton()
 
-    var body: some View {
-        VStack(spacing: 0) {
-            Spacer()
-            Image("Logo")
-                .resizable()
-                .frame(width: 96, height: 96)
-                .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
-                .shadow(color: Color.black.opacity(0.14), radius: 14, y: 8)
-            Text("Connect your computer")
-                .font(.system(size: 28, weight: .bold))
-                .padding(.top, 26)
-            Text("In OpenProgram on the computer, open **Settings → Devices → Add device** and scan the code it shows.")
-                .font(.system(size: 16))
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-                .padding(.top, 10)
-                .padding(.horizontal, 32)
-            if let problem {
-                Text(problem)
-                    .font(.footnote)
-                    .foregroundStyle(.red)
-                    .multilineTextAlignment(.center)
-                    .padding(.top, 16)
-                    .padding(.horizontal, 28)
-            }
-            if cameraDenied {
-                VStack(spacing: 8) {
-                    Text(isChinese
-                         ? "需要在系统设置中开启相机权限，才能扫描电脑配对码。"
-                         : "Camera access is off. Allow OpenProgram to use the camera in Settings to scan the pairing code.")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.center)
-                    Button(isChinese ? "前往设置" : "Open Settings") {
-                        if let url = URL(string: UIApplication.openSettingsURLString) {
-                            UIApplication.shared.open(url)
-                        }
-                    }
-                    .font(.footnote.weight(.semibold))
-                }
-                .padding(.top, 14)
-                .padding(.horizontal, 28)
-            }
-            Spacer()
-            VStack(spacing: 12) {
-                Button {
-                    requestAndStartScan()
-                } label: {
-                    Label("Scan QR code", systemImage: "qrcode.viewfinder")
-                        .font(.system(size: 17, weight: .semibold))
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 50)
-                }
-                .foregroundStyle(.white)
-                .background(Color(red: 0.0, green: 0.478, blue: 1.0), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                .disabled(busy || !DataScannerViewController.isSupported)
-                // The system's paste button: tapping it is the consent, so
-                // iOS shows no "Allow Paste" prompt.
-                PasteButton(payloadType: String.self) { strings in
-                    guard let text = strings.first else { return }
-                    Task { await pair(text) }
-                }
-                .labelStyle(.titleAndIcon)
-                .buttonBorderShape(.roundedRectangle(radius: 14))
-                .controlSize(.large)
-                .disabled(busy)
-                Button {
-                    store.enterDemoMode()
-                } label: {
-                    Text("Explore Demo")
-                        .font(.system(size: 15, weight: .medium))
-                        .foregroundStyle(Color(red: 0.0, green: 0.478, blue: 1.0))
-                        .padding(.vertical, 8)
-                }
-                .disabled(busy)
-            }
-            .padding(.horizontal, 24)
-            .padding(.bottom, 20)
-        }
-        .background(Color(uiColor: .systemBackground))
-        .overlay { if busy { ProgressView().controlSize(.large) } }
-        .fullScreenCover(isPresented: $scanning) {
-            ScannerView { text in
-                scanning = false
-                Task { await pair(text) }
-            } onCancel: {
-                scanning = false
-            }
-            .ignoresSafeArea()
-        }
+    init(context: AccountContext) {
+        self.context = context
+        self.presentationData = context.sharedContext.currentPresentationData.with { $0 }
+        self.scanButton = SolidRoundedButtonNode(title: "", theme: SolidRoundedButtonTheme(theme: self.presentationData.theme), glass: false, height: 50.0, cornerRadius: 50.0 * 0.5, isShimmering: true)
+
+        super.init(navigationBarPresentationData: nil)
+
+        self._hasGlassStyle = true
+        self.supportedOrientations = ViewControllerSupportedOrientations(regularSize: .all, compactSize: .portrait)
+        self.statusBar.statusBarStyle = self.presentationData.theme.intro.statusBarStyle.style
     }
 
-    private var isChinese: Bool {
-        Locale.preferredLanguages.first?.hasPrefix("zh") == true
+    required init(coder aDecoder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
     }
 
-    private func requestAndStartScan() {
-        cameraDenied = false
-        switch AVCaptureDevice.authorizationStatus(for: .video) {
-        case .authorized:
-            scanning = true
-        case .notDetermined:
-            Task {
-                let granted = await AVCaptureDevice.requestAccess(for: .video)
-                await MainActor.run {
-                    if granted {
-                        cameraDenied = false
-                        scanning = true
-                    } else {
-                        cameraDenied = true
-                    }
-                }
+    deinit {
+        self.presentationDataDisposable?.dispose()
+    }
+
+    override func loadDisplayNode() {
+        self.displayNode = ASDisplayNode()
+        self.displayNodeDidLoad()
+
+        let view = self.displayNode.view
+        view.disablesInteractiveTransitionGestureRecognizer = true
+
+        self.headline.font = UIFont.boldSystemFont(ofSize: 35.0)
+        self.headline.textAlignment = .center
+        self.headline.text = "OpenProgram"
+        self.headline.accessibilityTraits = [.staticText, .header]
+        self.directions.numberOfLines = 0
+        for part in [self.logo, self.headline, self.directions] {
+            view.addSubview(part)
+        }
+
+        self.displayNode.addSubnode(self.scanButton)
+        self.scanButton.pressed = { [weak self] in
+            self?.scan()
+        }
+        for (button, action) in [(self.pasteButton, #selector(self.pastePressed)), (self.demoButton, #selector(self.demoPressed))] {
+            button.modernHighlight = true
+            button.titleLabel?.font = UIFont.systemFont(ofSize: 18.0)
+            button.addTarget(self, action: action, for: .touchUpInside)
+            view.addSubview(button)
+        }
+
+        self.updatePresentation()
+        self.presentationDataDisposable = (self.context.sharedContext.presentationData
+        |> deliverOnMainQueue).start(next: { [weak self] presentationData in
+            guard let self, self.presentationData !== presentationData else {
+                return
             }
-        case .denied, .restricted:
-            cameraDenied = true
-        @unknown default:
-            cameraDenied = true
-        }
-    }
-
-    private func pair(_ link: String) async {
-        busy = true
-        problem = nil
-        do {
-            try await store.pair(link: link)
-            if inSheet { dismiss() }
-        } catch {
-            problem = error.localizedDescription
-        }
-        busy = false
-    }
-}
-
-/// The camera, reading the first QR code it sees.
-struct ScannerView: UIViewControllerRepresentable {
-    let onCode: (String) -> Void
-    let onCancel: () -> Void
-
-    func makeCoordinator() -> Coordinator { Coordinator(onCode: onCode) }
-
-    func makeUIViewController(context: Context) -> UINavigationController {
-        let scanner = DataScannerViewController(
-            recognizedDataTypes: [.barcode(symbologies: [.qr])],
-            qualityLevel: .balanced,
-            isHighlightingEnabled: true
-        )
-        scanner.delegate = context.coordinator
-        scanner.navigationItem.leftBarButtonItem = UIBarButtonItem(
-            systemItem: .cancel, primaryAction: UIAction { _ in onCancel() }
-        )
-        let coordinator = context.coordinator
-        return ScannerNavigationController(scanner: scanner, shouldScan: { [weak coordinator] in
-            coordinator?.done == false
+            self.presentationData = presentationData
+            self.updatePresentation()
         })
     }
 
-    func updateUIViewController(_ controller: UINavigationController, context: Context) {
-        if let nav = controller as? ScannerNavigationController, nav.viewIfLoaded?.window != nil {
-            nav.startIfNeeded()
+    private func updatePresentation() {
+        let theme = self.presentationData.theme
+        self.statusBar.statusBarStyle = theme.intro.statusBarStyle.style
+        (self.navigationController as? NavigationController)?.updateTheme(NavigationControllerTheme(presentationTheme: theme))
+        self.displayNode.backgroundColor = theme.list.plainBackgroundColor
+        self.headline.textColor = theme.list.itemPrimaryTextColor
+
+        let body = MarkdownAttributeSet(font: UIFont.systemFont(ofSize: Places.fontSize), textColor: theme.list.itemPrimaryTextColor)
+        let bold = MarkdownAttributeSet(font: UIFont.boldSystemFont(ofSize: Places.fontSize), textColor: theme.list.itemPrimaryTextColor)
+        let text = NSMutableAttributedString(attributedString: parseMarkdownIntoAttributedString(self.say(
+            "In OpenProgram on the computer, open **\(Self.path("Settings", "Devices", "Add device", "Phone or tablet"))** and scan the code it shows.",
+            "在电脑的 OpenProgram 里打开 **\(Self.path("设置", "设备", "添加设备", "手机或平板"))**，扫它显示的二维码。"
+        ), attributes: MarkdownAttributes(body: body, bold: bold, link: body, linkAttribute: { _ in nil })))
+        let style = NSMutableParagraphStyle()
+        style.lineSpacing = Places.lineSpacing
+        style.lineBreakMode = .byWordWrapping
+        style.alignment = .center
+        text.addAttribute(.paragraphStyle, value: style, range: NSRange(location: 0, length: text.length))
+        self.directions.attributedText = text
+
+        self.scanButton.updateTheme(SolidRoundedButtonTheme(theme: theme))
+        self.scanButton.title = self.presentationData.strings.AuthSessions_AddDevice_ScanTitle
+        self.pasteButton.setTitle(self.say("Paste Link", "粘贴链接"), for: .normal)
+        self.demoButton.setTitle(self.say("Explore Demo", "体验演示模式"), for: .normal)
+        for button in [self.pasteButton, self.demoButton] {
+            button.setTitleColor(theme.list.itemAccentColor)
+            button.sizeToFit()
+        }
+
+        if let layout = self.validLayout {
+            self.updateLayout(layout)
         }
     }
 
-    private final class ScannerNavigationController: UINavigationController {
-        private let scanner: DataScannerViewController
-        private let shouldScan: () -> Bool
+    /// The names of menus, each whole on its line: a line of Chinese may end
+    /// between any two characters that no word joiner stands between.
+    private static func path(_ names: String...) -> String {
+        return names.map { name in
+            name.map { $0 == " " ? "\u{a0}" : String($0) }.joined(separator: name.utf8.count == name.count ? "" : "\u{2060}")
+        }.joined(separator: "\u{a0}→ ")
+    }
 
-        init(scanner: DataScannerViewController, shouldScan: @escaping () -> Bool) {
-            self.scanner = scanner
-            self.shouldScan = shouldScan
-            super.init(rootViewController: scanner)
+    // MARK: Layout
+
+    /// Where RMIntroViewController puts things, by the longer side of the screen.
+    private struct Places {
+        /// Top of the 200 points its picture turns in.
+        let picture: CGFloat
+        /// Top of the page with title and text.
+        let page: CGFloat
+        /// From the start button's top to the bottom of the screen.
+        let button: CGFloat
+        /// How much a text button below lifts it.
+        let spread: CGFloat
+        /// From a button to the text button below it.
+        let offset: CGFloat
+
+        static let isPad = UIDevice.current.userInterfaceIdiom == .pad
+        static let fontSize: CGFloat = isPad ? 22.0 : 17.0
+        static let lineSpacing: CGFloat = isPad ? 4.0 : 3.0
+        static let pictureArea: CGFloat = isPad ? 240.0 : 200.0
+        /// The sphere's size in that area.
+        static let pictureSide: CGFloat = isPad ? 178.0 : 148.0
+
+        init(picture: CGFloat, page: CGFloat, button: CGFloat, spread: CGFloat = 60.0, offset: CGFloat = 26.0) {
+            self.picture = picture
+            self.page = page
+            self.button = button
+            self.spread = spread
+            self.offset = offset
         }
 
-        @available(*, unavailable)
-        required init?(coder aDecoder: NSCoder) {
-            fatalError("init(coder:) has not been implemented")
-        }
-
-        override func viewDidAppear(_ animated: Bool) {
-            super.viewDidAppear(animated)
-            startIfNeeded()
-        }
-
-        override func viewWillDisappear(_ animated: Bool) {
-            super.viewWillDisappear(animated)
-            if scanner.isScanning {
-                scanner.stopScanning()
+        init(size: CGSize) {
+            let side = Int(max(size.width, size.height))
+            let isVertical = size.height > size.width
+            if Self.isPad {
+                if side == 1366 {
+                    self.init(picture: isVertical ? 331.0 : 221.0, page: isVertical ? 605.0 : 435.0, button: 120.0)
+                } else {
+                    self.init(picture: isVertical ? 211.0 : 121.0, page: isVertical ? 485.0 : 335.0, button: 120.0)
+                }
+                return
+            }
+            switch side {
+            case 568:
+                self.init(picture: 62.0, page: 245.0, button: 75.0, spread: 50.0, offset: 20.0)
+            case 667:
+                self.init(picture: 87.0, page: 295.0, button: 80.0)
+            case 896:
+                self.init(picture: 147.0, page: 370.0, button: 105.0)
+            default:
+                self.init(picture: 107.0, page: 330.0, button: 95.0)
             }
         }
+    }
 
-        func startIfNeeded() {
-            guard shouldScan(),
-                  !scanner.isScanning,
-                  DataScannerViewController.isSupported,
-                  DataScannerViewController.isAvailable else { return }
-            try? scanner.startScanning()
+    override func containerLayoutUpdated(_ layout: ContainerViewLayout, transition: ContainedViewLayoutTransition) {
+        super.containerLayoutUpdated(layout, transition: transition)
+
+        self.validLayout = layout
+        if case let .animated(duration, _) = transition {
+            UIView.animate(withDuration: duration) {
+                self.updateLayout(layout)
+            }
+        } else {
+            self.updateLayout(layout)
         }
     }
 
-    final class Coordinator: NSObject, DataScannerViewControllerDelegate {
-        let onCode: (String) -> Void
-        private(set) var done = false
+    private func updateLayout(_ layout: ContainerViewLayout) {
+        let band = authorizationContentBand(layout: layout)
+        let places = Places(size: CGSize(width: band.width, height: layout.size.height))
+        let center = band.minX + band.width / 2.0
 
-        init(onCode: @escaping (String) -> Void) { self.onCode = onCode }
+        let picture = Places.pictureSide
+        self.logo.frame = CGRect(x: floor(center - picture / 2.0), y: places.picture + floor((Places.pictureArea - picture) / 2.0), width: picture, height: picture)
 
-        func dataScanner(_ scanner: DataScannerViewController, didAdd items: [RecognizedItem], allItems: [RecognizedItem]) {
-            handle(items, in: scanner)
+        // The pages begin 20 points down the screen.
+        let page = places.page + 20.0
+        self.headline.frame = CGRect(x: band.minX, y: page, width: band.width, height: 72.0)
+
+        // Telegram's texts are two lines, centered in their place. This one
+        // begins where they do, and is longer.
+        let buttonWidth = min(430.0 - 48.0, band.width - 48.0)
+        let textWidth = min(floor(buttonWidth * Places.fontSize / 17.0), band.width - 48.0)
+        let textSize = self.directions.sizeThatFits(CGSize(width: textWidth, height: .greatestFiniteMagnitude))
+        self.directions.frame = CGRect(x: floor(center - textWidth / 2.0), y: page + (Places.isPad ? 85.0 : 70.0), width: textWidth, height: ceil(textSize.height))
+
+        // One text button there; here another one below it.
+        let spacing: CGFloat = 8.0
+        var y = layout.size.height - places.button - places.spread - spacing - self.demoButton.bounds.height
+        let _ = self.scanButton.updateLayout(width: buttonWidth, transition: .immediate)
+        self.scanButton.frame = CGRect(x: floor(center - buttonWidth / 2.0), y: y, width: buttonWidth, height: 50.0)
+        y += 50.0 + places.offset
+        for button in [self.pasteButton, self.demoButton] {
+            let size = button.bounds.size
+            button.frame = CGRect(x: floor(center - size.width / 2.0), y: y, width: size.width, height: size.height)
+            y += size.height + spacing
         }
+    }
 
-        func dataScanner(_ scanner: DataScannerViewController, didUpdate items: [RecognizedItem], allItems: [RecognizedItem]) {
-            handle(items, in: scanner)
+    // MARK: What it is asked
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+
+        // Back from the scanner it already listens.
+        guard self.observers.isEmpty else {
+            return
         }
-
-        private func handle(_ items: [RecognizedItem], in scanner: DataScannerViewController) {
-            guard !done else { return }
-            for case .barcode(let code) in items {
-                if let text = code.payloadStringValue {
-                    done = true
-                    scanner.stopScanning()
-                    onCode(text)
-                    return
+        let store = ComputerStore.shared
+        // Why no computer is left.
+        store.$notice
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] notice in
+                if let notice {
+                    self?.tell(notice)
                 }
             }
-        }
-    }
-}
-
-/// The paired computers: which one is in use, add another, forget one.
-struct ComputersView: View {
-    @EnvironmentObject private var store: ComputerStore
-    @Environment(\.dismiss) private var dismiss
-    @State private var adding = false
-
-    var body: some View {
-        NavigationStack {
-            List {
-                Section("Computers") {
-                    ForEach(store.computers) { computer in
-                        Button {
-                            store.select(computer.id)
-                            dismiss()
-                        } label: {
-                            HStack(spacing: 12) {
-                                Image("Logo").resizable().frame(width: 30, height: 30)
-                                    .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(computer.displayName).foregroundStyle(.primary)
-                                    Text(status(of: computer)).font(.footnote).foregroundStyle(.secondary)
-                                }
-                                Spacer()
-                                if computer.id == store.currentID {
-                                    Image(systemName: "checkmark").foregroundStyle(.tint)
-                                }
-                            }
-                        }
-                    }
-                    .onDelete { offsets in
-                        offsets.map { store.computers[$0].id }.forEach(store.forget)
-                    }
-                    Button {
-                        adding = true
-                    } label: {
-                        Label("Add computer", systemImage: "plus")
-                    }
+            .store(in: &self.observers)
+        // A pairing link the person opened. Anybody can write one, so the
+        // person is asked before the phone sends anything to its addresses.
+        store.$opened
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] opened in
+                if let self, let opened {
+                    ComputerStore.shared.opened = nil
+                    self.ask(opened)
                 }
             }
-            .navigationTitle("Computers")
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
+            .store(in: &self.observers)
+    }
+
+    private func ask(_ text: String) {
+        guard let link = try? PairingLink(text) else {
+            return
+        }
+        self.show(textAlertController(context: self.context, title: PairingLink.questionTitle, text: link.question(ComputerStore.shared.computers), actions: [
+            TextAlertAction(type: .genericAction, title: self.presentationData.strings.Common_Cancel, action: {}),
+            TextAlertAction(type: .defaultAction, title: self.say("Connect", "连接"), action: { [weak self] in
+                self?.pair(text)
+            }),
+        ]))
+    }
+
+    private func scan() {
+        DeviceAccess.authorizeAccess(to: .camera(.qrCode), presentationData: self.presentationData, present: { [weak self] controller, arguments in
+            controller.presentationArguments = arguments
+            self?.show(controller)
+        }, openSettings: { [weak self] in
+            self?.openSettings()
+        }, { [weak self] granted in
+            guard let self, granted, self.navigationController?.topViewController === self else {
+                return
             }
-            .sheet(isPresented: $adding) { PairView(inSheet: true) }
+            // Any code is taken: one that is no pairing link is told so.
+            let scanner = QrCodeScanScreen(context: self.context, subject: .customValidated(info: self.presentationData.strings.AuthSessions_AddDevice_ScanInstallInfo, validate: { _ in true }))
+            scanner.completion = { [weak self, weak scanner] code in
+                scanner?.dismiss()
+                if let code {
+                    self?.pair(code)
+                }
+            }
+            (self.navigationController as? NavigationController)?.pushViewController(scanner)
+        })
+    }
+
+    @objc private func pastePressed() {
+        if let text = UIPasteboard.general.string {
+            self.pair(text)
         }
     }
 
-    private func status(of computer: Computer) -> String {
-        guard computer.id == store.currentID, let address = store.address else {
-            return String(localized: "Not connected")
+    @objc private func demoPressed() {
+        ComputerStore.shared.enterDemoMode()
+    }
+
+    /// Once it is paired, `PairingCover` takes this screen away.
+    private func pair(_ link: String) {
+        guard !self.busy else {
+            return
         }
-        let via = ComputerStore.isLocal(address) ? String(localized: "Same Wi-Fi") : String(localized: "Anywhere")
-        return String(localized: "Connected · \(via)")
+        self.busy = true
+        let progress = OverlayStatusController(theme: self.presentationData.theme, type: .loading(cancelled: nil))
+        self.show(progress)
+        Task { @MainActor in
+            var problem: Error?
+            do {
+                try await ComputerStore.shared.pair(link: link)
+            } catch {
+                problem = error
+            }
+            self.busy = false
+            progress.dismiss()
+            if let problem {
+                self.tell(problem.localizedDescription, of: problem as? PairingError, link: link)
+            }
+        }
+    }
+
+    /// Says it with Telegram's alert, and offers what may help.
+    private func tell(_ text: String, of problem: PairingError? = nil, link: String = "") {
+        var actions: [TextAlertAction] = []
+        if problem?.canRetry == true {
+            actions.append(TextAlertAction(type: .defaultAction, title: self.say("Try Again", "重试"), action: { [weak self] in
+                self?.pair(link)
+            }))
+        }
+        if problem?.needsLocalNetwork == true {
+            actions.append(TextAlertAction(type: .genericAction, title: self.presentationData.strings.AccessDenied_Settings, action: { [weak self] in
+                self?.openSettings()
+            }))
+        }
+        actions.append(TextAlertAction(type: actions.isEmpty ? .defaultAction : .genericAction, title: self.presentationData.strings.Common_OK, action: {}))
+        // Side by side the way on is the last one, below each other the first.
+        let isStack = actions.count > 2
+        self.show(textAlertController(context: self.context, title: nil, text: text, actions: isStack ? actions : actions.reversed(), actionLayout: isStack ? .vertical : .horizontal))
+    }
+
+    private func show(_ controller: ViewController) {
+        self.context.sharedContext.mainWindow?.present(controller, on: .root)
+    }
+
+    private func openSettings() {
+        self.context.sharedContext.applicationBindings.openSettings()
+    }
+
+    private func say(_ english: String, _ chinese: String) -> String {
+        return AppLanguage.isChinese ? chinese : english
     }
 }

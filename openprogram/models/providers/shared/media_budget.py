@@ -84,8 +84,13 @@ class ImageSize(int):
     large = False
 
 
-def _decoded(data: str, size: int) -> bytes:
-    part = data[:-(-size // 3) * 4]
+def head_of(data: str, size: int) -> bytes:
+    """The first ``size`` bytes of an inline image, or b"" when its base64 is damaged."""
+    length = -(-size // 3) * 4
+    part = "".join(data[:length].split())
+    if len(part) < min(length, len(data)):
+        # Written in lines, as MIME and the base64 command do.
+        part = "".join(data[:length * 2].split())[:length]
     try:
         return base64.b64decode(part[:len(part) // 4 * 4])
     except ValueError:
@@ -94,7 +99,7 @@ def _decoded(data: str, size: int) -> bytes:
 
 def _image_size(data: str) -> ImageSize:
     size = ImageSize(len(data))
-    size.large = max(sides(lambda count: _decoded(data, count))) > MANY_IMAGES_SIDE
+    size.large = max(sides(lambda count: head_of(data, count))) > MANY_IMAGES_SIDE
     return size
 
 
@@ -155,5 +160,5 @@ def without_unsupported_images(messages: list[Any], model: Any) -> list[Any]:
 
 
 __all__ = ["IMAGE_BYTES_TARGET", "IMAGE_BYTES_TRIGGER", "IMAGE_COUNT_TARGET", "IMAGE_COUNT_TRIGGER",
-           "LARGE_COUNT_TARGET", "LARGE_COUNT_TRIGGER", "MANY_IMAGES_SIDE", "IMAGE_OMITTED", "IMAGE_REMOVED", "ImageSize", "bound_images", "image_sizes",
+           "LARGE_COUNT_TARGET", "LARGE_COUNT_TRIGGER", "MANY_IMAGES_SIDE", "IMAGE_OMITTED", "IMAGE_REMOVED", "ImageSize", "bound_images", "head_of", "image_sizes",
            "images_removed", "without_first_images", "without_unsupported_images"]

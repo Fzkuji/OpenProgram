@@ -1,6 +1,8 @@
 """Owner-authenticated Goal projection and mutation endpoints."""
 from __future__ import annotations
 
+import asyncio
+
 from fastapi import Request
 from fastapi.responses import JSONResponse
 
@@ -87,7 +89,7 @@ def register(app):
     @app.post("/api/sessions/{session_id}/goal/queue")
     async def goal_queue(session_id: str, request: Request, body: dict = None):
         """The client's send queue holds a message for this conversation's next turn."""
-        _, auth_err = authorize_session_request(request, session_id, "chat:write")
+        _, auth_err = await asyncio.to_thread(authorize_session_request, request, session_id, "chat:write")
         if auth_err is not None:
             return auth_err
         from openprogram.programs.tools.planning.goal import chat

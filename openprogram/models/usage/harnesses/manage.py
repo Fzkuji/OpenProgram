@@ -362,7 +362,7 @@ def _remove(path: Path) -> None:
 
 
 def _write_manifest(folder: Path, note: dict[str, Any]) -> None:
-    from openprogram.state.store.session.files.atomic_file import atomic_write_text
+    from openprogram.host._platform.atomic_file import atomic_write_text
     atomic_write_text(folder / MANIFEST, json.dumps(note, ensure_ascii=False, indent=2))
 
 

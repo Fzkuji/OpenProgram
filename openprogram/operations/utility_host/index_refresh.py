@@ -203,7 +203,7 @@ class IndexRefresh:
             if now >= self._sweep_at:
                 self._sweep_at = now + SWEEP_SECONDS
                 stamps = store.catalog.stamps()
-                self._sweep = deque(str(row["id"]) for row in store.list_sessions(limit=None, include_archived=True))
+                self._sweep = deque(str(row["id"]) for row in store.list_sessions(limit=None, include_archived=True, with_record=True))
                 self._deleted |= set(store.get_search_index().due(stamps)) - stamps.keys()
 
     def _next(self) -> tuple[list[str], list[str], Optional[float]]:

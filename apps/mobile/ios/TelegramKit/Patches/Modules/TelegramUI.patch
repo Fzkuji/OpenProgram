@@ -1,8 +1,28 @@
 A message carries what the computer keeps for a chat: words, photos, videos,
 files and voice. Nothing stands behind a location, a contact, a poll, a
 checklist or an article sent to an agent, so the attach menu keeps Gallery,
-File and Music. Project forums with tabs also use the managed new-topic
-thread flow and UI. Nothing else differs from Telegram's files.
+File and Music. Project forums with tabs also use the managed new-topic thread
+flow and UI. The Contacts tab is the chat list of the agents; the tabs and the
+one the app opens on are otherwise Telegram's. A pairing link, tapped in a
+message or handed over by the phone, is asked about by the app instead of
+opened as a web page (OpenProgramPairingLink). A project and an agent
+open as the list of their chats, as Telegram's forum does that is shown as a
+list, and the New Chat tab shows Telegram's card of a new chat without the
+messages of the others and keeps the row of tabs. The app does what it has to
+before the app delegate does anything (openProgramLaunch). The title of a
+conversation says which computer it runs on, and that this one is not
+connected; a panel of Telegram's above the input field says on which a new one
+will run, and the app is told which chat is on the screen
+(OpenProgramComputers, OpenProgramComputerLine). The menu of the app's icon
+leaves out New Message (ChatListUI.patch). A message's menu has no Forward,
+Copy Link or Report, and Delete only as long as the message is not sent; Copy
+takes what an agent wrote, without the blocks that say what it did. A link that
+names a file of the computer opens that file. Files sent together, up to
+twenty, are one message, whatever their kinds: the computer runs one turn for
+them (MosaicLayout.patch). Pulling past the last answer
+offers the next chat as Telegram does, and the room kept under a prompt for
+its reply is not such a pull (ChatHistoryListViewBackend.patch). Only a debug build logs by itself and
+measures its memory. Nothing else differs from Telegram's files.
 
 --- a/Sources/ChatControllerOpenAttachmentMenu.swift
 +++ b/Sources/ChatControllerOpenAttachmentMenu.swift
@@ -40,9 +60,35 @@ thread flow and UI. Nothing else differs from Telegram's files.
                  }
                  
                  guard let initialButton = initialButton else {
+@@ -1842,7 +1824,7 @@
+                 return
+             }
+             let inputText = strongSelf.presentationInterfaceState.interfaceState.effectiveInputState.inputText
+-            var selectionLimit: Int = 100
++            var selectionLimit: Int = 20
+             var slowModeEnabled = false
+             if let channel = peer as? TelegramChannel, channel.isRestrictedBySlowmode {
+                 selectionLimit = 10
+@@ -2213,6 +2195,7 @@
+                         allowPhoto: modes.allowPhoto,
+                         allowVideo: modes.allowVideo,
+                         isSingleShot: options.isSingleShot,
++                        maxCount: 20,
+                         hasAudio: modes.hasAudio,
+                         saveCapturedMedia: storeCapturedMedia,
+                         recognizedQRCode: recognizedQRCode
 --- a/Sources/ChatController.swift
 +++ b/Sources/ChatController.swift
-@@ -2743,7 +2743,7 @@
+@@ -495,6 +495,8 @@
+     
+     var automaticMediaDownloadSettings: MediaAutoDownloadSettings
+     var automaticMediaDownloadSettingsDisposable: Disposable?
++    private var computersDisposable: Disposable?
++    private var shownToComputers: ChatLocation?
+     
+     var disableStickerAnimationsPromise = ValuePromise<Bool>(false)
+     var disableStickerAnimationsValue = false
+@@ -2743,7 +2745,7 @@
                      
                      var targetThreadId: Int64?
                      var clearMainThreadForward = false
@@ -51,7 +97,75 @@ thread flow and UI. Nothing else differs from Telegram's files.
                          if let message = messages.first {
                              switch message {
                              case let .message(_, _, _, _, _, replyToMessageId, _, _, _, _):
-@@ -9077,15 +9077,17 @@
+@@ -6071,6 +6073,8 @@
+         self.chatTitleView?.longTapAction = { [weak self] in
+             if let strongSelf = self, let peerView = strongSelf.contentData?.state.peerView, let peer = peerView.peers[peerView.peerId], peer.restrictionText(platform: "ios", contentSettings: strongSelf.context.currentContentSettings.with { $0 }) == nil && !strongSelf.presentationInterfaceState.isNotAccessible {
+                 if case .standard(.previewing) = strongSelf.mode {
++                } else if peer.isForum, strongSelf.chatLocation.threadId == nil {
++                    // The New Chat tab has no messages to search.
+                 } else {
+                     strongSelf.interfaceInteraction?.beginMessageSearch(.everything, "")
+                 }
+@@ -6822,7 +6826,17 @@
+                 if strongSelf.isNodeLoaded {
+                     strongSelf.chatDisplayNode.updateAutomaticMediaDownloadSettings(downloadSettings)
+                 }
++            }
++        })
++        
++        self.computersDisposable = (OpenProgramComputers.changed
++        |> deliverOnMainQueue).startStrict(next: { [weak self] revision in
++            guard let self, revision != 0, self.isNodeLoaded else {
++                return
+             }
++            // The title and the line above the input field read the answers while they lay out.
++            self.updateChatPresentationInterfaceState(animated: true, interactive: false, { $0 })
++            self.requestLayout(transition: .animated(duration: 0.2, curve: .easeInOut))
+         })
+         
+         self.stickerSettingsDisposable = combineLatest(queue: Queue.mainQueue(),
+@@ -7053,6 +7067,8 @@
+         self.nameColorDisposable?.dispose()
+         self.choosingStickerActivityDisposable?.dispose()
+         self.automaticMediaDownloadSettingsDisposable?.dispose()
++        self.computersDisposable?.dispose()
++        self.tellComputers(shown: nil)
+         self.stickerSettingsDisposable?.dispose()
+         self.searchQuerySuggestionState?.1.dispose()
+         self.recorderDataDisposable.dispose()
+@@ -7759,8 +7775,23 @@
+         }
+     }
+ 
++    /// The app connects to the computer of the chat on the screen at once, and tells it when the chat has left.
++    private func tellComputers(shown: ChatLocation?) {
++        guard shown != self.shownToComputers else {
++            return
++        }
++        if let previous = self.shownToComputers, let peerId = previous.peerId {
++            OpenProgramComputers.shown?(peerId, previous.threadId, false)
++        }
++        self.shownToComputers = shown
++        if let shown, let peerId = shown.peerId {
++            OpenProgramComputers.shown?(peerId, shown.threadId, true)
++        }
++    }
++    
+     override public func viewDidAppear(_ animated: Bool) {
+         super.viewDidAppear(animated)
++        self.tellComputers(shown: self.chatLocation)
+         self.forwardSideListAppearance(.didAppear, animated: animated)
+         self.prewarmSideListPanel()
+         // The chat's unread counters are on screen again: asked again if it was away.
+@@ -8212,6 +8243,7 @@
+     
+     override public func viewDidDisappear(_ animated: Bool) {
+         super.viewDidDisappear(animated)
++        self.tellComputers(shown: nil)
+         self.forwardSideListAppearance(.didDisappear, animated: animated)
+         self.chatDisplayNode.companionIsVisible = false
+         // Covered by another screen or popped: its unread counters are not on screen.
+@@ -9077,15 +9109,17 @@
          var defaultReplyMessageSubject: EngineMessageReplySubject?
          switch self.chatLocation {
          case .peer:
@@ -75,7 +189,52 @@ thread flow and UI. Nothing else differs from Telegram's files.
              }
          case .customChatContents:
              break
-@@ -9427,7 +9429,7 @@
+@@ -9201,11 +9235,33 @@
+         return .single(false)
+     }
+     
++    private static func carriesMedia(_ message: EnqueueMessage) -> Bool {
++        if case let .message(_, _, _, mediaReference, _, _, _, _, _, _) = message {
++            return mediaReference != nil
++        }
++        return false
++    }
++    
++    /// Files sent together are one message to the agent, whatever their kinds and number: Telegram's groups end at ten.
++    private static func groupedAsOne(_ messages: [EnqueueMessage]) -> [EnqueueMessage] {
++        guard messages.filter(self.carriesMedia).count > 1 else {
++            return messages
++        }
++        let groupingKey = Int64.random(in: Int64.min ... Int64.max)
++        return messages.map { self.carriesMedia($0) ? $0.withUpdatedGroupingKey { _ in groupingKey } : $0 }
++    }
++    
+     func sendMessages(_ messages: [EnqueueMessage], media: Bool = false, postpone: Bool = false, commit: Bool = false, presentSchedulePickerInOverlay: Bool = false) {
+         if case let .customChatContents(customChatContents) = self.subject {
+             customChatContents.enqueueMessages(messages: messages)
+             return
+         }
++        // The computer takes this many files with one message.
++        guard messages.filter(Self.carriesMedia).count <= 20 else {
++            self.present(textAlertController(context: self.context, updatedPresentationData: self.updatedPresentationData, title: nil, text: self.presentationData.strings.Chat_AttachmentLimitReached, actions: [TextAlertAction(type: .defaultAction, title: self.presentationData.strings.Common_OK, action: {})]), in: .window(.root))
++            return
++        }
++        let messages = Self.groupedAsOne(messages)
+         self.companionNoteOutgoing(messages)
+         
+         guard let peerId = self.chatLocation.peerId else {
+@@ -9362,8 +9418,8 @@
+                     skipAddingTransitions = true
+                 }
+                 
+-                for item in items {
+-                    var message = item.message
++                for (item, groupedMessage) in zip(items, Self.groupedAsOne(items.map(\.message))) {
++                    var message = groupedMessage
+                     if message.groupingKey != nil {
+                         if items.count > 10 {
+                             skipAddingTransitions = true
+@@ -9427,7 +9483,7 @@
                  
                  var targetThreadId: Int64?
                  var clearMainThreadForward = false
@@ -84,6 +243,59 @@ thread flow and UI. Nothing else differs from Telegram's files.
                      if let message = messages.first {
                          switch message {
                          case let .message(_, _, _, _, _, replyToMessageId, _, _, _, _):
+@@ -10145,10 +10201,22 @@
+         fullUrl: Bool = false,
+         alertDisplayUpdated: ((ViewController?) -> Void)? = nil,
+         confirmed: (() -> Void)? = nil,
++        isAddress: Bool = false,
+         commit: @escaping () -> Void = {}
+     ) {
+         self.commitPurposefulAction()
+         
++        // A reply links the files it made by their paths on the computer.
++        if !isAddress, let peerId = message?.id.peerId ?? self.chatLocation.peerId, OpenProgramComputers.openFile?(peerId, message?.threadId ?? self.chatLocation.threadId, url, { [weak self] isAddress in
++            progress?.set(.single(false))
++            if isAddress {
++                self?.openUrl(url, concealed: concealed, forceConcealed: forceConcealed, forceExternal: forceExternal, forceUpdate: forceUpdate, skipUrlAuth: skipUrlAuth, skipConcealedAlert: skipConcealedAlert, message: message, allowInlineWebpageResolution: allowInlineWebpageResolution, progress: progress, fullUrl: fullUrl, alertDisplayUpdated: alertDisplayUpdated, confirmed: confirmed, isAddress: true, commit: commit)
++            }
++        }) == true {
++            progress?.set(.single(true))
++            return
++        }
++        
+         if allowInlineWebpageResolution, let message, let webpage = message.media.first(where: { $0 is TelegramMediaWebpage }) as? TelegramMediaWebpage, case let .Loaded(content) = webpage.content, content.url == url {
+             if content.instantPage != nil {
+                 if let navigationController = self.navigationController as? NavigationController {
+@@ -11314,6 +11382,9 @@
+             
+             self.currentChatSwitchDirection = nil
+             self.chatLocation = updatedChatLocation
++            if self.shownToComputers != nil {
++                self.tellComputers(shown: updatedChatLocation)
++            }
+             self.chatLocationContextHolder = chatLocationContextHolder
+             historyNode.areContentAnimationsEnabled = true
+             self.chatDisplayNode.prepareSwitchToChatLocation(chatLocation: chatLocation, historyNode: historyNode, animationDirection: nil)
+@@ -11361,6 +11432,9 @@
+             
+             self.currentChatSwitchDirection = nil
+             self.chatLocation = updatedChatLocation
++            if self.shownToComputers != nil {
++                self.tellComputers(shown: updatedChatLocation)
++            }
+             self.chatLocationContextHolder = chatLocationContextHolder
+             historyNode.areContentAnimationsEnabled = true
+             self.chatDisplayNode.prepareSwitchToChatLocation(chatLocation: updatedChatLocation, historyNode: historyNode, animationDirection: nil)
+@@ -11495,6 +11569,9 @@
+ 
+                 self.currentChatSwitchDirection = animationDirection
+                 self.chatLocation = updatedChatLocation
++                if self.shownToComputers != nil {
++                    self.tellComputers(shown: updatedChatLocation)
++                }
+                 // Keep the controller's own holder in step with the location: `navigateToMessage`,
+                 // `scrollToPointInHistory` and the unread-count subscription all read `self.chatLocationContextHolder`
+                 // together with `self.chatLocation`, and a holder left over from the previous thread would pair a
 --- a/Sources/ChatControllerNode.swift
 +++ b/Sources/ChatControllerNode.swift
 @@ -6001,7 +6001,7 @@
@@ -97,33 +309,54 @@ thread flow and UI. Nothing else differs from Telegram's files.
                          case let .message(_, _, _, _, _, replyToMessageId, _, _, _, _):
 --- a/Sources/ChatHistoryEntriesForView.swift
 +++ b/Sources/ChatHistoryEntriesForView.swift
-@@ -359,7 +359,15 @@
+@@ -59,6 +59,27 @@
+         }
+     }
+     return false
++}
++
++/// OpenProgram: whether `location` is the New Chat tab of a project or an agent, which shows the card of a new chat and
++/// not the messages of the other chats.
++private func isNewChatTab(location: ChatLocation, subject: ChatControllerSubject?, peer: Peer?) -> Bool {
++    guard case .peer = location else {
++        return false
++    }
++    switch subject {
++    case nil, .message?:
++        break
++    default:
++        return false
++    }
++    if let channel = peer as? TelegramChannel {
++        return channel.isForum && channel.flags.contains(.displayForumAsTabs)
++    } else if let botInfo = (peer as? TelegramUser)?.botInfo {
++        return botInfo.flags.contains(.hasForum) && botInfo.flags.contains(.forumManagedByUser)
++    } else {
++        return false
++    }
+ }
+ 
+ func chatHistoryEntriesForView(
+@@ -168,6 +189,10 @@
+         }
      }
      
-     var addBotForumHeader = false
--    if location.threadId == nil, let user = chatPeer as? TelegramUser, let botInfo = user.botInfo, botInfo.flags.contains(.hasForum), botInfo.flags.contains(.forumManagedByUser), !entries.isEmpty, !view.holeEarlier, !view.isLoading {
-+    let isManagedForum: Bool
-+    if let user = chatPeer as? TelegramUser, let botInfo = user.botInfo, botInfo.flags.contains(.hasForum), botInfo.flags.contains(.forumManagedByUser) {
-+        isManagedForum = true
-+    } else if let channel = chatPeer as? TelegramChannel, channel.isForum, channel.flags.contains(.displayForumAsTabs) {
-+        isManagedForum = true
-+    } else {
-+        isManagedForum = false
++    if includeEmptyEntry, isNewChatTab(location: location, subject: subject, peer: chatPeer) {
++        return ([.ChatInfoEntry(.newThreadInfo, presentationData)], currentState)
 +    }
-+    if location.threadId == nil, isManagedForum, !entries.isEmpty, !view.holeEarlier, !view.isLoading {
-         addBotForumHeader = true
-         outer: for i in (0 ..< entries.count).reversed() {
-             switch entries[i] {
-@@ -925,12 +933,15 @@
++    
+     var count = 0
+     loop: for entry in view.entries {
+         var message = entry.message.withAppliedEphemeralReplacementMessage()
+@@ -925,12 +950,15 @@
          return ([], currentState)
      }
      
--    if reverse {
--        return (entries.reversed(), currentState)
 +    var seenStableIds = Set<UInt64>()
 +    let uniqueEntries = entries.filter { seenStableIds.insert($0.stableId).inserted }
 +
-+    if reverse {
+     if reverse {
+-        return (entries.reversed(), currentState)
 +        return (uniqueEntries.reversed(), currentState)
      } else {
  //        #if DEBUG
@@ -134,9 +367,122 @@ thread flow and UI. Nothing else differs from Telegram's files.
 +        return (uniqueEntries, currentState)
      }
  }
+--- a/Sources/ChatInterfaceStateContextMenus.swift
++++ b/Sources/ChatInterfaceStateContextMenus.swift
+@@ -376,7 +376,7 @@
+ 
+     var richMessageInstantPage: InstantPage?
+     if let richTextAttribute = message.attributes.first(where: { $0 is RichTextMessageAttribute }) as? RichTextMessageAttribute {
+-        richMessageInstantPage = richTextAttribute.instantPage
++        richMessageInstantPage = richTextAttribute.instantPage.withoutStatus
+     }
+ 
+     var imageResource: TelegramMediaResource?
+@@ -1348,7 +1348,7 @@
+             if let activeTranslateToLang, let translation = message.attributes.first(where: { ($0 as? TranslationMessageAttribute)?.toLang == activeTranslateToLang }) as? TranslationMessageAttribute, let translatedInstantPage = translation.instantPage {
+                 instantPage = translatedInstantPage
+             } else {
+-                instantPage = richTextAttribute.instantPage
++                instantPage = richTextAttribute.instantPage.withoutStatus
+             }
+             let markdown = markdownStringFromInstantPage(instantPage)
+             if !markdown.isEmpty {
+@@ -1840,51 +1840,6 @@
+                     f(.dismissWithoutContent)
+                 })))
+             }
+-        }
+-        
+-        if let message = messages.first, let copyLinkKind = chatMessageCopyLinkKind(message: message), let channel = message.peers[message.id.peerId] as? TelegramChannel, !isReplyThreadHead, !isMigrated {
+-            actions.append(.action(ContextMenuActionItem(text: chatPresentationInterfaceState.strings.Conversation_ContextMenuCopyLink, icon: { theme in
+-                return generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Link"), color: theme.actionSheet.primaryTextColor)
+-            }, action: { _, f in
+-                var threadMessageId: EngineMessage.Id?
+-                // A direct-messages conversation is a sublist keyed by the user's peer id, not a reply thread.
+-                if case let .replyThread(replyThreadMessage) = chatPresentationInterfaceState.chatLocation, copyLinkKind != .directMessages {
+-                    threadMessageId = replyThreadMessage.effectiveMessageId
+-                }
+-                let _ = (context.engine.messages.exportMessageLink(peerId: message.id.peerId, messageId: message.id, isThread: threadMessageId != nil)
+-                |> map { result -> String? in
+-                    switch copyLinkKind {
+-                    case .channelMessage:
+-                        return result
+-                    case .directMessages:
+-                        return directMessagesMessageLink(exportedLink: result, messageId: message.id)
+-                    }
+-                }
+-                |> deliverOnMainQueue).startStandalone(next: { link in
+-                    if let link = link {
+-                        UIPasteboard.general.string = link
+-                        
+-                        let presentationData = context.sharedContext.currentPresentationData.with { $0 }
+-                        
+-                        var warnAboutPrivate = false
+-                        if copyLinkKind == .directMessages {
+-                            warnAboutPrivate = true
+-                        } else if case .peer = chatPresentationInterfaceState.chatLocation {
+-                            if channel.addressName == nil {
+-                                warnAboutPrivate = true
+-                            }
+-                        }
+-                        Queue.mainQueue().after(0.2, {
+-                            if warnAboutPrivate {
+-                                controllerInteraction.displayUndo(.linkCopied(title: nil, text: presentationData.strings.Conversation_PrivateMessageLinkCopiedLong))
+-                            } else {
+-                                controllerInteraction.displayUndo(.linkCopied(title: nil, text: presentationData.strings.Conversation_LinkCopied))
+-                            }
+-                        })
+-                    }
+-                })
+-                f(.default)
+-            })))
+         }
+         
+         var isUnremovableAction = false
+@@ -1989,17 +1944,6 @@
+             })))
+         }
+ 
+-        if data.messageActions.options.contains(.forward) {
+-            if !isCopyProtected {
+-                actions.append(.action(ContextMenuActionItem(text: chatPresentationInterfaceState.strings.Conversation_ContextMenuForward, icon: { theme in
+-                    return generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Forward"), color: theme.actionSheet.primaryTextColor)
+-                }, action: { _, f in
+-                    interfaceInteraction.forwardMessages(selectAll || isImage ? messages : [message])
+-                    f(.dismissWithoutContent)
+-                })))
+-            }
+-        }
+-        
+         if data.messageActions.options.contains(.report) {
+             actions.append(.action(ContextMenuActionItem(text: chatPresentationInterfaceState.strings.Conversation_ContextMenuReport, icon: { theme in
+                 return generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Report"), color: theme.actionSheet.primaryTextColor)
+@@ -2909,6 +2853,12 @@
+             if !isShareProtected && !isExternalShareProtected {
+                 optionsMap[id]!.insert(.externalShare)
+             }
++
++            // The computer keeps every message it has taken, and nobody reads a report.
++            optionsMap[id]!.remove(.report)
++            if id.namespace == Namespaces.Message.Cloud {
++                optionsMap[id]!.subtract([.deleteLocally, .deleteGlobally])
++            }
+         }
+                 
+         if !optionsMap.isEmpty {
 --- a/Sources/ChatInterfaceTitlePanelNodes.swift
 +++ b/Sources/ChatInterfaceTitlePanelNodes.swift
-@@ -355,7 +355,7 @@
+@@ -310,7 +310,8 @@
+         case .loading:
+             return nil
+         case let .loaded(isEmpty, _):
+-            if isEmpty && chatPresentationInterfaceState.chatLocation.threadId == nil {
++            // OpenProgram: the empty page of an agent with chats is its New Chat tab, among the tabs of the others.
++            if isEmpty && chatPresentationInterfaceState.chatLocation.threadId == nil && !chatPresentationInterfaceState.hasTopics {
+                 return nil
+             }
+         }
+@@ -355,7 +356,7 @@
                  theme: chatPresentationInterfaceState.theme,
                  strings: chatPresentationInterfaceState.strings,
                  peerId: peerId,
@@ -145,7 +491,17 @@ thread flow and UI. Nothing else differs from Telegram's files.
                  location: chatPresentationInterfaceState.persistentData.topicListPanelLocation == .top ? .top : .bottom,
                  topicId: chatPresentationInterfaceState.chatLocation.threadId,
                  controller: { [weak interfaceInteraction] in
-@@ -480,7 +480,7 @@
+@@ -432,7 +433,8 @@
+         case .loading:
+             return nil
+         case let .loaded(isEmpty, _):
+-            if isEmpty && chatPresentationInterfaceState.chatLocation.threadId == nil {
++            // OpenProgram: the empty page of an agent with chats is its New Chat tab, among the tabs of the others.
++            if isEmpty && chatPresentationInterfaceState.chatLocation.threadId == nil && !chatPresentationInterfaceState.hasTopics {
+                 return nil
+             }
+         }
+@@ -480,7 +482,7 @@
                  strings: chatPresentationInterfaceState.strings,
                  location: .side,
                  peerId: peerId,
@@ -156,11 +512,10 @@ thread flow and UI. Nothing else differs from Telegram's files.
                      return interfaceInteraction?.chatController()
 --- a/Sources/TelegramRootController.swift
 +++ b/Sources/TelegramRootController.swift
-@@ -81,6 +81,8 @@
+@@ -81,6 +81,7 @@
      
      public var contactsController: ContactsController?
      private weak var pushedContactsController: ContactsController?
-+    private var allConversationsController: ViewController?
 +    public var agentsChatListController: ChatListController?
      public var callListController: CallListController?
      public var chatListController: ChatListController?
@@ -186,37 +541,23 @@ thread flow and UI. Nothing else differs from Telegram's files.
          }
          
          if showCallsTab {
-@@ -273,19 +278,28 @@
--        tabBarController.setControllers(controllers, selectedIndex: restoreSettignsController != nil ? (controllers.count - 1) : chatsIndex)
-+        let allConversations = OpenProgramPeerHooks.makeAllConversationsController?()
-+        if let allConversations {
-+            controllers.insert(allConversations, at: 0)
-+        }
-+        self.allConversationsController = allConversations
-+        tabBarController.setControllers(controllers, selectedIndex: restoreSettignsController != nil ? (controllers.count - 1) : (allConversations == nil ? chatsIndex : 0))
+@@ -273,6 +278,7 @@
+         tabBarController.setControllers(controllers, selectedIndex: restoreSettignsController != nil ? (controllers.count - 1) : chatsIndex)
          
          self.contactsController = contactsController
 +        self.agentsChatListController = agentsChatListController
          self.callListController = callListController
          self.newsController = newsController
          self.chatListController = chatListController
-         self.accountSettingsController = accountSettingsController
-         self.rootTabController = tabBarController
-         self.pushViewController(tabBarController, animated: false)
-     }
-         
-     public func updateRootControllers(showCallsTab: Bool, showNewsTab: Bool) {
-         guard let rootTabController = self.rootTabController as? TabBarControllerImpl else {
-             return
+@@ -287,7 +293,7 @@
          }
          var controllers: [ViewController] = []
-+        if let allConversationsController = self.allConversationsController {
-+            controllers.append(allConversationsController)
-+        }
          if !showNewsTab {
 -            controllers.append(self.contactsController!)
 +            controllers.append(self.agentsChatListController ?? self.contactsController!)
          }
+         if showCallsTab {
+             controllers.append(self.callListController!)
 @@ -945,7 +951,7 @@
          
          self.popToRoot(animated: false)
@@ -228,60 +569,359 @@ thread flow and UI. Nothing else differs from Telegram's files.
          }
 --- a/Sources/OpenUrl.swift
 +++ b/Sources/OpenUrl.swift
-@@ -17,6 +17,8 @@ import UrlWhitelist
+@@ -17,6 +17,7 @@
  import OpenUserGeneratedUrl
  import DebugSettingsUI
  import MessageWidget
-+import SettingsUI
-+import UndoUI
++import QrCodeUI
  
  public struct ParsedSecureIdUrl {
      public let peerId: EnginePeer.Id
-@@ -251,6 +253,33 @@ private func handleInternetUrl(
+@@ -249,6 +250,10 @@
      }
      
      if isInternetUrl {
-+        if OpenProgramDeviceHooks.isPairingLink?(parsedUrl.absoluteString) == true {
-+            let link = parsedUrl.absoluteString
-+            let zh = Locale.preferredLanguages.first?.hasPrefix("zh") == true
-+            OpenProgramDeviceHooks.pairLink?(link) { result in
-+                DispatchQueue.main.async {
-+                    let content: UndoOverlayContent
-+                    switch result {
-+                    case let .success(name):
-+                        content = .succeed(text: zh ? "已绑定 \(name)" : "Paired with \(name)", timeout: nil, customUndoText: nil)
-+                    case let .failure(error):
-+                        content = .info(title: nil, text: error.localizedDescription, timeout: 4.0, customUndoText: nil)
-+                    }
-+                    let overlay = UndoOverlayController(
-+                        presentationData: presentationData,
-+                        content: content,
-+                        elevatedLayout: false,
-+                        action: { _ in return false }
-+                    )
-+                    if let topController = navigationController?.topViewController as? ViewController {
-+                        topController.present(overlay, in: .window(.root))
-+                    } else {
-+                        context.sharedContext.applicationBindings.getWindowHost()?.present(overlay, on: .root, blockInteraction: false, completion: {})
-+                    }
-+                }
-+            }
++        if OpenProgramPairingLink.isOne?(parsedUrl.absoluteString) == true {
++            OpenProgramPairingLink.open?(context, parsedUrl.absoluteString)
 +            return
 +        }
          if let host = parsedUrl.host, telegramMeHosts.contains(host) {
              handleInternalUrl(parsedUrl.absoluteString)
          } else {
-
 --- a/Sources/AppDelegate.swift
 +++ b/Sources/AppDelegate.swift
-@@ -2885,4 +2885,10 @@
+@@ -342,6 +342,7 @@
+     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+         precondition(!testIsLaunched)
+         testIsLaunched = true
++        openProgramLaunch?()
+         CrashReportCollector.shared.start()
+         // Before any account asks for the speech model list: the library's version and this build.
+         ChatInputDictationModels.registerClient()
+@@ -697,10 +698,6 @@
+         isDebugConfiguration = true
+         #endif
+         
+-        if Bundle.main.appStoreReceiptURL?.lastPathComponent == "sandboxReceipt" {
+-            isDebugConfiguration = true
+-        }
+-        
+         if isDebugConfiguration || buildConfig.isInternalBuild {
+             LoggingSettings.defaultSettings = LoggingSettings(logToFile: true, logToConsole: false, redactSensitiveData: true)
+         } else {
+@@ -1782,6 +1779,7 @@
+         
+         let _ = self.urlSession(identifier: "\(baseAppBundleId).backroundSession")
+         
++        #if DEBUG
+         var previousReportedMemoryConsumption = 0
+         let _ = Foundation.Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true, block: { _ in
+             let value = getMemoryConsumption()
+@@ -1825,6 +1823,7 @@
+                 }
+             }
+         })
++        #endif
+         
+         //self.addBackgroundDownloadTask()
+         
+@@ -2883,6 +2882,12 @@
+     }
+     
      @discardableResult func handleUserActivity(_ userActivity: NSUserActivity) -> Bool {
 +        if userActivity.activityType == NSUserActivityTypeBrowsingWeb,
 +           let url = userActivity.webpageURL, url.scheme == "https",
 +           url.host == "openprogram.io", url.path == "/pair.html" {
-+            NotificationCenter.default.post(name: Notification.Name("OpenProgramPairingURL"), object: url)
++            self.openUrlWhenReady(url: url, external: true)
 +            return true
 +        }
          if #available(iOS 10.0, *) {
              var startCallContacts: [INPerson]?
              var isVideo = false
+--- a/Sources/Chat/UpdateChatPresentationInterfaceState.swift
++++ b/Sources/Chat/UpdateChatPresentationInterfaceState.swift
+@@ -6,6 +6,7 @@
+ import TelegramCore
+ import TelegramPresentationData
+ import AccountContext
++import AvatarNode
+ import ChatPresentationInterfaceState
+ import ChatInterfaceState
+ import TelegramNotices
+@@ -555,6 +556,9 @@
+                     subtitle = "\(EnginePeer(mainChannel).compactDisplayTitle) · \(selfController.presentationData.strings.Chat_SideList_DirectMessages)"
+                 }
+             }
++            chatTitleContent = .peer(peerView: peerView, customTitle: customTitle, customSubtitle: subtitle, onlineMemberCount: onlineMemberCount, isScheduledMessages: isScheduledMessages, isMuted: isMuted, customMessageCount: customMessageCount, hidePeerStatus: hidePeerStatus, isEnabled: isEnabled)
++        }
++        if case let .peer(peerView, customTitle, _, onlineMemberCount, isScheduledMessages, isMuted, customMessageCount, hidePeerStatus, isEnabled) = chatTitleContent, let peerId = updatedChatPresentationInterfaceState.chatLocation.peerId, let subtitle = OpenProgramComputers.subtitle(peerId, topic: updatedChatPresentationInterfaceState.chatLocation.threadId) {
+             chatTitleContent = .peer(peerView: peerView, customTitle: customTitle, customSubtitle: subtitle, onlineMemberCount: onlineMemberCount, isScheduledMessages: isScheduledMessages, isMuted: isMuted, customMessageCount: customMessageCount, hidePeerStatus: hidePeerStatus, isEnabled: isEnabled)
+         }
+         var titleTransition = ComponentTransition(transition)
+--- a/Sources/ChatInterfaceStateAccessoryPanels.swift
++++ b/Sources/ChatInterfaceStateAccessoryPanels.swift
+@@ -19,6 +19,7 @@
+ import TextFormat
+ import TelegramPresentationData
+ import AlertComponent
++import AvatarNode
+ import ChatTextInputPanelNode
+ 
+ /// What a panel above the input field shows, so that showing something else (another link, a reply to another
+@@ -30,6 +31,7 @@
+     case forward([EngineMessage.Id])
+     case reply(EngineMessage.Id)
+     case suggestPost
++    case computer
+ }
+ 
+ func textInputAccessoryPanel(
+@@ -282,6 +284,23 @@
+             }
+         )))))
+     }
++    if let peerId = chatPresentationInterfaceState.chatLocation.peerId, let line = OpenProgramComputers.line(peerId, topic: chatPresentationInterfaceState.chatLocation.threadId) {
++        candidates.append(ChatTextInputAccessoryPanelCandidate(key: TextInputAccessoryPanelKey.computer, panel: AnyComponentWithIdentity(id: "computer", component: AnyComponent(ChatInputMessageAccessoryPanel(
++            context: context,
++            contents: .info(title: line.title, text: line.text),
++            chatPeerId: peerId,
++            action: line.choices.count < 2 ? nil : { sourceView in
++                guard let controller = interfaceInteraction?.chatController() else {
++                    return
++                }
++                presentComputerChoices(context: context, controller: controller, sourceView: sourceView, line: line, choose: { computer in
++                    OpenProgramComputers.choose?(peerId, computer)
++                })
++            },
++            dismiss: { _ in
++            }
++        )))))
++    }
+     
+     return candidates
+ }
+--- a/Sources/ApplicationShortcutItem.swift
++++ b/Sources/ApplicationShortcutItem.swift
+@@ -44,14 +44,12 @@
+     if let otherAccountName = otherAccountName {
+         return [
+             ApplicationShortcutItem(type: .search, title: strings.Common_Search, subtitle: nil),
+-            ApplicationShortcutItem(type: .compose, title: strings.Compose_NewMessage, subtitle: nil),
+             ApplicationShortcutItem(type: .savedMessages, title: strings.Conversation_SavedMessages, subtitle: nil),
+             ApplicationShortcutItem(type: .account, title: strings.Shortcut_SwitchAccount, subtitle: otherAccountName)
+         ]
+     } else {
+         return [
+             ApplicationShortcutItem(type: .search, title: strings.Common_Search, subtitle: nil),
+-            ApplicationShortcutItem(type: .compose, title: strings.Compose_NewMessage, subtitle: nil),
+             ApplicationShortcutItem(type: .savedMessages, title: strings.Conversation_SavedMessages, subtitle: nil),
+             ApplicationShortcutItem(type: .appIcon, title: strings.Shortcut_AppIcon, subtitle: nil)
+         ]
+--- a/Sources/ChatControllerContentData.swift
++++ b/Sources/ChatControllerContentData.swift
+@@ -304,6 +304,9 @@
+                     |> map { view -> Bool? in
+                         if let cachedData = view.cachedData as? CachedChannelData, let peer = peerViewMainPeer(view) as? TelegramChannel {
+                             if case .broadcast = peer.info {
++                                return nil
++                            } else if peer.isForum {
++                                // A project's header counts its chats (participantsSummary), and no member is online.
+                                 return nil
+                             } else if let memberCount = cachedData.participantsSummary.memberCount, memberCount > 50 {
+                                 return true
+@@ -1358,6 +1361,9 @@
+                         if let cachedData = view.cachedData as? CachedChannelData, let peer = peerViewMainPeer(view) as? TelegramChannel {
+                             if case .broadcast = peer.info {
+                                 return nil
++                            } else if peer.isForum {
++                                // A project's header counts its chats (participantsSummary), and no member is online.
++                                return nil
+                             } else if let memberCount = cachedData.participantsSummary.memberCount, memberCount > 50 {
+                                 return true
+                             } else {
+--- a/Sources/ChatHistoryListNode.swift
++++ b/Sources/ChatHistoryListNode.swift
+@@ -96,6 +96,14 @@
+     let locationInput: ChatHistoryLocationInput?
+     let ignoreMessagesInTimestampRange: ClosedRange<Int32>?
+     let ignoreMessageIds: Set<MessageId>
++    
++    /// The New Chat tab of a project or an agent (`chatHistoryEntriesForView`).
++    var showsOnlyNewChat: Bool {
++        if self.filteredEntries.count == 1, case .ChatInfoEntry(.newThreadInfo, _) = self.filteredEntries[0] {
++            return true
++        }
++        return false
++    }
+ }
+ 
+ enum ChatHistoryViewTransitionReason {
+@@ -984,6 +992,8 @@
+     // finger lifts the release branches own it, and a flight-sampler emission must not reach in and
+     // undo it mid-spring.
+     private var isDraggingForOverscrollAction: Bool = false
++    // Where the content stood when the pull began, if that was past the newest edge.
++    private var overscrollRestOffset: CGFloat = 0.0
+     // The drag in progress, for whether its release carries out the overscroll action and whether it holds the newest
+     // edge open at full: not until it has pulled the control to full from below, as content standing past the newest
+     // edge with no finger down reports the control at full too (`ChatOverscrollActionDrag`).
+@@ -1416,7 +1426,7 @@
+                         strongSelf.isScrollAtBottomPositionUpdated?()
+                     }
+ 
+-                    strongSelf.maybeUpdateOverscrollAction(offset: offsetFromBottom)
++                    strongSelf.maybeUpdateOverscrollAction(offset: strongSelf.offsetPulledFromRest(offsetFromBottom))
+                 }
+                 strongSelf.updateStreamingDraftOnScreen()
+                 
+@@ -1451,6 +1461,13 @@
+                 return
+             }
+             self.isDraggingForOverscrollAction = true
++            if self.overscrollView == nil && self.overscrollIslandPanel == nil {
++                if case let .known(offset) = self.listView.visibleContentOffset() {
++                    self.overscrollRestOffset = min(0.0, offset)
++                } else {
++                    self.overscrollRestOffset = 0.0
++                }
++            }
+             self.overscrollActionDrag = ChatOverscrollActionDrag(
+                 expandProgressAtBegin: self.currentOverscrollExpandProgress,
+                 isLanding: self.overscrollActionDwell != nil || self.overscrollActionReleaseAnimator != nil
+@@ -3081,6 +3098,16 @@
+         self.overscrollActionReleaseAnimator = nil
+     }
+ 
++    // The content also rests past the newest edge: above the room kept under a prompt for its reply. A project is a forum
++    // whose replies stream, so it has both that room and a next topic to offer, and the room read as a pull. The pull is
++    // what a finger adds to where the content rests; the control then stays until the content is back.
++    private func offsetPulledFromRest(_ offset: CGFloat?) -> CGFloat? {
++        guard self.isDraggingForOverscrollAction || self.overscrollView != nil || self.overscrollIslandPanel != nil else {
++            return nil
++        }
++        return offset.map { $0 - min(self.overscrollRestOffset, -self.listView.pinnedMessageRoom) }
++    }
++
+     private func maybeUpdateOverscrollAction(offset: CGFloat?) {
+         if self.freezeOverscrollControl {
+             return
+@@ -3951,7 +3978,8 @@
+             return VisibleMessageRange(lowerBound: range.lowerBound, upperBound: range.upperBound)
+         })
+         
+-        if let loaded = displayedRange.visibleRange, let firstEntry = historyView.filteredEntries.first, let lastEntry = historyView.filteredEntries.last {
++        // The New Chat tab has nothing to page through.
++        if !historyView.showsOnlyNewChat, let loaded = displayedRange.visibleRange, let firstEntry = historyView.filteredEntries.first, let lastEntry = historyView.filteredEntries.last {
+             var mathesFirst = false
+             if loaded.firstIndex <= 5 {
+                 var firstHasGroups = false
+@@ -4940,7 +4968,9 @@
+                             loadState = .empty(emptyType)
+                         }
+                     } else {
+-                        if historyView.originalView.isLoadingEarlier && strongSelf.chatLocation.peerId?.namespace != Namespaces.Peer.CloudUser {
++                        if historyView.showsOnlyNewChat {
++                            loadState = .empty(.botInfo)
++                        } else if historyView.originalView.isLoadingEarlier && strongSelf.chatLocation.peerId?.namespace != Namespaces.Peer.CloudUser {
+                             loadState = .loading(true)
+                         } else {
+                             if historyView.filteredEntries.count == 1, let entry = historyView.filteredEntries.first, case .ChatInfoEntry = entry {
+--- a/Sources/NavigateToChatController.swift
++++ b/Sources/NavigateToChatController.swift
+@@ -48,7 +48,8 @@
+         }
+     } else if case let .peer(peer) = params.chatLocation, case let .channel(channel) = peer, channel.flags.contains(.isForum) {
+         if channel.flags.contains(.displayForumAsTabs) {
+-            viewForumAsMessages = .single(true)
++            // A project opens as the list of its chats, as a forum shown as a list does; the tabs are inside a chat.
++            viewForumAsMessages = .single(false)
+         } else {
+             viewForumAsMessages = params.context.engine.data.subscribe(TelegramEngine.EngineData.Item.Peer.CachedData(id: peer.id))
+             |> take(1)
+@@ -81,7 +82,28 @@
+             return
+         }
+         
+-        if case let .peer(peer) = params.chatLocation, case let .channel(channel) = peer, channel.flags.contains(.isForum), !viewForumAsMessages {
++        // An agent opens as the list of its chats, as a project does; a message of it, in the chat it is of.
++        var isAgent = false
++        if case let .peer(peer) = params.chatLocation, case let .user(user) = peer, user.isForum, params.botStart == nil, params.attachBotStart == nil, params.botAppStart == nil {
++            isAgent = true
++        }
++        var isForumChannel = false
++        if case let .peer(peer) = params.chatLocation, case let .channel(channel) = peer, channel.flags.contains(.isForum) {
++            isForumChannel = true
++        }
++        if isAgent, case let .peer(peer) = params.chatLocation, let subject = params.subject, case let .message(messageSubject, _, _, _, _) = subject, case let .id(messageId) = messageSubject {
++            let _ = (params.context.engine.data.get(TelegramEngine.EngineData.Item.Messages.Message(id: messageId))
++            |> deliverOnMainQueue).startStandalone(next: { message in
++                if let threadId = message?.threadId {
++                    let _ = navigateToForumThreadImpl(context: params.context, peerId: peer.id, threadId: threadId, messageId: messageId, navigationController: params.navigationController, activateInput: nil, scrollToEndIfExists: params.scrollToEndIfExists, keepStack: params.keepStack, animated: params.animated).startStandalone()
++                } else {
++                    navigateToForumChannelImpl(context: params.context, peerId: peer.id, navigationController: params.navigationController)
++                }
++            })
++            return
++        }
++        
++        if case let .peer(peer) = params.chatLocation, isAgent || isForumChannel, !viewForumAsMessages {
+             for controller in params.navigationController.viewControllers.reversed() {
+                 var chatListController: ChatListController?
+                 if let controller = controller as? ChatListController {
+--- a/Sources/Chat/ChatControllerNavigateToMessage.swift
++++ b/Sources/Chat/ChatControllerNavigateToMessage.swift
+@@ -16,7 +16,7 @@
+ // open the forum's topic list instead of the specific topic. Mirrors the inline resolution
+ // used by the `.peer`-chatLocation branches of navigateToMessage.
+ private func forumAwareNavigateLocation(peer: EnginePeer, threadId: Int64?) -> NavigateToChatControllerParams.Location {
+-    if case let .channel(channel) = peer, channel.isForumOrMonoForum, let threadId {
++    if peer._asPeer().isForumOrMonoForum, let threadId {
+         return .replyThread(ChatReplyThreadMessage(peerId: peer.id, threadId: threadId, channelMessageId: nil, isChannelPost: false, isForumPost: true, isMonoforumPost: false, maxMessage: nil, maxReadIncomingMessageId: nil, maxReadOutgoingMessageId: nil, unreadCount: 0, initialFilledHoles: IndexSet(), initialAnchor: .automatic, isNotAvailable: false))
+     } else {
+         return .peer(peer)
+@@ -173,7 +173,7 @@
+                 self.dismiss()
+                 
+                 let navigateToLocation: NavigateToChatControllerParams.Location
+-                if let message = messages.first, let threadId = message.threadId, case let .channel(channel) = message.enginePeers[message.id.peerId], channel.isForumOrMonoForum {
++                if let message = messages.first, let threadId = message.threadId, let messagePeer = message.enginePeers[message.id.peerId], messagePeer._asPeer().isForumOrMonoForum {
+                     navigateToLocation = .replyThread(ChatReplyThreadMessage(peerId: peer.id, threadId: threadId, channelMessageId: nil, isChannelPost: false, isForumPost: true, isMonoforumPost: false,maxMessage: nil, maxReadIncomingMessageId: nil, maxReadOutgoingMessageId: nil, unreadCount: 0, initialFilledHoles: IndexSet(), initialAnchor: .automatic, isNotAvailable: false))
+                 } else {
+                     navigateToLocation = .peer(peer)
+@@ -207,7 +207,7 @@
+                 var chatLocation: NavigateToChatControllerParams.Location = .peer(peer)
+                 var preloadChatLocation: ChatLocation = .peer(id: peer.id)
+                 var displayMessageNotFoundToast = false
+-                if case let .channel(channel) = peer, channel.isForumOrMonoForum {
++                if peer._asPeer().isForumOrMonoForum {
+                     if let message = message, let threadId = message.threadId {
+                         let replyThreadMessage = ChatReplyThreadMessage(peerId: peer.id, threadId: threadId, channelMessageId: nil, isChannelPost: false, isForumPost: true, isMonoforumPost: false, maxMessage: nil, maxReadIncomingMessageId: nil, maxReadOutgoingMessageId: nil, unreadCount: 0, initialFilledHoles: IndexSet(), initialAnchor: .automatic, isNotAvailable: false)
+                         chatLocation = .replyThread(replyThreadMessage)
+--- a/Sources/Chat/ChatControllerOpenPeer.swift
++++ b/Sources/Chat/ChatControllerOpenPeer.swift
+@@ -367,16 +367,16 @@
+             })))
+         }
+         
+-        if !items.isEmpty {
+-            items.append(.separator)
+-        }
+-        items.append(.action(ContextMenuActionItem(text: strings.Conversation_Search, icon: { theme in
+-            return generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Search"), color: theme.contextMenu.primaryColor)
+-        }, action: { [weak self] action in
+-            action.dismissWithResult(.default)
++        // The New Chat tab has no messages to search: the list of the chats searches them all.
++        if self.chatLocation.threadId != nil {
++            items.append(.action(ContextMenuActionItem(text: strings.Conversation_Search, icon: { theme in
++                return generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Search"), color: theme.contextMenu.primaryColor)
++            }, action: { [weak self] action in
++                action.dismissWithResult(.default)
+             
+-            self?.beginMessageSearch("")
+-        })))
++                self?.beginMessageSearch("")
++            })))
++        }
+         
+         if let threadId = self.chatLocation.threadId, let peer = self.presentationInterfaceState.renderedPeer?.chatMainPeer, (peer is TelegramChannel || peer is TelegramGroup) {
+             items.append(.action(ContextMenuActionItem(text: strings.CreateTopic_EditTitle, icon: { theme in

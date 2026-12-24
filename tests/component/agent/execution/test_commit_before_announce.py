@@ -196,6 +196,42 @@ def test_a_turn_announces_its_end_once_it_is_recorded(real_agent_chat, ending, m
     assert _status(h) == session
 
 
+def _background_work(h):
+    """Admits a Job of the conversation that stays unfinished."""
+    revision = h.store.create_revision(manifest={"entrypoint": "job"})
+    return h.store.admit_execution(
+        session_id=h.session_id, revision_id=revision.revision_id, input_ref="job:1", input_hash="job-1",
+        entrypoint="job", trusted_actor={"subject": "user-1"}, config_snapshot_ref="config:test")
+
+
+@pytest.mark.parametrize("beside", ["nothing", "background work"])
+def test_a_stopped_turn_never_shows_its_conversation_as_done(real_agent_chat, ending, monkeypatch, beside):
+    from openprogram.runtime import interface_link
+
+    h = real_agent_chat
+    told: list[str] = []
+    broadcast = interface_link.broadcast
+
+    def tell(frame, *args, **kwargs):
+        if frame.get("type") == "session_updated" and "status" in frame["data"]:
+            told.append(frame["data"]["status"])
+        return broadcast(frame, *args, **kwargs)
+
+    monkeypatch.setattr(interface_link, "broadcast", tell)
+    job = _background_work(h).execution_id if beside == "background work" else None
+    h.provider.block_calls.add(0)
+    h.provider.add_response(ScriptedText("never shown"))
+    _send(h)
+    _wait(h.provider.entered.is_set)
+    [turn] = [item for item in h.store.list_for_session(h.session_id) if item.execution_id != job]
+    _command(h, "execution.cancel", turn, "stop-1")
+    _wait(lambda: "updated" in ending.steps, detail=lambda: ending.steps)
+    _wait(lambda: h.store.ending_owed(turn.execution_id) is None)
+
+    assert [reply["status"] for reply in _replies(h)] == ["cancelled"]
+    assert (told, _status(h)) == (["idle"], "idle")
+
+
 @pytest.mark.parametrize("admitted", ["held", "refused"])
 def test_a_turn_maintenance_keeps_back_follows_the_same_order(real_agent_chat, ending, monkeypatch, admitted):
     from contextlib import nullcontext
@@ -307,7 +343,9 @@ def test_a_stop_during_the_stop_hook_ends_the_run_once(real_agent_chat, ending, 
     assert ending.only("ended", "updated") == ["ended", "updated"]
     assert ending.statuses["execution"] is ExecutionStatus.CANCELLED
     assert h.provider.call_count == 1
-    assert _status(h) != "running"
+    # The conversation stands as its last reply does.
+    assert [reply["status"] for reply in _replies(h)] == ["completed", "cancelled"]
+    assert _status(h) == "idle"
 
 
 def _refuse_finish(monkeypatch, refuse):
@@ -326,13 +364,18 @@ def _refuse_finish(monkeypatch, refuse):
     return refused
 
 
-def test_a_store_that_refuses_the_end_for_ten_seconds(real_agent_chat, ending, monkeypatch, caplog):
+def test_a_store_that_refuses_the_end_for_many_delays(real_agent_chat, ending, monkeypatch, caplog):
+    """An outage of ten seconds with the delays of the product, all of it at a tenth."""
+    from openprogram.runtime.conversation.production_driver import finalization
+
+    first, longest = finalization.FINISH_BACKOFF_SECONDS
+    monkeypatch.setattr(finalization, "FINISH_BACKOFF_SECONDS", (first / 10, longest / 10))
     h = real_agent_chat
     until = []
 
     def refuse(refused):
         if not refused:
-            until.append(time.monotonic() + 10.0)
+            until.append(time.monotonic() + 1.0)
         return time.monotonic() < until[0]
 
     refused = _refuse_finish(monkeypatch, refuse)
@@ -341,11 +384,13 @@ def test_a_store_that_refuses_the_end_for_ten_seconds(real_agent_chat, ending, m
     _wait(lambda: refused)
     while time.monotonic() < until[0] - 0.1:
         assert ending.steps == []
-        time.sleep(0.05)
+        time.sleep(0.02)
     _over(h)
     _wait(lambda: "updated" in ending.steps, detail=lambda: ending.steps)
 
     assert ending.steps == _IN_ORDER
+    # Refused in the quick tries, and after each of the first growing delays.
+    assert len(refused) >= finalization.FINISH_RETRIES + 3
     assert len([record for record in caplog.records if "could not be recorded" in record.message]) == 1
     h.provider.add_response(ScriptedText("again"))
     assert _refused(_send(h, "again")) == []

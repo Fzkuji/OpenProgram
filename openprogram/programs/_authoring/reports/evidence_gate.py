@@ -178,7 +178,7 @@ class EvidenceGate:
         db = default_db()
         listed = set(re.findall(r'^  - to=([\w-]+):([\w-]+)(?:\s|$)', _text(listing), re.M))
         groups = []
-        sessions = db.list_sessions(limit=100)
+        sessions = db.list_sessions(limit=100, with_record=True)
         # Keep discovery bounded, but prefer titled projects mentioned by the task
         # over the first ten unrelated conversations most recently opened.
         terms = set(re.findall(r'[A-Za-z][A-Za-z0-9_]{2,}|[\u4e00-\u9fff]{2,}', self.task.lower()))

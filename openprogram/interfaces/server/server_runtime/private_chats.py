@@ -55,8 +55,11 @@ def session_fields(asked: Any) -> dict[str, Any]:
 
 def is_private(session_id: str) -> bool:
     from openprogram.runtime.context.session_database import default_db
+    from openprogram.state.store.record import old_form
 
     try:
+        if old_form.is_old(default_db().conversations_path, session_id):
+            return False        # no version that wrote the old form had private ones, and to read it would convert it
         try:
             return bool((default_db().get_session(session_id) or {}).get("private"))
         except (sqlite3.Error, OSError):

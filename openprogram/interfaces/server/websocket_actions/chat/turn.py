@@ -119,9 +119,9 @@ async def _handle_chat(ws, cmd: dict, *, lookup_only: bool = False):
                     "fencing_token must be an integer.",
                 )
                 return
-        collab_store = get_session_collab_store()
+        collab_store = await asyncio.to_thread(get_session_collab_store)
         if principal_id:
-            collab = collab_store.get_collaborator(req.session_id, principal_id)
+            collab = await asyncio.to_thread(collab_store.get_collaborator, req.session_id, principal_id)
             if collab is not None and collab["role"] not in STEER_ELIGIBLE_ROLES:
                 await _send_chat_error(
                     ws,
@@ -130,7 +130,8 @@ async def _handle_chat(ws, cmd: dict, *, lookup_only: bool = False):
                     f"Collaborator role {collab['role']!r} cannot steer or submit turns.",
                 )
                 return
-        ok_lease, lease_reason = collab_store.verify_steering_authorization(
+        ok_lease, lease_reason = await asyncio.to_thread(
+            collab_store.verify_steering_authorization,
             req.session_id,
             principal_id=principal_id,
             fencing_token=ft,

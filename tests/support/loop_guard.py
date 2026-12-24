@@ -32,6 +32,7 @@ import asyncio
 import builtins
 from contextlib import contextmanager
 import importlib
+import importlib.util
 import inspect
 import io
 import json
@@ -187,14 +188,39 @@ def load_baseline() -> async_blocking.Baseline:
 _started: frozenset[str] | None = None
 
 
+def _start_loads(kept: Path) -> frozenset[str]:
+    """``startup_modules``, with the imports of each file kept beside the bytecode:
+    parsing 600 files takes 1.7 s, and every process that runs tests of the server asks."""
+    code = Path(async_blocking.__file__).stat()
+    reader = f"{code.st_mtime_ns} {code.st_size}"
+    try:
+        with io.open(kept, encoding="utf-8") as file:
+            saved = json.load(file)
+        read = saved["read"] if saved["reader"] == reader else {}
+    except (OSError, ValueError, KeyError, TypeError):
+        read = {}
+    before = {name: entry[:2] for name, entry in read.items()}
+    loaded = async_blocking.startup_modules(read=read)
+    if not sys.dont_write_bytecode and before != {name: entry[:2] for name, entry in read.items()}:
+        own = kept.with_name(f"{kept.name}.{os.getpid()}")
+        try:
+            kept.parent.mkdir(parents=True, exist_ok=True)
+            with io.open(own, "w", encoding="utf-8") as file:
+                json.dump({"reader": reader, "read": read}, file)
+            os.replace(own, kept)
+        except OSError:
+            own.unlink(missing_ok=True)  # it is read again by the next process
+    return loaded
+
+
 def _not_at_start(modules: dict[str, str]) -> dict[str, str]:
-    """Reading what the start loads takes a second, so it is done when an import was found.
+    """Reading what the start loads takes a while, so it is done when an import was found.
 
     Of another package only the modules named in the product's source are known,
     so one that the start uses counts as loaded with all its parts."""
     global _started
     if _started is None:
-        loaded = async_blocking.startup_modules()
+        loaded = _start_loads(Path(importlib.util.cache_from_source(__file__)).with_name("loop_guard.start.json"))
         _started = loaded | {module.partition(".")[0] for module in loaded}
     return {module: site for module, site in modules.items()
             if module not in _started

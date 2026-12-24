@@ -227,6 +227,10 @@ def _readings(script: str) -> Iterator[tuple[str, list[list[_Segment]]]]:
         yield text, _pipelines(_tokens(text))
         if any(mark in text for mark in "'#\n"):
             yield text, _pipelines(_cmd_tokens(text), _NOT_IN_CMD)
+        # After an escaped separator or a substitution ``#`` is part of a word.
+        no_comment = re.sub(r"(\\[\s;|&(){}=,]|`[\s;|&(){}=,]|[)}])#", r"\1x", text)
+        if no_comment != text:
+            yield no_comment, _pipelines(_tokens(no_comment))
         for escape in r"\`^":
             # The character before a quote escapes it, or ends a Windows path.
             unescaped = re.sub(rf"[{re.escape(escape)}]+[\"']", " ", text)

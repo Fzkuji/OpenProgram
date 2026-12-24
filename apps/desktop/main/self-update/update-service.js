@@ -2403,6 +2403,18 @@ class DesktopUpdateService {
     return this.getState();
   }
 
+  /**
+   * At start: installers an earlier version downloaded, and packages of a
+   * release that is no longer offered. Where packages install from here, the
+   * one of the offered release stays; its download finds it again.
+   */
+  async removeOldPackages() {
+    if (this.installPackage && this.persisted.release?.status === "available") return;
+    for (const name of await fs.promises.readdir(this.packageDirectory).catch(() => [])) {
+      await fs.promises.rm(path.join(this.packageDirectory, name), { force: true }).catch(() => {});
+    }
+  }
+
   /** A .deb, kept beside the App's settings until Restart to update installs it. */
   async runPackageDownload(release, generation, signal) {
     const file = path.join(this.packageDirectory, release.asset.name);

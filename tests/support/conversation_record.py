@@ -96,6 +96,10 @@ def _draw(chance: random.Random, percentiles: list[tuple[float, int]]) -> int:
     raise AssertionError
 
 
+#: Millions of characters that ``build`` makes and packs; a longer conversation says them again under new ids.
+_DIFFERENT = 60
+
+
 def build(record: Record, megabytes: float, *, calls: int = 1200, seed: int = 1) -> int:
     """Fill a record with turns of about ``calls`` calls and the measured sizes; the characters put in."""
     chance = random.Random(seed)
@@ -105,8 +109,29 @@ def build(record: Record, megabytes: float, *, calls: int = 1200, seed: int = 1)
         at = chance.randrange(len(source) - length - 1)
         return source[at:at + length]
 
+    def put(nodes: list[tuple[Any, ...]], parts: list[tuple[Any, ...]], bodies: list[tuple[Any, ...]], answer: int) -> None:
+        with record.write(False) as w:
+            w.rows("node", nodes)
+            w.rows("part", parts)
+            w.rows("body", bodies)
+            w.advance("main", answer)
+
     total, n, depth, before, turn = 0, 0, 0, None, 0
+    made: list[tuple[list[tuple[Any, ...]], list[tuple[Any, ...]], list[tuple[Any, ...]], int]] = []
     while total < megabytes * 1e6:
+        if total >= _DIFFERENT * 1e6:
+            nodes, parts, bodies, length = made[turn % len(made)]
+            shift, deeper = n + 1 - nodes[0][0], depth + 1 - nodes[0][7]
+            n, answer = n + len(nodes), n + 2
+            put([(number + shift, f"{id[0]}{turn}{id[id.index('.'):] if '.' in id else ''}", role, kind, name,
+                  before if role == "user" else answer - 1 if role == "llm" else None, caller and answer,
+                  1 if caller else level + deeper, number + shift, number + shift, "done", None, number + shift, brief, None)
+                 for number, id, role, kind, name, _, caller, level, *_when, brief, _attrs in nodes],
+                [(node + shift, idx, type, form, ref and ref + shift, *rest) for node, idx, type, form, ref, *rest in parts],
+                [(id + 16 * shift, *rest) for id, *rest in bodies], answer)
+            total, depth, before, turn = total + length, depth + 2, answer, turn + 1
+            continue
+        started = total
         nodes, parts, bodies = [], [], []
 
         def add(id: str, role: str, name: str | None, predecessor: int | None, caller: int | None, depth: int,
@@ -140,10 +165,8 @@ def build(record: Record, megabytes: float, *, calls: int = 1200, seed: int = 1)
             parts.append((answer, idx, "call", None, number, None, None))
             idx += 1
         say(answer, idx, "text", 1500)
-        with record.write(False) as w:
-            w.rows("node", nodes)
-            w.rows("part", parts)
-            w.rows("body", bodies)
-            w.advance("main", answer)
+        put(nodes, parts, bodies, answer)
+        if megabytes > _DIFFERENT:
+            made.append((nodes, parts, bodies, total - started))
         depth, before, turn = depth + 2, answer, turn + 1
     return total

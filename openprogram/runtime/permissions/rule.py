@@ -202,11 +202,11 @@ def _canonical_shell(command: object, shell: str | None = None) -> str:
         unread = _POWERSHELL_UNKNOWN in scripts
         extra += [_COMPLEX_SHELL_PREFIX + text for text in scripts if text != _POWERSHELL_UNKNOWN]
     if powershell:
-        text = _powershell_text(normalized)
-        if text != normalized:
-            extra.append(_COMPLEX_SHELL_PREFIX + text)
-            if os.name == "nt":
-                nested = [*nested, *_shell_deny_candidates(text)]
+        for text in _powershell_texts(normalized):
+            if text != normalized:
+                extra.append(_COMPLEX_SHELL_PREFIX + text)
+                if os.name == "nt":
+                    nested = [*nested, *_shell_deny_candidates(text)]
         readings = powershell_words.posix_readings(normalized)
         for argv in readings or ():
             extra += [shlex.join(argv), shlex.join([_program_name(argv[0]), *argv[1:]])]
@@ -217,13 +217,25 @@ def _canonical_shell(command: object, shell: str | None = None) -> str:
     return base + "".join(_POWERSHELL_READING + text for text in dict.fromkeys(extra) if text != base)
 
 
-def _powershell_text(script: str) -> str:
+def _powershell_texts(script: str) -> list[str]:
     """``script`` for the POSIX reading.
 
     In PowerShell a backslash separates folders and quotes nothing, and a
-    brace opens or closes a block of commands.
+    brace opens or closes a block of commands. A quote after a backtick opens
+    no string, except where the backtick itself stands in single quotes; so
+    the script is read with such quotes and without them.
     """
-    return script.replace("\\", "/").replace("{", ";").replace("}", ";")
+    text = script.replace("\\", "/").replace("{", ";").replace("}", ";")
+    return list(dict.fromkeys((text, re.sub("`(.)", lambda found: "" if found[1] in "'\"" else found[0], text))))
+
+
+def _cmd_scripts(script: str) -> list[str]:
+    """``script`` for ``cmd.exe`` without its escape ``^``; a quote after one opens no string."""
+    script = re.sub(r"\^\r?\n", " ", script)
+    unescaped = re.sub(r'"[^"\n]*"?|\^.', lambda found: "" if found[0] == '^"' else found[0], script)
+    # ``@`` before a command only turns its echo off.
+    return list(dict.fromkeys(
+        re.sub(r"(^|[&|(])\s*@+", r"\1", text.replace("^", "")) for text in (script, unescaped)))
 
 
 def _split_readings(value: str) -> tuple[str, list[str]]:
@@ -606,7 +618,7 @@ def load_merged_rules(session_id: str, *, branch_id: str | None = None):
     见 docs/reference/design/runtime/security/permission-decision.html。
 
     落地三层真实载体——全局配置 < 项目（主要载体）< 会话（临时覆盖）。
-    权限规则跟着**项目**走（<project>/.openprogram/settings.json），所以切会话
+    权限规则跟着**项目**走（<state>/projects/<id>/settings.json），所以切会话
     规则还在、"总是允许"能长期记住。会话层保留作最高优先的一次性覆盖。
     合并只是拼接三 list：deny/ask/allow 的总序由 match_rule 保证（命中即返回），
     来源顺序只影响同一 behavior 内的先后。见 docs/reference/design/runtime/security/permission-decision.html。"""
@@ -731,26 +743,92 @@ def _pattern_spellings(pattern: str) -> list[str]:
     return spellings
 
 
-def _starts_comment(text: str, at: int) -> bool:
-    """Whether the unquoted character at ``at`` is the ``#`` that begins a comment."""
-    return text[at] == "#" and (at == 0 or text[at - 1] in " \t\r\n;|&()")
+def _marks_in_comments(text: str) -> frozenset[int]:
+    """Where a quote or a backslash stands in a comment of ``text`` and so quotes nothing.
+
+    A ``#`` begins a comment only at the start of a word. An escaped blank or
+    separator (``a\\;#``) and the end of a substitution (``$(b)#``) are part
+    of a word; an escaped line break is nothing at all.
+    """
+    if "#" not in text:
+        return frozenset()
+    marks: set[int] = set()
+    quote = ""
+    in_comment = in_backticks = False
+    word_starts = True
+    parens: list[bool] = []  # For each open one, whether what it encloses is part of a word.
+    i = 0
+    while i < len(text):
+        ch = text[i]
+        if in_comment:
+            if ch in "'\"\\":
+                marks.add(i)
+            elif ch == "\n" or (ch == "`" and in_backticks):
+                in_comment = False
+                word_starts = ch == "\n"
+                in_backticks = in_backticks and ch != "`"
+        elif ch == "\\" and quote != "'":
+            word_starts = word_starts and text[i + 1:i + 2] == "\n"
+            i += 1
+        elif quote:
+            if ch == quote:
+                quote = ""
+        elif ch in "'\"":
+            quote, word_starts = ch, False
+        elif ch == "#" and word_starts:
+            in_comment = True
+        elif ch == "(":
+            parens.append(text[max(0, i - 1):i] in ("$", "<", ">"))
+            word_starts = True
+        elif ch == ")":
+            word_starts = not (parens and parens.pop())
+        elif ch == "`":
+            in_backticks = word_starts = not in_backticks
+        else:
+            word_starts = ch in " \t\n;|&"
+        i += 1
+    return frozenset(marks)
+
+
+def _quote_readings(text: str) -> list[frozenset[int]]:
+    """The marks to pass over in each reading of ``text`` for a deny or ask rule.
+
+    Another shell can see a comment elsewhere than :func:`_marks_in_comments`
+    does: a lone carriage return ends a line in PowerShell and is part of a
+    word in bash. The text is therefore also read so, and as if it had no
+    comment, so that a misjudged ``#`` hides no command.
+    """
+    return list(dict.fromkeys(
+        (_marks_in_comments(text), _marks_in_comments(text.replace("\r", "\n")), frozenset())))
 
 
 def _extract_substitutions(text: str) -> list[str]:
     """Return inner strings of ``$(...)`` and `` `...` `` outside single quotes."""
+    found: dict[str, None] = {}
+
+    def visit(part: str) -> None:
+        for marks in _quote_readings(part):
+            for inner in _substitutions(part, marks):
+                if inner not in found:
+                    found[inner] = None
+                    visit(inner)
+
+    visit(text)
+    return list(found)
+
+
+def _substitutions(text: str, marks: frozenset[int]) -> list[str]:
+    """The outermost substitutions of ``text``; the characters at ``marks`` quote nothing."""
     found: list[str] = []
     i = 0
     n = len(text)
     in_single = False
     in_double = False
-    in_comment = False
     while i < n:
         ch = text[i]
-        if not in_single and not in_double:
-            in_comment = ch != "\n" and (in_comment or _starts_comment(text, i))
-            if in_comment and ch in "'\"\\":
-                i += 1
-                continue
+        if i in marks and not in_single and not in_double:
+            i += 1
+            continue
         if ch == "\\" and not in_single and i + 1 < n:
             i += 2
             continue
@@ -787,7 +865,6 @@ def _extract_substitutions(text: str) -> list[str]:
                     inner = text[i + 2:j - 1]
                     if inner.strip():
                         found.append(inner)
-                        found.extend(_extract_substitutions(inner))
                     i = j
                     continue
             if ch == "`":
@@ -803,7 +880,6 @@ def _extract_substitutions(text: str) -> list[str]:
                     inner = text[i + 1:j]
                     if inner.strip():
                         found.append(inner)
-                        found.extend(_extract_substitutions(inner))
                     i = j + 1
                     continue
         i += 1
@@ -812,11 +888,16 @@ def _extract_substitutions(text: str) -> list[str]:
 
 def _split_shell_statements(command: str) -> list[str]:
     """Quote-aware statement splitter for deny/ask matching across ``&& || ; | & \\n ( )``."""
+    return list(dict.fromkeys(
+        statement for marks in _quote_readings(command) for statement in _statements(command, marks)))
+
+
+def _statements(command: str, marks: frozenset[int]) -> list[str]:
+    """The statements of ``command``; the characters at ``marks`` quote nothing."""
     out: list[str] = []
     buf: list[str] = []
     in_single = False
     in_double = False
-    in_comment = False
     i = 0
     n = len(command)
 
@@ -828,13 +909,10 @@ def _split_shell_statements(command: str) -> list[str]:
 
     while i < n:
         ch = command[i]
-        if not in_single and not in_double:
-            # A quote in a comment opens no string.
-            in_comment = ch != "\n" and (in_comment or _starts_comment(command, i))
-            if in_comment and ch in "'\"\\":
-                buf.append(ch)
-                i += 1
-                continue
+        if i in marks and not in_single and not in_double:
+            buf.append(ch)
+            i += 1
+            continue
         if ch == "\\" and not in_single and i + 1 < n:
             buf.append(command[i:i + 2])
             i += 2
@@ -976,21 +1054,21 @@ def _windows_inline_scripts(cmd_name: str, rest: list[str]) -> list[str]:
     """
     script = ""
     if cmd_name == "cmd":
+        scripts: list[str] = []
         for index, word in enumerate(rest):
             # Git Bash passes ``//c`` on as ``/c``. Switches may be joined
             # (``/d/c``), and ``/r`` is another name of ``/c``.
             found = re.fullmatch(r"(?://?\w(?::\w+)?)*?//?[ckr](.*)", word, re.IGNORECASE | re.DOTALL)
             if found:
-                script = " ".join([found[1], *rest[index + 1:]])
-                script = re.sub(r"\^\r?\n", " ", script).replace("^", "")
-                # ``@`` before a command only turns its echo off.
-                script = re.sub(r"(^|[&|(])\s*@+", r"\1", script)
+                scripts = _cmd_scripts(" ".join([found[1], *rest[index + 1:]]))
                 break
-        if not script.strip():
-            return []
-        lowered, unknown = powershell_words.cmd_readings(script)
-        return [script.replace("\\", "/"), *(shlex.join(argv) for argv in lowered),
-                *([_POWERSHELL_UNKNOWN] if unknown else [])]
+        texts: list[str] = []
+        unread = False
+        for script in filter(str.strip, scripts):
+            lowered, unknown = powershell_words.cmd_readings(script)
+            texts += [script.replace("\\", "/"), *(shlex.join(argv) for argv in lowered)]
+            unread = unread or unknown
+        return [*dict.fromkeys(texts), *([_POWERSHELL_UNKNOWN] if unread else [])]
     index = 0
     while index < len(rest):
         word = rest[index].lower()
@@ -1014,11 +1092,11 @@ def _windows_inline_scripts(cmd_name: str, rest: list[str]) -> list[str]:
             index += 1
     if not script.strip():
         return []
-    text = _powershell_text(script)
+    script_texts = _powershell_texts(script)
     readings = powershell_words.posix_readings(script)
     if readings is None:
-        return [text, _POWERSHELL_UNKNOWN] if powershell_words.may_run(script) else [text]
-    return [text, *(shlex.join(argv) for argv in readings)]
+        return [*script_texts, _POWERSHELL_UNKNOWN] if powershell_words.may_run(script) else script_texts
+    return [*script_texts, *(shlex.join(argv) for argv in readings)]
 
 
 def _extract_inline_shell_scripts(tokens: list[str]) -> list[str]:
@@ -1132,7 +1210,7 @@ def _shell_deny_candidates(value: str) -> list[str]:
 def nested_commands(command: str) -> list[str]:
     """Each command ``command`` runs, without the wrappers and shells around it."""
     normalized = _normalize_text(command).strip()
-    texts = dict.fromkeys((normalized, _powershell_text(normalized)))
+    texts = dict.fromkeys((normalized, *_powershell_texts(normalized)))
     return [found for text in texts for found in _shell_deny_candidates(text) if found != _POWERSHELL_UNKNOWN]
 
 

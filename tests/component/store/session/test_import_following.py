@@ -1,12 +1,15 @@
 """What stays true of a conversation that follows another agent's, whatever happens to either."""
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import random
+import signal
 import subprocess
 import sys
 import time
+import traceback
 from pathlib import Path
 from typing import Any
 
@@ -205,49 +208,106 @@ def follow_for_ever(kind: str, folder: Path) -> None:
         print("step", flush=True)
 
 
-SCRIPT = ("import sys; from pathlib import Path; from tests.component.store.session.test_import_following import follow_for_ever; "
-          "follow_for_ever(sys.argv[1], Path(sys.argv[2]))")
+def followers(kind: str, folder: Path) -> None:
+    """One for each line it reads, from a process that has loaded the product, where a process can be forked."""
+    for _ in sys.stdin:
+        child = os.fork() if FORKS else 0
+        if not child:
+            print(os.getpid(), flush=True)
+            try:
+                follow_for_ever(kind, folder)
+            finally:
+                traceback.print_exc()
+                sys.stderr.flush()
+                os._exit(1)
+        os.waitpid(child, 0)
+        print("over", flush=True)
 
 
-def _killed_again_and_again(kind: str, folder: Path, times: int, longest: float) -> int:
+FORKS = hasattr(os, "fork")
+SCRIPT = ("import sys; from pathlib import Path; from tests.component.store.session.test_import_following import followers; "
+          "followers(sys.argv[1], Path(sys.argv[2]))")
+
+
+class _Followers:
+    def __init__(self, kind: str, folder: Path) -> None:
+        self.command = [sys.executable, "-c", SCRIPT, kind, str(folder)]
+        self.process: subprocess.Popen[str] | None = None
+        self.pid = 0
+
+    def start(self) -> None:
+        if self.process is None:
+            env = {**os.environ, "PYTHONPATH": str(ROOT), "PYTHONDONTWRITEBYTECODE": "1", "OBJC_DISABLE_INITIALIZE_FORK_SAFETY": "YES"}
+            self.process = subprocess.Popen(self.command, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                            stderr=subprocess.PIPE, text=True)
+        assert self.process.stdin is not None
+        self.process.stdin.write("\n")
+        self.process.stdin.flush()
+        self.pid = int(self.line())
+        assert self.line() == "follows\n", self.failure()
+
+    def line(self) -> str:
+        assert self.process is not None and self.process.stdout is not None
+        return self.process.stdout.readline()
+
+    def kill(self) -> None:
+        assert self.process is not None
+        if not FORKS:
+            self.close()
+            return
+        os.kill(self.pid, signal.SIGKILL)
+        while (line := self.line()) != "over\n":
+            assert line, self.failure()
+        self.pid = 0
+
+    def close(self) -> None:
+        if self.process is not None:
+            self.failure()
+
+    def failure(self) -> str:
+        """What the process said before it was ended here."""
+        assert self.process is not None
+        process, self.process = self.process, None
+        process.kill()
+        if FORKS and self.pid:
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(self.pid, signal.SIGKILL)
+        return process.communicate()[1][-3000:]
+
+
+def _killed_again_and_again(kind: str, folder: Path, times: int, most: int) -> int:
     """Whether every call is here once and in its order after each kill; how many there were."""
-    env = {**os.environ, "PYTHONPATH": str(ROOT), "PYTHONDONTWRITEBYTECODE": "1"}
     chance, count = random.Random(11), 0
-    for _ in range(times):
-        with subprocess.Popen([sys.executable, "-c", SCRIPT, kind, str(folder)], env=env, stdout=subprocess.PIPE,
-                              stderr=subprocess.PIPE, text=True) as process:
-            assert process.stdout is not None and process.stderr is not None
-            line, until = process.stdout.readline(), time.monotonic() + chance.uniform(0.0, longest)
-            for _step in range(3):      # so that a machine whose disk is busy gets on as well
-                line = line and process.stdout.readline()
-            while line and time.monotonic() < until:
-                line = process.stdout.readline()
-            time.sleep(chance.uniform(0.0, 0.01))       # anywhere in the step after that
-            process.kill()
-            process.stdout.read()       # on Windows python.exe is a launcher, whose child ends a moment later
-            assert line, process.stderr.read()[-3000:]
-        store = SessionStore(folder / "sessions")
-        source = {"Claude": Claude, "Codex": Rollout}[kind](folder)
-        following = Following(store, source)
-        if source.calls:
-            following.step()
-            nodes = [node for node in store.get_nodes(following.session_id) if node.role == "code"]
-            assert [json.loads(node.input)["command"] for node in nodes] == [f"make part-{n}" for n in range(source.calls)]
-            blocks = json.loads(store.get_branch(following.session_id)[-1]["extra"])["blocks"]
-            assert [block["tool_call_id"] for block in blocks] == [f"t{n}" for n in range(source.calls)]
-            assert len(store.list_branches(following.session_id)) == 1
-        assert source.calls >= count
-        count = source.calls
-        store.close()
+    with contextlib.closing(_Followers(kind, folder)) as followers:
+        for _ in range(times):
+            followers.start()
+            for _step in range(3 + chance.randint(0, most)):
+                began = time.monotonic()
+                assert followers.line() == "step\n", followers.failure()
+            time.sleep(chance.uniform(0.0, time.monotonic() - began))       # anywhere in the step after that
+            followers.kill()
+            store = SessionStore(folder / "sessions")
+            source = {"Claude": Claude, "Codex": Rollout}[kind](folder)
+            following = Following(store, source)
+            if source.calls:
+                following.step()
+                nodes = [node for node in store.get_nodes(following.session_id) if node.role == "code"]
+                assert [json.loads(node.input)["command"] for node in nodes] == [f"make part-{n}" for n in range(source.calls)]
+                blocks = json.loads(store.get_branch(following.session_id)[-1]["extra"])["blocks"]
+                assert [block["tool_call_id"] for block in blocks] == [f"t{n}" for n in range(source.calls)]
+                assert len(store.list_branches(following.session_id)) == 1
+            assert source.calls >= count
+            count = source.calls
+            store.close()
     return count
 
 
 @pytest.mark.parametrize("kind", ["Claude", "Codex"])
 def test_a_follower_killed_at_any_moment_leaves_no_gap_and_writes_nothing_twice(kind: str, tmp_path: Path) -> None:
-    assert _killed_again_and_again(kind, tmp_path, 4, 0.3) > 10
+    assert _killed_again_and_again(kind, tmp_path, 4, 10) > 10
 
 
 @pytest.mark.slow
 @pytest.mark.parametrize("kind", ["Claude", "Codex"])
-def test_a_follower_killed_for_a_minute(kind: str, tmp_path: Path) -> None:
-    assert _killed_again_and_again(kind, tmp_path, 40, 1.0) > 500
+def test_a_follower_killed_forty_times(kind: str, tmp_path: Path) -> None:
+    assert _killed_again_and_again(kind, tmp_path, 40, 30) > 500

@@ -847,7 +847,7 @@ def test_application_without_an_agent_entry_gets_a_neutral_note(tmp_path, monkey
     } == {"applications/toolkit/stages"}
 
 
-@pytest.mark.slow
+@pytest.mark.usefixtures("one_request")
 def test_a_builtin_application_without_entries_lists_as_a_library() -> None:
     from openprogram.interfaces.server.routes.catalog.programs import _list_entries, _program_logic
 

@@ -854,9 +854,9 @@ def _held_under_another_name(
     ``synced`` answers the files of the workspace: one that no sync knows, such
     as an ignored one, goes along with its folder.
     """
+    _sync_path(root, rel_path, allow_missing_leaf=True)  # Refuses a path that leads out of the folder.
     if os.name != "nt":
         return None
-    _sync_path(root, rel_path, allow_missing_leaf=True)  # Refuses a path that leads out of the folder.
     cur, parts = root, Path(rel_path).parts
     for idx, part in enumerate(parts):
         cur = cur / part

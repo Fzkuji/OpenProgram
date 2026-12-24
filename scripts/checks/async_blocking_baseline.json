@@ -124,10 +124,8 @@
   },
   "openprogram/interfaces/server/remote_machines/links.py": {
     "import openprogram.host.machines.peer": 1,
-    "import openprogram.host.security.websocket_proxy": 1,
     "import openprogram.interfaces.server.handshake": 1,
     "import openprogram.interfaces.server.remote_machines.forward": 1,
-    "import websockets.asyncio.client": 1,
     "import websockets.exceptions": 1
   },
   "openprogram/interfaces/server/remote_machines/mesh_bridge.py": {
@@ -213,11 +211,6 @@
     "import openprogram.runtime.evals.live_hook": 3,
     "import openprogram.state.test_quarantine": 1,
     "store get_eval_store": 13
-  },
-  "openprogram/interfaces/server/routes/execution/events_stream.py": {
-    "store get_session_collab_store": 1,
-    "store get_session_collab_store.can_principal_access": 2,
-    "store get_session_collab_store.session_has_collaborators": 1
   },
   "openprogram/interfaces/server/routes/execution/forge.py": {
     "store get_forge_connection_store": 5
@@ -523,14 +516,10 @@
     "import openprogram.runtime.conversation.production_driver": 1,
     "import openprogram.runtime.conversation.run_control.idle": 1,
     "import openprogram.runtime.conversation.run_control.priority": 1,
-    "store default_db": 1,
-    "store get_session_collab_store": 1,
-    "store get_session_collab_store.get_collaborator": 1,
-    "store get_session_collab_store.verify_steering_authorization": 1
+    "store default_db": 1
   },
   "openprogram/interfaces/server/websocket_actions/chat/turn_local_command.py": {
-    "import openprogram.interfaces.server.websocket_actions.chat.turn": 1,
-    "import openprogram.runtime.conversation.turn_admission": 1
+    "import openprogram.interfaces.server.websocket_actions.chat.turn": 1
   },
   "openprogram/interfaces/server/websocket_actions/chat/turn_request.py": {
     "import openprogram.interfaces.server.websocket_actions.agent_invocation": 1,
@@ -612,7 +601,6 @@
     "store default_db": 1
   },
   "openprogram/interfaces/server/websocket_actions/session/lifecycle.py": {
-    "import openprogram.interfaces.server.ws_errors": 1,
     "import openprogram.runtime.agent_registry": 2,
     "import openprogram.runtime.context.session_database": 5,
     "import openprogram.runtime.conversation.always_on": 1,

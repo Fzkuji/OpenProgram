@@ -241,11 +241,10 @@ def test_the_resources_of_a_long_conversation_read_it_once(root, tmp_path, monke
 
     monkeypatch.setattr("openprogram.state.paths.get_state_dir", lambda: tmp_path)
     writer = SessionStore(root)
-    nodes, before = SessionNodeWriter(writer, "s"), "ROOT"
-    for seq in range(1, 1001):
-        nodes.append(Call(id=f"n{seq}", role="user" if seq % 2 else "llm", predecessor=before, seq=seq))
-        before = f"n{seq}"
-    writer.set_head("s", before)
+    SessionNodeWriter(writer, "s").append_many([
+        Call(id=f"n{seq}", role="user" if seq % 2 else "llm", predecessor=f"n{seq - 1}" if seq > 1 else "ROOT", seq=seq)
+        for seq in range(1, 1001)])
+    writer.set_head("s", "n1000")
     writer.close()
     BrowserResourceStore().retain(
         page_key="page:1", window_id="win", tab_id="tab", title="Page", target="https://example.test",

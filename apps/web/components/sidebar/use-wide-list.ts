@@ -10,6 +10,8 @@ const GAP_PX = 8;
 const FRAME_PX = 16;
 /** The list's own room at its sides. */
 const LIST_INSET_PX = 16;
+/** What the sidebar's card leaves of its width at the sides (--rail-open-card-w). */
+const RAIL_GUTTER_PX = 16;
 
 /** How many columns of cards stand in a list this wide; 0 while it is one
  *  stack of rows. Wide mode starts at WIDE_LIST_PX with 2 columns (188px cards)
@@ -57,6 +59,26 @@ let fieldPinnedCap = 0;
 const listeners = new Set<() => void>();
 let observer: ResizeObserver | null = null;
 
+/** Takes the figures of a list this wide; whether one of them is new. */
+function take(listWidth: number): boolean {
+  const width = listWidth - LIST_INSET_PX;
+  const next = columnsFor(width);
+  const room = lineRoomFor(width);
+  const cap = fieldPinnedCapFor(width);
+  if (next === columns && room === lineRoom && cap === fieldPinnedCap) return false;
+  columns = next;
+  lineRoom = room;
+  fieldPinnedCap = cap;
+  return true;
+}
+
+/** The width the sidebar is about to be drawn with, told before anything in it
+ *  is rendered. The observer tells the list's own only once a frame has been
+ *  laid out: at every start a wide sidebar was drawn narrow first. */
+export function startListAt(railWidth: number): void {
+  if (!observer) take(railWidth - RAIL_GUTTER_PX);
+}
+
 function subscribe(listener: () => void): () => void {
   listeners.add(listener);
   // The list's own box is skipped while the sidebar is closed (data-rail-hidden):
@@ -64,15 +86,7 @@ function subscribe(listener: () => void): () => void {
   const box = document.getElementById("convSection");
   if (!observer && box && typeof ResizeObserver !== "undefined") {
     observer = new ResizeObserver(([entry]) => {
-      const width = entry.contentRect.width - LIST_INSET_PX;
-      const next = columnsFor(width);
-      const room = lineRoomFor(width);
-      const cap = fieldPinnedCapFor(width);
-      if (next === columns && room === lineRoom && cap === fieldPinnedCap) return;
-      columns = next;
-      lineRoom = room;
-      fieldPinnedCap = cap;
-      for (const each of listeners) each();
+      if (take(entry.contentRect.width)) for (const each of listeners) each();
     });
     observer.observe(box);
   }

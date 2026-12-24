@@ -30,7 +30,7 @@
 <li>两个客户端构建好后，对这个提交运行 <a href="../testing/test-system.zh.html#harness">Harness 离线检查</a>。缺少测试组、有用例跳过或失败时，部署在这里停下，运行中的版本不变。代码和测试都没变且已经通过的，不再跑；自上次在这里通过以来的提交全都<a href="../testing/test-system.zh.html">通过了门禁</a>的，也不再跑。</li>
 <li>对这份 Web 导出运行<a href="../ui/performance-architecture.zh.html#scenarios">交互场景和包体预算</a>，约三分钟；失败就在这里停下，什么都不切换。场景和预算已经通过的导出不再跑。</li>
 <li>把正在运行的 release 复制成旁边的一个新 release，在里面同步到发布版使用的锁定依赖，构建 OpenProgram wheel 并重装。新 release 的终端界面用锁定的 Playwright 包自带的 Node.js 做一次 <code translate="no">--probe</code>；启动不了的 release 不会完成，什么都不切换。</li>
-<li>把 Web 包的隐藏 source map（<code translate="no">apps/web/out-maps/</code>）复制到 <code translate="no">runtime/source-maps/</code>，供 <code translate="no">openprogram performance report</code> 使用；超过 30 天的文件删除。发布包不带。</li>
+<li>把 Web 包的隐藏 source map（<code translate="no">apps/web/out-maps/</code>）复制到 <code translate="no">runtime/source-maps/</code>，供 <code translate="no">openprogram performance report</code> 使用；文件保留原来的修改时间，构建中已没有的 8 天后删除。发布包不带。</li>
 <li>构建 sidecar，macOS 上还有 helper <code translate="no">OpenProgram Dev.app</code>（<code translate="no">ai.openprogram.runtime.dev</code>），各自只在来源变了时才构建。worker 有自己的身份，屏幕录制、辅助功能等权限与稳定版分开授予。</li>
 <li>macOS：外壳变了时，<code translate="no">scripts/local-instances/install-dev-app.sh prepare</code> 在已安装的 App 旁边构建并签名新的 App。</li>
 <li>从性能日志打印即将被替换的版本<a href="../ui/performance-architecture.zh.html#watch">和之前几天相比</a>怎样。它从不阻断部署。</li>

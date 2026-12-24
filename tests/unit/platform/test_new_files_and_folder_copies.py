@@ -1,8 +1,13 @@
 """Publishing a new file without hard links, copying folders that hold junctions, and web media types."""
 from __future__ import annotations
 
+import ctypes
 import mimetypes
 import os
+import struct
+import sys
+import time
+import types
 
 import pytest
 
@@ -236,3 +241,31 @@ def test_a_folder_is_discarded_while_another_call_deletes_the_shared_one(tmp_pat
     with pytest.raises(FileNotFoundError):
         filesystem.discard_folder(folder, removed)
     assert len(moves) == 4 and os.listdir(tmp_path) == []
+
+
+def test_a_file_was_made_when_it_was_written_whatever_its_last_change_says(tmp_path):
+    path = tmp_path / "file"
+    earlier = time.time_ns()
+    path.write_text("text")
+    if sys.platform != "darwin":    # macOS sets when a file was made with an earlier last change.
+        os.utime(path, (1, 1))
+    made = filesystem.made_ns(path, os.lstat(path))
+    if made is None:
+        pytest.skip("this system does not say when a file was made")
+    tick = 2 * 10**9    # The clock of a file system is coarser.
+    assert earlier - tick <= made <= time.time_ns() + tick
+
+
+@pytest.mark.parametrize("filled,inode,answered,made", [
+    (0x800, 7, 0, 1_700_000_000_000_000_009), (0x7ff, 7, 0, None), (0x800, 8, 0, None), (0x800, 7, -1, None)])
+def test_linux_says_when_a_file_was_made_through_statx(monkeypatch, filled, inode, answered, made):
+    """None where the file system records no such time, another file is there by now, or the call fails."""
+    def statx(_folder, _path, _flags, _mask, answer):
+        struct.pack_into("=I", answer, 0, filled)
+        struct.pack_into("=Q", answer, 32, inode)
+        struct.pack_into("=qI", answer, 80, 1_700_000_000, 9)
+        return answered
+
+    monkeypatch.setattr(ctypes, "CDLL", lambda _name: types.SimpleNamespace(statx=statx))
+    monkeypatch.setattr(sys, "platform", "linux")
+    assert filesystem.made_ns("file", types.SimpleNamespace(st_ino=7)) == made

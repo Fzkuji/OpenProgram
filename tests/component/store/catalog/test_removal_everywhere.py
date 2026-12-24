@@ -4,6 +4,8 @@ from __future__ import annotations
 import errno
 import random
 import sqlite3
+import threading
+import time
 from pathlib import Path
 from typing import Any
 
@@ -93,9 +95,47 @@ def test_a_deletion_leaves_nothing(
         _follow(crowded, catalog, search)
         assert catalog.conversation("c") is None
     assert delete(crowded) is True
+    assert search.find(said[0]).hits == [] and catalog.conversation("c") is None     # at once
+    assert search.state("unclean") is not None, "whoever deletes would wait for the whole index"
+    assert clean(root) is True
     assert _left(root, [*said, *title]) == []
     assert catalog.source("codex:1").fate == "deleted" and "c" not in catalog.stamps()
     assert "c" not in {place[0] for place in index(search)[0]} and catalog.left_open() == []
+
+
+def test_the_cleaning_stops_when_its_time_is_over_and_goes_on_there(
+        root: Path, catalog: Catalog, search: Search, crowded: Record, monkeypatch: pytest.MonkeyPatch) -> None:
+    said = _words("said")
+    user(crowded, "asked", " ".join(said))
+    _follow(crowded, catalog, search)
+    monkeypatch.setattr(derived_module, "_SCRUB", 1 << 14)
+    delete(crowded)
+    steps = 0
+    while (done := clean(root, time.monotonic())) is None:
+        steps += 1
+        assert steps < 5000
+    assert done is True and steps > 3 and _left(root, said) == []
+
+
+def test_a_writer_gets_in_while_the_index_is_cleaned(
+        root: Path, catalog: Catalog, search: Search, crowded: Record, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The cleaning took the lock again at once, and a writer that asks now and then never found it free."""
+    user(crowded, "asked", " ".join(_words("said")))
+    _follow(crowded, catalog, search)
+    monkeypatch.setattr(derived_module, "_SCRUB", 1 << 15)
+    delete(crowded)
+    other = Search(root)        # a connection of its own, as another process has
+    cleaning = threading.Thread(target=clean, args=(root,))
+    cleaning.start()
+    try:
+        wrote = 0
+        while cleaning.is_alive() and wrote < 3:
+            other.note(lambda w: None)
+            wrote += 1
+        assert wrote == 3
+    finally:
+        cleaning.join(60)
+        other.close()
 
 
 def test_a_long_id_is_forgotten_too(root: Path, catalog: Catalog, search: Search) -> None:

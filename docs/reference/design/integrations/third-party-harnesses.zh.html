@@ -55,7 +55,7 @@
 <dt>标记</dt><dd>每个文件记下大小、修改时间、最后一个完整行之后的偏移量，以及偏移量前 64 字节的哈希。</dd>
 <dt>续读</dt><dd>文件变大且那 64 字节未变，就从偏移量读；变小或改变则从头读。</dd>
 <dt>半行</dt><dd>没有换行符的最后一行等下次扫描。</dd>
-<dt>数据库</dt><dd>Antigravity 的对话在它的记录、<code translate="no">.db</code> 或那个数据库的预写日志变了时整份重读。</dd>
+<dt>数据库</dt><dd>Antigravity 的对话在它的记录、<code translate="no">.db</code> 或那个数据库的预写日志变了时整份重读。空的预写日志视为不存在：任何程序打开数据库都会创建一个。</dd>
 <dt>压缩包</dt><dd>zstd 压缩包整份读取，大小或时间变了才再读。</dd>
 <dt>标识</dt><dd>只解析含标识（<code translate="no">"usage"</code>、<code translate="no">token_count</code>、标题记录）的行，工具输出和图片按字节跳过。</dd>
 <dt>时机</dt><dd>扫描在<a href="../runtime/operations/worker-processes.html#utility-host">辅助主机</a>里进行，不在 Worker 里：首个页面之后分步扫描；页面请求且上次扫描超过 5 秒时再扫。一次请求最多读约 5 秒，先显示已入索引的内容，下一次请求接着读。打开的页面每 10 秒请求一次。</dd>

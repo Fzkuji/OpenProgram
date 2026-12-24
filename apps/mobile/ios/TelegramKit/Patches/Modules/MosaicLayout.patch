@@ -1,0 +1,39 @@
+A message to an agent carries up to twenty files, and Telegram's albums ten
+photos: more than ten are laid out in equal parts, one under the other.
+
+--- a/Sources/ChatMessageBubbleMosaicLayout.swift
++++ b/Sources/ChatMessageBubbleMosaicLayout.swift
+@@ -56,6 +56,33 @@
+ }
+ 
+ public func chatMessageBubbleMosaicLayout(maxSize: CGSize, itemSizes: [CGSize], spacing: CGFloat = 1.0, fillWidth: Bool = false) -> ([(CGRect, MosaicItemPosition)], CGSize) {
++    // The lines below are packed for up to ten items: more are laid out in equal parts, one under the other.
++    let partCount = (itemSizes.count + 9) / 10
++    if partCount > 1 {
++        var result: [(CGRect, MosaicItemPosition)] = []
++        var dimensions = CGSize()
++        for part in 0 ..< partCount {
++            let range = itemSizes.count * part / partCount ..< itemSizes.count * (part + 1) / partCount
++            let (items, size) = chatMessageBubbleMosaicLayout(maxSize: maxSize, itemSizes: Array(itemSizes[range]), spacing: spacing, fillWidth: fillWidth)
++            let y = part == 0 ? 0.0 : dimensions.height + spacing
++            for (frame, itemPosition) in items {
++                var position = itemPosition
++                if part != 0 {
++                    position.remove(.top)
++                }
++                if part != partCount - 1 {
++                    position.remove(.bottom)
++                }
++                if !position.contains(.top) && !position.contains(.bottom) {
++                    position = .inside
++                }
++                result.append((frame.offsetBy(dx: 0.0, dy: y), position))
++            }
++            dimensions = CGSize(width: max(dimensions.width, size.width), height: y + size.height)
++        }
++        return (result, dimensions)
++    }
++
+     var proportions = ""
+     var averageAspectRatio: CGFloat = 1.0
+     var forceCalc = false

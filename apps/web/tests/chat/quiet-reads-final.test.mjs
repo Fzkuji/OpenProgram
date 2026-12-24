@@ -33,6 +33,8 @@ const loadError = (data) => ({ type: "operation_error", data: { action: "load_se
 test("a load the server answers with not-found or a malformed request is permanent", () => {
   assert.equal(permanentLoadFailure(loadError({ code: "session_not_found" })), "gone");
   assert.equal(permanentLoadFailure(loadError({ code: "invalid_request" })), "gone");
+  assert.equal(permanentLoadFailure(loadError({ code: "conversation_not_converted" })), "gone");
+  assert.equal(permanentLoadFailure(loadError({ code: "conversation_converting", retryable: true })), null);
   assert.equal(permanentLoadFailure(loadError({ code: "session_read_failed", retryable: true })), null);
   assert.equal(permanentLoadFailure(loadError({ code: "handler_error" })), null);
   assert.equal(permanentLoadFailure({ type: "operation_error", data: { action: "chat", code: "session_not_found", session_id: "x" } }), null);
@@ -89,4 +91,20 @@ test("review says no changes only when the server listed an empty scope", () => 
   assert.equal(reviewScopeIsEmpty({ loading: false, status: "error", files: [] }), false);
   assert.equal(reviewScopeIsEmpty({ loading: false, status: "stale", files: [] }), false);
   assert.equal(reviewScopeIsEmpty({ loading: true, status: "ready", files: [] }), false);
+});
+
+test("a conversation of an earlier version that could not be converted says so and why", async () => {
+  const { NotConverted } = await import("../../components/chat/messages/list/rows/list-states.tsx");
+  const { handleSessionsList } = await import("../../lib/net/ws/frames/session-list.ts");
+  handleSessionsList([{ id: "old", title: "Old", not_converted: "its new form would differ" }]);
+  const reason = () => useSessionStore.getState().conversations.old.not_converted;
+  assert.equal(reason(), "its new form would differ");
+  const view = await render(createElement(NotConverted, { reason: reason() }));
+  try {
+    assert.match(document.body.textContent, /kept unchanged.*its new form would differ/s);
+  } finally {
+    await view.unmount();
+  }
+  handleSessionsList([{ id: "old", title: "Old" }]);
+  assert.equal(reason(), undefined, "once it is converted it is like any other");
 });

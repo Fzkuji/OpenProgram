@@ -31,9 +31,8 @@ from urllib.parse import unquote
 
 from openprogram.host._platform.filesystem import filesystem_path
 from openprogram.host._platform.json_codec import loads
+from openprogram.state.store.record.old_form import AGENT_LOGS, MAIN_LOG, log_files, names_in
 
-MAIN_LOG = "main.jsonl"
-AGENT_LOGS = "agents"
 FUNCTION_LOGS = "functions"
 
 _CRC_FIELD = b',"crc":"'
@@ -135,16 +134,6 @@ class OldConversation:
     damaged: int = 0                                                # lines that could not be read
 
 
-def log_files(folder: Path) -> list[Path]:
-    agents = folder / AGENT_LOGS
-    try:
-        names = sorted(name for name in os.listdir(filesystem_path(agents)) if name.endswith(".jsonl"))
-    except OSError:
-        names = []
-    return [path for path in (folder / MAIN_LOG, *(agents / name for name in names))
-            if os.path.exists(filesystem_path(path))]
-
-
 def read(folder: str | Path) -> OldConversation:
     """Fold a conversation. It opens files to read and nothing else."""
     folder = Path(folder)
@@ -159,9 +148,8 @@ def read(folder: str | Path) -> OldConversation:
         break
     found = fold.finish()
     directory = folder / FUNCTION_LOGS
-    if directory.is_dir():
-        for path in sorted(directory.glob("*.jsonl")):
-            found.functions[unquote(path.stem)] = _function(path, fold)
+    for path in (directory / name for name in names_in(directory) if name.endswith(".jsonl")):
+        found.functions[unquote(path.stem)] = _function(path, fold)
     return found
 
 
@@ -491,4 +479,5 @@ def _function(path: Path, fold: _Fold) -> dict[str, Any]:
     return {"saved": saved, "nodes": nodes, "steps": steps, "requests": requests}
 
 
-__all__ = ["Journal", "OldConversation", "RUN_TABLES", "Response", "Step", "decode_line", "log_files", "read"]
+__all__ = ["Journal", "OldConversation", "RUN_TABLES", "Response", "Step", "decode_line", "log_files",
+           "read"]

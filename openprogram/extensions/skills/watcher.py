@@ -20,7 +20,6 @@ import time
 from typing import Callable
 
 from openprogram.host._platform import changes
-from openprogram.host._platform.filesystem import deep_directory
 from openprogram.state.paths import in_state_dir
 
 from .loader import _source_dirs, _unchanged, change_time, walk_skill_files
@@ -58,7 +57,7 @@ def _walk() -> tuple[dict[str, float], dict[str, int], dict[str, tuple[int, int]
         if not root.exists():
             absent.append(str(root))
             continue
-        for folder, holds_skill in walk_skill_files(deep_directory(root)):
+        for folder, holds_skill in walk_skill_files(root):
             try:
                 directories[folder] = change_time(os.stat(folder))
             except OSError:

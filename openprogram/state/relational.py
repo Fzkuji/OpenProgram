@@ -934,6 +934,8 @@ class RelationalStore:
             if self._pool is not None
             else self._in_tx
         )
+        if self.dialect == "sqlite" and self._pool is None:
+            return self._executemany_sqlite(sql, rows, in_tx)
         total = 0
         if in_tx:
             for params in rows:
@@ -948,6 +950,17 @@ class RelationalStore:
                         total += cur.rowcount
         res = _NoOpCursor()
         res.rowcount = total
+        return res
+
+    def _executemany_sqlite(self, sql: str, rows: list[Sequence[Any]], in_tx: bool) -> _NoOpCursor:
+        """One statement run for every row by SQLite itself."""
+        with contextlib.nullcontext() if in_tx else self.transaction(), self._lock:
+            if self._closed:
+                raise RuntimeError("RelationalStore is closed")
+            self._last_write_mono = time.monotonic()
+            cur = self._conn.executemany(sql, map(tuple, rows))
+        res = _NoOpCursor()
+        res.rowcount = max(cur.rowcount, 0)
         return res
 
     def executescript(self, script: str) -> None:

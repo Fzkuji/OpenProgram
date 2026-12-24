@@ -26,14 +26,17 @@ import stat
 import threading
 import time
 import uuid
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from contextlib import contextmanager
 from pathlib import Path
+from types import MappingProxyType
 
 from openprogram.host._platform.filesystem import filesystem_path, is_link_metadata
 
 from . import manifest
-from .paths import file_key, is_elsewhere, names_one_file, path_key, recorded_path, session_backup_root
+from .paths import (
+    file_key, has_two_spellings, is_elsewhere, names_one_file, path_key, recorded_path, session_backup_root,
+)
 from openprogram.host._platform.filesystem import replace_file
 
 _log = logging.getLogger(__name__)
@@ -146,6 +149,22 @@ class PromptCheckpoints:
         except OSError:
             return set()
 
+    def of_turn(self, turn_id: str) -> dict | None:
+        """The checkpoint that names a turn; one written lately is found first."""
+        def written(entry: os.DirEntry) -> int:
+            try:
+                return entry.stat().st_mtime_ns
+            except OSError:
+                return 0
+
+        try:
+            entries = [item for item in os.scandir(self.directory)
+                       if item.name.endswith(".json") and not item.name.startswith(".")]
+        except OSError:
+            return None
+        rows = (self.get(item.name[:-len(".json")]) for item in sorted(entries, key=written, reverse=True))
+        return next((row for row in rows if row and turn_id in (row.get("turn_ids") or [])), None)
+
     def capture(self, user_msg_id: str, turn_id: str | None = None) -> None:
         """Record the tracked files as they are when a prompt starts a turn.
 
@@ -154,6 +173,7 @@ class PromptCheckpoints:
         with self._lock():
             if self._path(user_msg_id).exists():
                 return
+            sequence = current_mutation_sequence()
             rows = self.all()
             latest = rows[-1] if rows else {}
             # A turn on another branch may have added a path to an older
@@ -168,6 +188,7 @@ class PromptCheckpoints:
                 "user_msg_id": user_msg_id,
                 "sequence": int(latest.get("sequence") or 0) + 1,
                 "created_at": time.time(),
+                "captured_sequence": sequence,
                 "files": files,
                 **({"turn_ids": [turn_id]} if turn_id else {}),
             })
@@ -252,7 +273,10 @@ class PromptCheckpoints:
             files[path_key] = dict(entry)
             manifest.save(self._path(str(owner["user_msg_id"])), owner)
 
-    def note_shell_gaps(self, turn_id: str, reasons: set[str], paths: list[str]) -> None:
+    def note_shell_gaps(
+        self, turn_id: str, reasons: set[str], paths: list[str], lost: Iterable[dict] = (),
+        written: Mapping[str, int] = MappingProxyType({}),
+    ) -> None:
         """Say what of a turn's changes to files is not recorded.
 
         ``reasons`` are ``scan_limit`` (the folder holds more files than a
@@ -260,7 +284,11 @@ class PromptCheckpoints:
         ``other_machine`` (the command ran where the folder is not on this
         computer's disk, so nothing is scanned) and ``third_party_agent`` (the
         turn ran in an agent that changes files there by its own tools);
-        ``paths`` changed but have no saved copy.
+        ``paths`` changed but have no saved copy. ``lost`` is what is known of
+        the contents those files had: ``path``, ``size``, where it was read
+        ``digest``, and ``sequence``, the place of the loss among the writes of
+        the workspace. Only so many are kept, those first of which a file in
+        ``written`` (the digests and sizes the conversation wrote) may be a copy.
         """
         with self._lock():
             rows = self.all()
@@ -273,6 +301,12 @@ class PromptCheckpoints:
                 "reasons": sorted(set(held.get("reasons") or []) | reasons),
                 "paths": sorted(set(held.get("paths") or []) | set(paths))[:MAX_GAP_PATHS],
             }
+            known = {(row["path"], row["size"], row.get("digest")): row
+                     for row in (*(held.get("lost") or []), *lost)}
+            sizes = set(written.values())
+            if known:
+                value["lost"] = sorted(known.values(), key=lambda row: (
+                    row["digest"] not in written if row.get("digest") else row["size"] not in sizes))[:MAX_GAP_PATHS]
             if value != held:
                 owner["shell_gaps"] = value
                 manifest.save(self._path(str(owner["user_msg_id"])), owner)
@@ -309,6 +343,21 @@ class PromptCheckpoints:
         return sorted({
             reason for row in rows for turn, reasons in (row.get("no_snapshots") or {}).items()
             if turn_ids is None or turn in turn_ids for reason in reasons})
+
+    def lost_contents(self, since: int) -> list[dict]:
+        """What :meth:`note_shell_gaps` was told of the contents lost after ``since``, a workspace sequence.
+
+        What was lost before a prompt was not there when it arrived, so going
+        back to it takes nothing away.
+        """
+        return [lost for row in self.all() for lost in (row.get("shell_gaps") or {}).get("lost") or []
+                if lost["sequence"] > since]
+
+    def began_at(self, ids: Iterable[str]) -> int:
+        """The workspace sequence at which the first of these prompts, or of the prompts of these turns, arrived."""
+        ids = set(ids)
+        return min((int(row.get("captured_sequence") or 0) for row in self.all()
+                    if not ids.isdisjoint([row.get("user_msg_id"), *(row.get("turn_ids") or [])])), default=0)
 
     def store_bytes_blob(self, data: bytes) -> str:
         """Persist raw bytes into the shared blob store and return the hex digest."""
@@ -492,10 +541,10 @@ class PromptCheckpoints:
 def _one_listing_per_file(files: dict, seen: dict[str, str] | None = None) -> dict:
     """A checkpoint's listing with one entry per file, under its recorded path.
 
-    A file an older record lists under several Windows spellings keeps the
-    entry read earliest: that is the state before the turn's first edit.
+    A file an older record lists under several spellings keeps the entry
+    read earliest: that is the state before the turn's first edit.
     """
-    if os.name != "nt":
+    if not has_two_spellings(files):
         return files
     seen = {} if seen is None else seen
     return _read_earliest(((recorded_path(path, seen), entry) for path, entry in files.items()), seen)
@@ -617,7 +666,7 @@ def _read_writers(path: str) -> tuple[dict[str, int], dict[str, int]]:
 
 
 def _earlier_writers_files(path: str) -> list[Path]:
-    """Files named after a path as given, before Windows spellings were compared."""
+    """Files named after a path as given, before the spellings of one file were compared."""
     return sorted(_earlier_writers_files_named(path) - {_writers_file(path)})
 
 
@@ -682,7 +731,9 @@ def written_since(paths: Iterable[str], sequence: int) -> dict[str, set[str]]:
         return {}
     found = {}
     for path in paths:
-        if _writers_file_named(os.path.normcase(path)).name in listed or any(
+        # On Windows ``path_key`` asks the disk how it spells the path, which here is known.
+        own = _writers_file_named(os.path.normcase(path)) if os.name == "nt" else _writers_file(path)
+        if own.name in listed or any(
                 file.name in listed for file in _earlier_writers_files_named(path)):
             if sessions := {session for session, _ in writers_after(path, sequence)}:
                 found[path] = sessions

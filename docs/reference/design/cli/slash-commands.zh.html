@@ -13,11 +13,13 @@
 <tr><th scope="row">L2 mcp</th><td>已连接服务器的 <code translate="no">list_prompts()</code></td><td>MCP 服务器</td><td>会话重连、<code translate="no">/api/commands?refresh=mcp</code></td></tr>
 <tr><th scope="row">L3 skill</th><td><code translate="no">~/.openprogram/skills/&lt;name&gt;/SKILL.md</code>；项目的技能在<a href="../integrations/extensions/skills-and-plugins.zh.html#project-skills">受信任</a>之后加入</td><td>skill 作者、用户</td><td>watcher</td></tr>
 <tr><th scope="row">L4 user</th><td><code translate="no">~/.openprogram/commands/**/*.md</code></td><td>当前用户</td><td>watcher</td></tr>
-<tr><th scope="row">L5 project</th><td><code translate="no">&lt;project&gt;/.openprogram/commands/**/*.md</code></td><td>项目维护者</td><td>watcher</td></tr>
+<tr><th scope="row">L5 project</th><td><code translate="no">&lt;project&gt;/.openprogram/commands/**/*.md</code>，每个文件在<a href="../runtime/security/security-architecture.zh.html#project-files">受信任</a>之后加入</td><td>项目维护者</td><td>watcher</td></tr>
 </tbody>
 </table>
 <ul>
 <li>项目的命令文件和技能只属于该项目的对话：<code translate="no">/api/commands</code> 接受 <code translate="no">session_id</code> 或 <code translate="no">project_id</code>。Worker 自己所在的文件夹从不读取。</li>
+<li>项目里未受信任的命令文件不进入任何列表，也不遮盖同名命令。输入它的名称时，<code translate="no">invoke</code>（<code translate="no">kind: untrusted</code>）和对话消息（错误 <code translate="no">command_untrusted</code>）都会拒绝并说明怎样信任它，消息不启动轮次。</li>
+<li><code translate="no">/task</code>、<code translate="no">/spawn</code>、<code translate="no">/merge</code> 和 <code translate="no">/compact</code> 直接从消息文本读取，任何文件都不能占用它们。</li>
 <li>同名时后面的层胜出。被覆盖的命令仍可用 <code translate="no">/(plugin)name</code>、<code translate="no">/(mcp:linear)name</code>、<code translate="no">/(skill)name</code>、<code translate="no">/(user)name</code>、<code translate="no">/(project)name</code> 调用。</li>
 <li>客户端或 Worker 自己运行的名称列在 <code translate="no">runtime/commands/own_names.py</code>；<code translate="no">test_own_command_names.py</code> 将它与各客户端的列表比较。插件的命令或技能使用其中的名称时为 <code translate="no">/&lt;plugin&gt;:&lt;name&gt;</code>，<a href="../../session-import.zh.html#setup">导入</a>时则选用空闲名称。</li>
 <li>同一来源内，相同 realpath 只加载一次。</li>
@@ -156,7 +158,7 @@ Source: .openprogram/commands/review.md</pre>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">输入</th><th scope="col">规则</th></tr></thead>
 <tbody>
-<tr><th scope="row">命令文件</th><td><code translate="no">realpath</code> 后必须落在所扫描的受信根内（<code translate="no">~/.openprogram/</code>、<code translate="no">&lt;project&gt;/.openprogram/</code>）</td></tr>
+<tr><th scope="row">命令文件</th><td><code translate="no">realpath</code> 后必须落在所扫描的受信根内（<code translate="no">~/.openprogram/</code>、<code translate="no">&lt;project&gt;/.openprogram/</code>）；项目的命令文件只在用户信任的正是这段文本时才有效</td></tr>
 <tr><th scope="row">YAML</th><td><code translate="no">yaml.safe_load</code></td></tr>
 <tr><th scope="row">Glob</th><td><code translate="no">fnmatch</code>；禁用 <code translate="no">..</code> 和绝对路径</td></tr>
 <tr><th scope="row"><code translate="no">!</code> 块</th><td>除非 <code translate="no">commands.allow_shell: true</code> 否则关闭；MCP 上下文中关闭；2 秒超时；禁 fork 炸弹；stdout 上限 64 KB</td></tr>

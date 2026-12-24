@@ -32,7 +32,7 @@ def _clients() -> dict[str, set[str]]:
         | _found(f"{commands}/workCommands.ts", r"^    case '/([a-z_-]+)'"),
         "Rich REPL": {word for name, aliases, _hint, _about in _BUILTIN_SPECS for word in (name, *aliases)},
         "channels": {command.removeprefix("/") for command in COMMANDS},
-        # interfaces/server/chat_input.py
+        # runtime/conversation/turn_admission/chat_input.py
         "chat text": {"task", "spawn", "merge", "compact"},
     }
 

@@ -215,7 +215,8 @@ def test_another_process_writes_between_two_batches(make_store, monkeypatch):
         SessionNodeWriter(other, SID).append(
             Call(id=f"theirs{next(theirs)}", role="code", name="x", caller="ROOT"))
 
-    monkeypatch.setattr(session_node_writer.time, "sleep", meanwhile)
+    # The writer's own ``time``: another thread of this process that sleeps writes nothing here.
+    monkeypatch.setattr(session_node_writer, "time", SimpleNamespace(time=time.time, sleep=meanwhile))
     monkeypatch.setattr(session_node_writer, "BATCH_NODES", 10)
     SessionNodeWriter(store, SID).append_many(
         [Call(id=f"n{i}", role="code", name="x", caller="ROOT") for i in range(35)])

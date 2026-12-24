@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import subprocess
 import sys
 import threading
 import time
@@ -166,3 +167,32 @@ def test_a_collection_at_any_line_of_the_waiting_thread_does_not_block_it():
     thread.start()
     thread.join(10)
     assert not thread.is_alive() and len(looks) == 5
+
+
+def test_a_collection_inside_the_performance_log_does_not_wait_for_it(tmp_path):
+    """The collector may run in a thread that holds the locks a line needs."""
+    code = f"""
+import gc, sys, threading, time
+from pathlib import Path
+from openprogram.interfaces.server.server_runtime import collection_pauses
+from openprogram.operations.diagnostics.performance_log import PerfLog
+
+log = PerfLog(Path({str(tmp_path / "performance.jsonl")!r}))
+watch = collection_pauses.PauseLog(log.record, threshold=0)
+threading.Thread(target=watch.run, daemon=True).start()
+gc.callbacks.append(watch)
+for lock in (log._lock, log._queue.mutex):
+    with lock:
+        gc.collect()
+        gc.collect()
+watch.stop()
+end = time.monotonic() + 20
+while time.monotonic() < end:
+    log.flush()
+    if log.path.exists() and log.path.read_text().count('"gc"') >= 4:
+        sys.exit(0)
+    time.sleep(0.01)
+sys.exit("the collections were not recorded")
+"""
+    done = subprocess.run([sys.executable, "-c", code], timeout=60, capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr

@@ -8,6 +8,9 @@ the command's exact text, which matches that text only.
 """
 from __future__ import annotations
 
+import os
+import time
+
 import pytest
 
 from openprogram.host._platform import command_shell
@@ -234,7 +237,9 @@ CMD_DELETES = [
     "if 1 equ 1 rd /s /q x", "if errorlevel 1 rd /s /q x", "if exist x (rd /s /q x)", "if exist x (echo a) else rd /s /q x",
     "cd /d x && if exist b rd /s /q b", "call rd /s /q x", "@call rd /s /q x", "for %i in (a b) do rd /s /q %i",
     "for %i in (a b) do @if exist %i rd /s /q %i", "for /f %i in ('rd /s /q x') do echo %i", 'start "" /b rd /s /q x',
-    "start /wait /d C:\\ rd /s /q x", "rd x/s/q", "rd /s /q ^\n x", 'cmd /c "if exist x rd /s /q x"',
+    "start /wait /d C:\\ rd /s /q x", "rd x/s/q", "rd /s /q ^\n x",
+    pytest.param('cmd /c "if exist x rd /s /q x"',
+                 marks=pytest.mark.skipif(os.name != "nt", reason="cmd is a program that starts another on Windows only")),
 ]
 
 
@@ -274,6 +279,50 @@ def test_an_apostrophe_in_a_comment_or_a_here_document_hides_no_command(monkeypa
     use_shell(monkeypatch, BASH)
     assert decide(command, deny=["bash(rm -rf *)"])[0] == "deny"
     assert decide(command.replace("rm -rf", "ls"), deny=["bash(rm -rf *)"]) == (None, None)
+
+
+@pytest.mark.parametrize("command", [
+    # ``#`` in the middle of a word begins no comment, so the quotes after it count.
+    "echo \\ #'\n' ; rm -rf x #'", "echo a\\;#'\n'; rm -rf x '", "echo a\\&#'\n'; rm -rf x '",
+    "echo a\\\n#'\n'; rm -rf x '", "echo $(true)#'\n'; rm -rf x '", "echo a\u00a0#'\n'; rm -rf x '",
+    "echo ${x:- #'\n'}; rm -rf x; echo '", "echo `true #`'\n'; rm -rf x '",
+    "echo a\\;#'\n'$(rm -rf x)'", "echo a\\;#'\n'`rm -rf x`'",
+    # Here it does begin one, and an apostrophe in it opens no string.
+    "echo a\\\\ # it's\nrm -rf x\n# it's", "echo \\\n# it's\nrm -rf x\n# it's", "(ls)# it's\nrm -rf x\n# it's",
+    "# a\\\n# it's\nrm -rf x\n# it's",
+    # Both in one command.
+    "# it's\necho a\\;#'\n'; rm -rf x '",
+    # After an escaped ``<`` no here-document follows.
+    "cat <<A\nit's\nA\necho \\<<B\nrm -rf x\nB\n# it's",
+])
+def test_an_escaped_separator_before_a_number_sign_hides_no_command(monkeypatch, command):
+    use_shell(monkeypatch, BASH)
+    for rules in ({"deny": ["bash(rm:*)"]}, {"deny": ["bash(rm -rf *)"]}):
+        assert decide(command, **rules)[0] == "deny"
+    assert decide(command, ask=["bash(rm:*)"])[0] == "ask"
+    assert decide(command.replace("rm -rf", "ls"), deny=["bash(rm:*)"]) == (None, None)
+
+
+def test_nested_comments_are_read_in_reasonable_time():
+    from openprogram.runtime.permissions.rule import _shell_deny_candidates
+
+    began = time.monotonic()
+    _shell_deny_candidates("$(# '\n' " * 60 + "ls" + ")" * 60)
+    assert time.monotonic() - began < 5
+
+
+@pytest.mark.parametrize("shell", ["powershell", "cmd"])
+def test_an_escaped_quote_hides_no_command(shell):
+    from openprogram.runtime.permissions.rule import _canonical_shell, pattern_matches
+
+    commands = {
+        "powershell": ["echo `' ; git push ; echo `'", 'echo `" ; git push ; echo `"', "echo a`;#'\n'; git push '"],
+        "cmd": ['echo ^" & git push & rem "', 'echo ^^^" & git push & rem ^"', 'echo "a^" & git push'],
+    }[shell]
+    for command in commands:
+        value = _canonical_shell(command, shell)
+        assert pattern_matches("git push:*", value), command
+        assert not pattern_matches("git pull:*", value), command
 
 
 @pytest.mark.parametrize("tool,kind", [("run_command", ""), ("List the folder", "execute")])

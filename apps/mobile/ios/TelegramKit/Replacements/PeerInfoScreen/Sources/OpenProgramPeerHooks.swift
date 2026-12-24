@@ -19,7 +19,27 @@ public enum OpenProgramPeerHooks {
         }
     }
 
-    public static var makeAllConversationsController: (() -> ViewController)?
+    /// A computer a project is on; `hasChoice`: it can be shown apart from
+    /// the others, or be the same as another project.
+    public struct ProjectComputer {
+        public let id: String
+        public let name: String
+        public let state: String
+        public let folder: String
+        public let hasChoice: Bool
+
+        public init(id: String, name: String, state: String, folder: String, hasChoice: Bool) {
+            self.id = id
+            self.name = name
+            self.state = state
+            self.folder = folder
+            self.hasChoice = hasChoice
+        }
+    }
+
+    /// Empty as long as one computer is paired.
+    public static var projectComputers: ((EnginePeer.Id) -> [ProjectComputer])?
+    public static var openProjectComputer: ((AccountContext, NavigationController, EnginePeer.Id, String) -> Void)?
     public static var openServerSettings: ((AccountContext, NavigationController) -> Void)?
     public static var openChatTurnSettings: ((AccountContext, NavigationController, EnginePeer.Id, Int64?) -> Void)?
     public static var openChatChanges: ((AccountContext, NavigationController, EnginePeer.Id, Int64?) -> Void)?

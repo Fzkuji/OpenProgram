@@ -45,7 +45,7 @@
 <tr><th scope="row">技能列表</th><td>每轮对话、每次上下文明细、每次技能请求</td><td>只有来源里某个目录或 <code translate="no">SKILL.md</code> 自上次遍历后变了才重新遍历：0.1 毫秒，原来 370 个目录、两个技能要 12 毫秒</td></tr>
 <tr><th scope="row">提供方属于哪家公司</th><td>每查一条已存凭据一次，一次模型列表里几十次</td><td>规整后的目录保留到目录变化为止，配置文件只在字节变化时重新解析：可用模型列表 16 毫秒，此前 62 毫秒</td></tr>
 <tr><th scope="row">分词器词表</th><td>每个 Worker 一次</td><td>在启动旁边读入（0.3 秒），不落在打开的第一个对话里</td></tr>
-<tr><th scope="row">工具输出清理</th><td>启动十分钟后一次，之后每天一次</td><td>只列出没有对话的运行共用的 <code translate="no">tool_results/</code>，删除超过 30 天的文件，不读任何对话。还有对话等待<a href="../session/conversation-record.zh.html#conversion">转换</a>时什么都不删除</td></tr>
+<tr><th scope="row">工具输出清理</th><td>启动十分钟后一次，之后每天一次</td><td>只列出没有对话的运行共用的 <code translate="no">tool_results/</code>，删除超过 30 天的文件，不读任何对话。还有对话等待<a href="../session/conversation-conversion.zh.html">转换</a>时什么都不删除</td></tr>
 </tbody>
 </table>
 

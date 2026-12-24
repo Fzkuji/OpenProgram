@@ -7,10 +7,15 @@ HTTP, platform and system-access rows, into JSON-serialisable dicts.
 """
 from __future__ import annotations
 
+import importlib
 import os
 import re
 import shutil
+import stat
 import sys
+from concurrent.futures import Future, ThreadPoolExecutor
+from contextlib import suppress
+from contextvars import copy_context
 from pathlib import Path
 from typing import Callable
 
@@ -180,12 +185,14 @@ def _check_disk_cache() -> tuple[bool, str, str]:
         if not p.exists():
             continue
         total = 0
-        for f in p.rglob("*"):
-            try:
-                if f.is_file():
-                    total += f.stat().st_size
-            except OSError:
-                continue
+        for folder, _folders, names in os.walk(p):
+            for name in names:
+                try:
+                    found = os.stat(os.path.join(folder, name))
+                except OSError:
+                    continue
+                if stat.S_ISREG(found.st_mode):
+                    total += found.st_size
         sizes[sub] = total
     if not sizes:
         return True, "disk cache", "no cache yet"
@@ -397,48 +404,85 @@ CHECKS: tuple[Callable[[], tuple[bool, str, str]], ...] = (
 )
 
 
-def run_checks() -> list[dict]:
-    """Run every check and return JSON-serialisable result list."""
-    results: list[dict] = []
-    checks: list[Callable[[], tuple[bool, str, str]]] = list(CHECKS)
-    from openprogram.host._platform import environment
+#: Of ``CHECKS``, those that wait for the disk or the network: they run beside the others.
+_WAITING = (_check_disk_cache, _check_backend_port)
 
-    platform_rows = environment.platform_environment_advisories(state_paths.get_state_dir())
-    for fn in checks:
-        try:
-            ok, label, detail = fn()
-        except Exception as e:  # never let a buggy check kill /doctor
-            ok, label, detail = False, fn.__name__, f"{type(e).__name__}: {e}"
-        results.append({"id": fn.__name__, "ok": ok, "label": label, "detail": detail})
-    # The five Runtime HTTP rows share one source inventory. Compute it once;
-    # rescanning the installed tree per row is especially costly on Defender.
+#: What the checks beside the others use, imported before they start: two threads that
+#: import packages which import each other can find one half loaded.
+_IMPORTED_FIRST = (
+    "openprogram.host._platform.command_shell",
+    "openprogram.host._platform.environment",
+    "openprogram.host.backend.local",
+    "openprogram.host.processes",
+    "openprogram.host.processes.presentation",
+    "openprogram.host.processes.unlisted",
+    "openprogram.host.sandbox",
+    "openprogram.host.security.outbound_settings",
+    "openprogram.host.security.runtime_http_audit",
+    "openprogram.host.system_access",
+    "openprogram.host.worker.ports",
+    "openprogram.operations.worker.lifecycle",
+    "openprogram.state.user.config",
+)
+
+
+def _checked(check: Callable[[], tuple[bool, str, str]], label: str) -> tuple[bool, str, str]:
     try:
-        runtime_rows = runtime_http_checks()
+        return check()
     except Exception as e:  # never let a buggy check kill /doctor
-        runtime_rows = [
-            (False, "runtime-http-registry", f"{type(e).__name__}: {e}")
-        ]
-    results.extend(
-        {"id": "runtime_http:" + label, "ok": ok, "label": label, "detail": detail}
-        for ok, label, detail in runtime_rows
-    )
-    results.extend(
-        {"id": "platform:" + label, "ok": ok, "label": label, "detail": detail}
-        for ok, label, detail in platform_rows
-    )
+        return False, label, f"{type(e).__name__}: {e}"
+
+
+def run_checks() -> list[dict]:
+    """Run every check and return JSON-serialisable result list.
+
+    No check needs another's answer. Those that start a process or read many files run
+    beside each other, and the time taken is about that of the slowest."""
+    for name in _IMPORTED_FIRST:
+        with suppress(Exception):  # the check that uses it says so in its own row
+            importlib.import_module(name)
+    from openprogram.host._platform import environment
     from openprogram.host.system_access import doctor_rows
-    results.extend(doctor_rows())
+
+    checks: list[Callable[[], tuple[bool, str, str]]] = list(CHECKS)
     # Last, after every row that existed before it, so existing ids keep
     # their order. Not in CHECKS: the self-update probe requires every CHECKS id from the
     # worker it verifies, and a worker from before this row has none. Advice,
     # like the system access rows: a failed round trip shows as INFO with its
     # reason and gates neither an upgrade nor a self-update.
-    for row_id, check in (("command_shell", _check_command_shell),
-                          ("background_commands", _check_background_commands)):
-        try:
-            ok, label, detail = check()
-        except Exception as e:  # never let a buggy check kill /doctor
-            ok, label, detail = False, row_id.replace("_", " "), f"{type(e).__name__}: {e}"
+    advice = (("command_shell", _check_command_shell), ("background_commands", _check_background_commands))
+
+    with ThreadPoolExecutor(max_workers=5 + len(_WAITING), thread_name_prefix="doctor") as pool:
+        def beside(function: Callable, *args) -> Future:
+            return pool.submit(copy_context().run, function, *args)
+
+        platform_rows = beside(environment.platform_environment_advisories, state_paths.get_state_dir())
+        runtime_rows = beside(runtime_http_checks)
+        access_rows = beside(doctor_rows)
+        advised = [(row_id, beside(_checked, check, row_id.replace("_", " "))) for row_id, check in advice]
+        waiting = {fn: beside(_checked, fn, fn.__name__) for fn in checks if fn in _WAITING}
+        # The rest compute and import: one after another, here.
+        checked = [waiting[fn] if fn in waiting else _checked(fn, fn.__name__) for fn in checks]
+
+    results: list[dict] = []
+    for fn, row in zip(checks, checked, strict=True):
+        ok, label, detail = row.result() if isinstance(row, Future) else row
+        results.append({"id": fn.__name__, "ok": ok, "label": label, "detail": detail})
+    try:
+        http_rows = runtime_rows.result()
+    except Exception as e:  # never let a buggy check kill /doctor
+        http_rows = [(False, "runtime-http-registry", f"{type(e).__name__}: {e}")]
+    results.extend(
+        {"id": "runtime_http:" + label, "ok": ok, "label": label, "detail": detail}
+        for ok, label, detail in http_rows
+    )
+    results.extend(
+        {"id": "platform:" + label, "ok": ok, "label": label, "detail": detail}
+        for ok, label, detail in platform_rows.result()
+    )
+    results.extend(access_rows.result())
+    for row_id, row in advised:
+        ok, label, detail = row.result()
         results.append({"id": row_id, "ok": True, "label": label, "detail": detail,
                         "optional": True, "status": "granted" if ok else "failed"})
     return results

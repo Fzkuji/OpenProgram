@@ -1,0 +1,139 @@
+The menu of the Send button has no "Schedule Message" and no "Send When
+Online": the computer runs a turn when the message arrives. It has no "Move
+Caption Up" either: the computer does not keep where a caption stands.
+
+--- a/Sources/ChatSendMessageContextScreen.swift
++++ b/Sources/ChatSendMessageContextScreen.swift
+@@ -483,28 +483,12 @@
+             }
+             
+             var reminders = false
+-            var isSecret = false
+-            var canSchedule = false
+             var canMakePaidContent = false
+             var currentPrice: Int64?
+             switch component.params {
+             case let .sendMessage(sendMessage):
+                 if let peerId = component.peerId {
+                     reminders = peerId == component.context.account.peerId
+-                    isSecret = peerId.namespace == Namespaces.Peer.SecretChat
+-                    canSchedule = !isSecret
+-                }
+-                if sendMessage.isScheduledMessages {
+-                    canSchedule = false
+-                }
+-                if sendMessage.hasTimers {
+-                    canSchedule = false
+-                }
+-                if let _ = sendMessage.sendPaidMessageStars {
+-                    canSchedule = false
+-                }
+-                if sendMessage.isMonoforum {
+-                    canSchedule = false
+                 }
+                 canMakePaidContent = sendMessage.canMakePaidContent
+                 currentPrice = sendMessage.currentPrice
+@@ -513,51 +497,7 @@
+             }
+             
+             var items: [ContextMenuItem] = []
+-            
+-            let canAdjustMediaCaptionPosition: Bool
+-            switch component.params {
+-            case let .sendMessage(sendMessage):
+-                if case .media = mediaPreview?.layoutType {
+-                    canAdjustMediaCaptionPosition = sendMessage.mediaCaptionIsAbove != nil
+-                } else {
+-                    canAdjustMediaCaptionPosition = false
+-                }
+-            case .editMessage:
+-                if case .media = mediaPreview?.layoutType {
+-                    canAdjustMediaCaptionPosition = textString.length != 0
+-                } else {
+-                    canAdjustMediaCaptionPosition = false
+-                }
+-            }
+             
+-            if canAdjustMediaCaptionPosition, textString.length != 0 {
+-                let mediaCaptionIsAbove = self.mediaCaptionIsAbove
+-                items.append(.action(ContextMenuActionItem(
+-                    id: AnyHashable("captionPosition"),
+-                    text: mediaCaptionIsAbove ? presentationData.strings.Chat_SendMessageMenu_MoveCaptionDown : presentationData.strings.Chat_SendMessageMenu_MoveCaptionUp,
+-                    icon: { _ in
+-                        return nil
+-                    }, iconAnimation: ContextMenuActionItem.IconAnimation(
+-                        name: !mediaCaptionIsAbove ? "message_preview_sort_above" : "message_preview_sort_below"
+-                    ), action: { [weak self] _, _ in
+-                        guard let self, let component = self.component else {
+-                            return
+-                        }
+-                        self.mediaCaptionIsAbove = !self.mediaCaptionIsAbove
+-                        switch component.params {
+-                        case let .sendMessage(sendMessage):
+-                            sendMessage.mediaCaptionIsAbove?.1(self.mediaCaptionIsAbove)
+-                        case let .editMessage(editMessage):
+-                            editMessage.mediaCaptionIsAbove?.1(self.mediaCaptionIsAbove)
+-                        }
+-                        if !self.isUpdating {
+-                            self.state?.updated(transition: .spring(duration: 0.35))
+-                        }
+-                    }
+-                )))
+-                
+-                items.append(.separator)
+-            }
+             if case let .sendMessage(sendMessage) = component.params, let aiRewrite = sendMessage.aiRewrite {
+                 // A setting of the chat rather than a way to send, so it goes first, apart from the sends: while the
+                 // chat rewrites what is sent, turning that off; otherwise the AI Editor, once the menu is gone.
+@@ -601,51 +541,6 @@
+                             )
+                             
+                             component.sendMessage(.silently, sendParameters)
+-                            self.environment?.controller()?.dismiss()
+-                        }
+-                    )))
+-                    
+-                    if sendMessage.canSendWhenOnline && canSchedule {
+-                        items.append(.action(ContextMenuActionItem(
+-                            id: AnyHashable("whenOnline"),
+-                            text: environment.strings.Conversation_SendMessage_SendWhenOnline,
+-                            icon: { theme in
+-                                return generateTintedImage(image: UIImage(bundleImageName: "Chat/Input/Menu/WhenOnlineIcon"), color: theme.contextMenu.primaryColor)
+-                            }, action: { [weak self] _, _ in
+-                                guard let self, let component = self.component else {
+-                                    return
+-                                }
+-                                self.animateOutToEmpty = true
+-                                
+-                                let sendParameters = ChatSendMessageActionSheetController.SendParameters(
+-                                    effect: self.selectedMessageEffect.flatMap({ ChatSendMessageActionSheetController.SendParameters.Effect(id: $0.id) }),
+-                                    textIsAboveMedia: self.mediaCaptionIsAbove
+-                                )
+-                                
+-                                component.sendMessage(.whenOnline, sendParameters)
+-                                self.environment?.controller()?.dismiss()
+-                            }
+-                        )))
+-                    }
+-                }
+-                if canSchedule {
+-                    items.append(.action(ContextMenuActionItem(
+-                        id: AnyHashable("schedule"),
+-                        text: reminders ? environment.strings.Conversation_SendMessage_SetReminder: environment.strings.Conversation_SendMessage_ScheduleMessage,
+-                        icon: { theme in
+-                            return generateTintedImage(image: UIImage(bundleImageName: "Chat/Input/Menu/ScheduleIcon"), color: theme.contextMenu.primaryColor)
+-                        }, action: { [weak self] _, _ in
+-                            guard let self, let component = self.component else {
+-                                return
+-                            }
+-                            self.animateOutToEmpty = true
+-                            
+-                            let sendParameters = ChatSendMessageActionSheetController.SendParameters(
+-                                effect: self.selectedMessageEffect.flatMap({ ChatSendMessageActionSheetController.SendParameters.Effect(id: $0.id) }),
+-                                textIsAboveMedia: self.mediaCaptionIsAbove
+-                            )
+-                            
+-                            component.schedule(sendParameters)
+                             self.environment?.controller()?.dismiss()
+                         }
+                     )))

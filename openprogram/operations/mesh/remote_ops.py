@@ -23,9 +23,7 @@ from typing import Any
 from openprogram.host._platform.filesystem import drive_path, is_directory_link, renamed_by_windows, replace_file
 from openprogram.host._platform.process_ownership import ProcessTreeOwner, run_with_deadline
 from openprogram.host._platform.ripgrep import ripgrep
-from openprogram.host.sandbox.recoverable_delete import SHIMS_ENV, bind_trash_scope, prepare_child_env
 from openprogram.operations.mesh.coordinator import _MAX_HOPS, MeshCoordinator, MeshCoordinatorError
-from openprogram.state.files.patch_line_endings import with_crlf_of_files
 from openprogram.state.files.search_scope import SearchScope, SearchTimeout, file_type_endings, rg_file_type
 from openprogram.state.files.text_encoding import NOT_UTF_8, UndecodableText, decoded, decoded_or_none, file_text
 from openprogram.state.mesh_state import MeshStateStore
@@ -1048,7 +1046,11 @@ def _local_argv(command: list[str], env: dict[str, str], root: Path) -> tuple[li
     refuses the byte transfer, which is nothing else.
     """
     if sys.platform != "win32":
-        if env.get(SHIMS_ENV) and len(command) == 3 and command[:2] == ["/bin/sh", "-lc"]:
+        if len(command) == 3 and command[:2] == ["/bin/sh", "-lc"]:
+            from openprogram.host.sandbox.recoverable_delete import SHIMS_ENV
+
+            if not env.get(SHIMS_ENV):
+                return command, env, root
             # A login shell sets PATH again, with the system's rm in front.
             command = [*command[:2], f'PATH="${SHIMS_ENV}:$PATH"; export PATH\n{command[2]}']
         return command, env, root
@@ -1110,6 +1112,8 @@ def _env_with_trash(env: dict[str, str], trash: Any, sender: str) -> dict[str, s
     sent = trash.get("origin") if isinstance(trash.get("origin"), dict) else {}
     origin = {key: str(sent[key])[:200] for key in ("kind", "session_id", "run_id", "job_id", "task_id", "title")
               if sent.get(key)}
+    from openprogram.host.sandbox.recoverable_delete import bind_trash_scope, prepare_child_env
+
     with bind_trash_scope(f"mesh-{trash['owner']}", str(trash["run"]), **origin, node_id=sender):
         return prepare_child_env(env) or env
 
@@ -1513,6 +1517,8 @@ def _apply_git_patch(workdir: str | None, patch_text: str | None) -> bool:
     if applies(patch_text, "--check"):
         return applies(patch_text)
     # The peer's files can have LF lines where this computer's have CRLF.
+    from openprogram.state.files.patch_line_endings import with_crlf_of_files
+
     adapted = with_crlf_of_files(patch_text, root)
     return adapted is not None and applies(adapted, "--check") and applies(adapted)
 

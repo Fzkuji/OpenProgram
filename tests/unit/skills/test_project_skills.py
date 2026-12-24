@@ -15,10 +15,11 @@ from types import SimpleNamespace
 import pytest
 
 from openprogram.extensions.skills import loader, trust
+from openprogram.interfaces.project_files import project_files
 from openprogram.runtime import extension_link
 from openprogram.runtime.context.prompt_assembly import components
 from openprogram.runtime.execution import run_control
-from openprogram.state.safeguards import extension_supply_chain as pins
+from openprogram.state.safeguards import extension_supply_chain as pins, project_files as project_file_trust
 from tests.support.conversations import put_in_project
 
 
@@ -27,6 +28,12 @@ def write(root: Path, name: str, description: str = "", body: str = "steps") -> 
     md.parent.mkdir(parents=True, exist_ok=True)
     md.write_text(f"---\nname: {name}\ndescription: {description or name}\n---\n\n{body}\n", encoding="utf-8")
     return md
+
+
+def written_long_ago(root: Path) -> None:
+    """Give everything below ``root`` a change time that no later change can share (``loader.change_time``)."""
+    for path in [root, *root.rglob("*")]:
+        os.utime(path, (1_700_000_000, 1_700_000_000))
 
 
 def trust_all(folder: Path) -> None:
@@ -103,10 +110,8 @@ def test_two_conversations_of_one_worker_are_offered_their_own_projects_skills(w
 
 def test_the_list_is_the_same_text_until_a_skill_changes_and_costs_no_walk(worker, monkeypatch):
     trust_all(worker.folders["alpha"])
-    # A change time of just now does not yet tell a later change apart.
-    skills = worker.folders["alpha"] / "skills"
-    for path in [skills, *skills.rglob("*")]:
-        os.utime(path, (1_700_000_000, 1_700_000_000))
+    for folder in (worker.state, *worker.folders.values()):
+        written_long_ago(folder)
     first = block("s-alpha")
     counts = {"walk": 0, "pins read": 0}
     real_walk, real_loads = loader.os.walk, pins.json.loads
@@ -257,6 +262,8 @@ def test_commands_of_a_project_belong_to_its_conversations(worker):
     (alpha / ".openprogram" / "commands").mkdir(parents=True, exist_ok=True)
     (alpha / ".openprogram" / "commands" / "ship.md").write_text("ship $OPENPROGRAM_CWD\n", encoding="utf-8")
     (alpha / ".openprogram" / "commands" / "binary.md").write_bytes(b"\xff\xfe\x00")  # takes no other away
+    for file in project_files(alpha):
+        project_file_trust.trust(file.kind, file.path, file.sha256)
 
     def names(project=None):
         return {c.name for c in registry.list_all(project=project)}

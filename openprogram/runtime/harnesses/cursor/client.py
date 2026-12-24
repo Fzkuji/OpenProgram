@@ -74,15 +74,18 @@ _found: tuple[Optional[str], float] = (None, 0.0)
 def binary_path() -> Optional[str]:
     """The ``cursor-agent`` to run, or None when this computer has none; a miss is looked
     for again after a while."""
+    from openprogram.runtime.harnesses.claude_code.client import login_path_unchanged_since
     global _found
     configured = os.environ.get("CURSOR_AGENT_BINARY")
     if configured:
         return configured if Path(configured).is_file() else None
     path, at = _found
-    if path and Path(path).is_file():
-        return path
-    if at and path is None and time.monotonic() - at < _MISSING_SECONDS:
-        return None
+    if login_path_unchanged_since(at):
+        if path and Path(path).is_file():
+            return path
+        if path is None and time.monotonic() - at < _MISSING_SECONDS:
+            return None
+    looked = time.monotonic()
     path = shutil.which("cursor-agent") or _login_shell_which("cursor-agent")
     if path is None:
         if sys.platform == "win32":
@@ -91,7 +94,7 @@ def binary_path() -> Optional[str]:
         else:
             local = Path.home() / ".local" / "bin" / "cursor-agent"
         path = str(local) if local.is_file() else None
-    _found = (path, time.monotonic())
+    _found = (path, looked)
     return path
 
 
@@ -123,6 +126,10 @@ def command(binary: str) -> list[str]:
 
 def binary_version(binary: str) -> str:
     """``cursor-agent --version`` (``2025.09.18-7ae6800``), which needs no sign-in."""
+    return launch.ask_version(binary, _ask_version)
+
+
+def _ask_version(binary: str) -> str:
     from openprogram.host._platform.process_ownership import run_with_deadline
     try:
         out = run_with_deadline([*command(binary), "--version"], text=True, errors="replace", timeout=20,

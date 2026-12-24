@@ -8,9 +8,10 @@ from openprogram.models.providers.catalog.sources import models_dev
 
 
 @pytest.fixture(autouse=True)
-def _keep_mem_cache():
+def _keep_mem_cache(monkeypatch):
     """These tests empty the in-memory catalogue; the next test gets it back,
     or its first catalogue read would start a background refresh."""
+    monkeypatch.delenv("OPENPROGRAM_NO_CATALOGUE_FETCH")  # the client is a stand-in here
     saved = dict(models_dev._cache)
     yield
     models_dev._cache.clear()
@@ -32,6 +33,23 @@ def _age(path, seconds):
 
     then = time.time() - seconds
     os.utime(path, (then, then))
+
+
+def test_a_process_told_not_to_fetch_asks_nobody_and_keeps_its_copy(tmp_path, monkeypatch):
+    cache = tmp_path / "models_dev.json"
+    monkeypatch.setattr(models_dev, "_disk_cache_path", lambda: cache)
+    asked = []
+    monkeypatch.setattr(models_dev.safe_http, "safe_client", asked.append)
+    monkeypatch.setenv("OPENPROGRAM_NO_CATALOGUE_FETCH", "1")
+    _reset_mem_cache()
+    assert models_dev._load() == {} and not cache.exists()
+
+    cache.write_text(json.dumps({"openai": {"models": {}}}), encoding="utf-8")
+    _age(cache, models_dev._TTL_SECONDS + 60)
+    _reset_mem_cache()
+    monkeypatch.setattr(models_dev, "_start_background_refresh", lambda: models_dev._refresh_cache())
+    assert "openai" in models_dev._load() and "openai" in models_dev._load()
+    assert asked == []
 
 
 def test_a_disk_cache_fetched_within_the_hour_starts_no_refresh(tmp_path, monkeypatch):

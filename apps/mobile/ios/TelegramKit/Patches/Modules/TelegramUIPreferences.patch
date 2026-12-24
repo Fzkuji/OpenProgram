@@ -1,0 +1,34 @@
+The total of unread chats counts a conversation once: an agent's are in the
+projects as well. Nothing else differs from Telegram's file.
+
+--- a/Sources/RenderedTotalUnreadCount.swift
++++ b/Sources/RenderedTotalUnreadCount.swift
+@@ -7,13 +7,18 @@
+     case filtered
+ }
+ 
++/// An agent's conversations are in the projects as well, whose rows make the total.
++private func tagsOfTotal(_ settings: InAppNotificationSettings) -> EnginePeerSummaryCounterTags {
++    return settings.totalUnreadCountIncludeTags.subtracting(.bot)
++}
++
+ public func renderedTotalUnreadCount(inAppSettings: InAppNotificationSettings, totalUnreadState: EngineChatListTotalUnreadState) -> (Int32, RenderedTotalUnreadCountType) {
+     let type: RenderedTotalUnreadCountType
+     switch inAppSettings.totalUnreadCountDisplayStyle {
+         case .filtered:
+             type = .filtered
+     }
+-    return (totalUnreadState.count(for: inAppSettings.totalUnreadCountDisplayStyle.category, in: inAppSettings.totalUnreadCountDisplayCategory.statsType, with: inAppSettings.totalUnreadCountIncludeTags), type)
++    return (totalUnreadState.count(for: inAppSettings.totalUnreadCountDisplayStyle.category, in: inAppSettings.totalUnreadCountDisplayCategory.statsType, with: tagsOfTotal(inAppSettings)), type)
+ }
+ 
+ public func renderedTotalUnreadCount(accountManager: AccountManager<TelegramAccountManagerTypes>, engine: TelegramEngine) -> Signal<(Int32, RenderedTotalUnreadCountType), NoError> {
+@@ -35,7 +40,7 @@
+             case .filtered:
+                 type = .filtered
+         }
+-        return (totalReadCounters.count(for: inAppSettings.totalUnreadCountDisplayStyle.category, in: inAppSettings.totalUnreadCountDisplayCategory.statsType, with: inAppSettings.totalUnreadCountIncludeTags), type)
++        return (totalReadCounters.count(for: inAppSettings.totalUnreadCountDisplayStyle.category, in: inAppSettings.totalUnreadCountDisplayCategory.statsType, with: tagsOfTotal(inAppSettings)), type)
+     }
+     |> distinctUntilChanged(isEqual: { lhs, rhs in
+         return lhs == rhs

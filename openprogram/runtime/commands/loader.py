@@ -8,6 +8,9 @@ Path safety: ``realpath`` is resolved and the result must live under
 one of the trusted roots (user state dir or the project's folder). Symlinks
 pointing outside are dropped. Directory traversal in glob patterns
 (``..``) is prevented by anchoring ``Path.rglob`` at the trusted root.
+
+A project's command file is a prompt somebody else wrote. Until the person
+trusts its text it is no command (``state.safeguards.project_files``).
 """
 from __future__ import annotations
 
@@ -16,7 +19,7 @@ from pathlib import Path
 from typing import Iterable
 
 from openprogram.state.files.text_encoding import text_or_none
-from openprogram.state.store.project import folder_trust
+from openprogram.state.safeguards.project_files import ProjectFile
 
 from .frontmatter import ParsedCommand, parse
 
@@ -27,6 +30,7 @@ class LoadedCommand:
     source: str                # "user" | "project"
     source_label: str          # short tag for the UI ("(user)", "(project)")
     path: str                  # absolute file path (for diagnostics)
+    text: str                  # the whole file, front matter included
 
 
 def user_commands_dir() -> Path:
@@ -65,15 +69,13 @@ def _safe_iter(root: Path) -> Iterable[Path]:
 def _load_dir(root: Path, source: str, label: str) -> list[LoadedCommand]:
     out: list[LoadedCommand] = []
     for md in _safe_iter(root):
-        # A project's command is a text somebody else may have written into the repository.
-        if source == "project" and not folder_trust.allows(md):
-            continue
+        # One file that is no text must not take the other commands away.
         text = text_or_none(md)
         if text is None:
             continue
         spec = parse(text, default_name=md.stem)
         out.append(LoadedCommand(
-            spec=spec, source=source, source_label=label, path=str(md.resolve()),
+            spec=spec, source=source, source_label=label, path=str(md.resolve()), text=text,
         ))
     return out
 
@@ -82,10 +84,32 @@ def load_user() -> list[LoadedCommand]:
     return _load_dir(user_commands_dir(), "user", "(user)")
 
 
-def load_project(project: Path) -> list[LoadedCommand]:
+def _in_project(project: Path) -> list[LoadedCommand]:
     root = project_commands_dir(project)
     # A repository can hold links: one out of the project is not its folder,
     # and following it could walk any part of this computer.
     if not root.is_dir() or not root.resolve().is_relative_to(Path(project).resolve()):
         return []
     return _load_dir(root, "project", "(project)")
+
+
+def _project_file(command: LoadedCommand) -> ProjectFile:
+    return ProjectFile("command", command.spec.name, command.path, command.text, command.spec.description)
+
+
+def project_files(project: Path) -> list[ProjectFile]:
+    """Every command file of a project, trusted or not."""
+    return [_project_file(command) for command in _in_project(project)]
+
+
+def load_project(project: Path) -> list[LoadedCommand]:
+    """The commands of a project whose text the person trusts."""
+    return [command for command in _in_project(project) if _project_file(command).refusal is None]
+
+
+def refusal(name: str, project: Path) -> str | None:
+    """Why ``name`` (or an alias) is no command, when a file of the project defines it."""
+    name = name.removeprefix("(project)")
+    return next((why for command in _in_project(project)
+                 if name == command.spec.name or name in command.spec.aliases
+                 if (why := _project_file(command).refusal) is not None), None)

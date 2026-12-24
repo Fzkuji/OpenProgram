@@ -52,7 +52,7 @@ def test_timeout_counts_every_scheduled_trial_even_before_admission():
 
 def _worker(home, task, mode):
     subprocess.run(
-        [sys.executable, "-I", "-B", str(scenarios.WORKER), mode, str(scenarios.ROOT), task, "0", ""],
+        scenarios.worker_command(mode, scenarios.ROOT, task, 0),
         cwd=home, env=scenarios.worker_environment(home.resolve()), timeout=30, check=True,
     )
     if mode == "score":

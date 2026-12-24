@@ -38,7 +38,7 @@
 - 移动、重命名、拆分文件这类结构改动在自己的 worktree 里做完，测试通过后一次合入 `dev`；不要在共享 index 里长期留着暂存的重命名或半成品。
 - worktree 里的提交不经过 hook。worktree 干净后用 `.venv/bin/python -m scripts.testing.gate --merge <branch>` 合入 `dev`：它构建合并提交、运行受影响测试（包含文档检查），通过后把 `dev` 快进过去；不要直接 `git merge`。中途想先看结果，在 worktree 里运行 `python -m scripts.testing.affected_tests --base dev --run`（没有未提交改动时不带 `--base` 也会按分支对比 `dev`）。
 - `~/.cache/openprogram-gate/` 下的 worktree 是 gate 自己用的，不要在里面工作，也不要删除。
-- worktree 的分支合入后就删掉 worktree（`git worktree remove`）；被放弃的也一样，分支可以留着。
+- `gate --merge` 合入后会删除该分支的 worktree，分支保留；其中有别处没有的文件或有进程在工作时不删除，并打印命令，确认后自己运行 `git worktree remove`。用其他方式合入的和被放弃的 worktree 也要删除；`gate --status` 列出工作已在 `dev` 中的 worktree。
 
 ## 分支与 GitHub 发布
 
@@ -55,7 +55,7 @@
   - **小版本** `vX.Y.Z`（Z>0）或四段热修 `vX.Y.Z.W`：
     - **纯代码发布（默认）**：`release-version.py set X.Y.Z`（或 `X.Y.Z.W`），不跑构建。脚本推送 `main` 和标签，上传代码层，签好 `channel.json`，再建好 Release 页面，用户的 App 一小时内提示更新。依赖或 App 外壳未变时使用。
     - **完整构建小版本（`--full`）**：依赖、运行时或 App 外壳有改动但不足以升中版本（`vX.(Y+1).0`）时，对三段版本号运行 `release-version.py set X.Y.Z --full`（把桌面包和安装脚本默认版本一起移到 `X.Y.Z`；四段 `vX.Y.Z.W` 不支持 `--full`）。`publish-github.sh --tag vX.Y.Z` 会自动识别桌面包版本号并跑 Release 工作流（与 `vX.Y.0` 相同），构建新安装包与运行时/外壳层，并在后台由 `scripts/release/announce-when-built.sh` 在完成后自动通知用户。
-  - **功能版本** `vX.Y.0`：留给较大的功能里程碑，自动跑 Release 工作流（无需 `--full`），构建新安装包、五个平台的运行时层和 App 外壳层。不演练，`--dry-run` 看过后直接运行 `publish-github.sh -m "…" --tag vX.Y.0`，脚本推送 `main` 和标签、启动工作流，并在本机后台留一个 `scripts/release/announce-when-built.sh`：工作流完成后它自动通知用户（`channel.json`），App 一小时内提示更新，之后没有要手动运行的命令。工作流有平台失败时，重跑那次运行即可，已发布的 Release 只补上缺的文件。
+  - **功能版本** `vX.Y.0`：留给较大的功能里程碑，自动跑 Release 工作流（无需 `--full`），构建新安装包、五个平台的运行时层和 App 外壳层。不演练，`--dry-run` 看过后直接运行 `publish-github.sh -m "…" --tag vX.Y.0`，脚本推送 `main` 和标签、启动工作流，在本机后台制作 Apple 芯片的命令行安装包（`scripts/release/build-mac-package.sh`，做完自动删除临时文件；其他平台在 GitHub 上构建），并在本机后台留一个 `scripts/release/announce-when-built.sh`：工作流完成后它自动通知用户（`channel.json`），App 一小时内提示更新，之后没有要手动运行的命令。工作流有平台失败时，重跑那次运行即可，已发布的 Release 只补上缺的文件。
   - **先预览再发功能版本**：大版本的新功能可先发到上一线的小版本作为预览，构建和打包问题都在那之前解决；功能版本只改版本号、README 和发布说明，直接发。
 - **网站**：每次发版（小版本和功能版本）脚本都会启动 `docs-pages.yml` 更新网站，不带标签的同步不更新。改版本号时 `website/index.html` 里的版本号和发版链接要一起改，否则同步会被拒绝。
 - **发布说明**（`.github/release-notes/vX.Y.Z.md`）：标题下面先写 1–8 条编号短句（`1. …`），App 的更新面板只显示这几条，不放大段文字；下面的分节给 GitHub Release 页面，每条一两句。

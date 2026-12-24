@@ -209,19 +209,3 @@ def media_item(item_type: int, *, download_param: str, key: bytes,
     return {"type": ITEM_FILE,
             "file_item": {"media": media, "file_name": name,
                           "len": str(raw_size)}}
-
-
-# ---------------------------------------------------------------------------
-# 解密后的内容 → 图片 MIME (CDN 只回 octet-stream)
-# ---------------------------------------------------------------------------
-
-def sniff_image_mime(head: bytes) -> str:
-    if head.startswith(b"\x89PNG\r\n\x1a\n"):
-        return "image/png"
-    if head.startswith(b"\xff\xd8\xff"):
-        return "image/jpeg"
-    if head[:6] in (b"GIF87a", b"GIF89a"):
-        return "image/gif"
-    if head[:4] == b"RIFF" and head[8:12] == b"WEBP":
-        return "image/webp"
-    return ""

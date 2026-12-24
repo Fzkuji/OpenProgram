@@ -236,7 +236,7 @@ openprogram channels accounts set telegram group_sessions per-user  # 或 shared
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">方向</th><th scope="col">行为</th></tr></thead>
 <tbody>
-<tr><th scope="row">接收</th><td>保存到 <code translate="no">&lt;state&gt;/channels/&lt;channel&gt;/accounts/&lt;account&gt;/attachments/</code>，每个 20 MB，列为 <code translate="no">[attachment: &lt;path&gt; (&lt;type&gt;, &lt;size&gt;)]</code>。图片也给模型，每边缩到最多 2,576 像素。没能取到的文件会留一行说明。</td></tr>
+<tr><th scope="row">接收</th><td>保存到 <code translate="no">&lt;state&gt;/channels/&lt;channel&gt;/accounts/&lt;account&gt;/attachments/</code>，每个 20 MB，列为 <code translate="no">[attachment: &lt;path&gt; (&lt;type&gt;, &lt;size&gt;)]</code>。图片也给模型，每边缩到最多 2,576 像素；iPhone 以文件发来的 HEIC 在 macOS 上会转换格式。没能取到的文件会留一行说明。</td></tr>
 <tr><th scope="row">Telegram 语音</th><td>用“设置 → 语音”里的引擎转成文字加进消息，配文保留。需要 <code translate="no">ffmpeg</code>；转写失败时这一轮会写明原因，音频文件仍在附件里。</td></tr>
 <tr><th scope="row">微信媒体</th><td>从腾讯 CDN 加密下载后解密。语音有微信转写就用转写，否则保存为模型听不了的 <code translate="no">.silk</code>。</td></tr>
 <tr><th scope="row">回复消息</th><td>被引用的文字以 <code translate="no">&gt; quoted</code> 块显示在上方（Telegram、Discord 回复；Slack 帖子）</td></tr>

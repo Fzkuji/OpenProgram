@@ -1,6 +1,58 @@
+The Contacts tab is the chat list of the agents, and a row of an agent shows
+what it is for. The agents are the account's contacts, so the list of projects
+does not add them below a short list, and nothing opens New Message, which is
+a list of contacts: a conversation is begun in its project or with its agent.
+A project and an agent open as the list of their chats, whose menu has no way
+to a page with the messages of them all. With several computers a small line
+under a row names those the project is on, or the one of the conversation
+(OpenProgramComputers, beside AvatarNode), and VoiceOver reads it with the
+title. The chat folders are the computers, as the app's server says: they are
+chosen, and nobody edits, shares, removes or reorders them, or puts a project
+into one. A tab counts a project when one of its unread conversations is on
+that computer.
+Projects and agents are the computers', so their rows are not deleted, put
+away or marked unread, by menu or swipe, and a conversation is not closed or
+ordered among the pinned ones. The search has the panes a computer can fill.
+Nothing else differs from Telegram's files.
+
 --- a/Sources/Node/ChatListNodeEntries.swift
 +++ b/Sources/Node/ChatListNodeEntries.swift
-@@ -636,15 +636,7 @@
+@@ -4,6 +4,7 @@
+ import TelegramPresentationData
+ import MergeLists
+ import AccountContext
++import AvatarNode
+ 
+ public enum ChatListNodeEntryId: Hashable {
+     case Header
+@@ -124,6 +125,8 @@
+         public internal(set) var storyState: ChatListNodeState.StoryState?
+         public internal(set) var requiresPremiumForMessaging: Bool
+         public internal(set) var displayAsTopicList: Bool
++        /// The computers the row names (OpenProgramComputers): another name is another row.
++        let computerName: String?
+         
+         init(
+             index: EngineChatList.Item.Index,
+@@ -183,6 +186,7 @@
+             self.storyState = storyState
+             self.requiresPremiumForMessaging = requiresPremiumForMessaging
+             self.displayAsTopicList = displayAsTopicList
++            self.computerName = OpenProgramComputers.name(peer.peerId, topic: threadInfo?.id)
+         }
+         
+         /// The chat side list's "All Messages" row (`ChatListItemContent.PeerData.isSideListAllThreadsItem`).
+@@ -206,6 +210,9 @@
+                 return false
+             }
+             if lhs.isSpam != rhs.isSpam {
++                return false
++            }
++            if lhs.computerName != rhs.computerName {
+                 return false
+             }
+             if lhs.presentationData !== rhs.presentationData {
+@@ -636,15 +643,7 @@
  }
  
  public func chatListNodeEntriesForView(view: EngineChatList, state: ChatListNodeState, savedMessagesPeer: EnginePeer?, foundPeers: [(EnginePeer, EnginePeer?)], hideArchivedFolderByDefault: Bool, displayArchiveIntro: Bool, mode: ChatListNodeMode, chatListLocation: ChatListControllerLocation, contacts: [ChatListContactPeer], accountPeerId: EnginePeer.Id, isMainTab: Bool) -> (entries: [ChatListNodeEntry], loading: Bool) {
@@ -28,26 +80,27 @@
              }
              self.plainTitle = title
          case let .forum(peerId):
-@@ -415,60 +415,47 @@
+@@ -415,60 +415,39 @@
          if !previewing {
              switch self.location {
              case let .chatList(groupId):
--                if groupId == .root {
--                    self.tabBarItem.title = self.presentationData.strings.DialogList_Title
++                let icon: UIImage?
+                 if groupId == .root {
+                     self.tabBarItem.title = self.presentationData.strings.DialogList_Title
 -                    
 -                    let icon: UIImage?
--                    if useSpecialTabBarIcons() {
--                        icon = UIImage(bundleImageName: "Chat List/Tabs/Holiday/IconChats")
--                    } else {
--                        icon = UIImage(bundleImageName: "Chat List/Tabs/IconChats")
--                    }
+                     if useSpecialTabBarIcons() {
+                         icon = UIImage(bundleImageName: "Chat List/Tabs/Holiday/IconChats")
+                     } else {
+                         icon = UIImage(bundleImageName: "Chat List/Tabs/IconChats")
+                     }
 -                    
 -                    self.tabBarItem.image = icon
 -                    self.tabBarItem.selectedImage = icon
--                    if !self.presentationData.reduceMotion {
--                        self.tabBarItem.animationName = "TabChats"
--                        self.tabBarItem.animationOffset = CGPoint(x: 0.0, y: UIScreenPixel)
--                    }
+                     if !self.presentationData.reduceMotion {
+                         self.tabBarItem.animationName = "TabChats"
+                         self.tabBarItem.animationOffset = CGPoint(x: 0.0, y: UIScreenPixel)
+                     }
 -                    
 -                    self.primaryContext?.leftButton = NavigationBarComponent.Button(id: "edit",
 -                        content: .text(title: self.presentationData.strings.Common_Edit, isBold: false),
@@ -67,18 +120,6 @@
 -                    //let backBarButtonItem = UIBarButtonItem(title: self.presentationData.strings.DialogList_Title, style: .plain, target: nil, action: nil)
 -                    //backBarButtonItem.accessibilityLabel = self.presentationData.strings.Common_Back
 -                    //self.navigationItem.backBarButtonItem = backBarButtonItem
-+                let icon: UIImage?
-+                if groupId == .root {
-+                    self.tabBarItem.title = self.presentationData.strings.DialogList_Title
-+                    if useSpecialTabBarIcons() {
-+                        icon = UIImage(bundleImageName: "Chat List/Tabs/Holiday/IconChats")
-+                    } else {
-+                        icon = UIImage(bundleImageName: "Chat List/Tabs/IconChats")
-+                    }
-+                    if !self.presentationData.reduceMotion {
-+                        self.tabBarItem.animationName = "TabChats"
-+                        self.tabBarItem.animationOffset = CGPoint(x: 0.0, y: UIScreenPixel)
-+                    }
                  } else {
 -                    switch self.location {
 -                    case .chatList:
@@ -92,23 +133,21 @@
 -                        break
 -                    case .savedMessagesChats:
 -                        break
--                    }
--                    
--                    let backBarButtonItem = UIBarButtonItem(title: self.presentationData.strings.Common_Back, style: .plain, target: nil, action: nil)
--                    backBarButtonItem.accessibilityLabel = self.presentationData.strings.Common_Back
--                    self.navigationItem.backBarButtonItem = backBarButtonItem
--                }
 +                    self.tabBarItem.title = self.presentationData.strings.Contacts_Title
 +                    if useSpecialTabBarIcons() {
 +                        icon = UIImage(bundleImageName: "Chat List/Tabs/Holiday/IconContacts")
 +                    } else {
 +                        icon = UIImage(bundleImageName: "Chat List/Tabs/IconContacts")
-+                    }
+                     }
+-                    
+-                    let backBarButtonItem = UIBarButtonItem(title: self.presentationData.strings.Common_Back, style: .plain, target: nil, action: nil)
+-                    backBarButtonItem.accessibilityLabel = self.presentationData.strings.Common_Back
+-                    self.navigationItem.backBarButtonItem = backBarButtonItem
 +                    if !self.presentationData.reduceMotion {
 +                        self.tabBarItem.animationName = "TabContacts"
 +                        self.tabBarItem.animationOffset = CGPoint(x: 0.0, y: UIScreenPixel)
 +                    }
-+                }
+                 }
 +                self.tabBarItem.image = icon
 +                self.tabBarItem.selectedImage = icon
 +
@@ -118,19 +157,10 @@
 +                        self?.editPressed()
 +                    }
 +                )
-+
-+                self.primaryContext?.rightButton = NavigationBarComponent.Button(id: "compose",
-+                    content: .icon(imageName: "Chat List/ComposeIcon"),
-+                    tint: .accent,
-+                    action: { [weak self] _ in
-+                        self?.composePressed()
-+                    }
-+                )
              case .forum:
                  break
              case .savedMessagesChats:
-@@ -525,17 +512,19 @@
-                 }
+@@ -525,17 +504,19 @@
              }
          }
          
@@ -142,9 +172,6 @@
 -                } else {
 -                    strongSelf.tabBarItem.badgeValue = compactNumericCountString(Int(count.0), decimalSeparator: presentationData.dateTimeFormat.decimalSeparator)
 -                    strongSelf.tabBarItem.accessibilityValue = presentationData.strings.VoiceOver_Chat_UnreadMessages(count.0)
--                }
--            }
--        }).strict()
 +        if !previewing, case .chatList(groupId: .root) = self.location {
 +            self.badgeDisposable = (combineLatest(renderedTotalUnreadCount(accountManager: context.sharedContext.accountManager, engine: context.engine), self.presentationDataValue.get()) |> deliverOnMainQueue).startStrict(next: { [weak self] count, presentationData in
 +                if let strongSelf = self {
@@ -155,17 +182,21 @@
 +                        strongSelf.tabBarItem.badgeValue = compactNumericCountString(Int(count.0), decimalSeparator: presentationData.dateTimeFormat.decimalSeparator)
 +                        strongSelf.tabBarItem.accessibilityValue = presentationData.strings.VoiceOver_Chat_UnreadMessages(count.0)
 +                    }
-+                }
+                 }
+-            }
+-        }).strict()
 +            }).strict()
 +        }
          
          self.presentationDataDisposable = (context.sharedContext.presentationData
-@@ -795,7 +784,18 @@
+         |> deliverOnMainQueue).startStrict(next: { [weak self] presentationData in
+@@ -803,6 +784,17 @@
+             
              if !self.presentationData.reduceMotion {
                  self.tabBarItem.animationName = "TabChats"
-             } else {
-                 self.tabBarItem.animationName = nil
-             }
++            } else {
++                self.tabBarItem.animationName = nil
++            }
 +        } else if case .chatList(.archive) = self.location {
 +            self.tabBarItem.title = self.presentationData.strings.Contacts_Title
 +            let backBarButtonItem = UIBarButtonItem(title: self.presentationData.strings.Contacts_Title, style: .plain, target: nil, action: nil)
@@ -174,21 +205,325 @@
 +            
 +            if !self.presentationData.reduceMotion {
 +                self.tabBarItem.animationName = "TabContacts"
-+            } else {
-+                self.tabBarItem.animationName = nil
-+            }
-         } else {
-             let backBarButtonItem = UIBarButtonItem(title: self.presentationData.strings.Common_Back, style: .plain, target: nil, action: nil)
-@@ -1286,7 +1286,7 @@
-                         scrollToEndIfExists = true
+             } else {
+                 self.tabBarItem.animationName = nil
+             }
+@@ -1308,7 +1300,14 @@
+                         return
                      }
                      
--                    var openAsInlineForum = true
-+                    var openAsInlineForum = false
-                     
-                     if case let .channel(channel) = peer, channel.flags.contains(.isMonoforum) {
-                         openAsInlineForum = false
-@@ -7607,7 +7607,7 @@
+-                    if case let .channel(channel) = peer, channel.isForumOrMonoForum, let threadId {
++                    // A project and an agent open as the list of their chats.
++                    if peer._asPeer().isForum, peer._asPeer().displayForumAsTabs, threadId == nil {
++                        self.chatListDisplayNode.clearHighlightAnimated(true)
++                        self.context.sharedContext.navigateToForumChannel(context: self.context, peerId: peer.id, navigationController: navigationController)
++                        return
++                    }
++                    
++                    if peer._asPeer().isForumOrMonoForum, let threadId {
+                         self.context.sharedContext.navigateToChatController(NavigateToChatControllerParams(
+                             navigationController: navigationController,
+                             context: self.context,
+@@ -1318,7 +1317,7 @@
+                                 channelMessageId: nil,
+                                 isChannelPost: false,
+                                 isForumPost: true,
+-                                isMonoforumPost: channel.isMonoForum,
++                                isMonoforumPost: peer._asPeer().isMonoForum,
+                                 maxMessage: nil,
+                                 maxReadIncomingMessageId: nil,
+                                 maxReadOutgoingMessageId: nil,
+@@ -1602,7 +1601,7 @@
+                             if case .chatList(.root) = strongSelf.location {
+                                 navigationAnimationOptions = .removeOnMasterDetails
+                             }
+-                            if case let .channel(channel) = actualPeer, channel.isForumOrMonoForum, let threadId {
++                            if actualPeer._asPeer().isForumOrMonoForum, let threadId {
+                                 let _ = strongSelf.context.sharedContext.navigateToForumThread(context: strongSelf.context, peerId: peer.id, threadId: threadId, messageId: messageId, navigationController: navigationController, activateInput: nil, scrollToEndIfExists: false, keepStack: .never, animated: true).startStandalone()
+                             } else {
+                                 strongSelf.context.sharedContext.navigateToChatController(NavigateToChatControllerParams(navigationController: navigationController, context: strongSelf.context, chatLocation: .peer(actualPeer), subject: .message(id: .id(messageId), highlight: ChatControllerSubject.MessageHighlight(quote: nil), timecode: nil, setupReply: false), purposefulAction: {
+@@ -1646,7 +1645,7 @@
+                             if case .chatList(.root) = strongSelf.location {
+                                 navigationAnimationOptions = .removeOnMasterDetails
+                             }
+-                            if case let .channel(channel) = peer, channel.isForumOrMonoForum, let threadId {
++                            if peer._asPeer().isForumOrMonoForum, let threadId {
+                                 let _ = strongSelf.context.sharedContext.navigateToForumThread(context: strongSelf.context, peerId: peer.id, threadId: threadId, messageId: nil, navigationController: navigationController, activateInput: nil, scrollToEndIfExists: false, keepStack: .never, animated: true).startStandalone()
+                             } else {
+                                 strongSelf.context.sharedContext.navigateToChatController(NavigateToChatControllerParams(navigationController: navigationController, context: strongSelf.context, chatLocation: .peer(peer), purposefulAction: { [weak self] in
+@@ -1712,8 +1711,6 @@
+                         })
+                     }
+                     strongSelf.push(controller)
+-                } else {
+-                    strongSelf.composePressed()
+                 }
+             }
+         }
+@@ -1769,11 +1766,11 @@
+                         }
+                         return
+                     }
+-                    if case let .channel(channel) = peer.peer, (channel.isForum || (channel.isMonoForum && threadId != nil)) {
++                    if let forum = peer.peer?._asPeer(), (forum.isForum || (forum.isMonoForum && threadId != nil)) {
+                         if let threadId = threadId {
+                             let source: ContextContentSource
+                             let chatController = strongSelf.context.sharedContext.makeChatController(context: strongSelf.context, chatLocation: .replyThread(message: ChatReplyThreadMessage(
+-                                peerId: peer.peerId, threadId: threadId, channelMessageId: nil, isChannelPost: false, isForumPost: channel.isForumOrMonoForum, isMonoforumPost: channel.isMonoForum, maxMessage: nil, maxReadIncomingMessageId: nil, maxReadOutgoingMessageId: nil, unreadCount: 0, initialFilledHoles: IndexSet(), initialAnchor: .automatic, isNotAvailable: false
++                                peerId: peer.peerId, threadId: threadId, channelMessageId: nil, isChannelPost: false, isForumPost: forum.isForumOrMonoForum, isMonoforumPost: forum.isMonoForum, maxMessage: nil, maxReadIncomingMessageId: nil, maxReadOutgoingMessageId: nil, unreadCount: 0, initialFilledHoles: IndexSet(), initialAnchor: .automatic, isNotAvailable: false
+                             )), subject: nil, botStart: nil, mode: .standard(.previewing), params: nil)
+                             chatController.canReadHistory.set(false)
+                             source = .controller(ContextControllerContentSourceImpl(controller: chatController, sourceNode: node, navigationController: strongSelf.navigationController as? NavigationController))
+@@ -1781,7 +1778,7 @@
+                             let contextController = makeContextController(context: strongSelf.context, presentationData: strongSelf.presentationData, source: source, items: chatForumTopicMenuItems(context: strongSelf.context, peerId: peer.peerId, threadId: threadId, isPinned: nil, isClosed: nil, chatListController: strongSelf, joined: joined, canSelect: false) |> map { ContextController.Items(content: .list($0)) }, gesture: gesture)
+                             strongSelf.presentInGlobalOverlay(contextController)
+                         } else {
+-                            let chatListController = strongSelf.context.sharedContext.makeChatListController(context: strongSelf.context, location: .forum(peerId: channel.id), controlsHistoryPreload: false, hideNetworkActivityStatus: true, previewing: true, enableDebugActions: false, isSideList: false)
++                            let chatListController = strongSelf.context.sharedContext.makeChatListController(context: strongSelf.context, location: .forum(peerId: peer.peerId), controlsHistoryPreload: false, hideNetworkActivityStatus: true, previewing: true, enableDebugActions: false, isSideList: false)
+                             chatListController.navigationPresentation = .master
+                             let contextController = makeContextController(context: strongSelf.context, presentationData: strongSelf.presentationData, source: .controller(ContextControllerContentSourceImpl(controller: chatListController, sourceNode: node, navigationController: strongSelf.navigationController as? NavigationController)), items: chatContextMenuItems(context: strongSelf.context, peerId: peer.peerId, promoInfo: promoInfo, source: .chatList(filter: strongSelf.chatListDisplayNode.mainContainerNode.currentItemNode.chatListFilter), chatListController: strongSelf, joined: joined) |> map { ContextController.Items(content: .list($0)) }, gesture: gesture)
+                             strongSelf.presentInGlobalOverlay(contextController)
+@@ -1913,8 +1910,8 @@
+                 return
+             }
+             
+-            if case let .channel(channel) = peer, channel.isForumOrMonoForum {
+-                let chatListController = strongSelf.context.sharedContext.makeChatListController(context: strongSelf.context, location: .forum(peerId: channel.id), controlsHistoryPreload: false, hideNetworkActivityStatus: true, previewing: true, enableDebugActions: false, isSideList: false)
++            if peer._asPeer().isForumOrMonoForum {
++                let chatListController = strongSelf.context.sharedContext.makeChatListController(context: strongSelf.context, location: .forum(peerId: peer.id), controlsHistoryPreload: false, hideNetworkActivityStatus: true, previewing: true, enableDebugActions: false, isSideList: false)
+                 chatListController.navigationPresentation = .master
+                 let contextController = makeContextController(context: strongSelf.context, presentationData: strongSelf.presentationData, source: .controller(ContextControllerContentSourceImpl(controller: chatListController, sourceNode: node, navigationController: strongSelf.navigationController as? NavigationController)), items: chatContextMenuItems(context: strongSelf.context, peerId: peer.id, promoInfo: nil, source: .search(source), chatListController: strongSelf, joined: false) |> map { ContextController.Items(content: .list($0)) }, gesture: gesture)
+                 strongSelf.presentInGlobalOverlay(contextController)
+@@ -3697,7 +3694,16 @@
+     public static func openMoreMenu(context: AccountContext, peerId: EnginePeer.Id, sourceController: ViewController, isViewingAsTopics: Bool, sourceView: UIView, gesture: ContextGesture?) {
+         let _ = (context.engine.data.get(TelegramEngine.EngineData.Item.Peer.Peer(id: peerId))
+         |> deliverOnMainQueue).startStandalone(next: { [sourceController] peer in
+-            guard case let .channel(channel) = peer else {
++            // OpenProgram: a project's menu, and an agent's. Neither has a page with the messages of all its chats.
++            let channel: TelegramChannel?
++            let canCreateTopics: Bool
++            if case let .channel(value) = peer {
++                channel = value
++                canCreateTopics = value.hasPermission(.createTopics)
++            } else if case let .user(user) = peer, let botInfo = user.botInfo, botInfo.flags.contains(.hasForum) {
++                channel = nil
++                canCreateTopics = botInfo.flags.contains(.forumManagedByUser)
++            } else {
+                 return
+             }
+             
+@@ -3705,79 +3711,8 @@
+             
+             var items: [ContextMenuItem] = []
+             
+-            items.append(.action(ContextMenuActionItem(text: strings.Chat_ContextViewAsTopics, icon: { theme in
+-                if !isViewingAsTopics {
+-                    return UIImage()
+-                }
+-                return generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Check"), color: theme.contextMenu.primaryColor)
+-            }, action: { [weak sourceController] _, a in
+-                a(.default)
+-                
+-                guard let sourceController = sourceController, let navigationController = sourceController.navigationController as? NavigationController else {
+-                    return
+-                }
+-                
+-                if let targetController = navigationController.viewControllers.first(where: { controller in
+-                    var checkController = controller
+-                    if let tabBarController = checkController as? TabBarController {
+-                        if let currentController = tabBarController.currentController {
+-                            checkController = currentController
+-                        } else {
+-                            return false
+-                        }
+-                    }
+-                    if let controller = checkController as? ChatListController {
+-                        if controller.inlineChatListLocation == .forum(peerId: peerId) {
+-                            return true
+-                        }
+-                    }
+-                    return false
+-                }) {
+-                    let _ = navigationController.popToViewController(targetController, animated: true)
+-                } else {
+-                    let chatController = context.sharedContext.makeChatListController(context: context, location: .forum(peerId: peerId), controlsHistoryPreload: false, hideNetworkActivityStatus: false, previewing: false, enableDebugActions: false, isSideList: false)
+-                    navigationController.replaceController(sourceController, with: chatController, animated: false)
+-                }
+-                
+-                let _ = context.engine.peers.updateForumViewAsMessages(peerId: peerId, value: false).startStandalone()
+-            })))
+-            items.append(.action(ContextMenuActionItem(text: strings.Chat_ContextViewAsMessages, icon: { theme in
+-                if isViewingAsTopics {
+-                    return UIImage()
+-                }
+-                return generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Check"), color: theme.contextMenu.primaryColor)
+-            }, action: { [weak sourceController] _, a in
+-                a(.default)
+-
+-                guard let sourceController = sourceController, let navigationController = sourceController.navigationController as? NavigationController else {
+-                    return
+-                }
+-                
+-                let chatController = context.sharedContext.makeChatController(context: context, chatLocation: .peer(id: peerId), subject: nil, botStart: nil, mode: .standard(.default), params: nil)
+-                
+-                if let sourceController = sourceController as? ChatListController, case .forum(peerId) = sourceController.location {
+-                    navigationController.replaceController(sourceController, with: chatController, animated: false)
+-                } else {
+-                    let _ = (chatController.ready.get()
+-                    |> filter { $0 }
+-                    |> take(1)
+-                    |> deliverOnMainQueue).startStandalone(next: { [weak sourceController] _ in
+-                        guard let sourceController = sourceController as? ChatListController else {
+-                            return
+-                        }
+-                        if sourceController.inlineChatListLocation == .forum(peerId: peerId) {
+-                            sourceController.setInlineChatList(location: nil, animated: false)
+-                        }
+-                    })
+-                    navigationController.pushViewController(chatController, animated: false)
+-                }
+-                
+-                let _ = context.engine.peers.updateForumViewAsMessages(peerId: peerId, value: true).startStandalone()
+-            })))
+-            items.append(.separator)
+-            
+-            items.append(.action(ContextMenuActionItem(text: strings.GroupInfo_Title, icon: { theme in
+-                return generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Groups"), color: theme.contextMenu.primaryColor)
++            items.append(.action(ContextMenuActionItem(text: channel != nil ? strings.GroupInfo_Title : strings.Conversation_ContextMenuOpenProfile, icon: { theme in
++                return generateTintedImage(image: UIImage(bundleImageName: channel != nil ? "Chat/Context Menu/Groups" : "Chat/Context Menu/Info"), color: theme.contextMenu.primaryColor)
+             }, action: { [weak sourceController] _, f in
+                 f(.default)
+                 
+@@ -3796,7 +3731,7 @@
+                 })
+             })))
+             
+-            if channel.hasPermission(.inviteMembers) {
++            if let channel, channel.hasPermission(.inviteMembers) {
+                 items.append(.action(ContextMenuActionItem(text: strings.GroupInfo_AddParticipant, icon: { theme in
+                     return generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/AddUser"), color: theme.contextMenu.primaryColor)
+                 }, action: { [weak sourceController] _, f in
+@@ -3814,22 +3749,8 @@
+                 })))
+             }
+             
+-            var needsSeparatorForCreateTopic = true
+-            if let sourceController = sourceController as? ChatController {
++            if canCreateTopics {
+                 items.append(.separator)
+-                items.append(.action(ContextMenuActionItem(text: strings.Conversation_Search, icon: { theme in
+-                    return generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Search"), color: theme.contextMenu.primaryColor)
+-                }, action: { [weak sourceController] action in
+-                    action.dismissWithResult(.default)
+-                    
+-                    sourceController?.beginMessageSearch("")
+-                })))
+-                needsSeparatorForCreateTopic = false
+-            }
+-            if channel.hasPermission(.createTopics) {
+-                if needsSeparatorForCreateTopic {
+-                    items.append(.separator)
+-                }
+                 
+                 items.append(.action(ContextMenuActionItem(text: strings.Chat_CreateTopic, icon: { theme in
+                     return generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Edit"), color: theme.contextMenu.primaryColor)
+@@ -4787,30 +4708,6 @@
+     }
+     
+     public func activateCompose() {
+-        self.composePressed()
+-    }
+-    
+-    @objc fileprivate func composePressed() {
+-        guard !self.context.isFrozen else {
+-            let controller = self.context.sharedContext.makeAccountFreezeInfoScreen(context: self.context)
+-            self.push(controller)
+-            return
+-        }
+-        
+-        guard let navigationController = self.navigationController as? NavigationController else {
+-            return
+-        }
+-        var hasComposeController = false
+-        navigationController.viewControllers.forEach { controller in
+-            if controller is ComposeController {
+-                hasComposeController = true
+-            }
+-        }
+-        
+-        if !hasComposeController {
+-            let controller = self.context.sharedContext.makeComposeController(context: self.context)
+-            navigationController.pushViewController(controller)
+-        }
+     }
+     
+     public override var keyShortcuts: [KeyShortcut] {
+@@ -4841,11 +4738,6 @@
+                     strongSelf.chatListDisplayNode.effectiveContainerNode.currentItemNode.selectChat(.next(unread: true))
+                 }
+             }),
+-            KeyShortcut(title: strings.KeyCommand_NewMessage, input: "N", modifiers: [.command], action: { [weak self] in
+-                if let strongSelf = self {
+-                    strongSelf.composePressed()
+-                }
+-            }),
+             KeyShortcut(title: strings.KeyCommand_LockWithPasscode, input: "L", modifiers: [.command], action: { [weak self] in
+                 if let strongSelf = self {
+                     strongSelf.context.sharedContext.appLockContext.lock()
+@@ -6391,8 +6283,6 @@
+             return (self.presentationData, self.chatListDisplayNode.effectiveContainerNode.currentItemNode.chatListFilter != nil)
+         }, foldersCount: { [weak self] in
+             return self?.foldersCount ?? 0
+-        }, openFilterSettings: { [weak self] in
+-            self?.openFilterSettings()
+         }, selectTab: { [weak self] id in
+             self?.selectTab(id: id)
+         })
+@@ -6684,7 +6574,6 @@
+     gesture: ContextGesture,
+     state: @escaping () -> (presentationData: PresentationData, isFolderOpen: Bool)?,
+     foldersCount: @escaping () -> Int32,
+-    openFilterSettings: @escaping () -> Void,
+     selectTab: @escaping (ChatListFilterTabEntryId) -> Void
+ ) {
+     let _ = (combineLatest(queue: .mainQueue(),
+@@ -6716,18 +6605,14 @@
+             return false
+         })
+         
+-        var items: [ContextMenuItem] = []
+-        items.append(.action(ContextMenuActionItem(text: hasFolders ? presentationData.strings.ChatList_EditFolders : presentationData.strings.ChatList_AddFolder, icon: { theme in
+-            return generateTintedImage(image: UIImage(bundleImageName: hasFolders ? "Chat/Context Menu/EditFolder" : "Chat/Context Menu/Add"), color: theme.contextMenu.primaryColor)
+-        }, action: { c, f in
+-            c?.dismiss(completion: {
+-                openFilterSettings()
+-            })
+-        })))
++        // The folders are the computers: they are listed, not edited, and with one there is nothing to list.
++        guard hasFolders else {
++            gesture.cancel()
++            return
++        }
+         
++        var items: [ContextMenuItem] = []
+         if isFolderOpen {
+-            items.append(.separator)
+-            
+             items.append(.action(ContextMenuActionItem(text: presentationData.strings.ChatList_FolderAllChats, icon: { theme in
+                 return generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Chats"), color: theme.contextMenu.primaryColor)
+             }, action: { c, f in
+@@ -6737,10 +6622,6 @@
+         }
+         
+         if hasFolders {
+-            if !isFolderOpen {
+-                items.append(.separator)
+-            }
+-            
+             var filterCount = 0
+             for case let .filter(id, title, _, data) in presetList {
+                 let filterType = chatListFilterType(data)
+@@ -7608,7 +7489,7 @@
              if groupId == .root {
                  defaultTitle = presentationData.strings.DialogList_Title
              } else {
@@ -197,7 +532,7 @@
              }
          case .forum:
              defaultTitle = ""
-@@ -7619,7 +7619,7 @@
+@@ -7620,7 +7501,7 @@
          var titleContent: NetworkStatusTitle
          
          if stateAndFilterId.state.editing {
@@ -206,7 +541,7 @@
                  self.rightButton = nil
                  self.storyButton = nil
                  self.proxyButton = nil
-@@ -7635,7 +7635,7 @@
+@@ -7636,7 +7517,7 @@
              titleContent = NetworkStatusTitle(text: title, activity: false, hasProxy: false, connectsViaProxy: false, isPasscodeSet: false, isManuallyLocked: false, peerStatus: peerStatus)
              let _ = animated
          } else if isReorderingTabs {
@@ -215,7 +550,7 @@
                  self.rightButton = nil
                  self.storyButton = nil
                  self.proxyButton = nil
-@@ -7666,7 +7666,7 @@
+@@ -7667,7 +7548,7 @@
              }
          } else {
              var isRoot = false
@@ -224,21 +559,38 @@
                  isRoot = true
                  
                  if isReorderingTabs {
-@@ -8038,11 +8038,7 @@
-             avatarNode = ChatListSideListAvatarButtonNode()
-             self.sideListAvatarNode = avatarNode
-         }
--        // A forum's avatar is a rounded square, as everywhere forums show.
-         var clipStyle: AvatarNodeClipStyle = .round
--        if case let .channel(channel) = peer, channel.isForum {
--            clipStyle = .roundedRect
--        }
-         avatarNode.avatarNode.setPeer(context: self.context, theme: theme, peer: peer, overrideImage: isSavedMessages ? .savedMessagesIcon : nil, emptyColor: theme.list.mediaPlaceholderColor, clipStyle: clipStyle)
-         self.rightButton = NavigationBarComponent.Button(id: "sideListAvatar",
-             content: .node(avatarNode),
+@@ -7678,13 +7559,7 @@
+                         }
+                     )
+                 } else {
+-                    self.rightButton = NavigationBarComponent.Button(id: "compose",
+-                        content: .icon(imageName: "Chat List/ComposeIcon"),
+-                        tint: .accent,
+-                        action: { [weak self] _ in
+-                            self?.parentController?.composePressed()
+-                        }
+-                    )
++                    self.rightButton = nil
+                 }
+                 
+                 if isReorderingTabs {
 --- a/Sources/Node/ChatListItem.swift
 +++ b/Sources/Node/ChatListItem.swift
-@@ -851,13 +851,7 @@
+@@ -733,11 +733,9 @@
+                 if communitySelectedPeer != nil {
+                     threadId = message.threadId
+                 }
+-                if threadId == nil, self.interaction.searchTextHighightState != nil, case let .channel(channel) = peerData.peer.peer, channel.isForumOrMonoForum {
++                // OpenProgram: an agent's row names no chat either, so it opens as the list of them, as a project's does.
++                if threadId == nil, self.interaction.searchTextHighightState != nil, peerData.peer.peer?._asPeer().isForumOrMonoForum == true {
+                     threadId = message.threadId
+-                }
+-                if case let .user(user) = peer, let botInfo = user.botInfo, botInfo.flags.contains(.hasForum), let forumTopicData = peerData.forumTopicData {
+-                    threadId = forumTopicData.id
+                 }
+                 self.interaction.messageSelected(selectedPeer, threadId, message, peerData.promoInfo)
+             } else if let peer = peerData.peer.peer {
+@@ -851,13 +849,7 @@
  }
  
  private func canArchivePeer(id: EnginePeer.Id, accountPeerId: EnginePeer.Id) -> Bool {
@@ -253,16 +605,78 @@
  }
  
  private func communitySourcePeer(peerData: ChatListItemContent.PeerData, message: EngineMessage) -> EnginePeer? {
-@@ -2309,8 +2303,6 @@
-             let avatarClipStyle: AvatarNodeClipStyle
-             if peerIsMonoforum {
-                 avatarClipStyle = .bubble
--            } else if isForumAvatar {
--                avatarClipStyle = .roundedRect
-             } else {
-                 avatarClipStyle = .round
+@@ -978,7 +970,7 @@
+             if canArchivePeer(id: peerId, accountPeerId: accountPeerId) {
+                 options.append(ItemListRevealOption(key: RevealOptionKey.archive.rawValue, title: strings.ChatList_ArchiveAction, icon: archiveIcon, color: theme.list.itemDisclosureActions.inactive.fillColor, iconColor: theme.list.itemDisclosureActions.inactive.foregroundColor, textColor: theme.chatList.dateTextColor))
              }
-@@ -3540,17 +3532,23 @@
+-        } else if canUnarchive {
++        } else if canUnarchive && canArchivePeer(id: peerId, accountPeerId: accountPeerId) {
+             options.append(ItemListRevealOption(key: RevealOptionKey.unarchive.rawValue, title: strings.ChatList_UnarchiveAction, icon: unarchiveIcon, color: theme.list.itemDisclosureActions.inactive.fillColor, iconColor: theme.list.itemDisclosureActions.inactive.foregroundColor, textColor: theme.chatList.dateTextColor))
+         }
+     }
+@@ -1618,6 +1610,8 @@
+     var dustNode: InvisibleInkDustNode?
+     let inputActivitiesNode: ChatListInputActivitiesNode
+     public let dateNode: TextNode
++    /// The computers the row's project or conversation is on (OpenProgramComputers), below everything else.
++    private let computerNode: TextNode
+     /// `ChatListItem.tintsText`: the title's, message's and date's tints and emoji twins.
+     private let titleTint = TextNodeTint()
+     private let textTint = TextNodeTint()
+@@ -1752,6 +1746,9 @@
+                     }
+                     if let accessibilityCredibilityText = self.accessibilityCredibilityText {
+                         result += ", \(accessibilityCredibilityText)"
++                    }
++                    if let computerName = OpenProgramComputers.name(peerData.peer.peerId, topic: peerData.threadInfo?.id ?? (item.interaction.searchTextHighightState != nil ? peerData.messages.first?.threadId : nil)) {
++                        result += ", \(computerName)"
+                     }
+                     if let combinedReadState = peerData.combinedReadState, combinedReadState.count > 0 {
+                         result += "\n\(item.presentationData.strings.VoiceOver_Chat_UnreadMessages(combinedReadState.count))"
+@@ -1979,6 +1976,10 @@
+         self.dateNode.isUserInteractionEnabled = false
+         self.dateNode.displaysAsynchronously = true
+         
++        self.computerNode = TextNode()
++        self.computerNode.isUserInteractionEnabled = false
++        self.computerNode.displaysAsynchronously = true
++        
+         self.statusNode = ChatListStatusNode()
+         self.badgeNode = ChatListBadgeNode()
+         self.mentionBadgeNode = ChatListBadgeNode()
+@@ -2027,6 +2028,7 @@
+         self.mainContentContainerNode.addSubnode(self.authorNode)
+         self.mainContentContainerNode.addSubnode(self.textNode.textNode)
+         self.mainContentContainerNode.addSubnode(self.dateNode)
++        self.mainContentContainerNode.addSubnode(self.computerNode)
+         self.mainContentContainerNode.addSubnode(self.statusNode)
+         self.mainContentContainerNode.addSubnode(self.pinnedIconNode)
+         self.mainContentContainerNode.addSubnode(self.badgeNode)
+@@ -2574,6 +2576,7 @@
+     
+     func asyncLayout() -> (_ item: ChatListItem, _ params: ListViewItemLayoutParams, _ first: Bool, _ last: Bool, _ firstWithHeader: Bool, _ nextIsPinned: Bool, _ nextHasActiveRevealControls: Bool) -> (ListViewItemNodeLayout, (Bool, Bool) -> Void) {
+         let dateLayout = TextNode.asyncLayout(self.dateNode)
++        let makeComputerLayout = TextNode.asyncLayout(self.computerNode)
+         let textLayout = TextNodeWithEntities.asyncLayout(self.textNode)
+         let makeTrailingTextBadgeLayout = TextNode.asyncLayout(self.trailingTextBadgeNode)
+         let titleLayout = TextNode.asyncLayout(self.titleNode)
+@@ -2841,14 +2844,8 @@
+                 
+                 if case let .chatList(index) = item.index, index.pinningIndex != nil, promoInfo == nil, !isPeerGroup {
+                     canReorder = true
+-                } else if case let .forum(pinnedIndex, _, _, _, _) = item.index, case .index = pinnedIndex {
+-                    if case let .chat(itemPeer) = contentPeer, case let .channel(channel) = itemPeer.peer {
+-                        let canPin = channel.flags.contains(.isCreator) || channel.hasPermission(.pinMessages)
+-                        if canPin {
+-                            canReorder = true
+-                        }
+-                    }
+                 }
++                // OpenProgram: a computer keeps no order of pinned conversations.
+                 
+                 if case let .peer(peerData) = item.content, let customMessageListData = peerData.customMessageListData, customMessageListData.commandPrefix != nil {
+                     canReorder = true
+@@ -3540,17 +3537,23 @@
                              }
                          }
                      } else {
@@ -273,7 +687,7 @@
 -                            if let messagePeer = itemPeer.chatMainPeer {
 -                                peerText = messagePeer.displayTitle(strings: item.presentationData.strings, displayOrder: item.presentationData.nameDisplayOrder)
 +                        if let agentSpec = OpenProgramAgentAvatar.resolve(peer: itemPeer.chatMainPeer) {
-+                            let zh = Locale.preferredLanguages.first?.hasPrefix("zh") == true
++                            let zh = item.presentationData.strings.baseLanguageCode.hasPrefix("zh")
 +                            let bodyText = agentSpec.about.isEmpty ? (zh ? "暂无对话" : "No chats yet") : agentSpec.about
 +                            attributedText = NSAttributedString(string: bodyText, font: textFont, textColor: theme.messageTextColor)
 +                        } else {
@@ -296,6 +710,61 @@
                          }
                      }
                  case let .group(peers):
+@@ -4361,7 +4364,7 @@
+                                     if let threadInfo, threadInfo.id == 1 {
+                                         peerRevealOptions = forumGeneralRevealOptions(strings: item.presentationData.strings, theme: item.presentationData.theme, isMuted: (currentMutedIconImage != nil), isClosed: isClosed, isEditing: item.editing, canOpenClose: canOpenClose, canHide: channel.flags.contains(.isCreator) || channel.hasPermission(.manageTopics), hiddenByDefault: threadInfo.isHidden)
+                                     } else {
+-                                        peerRevealOptions = forumThreadRevealOptions(strings: item.presentationData.strings, theme: item.presentationData.theme, isMuted: (currentMutedIconImage != nil), isClosed: isClosed, isEditing: item.editing, canOpenClose: canOpenClose, canDelete: canDelete)
++                                        peerRevealOptions = forumThreadRevealOptions(strings: item.presentationData.strings, theme: item.presentationData.theme, isMuted: (currentMutedIconImage != nil), isClosed: isClosed, isEditing: item.editing, canOpenClose: false, canDelete: canDelete)
+                                     }
+                                     peerLeftRevealOptions = []
+                                 } else {
+@@ -4394,7 +4397,7 @@
+                                         ItemListRevealOption(key: RevealOptionKey.ungroup.rawValue, title: item.presentationData.strings.ChatList_Context_Ungroup, icon: ungroupCommunityIcon, color: item.presentationData.theme.list.itemDisclosureActions.destructive.fillColor, iconColor: item.presentationData.theme.list.itemDisclosureActions.destructive.foregroundColor, textColor: item.presentationData.theme.chatList.dateTextColor, isDestructive: true)
+                                     ]
+                                 } else {
+-                                    peerRevealOptions = revealOptions(strings: item.presentationData.strings, theme: item.presentationData.theme, isPinned: isPinned, isMuted: !isAccountPeer ? isMuted : nil, location: item.chatListLocation, peerId: renderedPeer.peerId, accountPeerId: item.context.account.peerId, canDelete: true, isEditing: item.editing, filterData: item.filterData)
++                                    peerRevealOptions = revealOptions(strings: item.presentationData.strings, theme: item.presentationData.theme, isPinned: isPinned, isMuted: !isAccountPeer ? isMuted : nil, location: item.chatListLocation, peerId: renderedPeer.peerId, accountPeerId: item.context.account.peerId, canDelete: false, isEditing: item.editing, filterData: item.filterData)
+                                 }
+                                 if case let .chat(itemPeer) = contentPeer {
+                                     peerLeftRevealOptions = leftRevealOptions(strings: item.presentationData.strings, theme: item.presentationData.theme, isUnread: unreadCount.unread, isEditing: item.editing, isPinned: isPinned, isSavedMessages: itemPeer.peerId == item.context.account.peerId, location: item.chatListLocation, peer: itemPeer.peers[itemPeer.peerId]!, filterData: item.filterData)
+@@ -4472,6 +4475,17 @@
+                 itemHeight += authorSpacing
+             }
+                         
++            var computerName: String?
++            if case let .peer(peerData) = item.content {
++                // A row found by its message stands for that message's conversation.
++                let topic = peerData.threadInfo?.id ?? (item.interaction.searchTextHighightState != nil ? peerData.messages.first?.threadId : nil)
++                computerName = OpenProgramComputers.name(peerData.peer.peerId, topic: topic)
++            }
++            // The size of this list's smallest labels: a folder's tag, the badge of a title.
++            let computerFont = Font.regular(floor(item.presentationData.fontSize.itemListBaseFontSize * 11.0 / 17.0))
++            let (computerLayout, computerApply) = makeComputerLayout(TextNodeLayoutArguments(attributedString: computerName.map { NSAttributedString(string: $0, font: computerFont, textColor: theme.dateTextColor) }, backgroundColor: nil, maximumNumberOfLines: 1, truncationType: .end, constrainedSize: CGSize(width: rawContentWidth - badgeSize, height: CGFloat.greatestFiniteMagnitude), alignment: .natural, cutout: nil, insets: UIEdgeInsets()))
++            itemHeight += computerLayout.size.height
++            
+             // A side-list row centers its title and preview between the paddings.
+             let sideListContentOffset: CGFloat = (item.isSideListCompactPeerRow || (item.interaction.isSideListMode && item.interaction.isInlineMode)) ? 4.0 : 0.0
+             let rawContentRect = CGRect(origin: CGPoint(x: 2.0, y: layoutOffset + floor(item.presentationData.fontSize.itemListBaseFontSize * 8.0 / 17.0) + sideListContentOffset), size: CGSize(width: rawContentWidth, height: itemHeight - 12.0 - 9.0))
+@@ -5230,6 +5244,9 @@
+                     strongSelf.authorNode.frame = authorNodeFrame
+                     let textNodeFrame = CGRect(origin: CGPoint(x: contentRect.origin.x - 1.0, y: contentRect.minY + titleLayout.size.height - 2.0 + (authorLayout.height.isZero ? 0.0 : (authorLayout.height - 3.0))), size: textLayout.size)
+                     
++                    let _ = computerApply()
++                    strongSelf.computerNode.frame = CGRect(origin: CGPoint(x: contentRect.origin.x, y: max(textNodeFrame.maxY, authorNodeFrame.maxY) - 1.0), size: computerLayout.size)
++                    
+                     if let topForumTopicRect, !isSearching {
+                         let compoundHighlightingNode: LinkHighlightingNode
+                         if let current = strongSelf.compoundHighlightingNode {
+@@ -5683,6 +5700,8 @@
+                                 transition.animatePositionAdditive(node: dustNode, offset: CGPoint(x: -contentDelta.x, y: -contentDelta.y))
+                             }
+                         }
++                        
++                        transition.animatePositionAdditive(node: strongSelf.computerNode, offset: CGPoint(x: -contentDelta.x, y: -contentDelta.y))
+                         
+                         let authorPosition = strongSelf.authorNode.position
+                         transition.animatePosition(node: strongSelf.authorNode, from: CGPoint(x: authorPosition.x - contentDelta.x, y: authorPosition.y - contentDelta.y))
 --- a/Sources/ChatListControllerNode.swift
 +++ b/Sources/ChatListControllerNode.swift
 @@ -254,19 +254,18 @@
@@ -328,3 +797,385 @@
              }
              
              if !self.isInlineMode, itemNode.listNode.isTracking && !self.currentItemNode.startedScrollingAtUpperBound && self.tempTopInset == 0.0 {
+@@ -1723,8 +1722,6 @@
+                 case let .filter(id):
+                     selectedTab = AnyHashable(id)
+                 }
+-                
+-                let isEditing = self.isReorderingFilters || (self.mainContainerNode.currentItemNode.currentState.editing && !self.didBeginSelectingChatsWhileEditing)
+                 
+                 if self.mainContainerNode.isUnreadOnly {
+                     panels.insert(HeaderPanelContainerComponent.Panel(
+@@ -1748,12 +1745,10 @@
+                         let title: HorizontalTabsComponent.Tab.Title
+                         var badge: HorizontalTabsComponent.Tab.Badge?
+                         var accessibilityValue: String?
+-                        var isMainTab = false
+                         switch entry {
+                         case .all:
+                             id = Int32.min
+                             title = HorizontalTabsComponent.Tab.Title(text: self.presentationData.strings.ChatList_Tabs_All, entities: [], enableAnimations: false)
+-                            isMainTab = true
+                         case let .filter(idValue, text, unread):
+                             id = AnyHashable(idValue)
+                             title = HorizontalTabsComponent.Tab.Title(text: text.text, entities: text.entities, enableAnimations: text.enableAnimations)
+@@ -1809,45 +1804,11 @@
+                                     self.controller?.selectTab(id: mappedId)
+                                 }
+                             },
+-                            contextAction: { [weak self] sourceView, gesture in
+-                                guard let self, let tabContainerData = self.controller?.tabContainerData else {
+-                                    return
+-                                }
+-                                
+-                                let isPremium = self.context.isPremium
+-                                
+-                                let mappedId: Int32?
+-                                switch entry {
+-                                case .all:
+-                                    mappedId = nil
+-                                case let .filter(idValue, _, _):
+-                                    mappedId = idValue
+-                                }
+-                                
+-                                var isDisabled = false
+-                                if let filtersLimit = tabContainerData.2 {
+-                                    if let folderIndex = folderFilterIndex(entry.id, tabContainerData.0) {
+-                                        isDisabled = !isPremium && folderIndex >= filtersLimit
+-                                    }
+-                                }
+-                                
+-                                self.controller?.tabContextGesture(id: mappedId, sourceNode: nil, sourceView: sourceView, gesture: gesture, keepInPlace: false, isDisabled: isDisabled)
+-                            },
+-                            deleteAction: (!isEditing || isMainTab) ? nil : { [weak self] in
+-                                guard let self else {
+-                                    return
+-                                }
+-                                if case let .filter(id) = entry.id {
+-                                    self.controller?.askForFilterRemoval(id: id)
+-                                }
+-                            },
+-                            accessibilityValue: accessibilityValue,
+-                            deleteAccessibilityLabel: self.presentationData.strings.Common_Delete,
+-                            contextAccessibilityLabel: self.presentationData.strings.Common_More
++                            accessibilityValue: accessibilityValue
+                         )
+                     },
+                     selectedTab: selectedTab,
+-                    isEditing: isEditing,
++                    isEditing: false,
+                     liftWhileSwitching: layout.deviceMetrics.type != .tablet
+                 ))
+             }
+--- a/Sources/ChatContextMenus.swift
++++ b/Sources/ChatContextMenus.swift
+@@ -96,14 +96,10 @@
+     )
+     |> mapToSignal { peerGroup, recentlySearchedPeers, limitsData -> Signal<[ContextMenuItem], NoError> in
+         let location: TogglePeerChatPinnedLocation
+-        if case let .chatList(filter) = source, let chatFilter = filter {
+-            location = .filter(chatFilter.id)
++        if let peerGroup = peerGroup {
++            location = .group(peerGroup._asGroup())
+         } else {
+-            if let peerGroup = peerGroup {
+-                location = .group(peerGroup._asGroup())
+-            } else {
+-                location = .group(.root)
+-            }
++            location = .group(.root)
+         }
+ 
+         return combineLatest(
+@@ -206,6 +202,9 @@
+                         var isForum = false
+                         if case let .channel(channel) = peer, channel.isForumOrMonoForum {
+                             isForum = true
++                        } else if case let .user(user) = peer, let botInfo = user.botInfo, botInfo.flags.contains(.hasForum) {
++                            // OpenProgram: an agent is a row of conversations as well.
++                            isForum = true
+                         }
+                         let isCommunity: Bool
+                         if case .community = peer {
+@@ -219,7 +218,9 @@
+                         // never match one: adding or removing it would write an entry that changes nothing
+                         // and then report success. Pinning is unaffected, since pinnedPeerIds is matched
+                         // against the raw peer id.
+-                        let canEditFolderMembership = peerId.namespace != Namespaces.Peer.SecretChat
++                        //
++                        // OpenProgram: a tab holds what is on its computer, so nothing is added to one or taken from it.
++                        let canEditFolderMembership = false
+ 
+                         var hasRemoveFromFolder = false
+                         if canEditFolderMembership, case let .chatList(currentFilter) = source {
+@@ -546,24 +547,18 @@
+                             }
+                         }
+                         
+-                        let appendDeleteOrUngroupItem = {
++                        // OpenProgram: a project and an agent are the computer's, so neither is deleted here.
++                        let appendUngroupItem = {
+                             if case .community = peer {
+                                 items.append(.action(ContextMenuActionItem(text: strings.ChatList_Context_Ungroup, textColor: .destructive, icon: { theme in generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Ungroup"), color: theme.contextMenu.destructiveColor) }, action: { _, f in
+                                     chatListController?.ungroupCommunity(communityId: peerId)
+                                     f(.default)
+                                 })))
+-                            } else {
+-                                items.append(.action(ContextMenuActionItem(text: strings.ChatList_Context_Delete, textColor: .destructive, icon: { theme in generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Delete"), color: theme.contextMenu.destructiveColor) }, action: { _, f in
+-                                    if let chatListController = chatListController {
+-                                        chatListController.deletePeerChat(peerId: peerId, joined: joined)
+-                                    }
+-                                    f(.default)
+-                                })))
+                             }
+                         }
+ 
+                         if case .chatList = source, peerGroup != nil {
+-                            appendDeleteOrUngroupItem()
++                            appendUngroupItem()
+                         } else if case let .search(search) = source {
+                             switch search {
+                             case .recentPeers, .search:
+@@ -592,7 +587,7 @@
+                                             addedSeparator = true
+                                         }
+                                     }
+-                                    appendDeleteOrUngroupItem()
++                                    appendUngroupItem()
+                                 }
+                             default:
+                                  break
+@@ -945,13 +940,6 @@
+         })))
+         
+         if threadId != 1 {
+-            if canOpenClose {
+-                items.append(.action(ContextMenuActionItem(text: threadData.isClosed ? presentationData.strings.ChatList_Context_ReopenTopic : presentationData.strings.ChatList_Context_CloseTopic, icon: { theme in generateTintedImage(image: UIImage(bundleImageName: threadData.isClosed ? "Chat/Context Menu/Play": "Chat/Context Menu/Pause"), color: theme.contextMenu.primaryColor) }, action: { _, f in
+-                    f(.default)
+-                    
+-                    let _ = context.engine.peers.setForumChannelTopicClosed(id: peerId, threadId: threadId, isClosed: !threadData.isClosed).startStandalone()
+-                })))
+-            }
+             if canDeleteMessages {
+                 items.append(.action(ContextMenuActionItem(text: strings.ChatList_Context_Delete, textColor: .destructive, icon: { theme in generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Delete"), color: theme.contextMenu.destructiveColor) }, action: { [weak chatListController] c, _ in
+                     c?.dismiss(completion: {
+--- a/Sources/ChatListEmptyNode.swift
++++ b/Sources/ChatListEmptyNode.swift
+@@ -184,14 +184,14 @@
+         switch self.subject {
+             case let .chats(hasArchive):
+                 text = hasArchive ? strings.ChatList_EmptyChatListWithArchive : strings.ChatList_EmptyChatList
+-                buttonText = strings.ChatList_EmptyChatListNewMessage
++                buttonText = nil
+             case .archive:
+                 text = strings.ChatList_EmptyChatList
+                 buttonText = nil
+             case .filter:
+                 text = strings.ChatList_EmptyChatListFilterTitle
+                 descriptionText = strings.ChatList_EmptyChatListFilterText
+-                buttonText = strings.ChatList_EmptyChatListEditFilter
++                buttonText = nil
+             case .forum:
+                 text = strings.ChatList_EmptyTopicsTitle
+                 buttonText = strings.ChatList_EmptyTopicsCreate
+--- a/Sources/Node/ChatListNode.swift
++++ b/Sources/Node/ChatListNode.swift
+@@ -7,6 +7,7 @@
+ import TelegramPresentationData
+ import TelegramUIPreferences
+ import AccountContext
++import AvatarNode
+ import TelegramNotices
+ import ContactsPeerItem
+ import ContextUI
+@@ -1855,12 +1856,8 @@
+                     }
+                     
+                     let isPremium = peer?.isPremium ?? false
+-                    let location: TogglePeerChatPinnedLocation
+-                    if let chatListFilter = chatListFilter {
+-                        location = .filter(chatListFilter.id)
+-                    } else {
+-                        location = .group(groupId._asGroup())
+-                    }
++                    // A tab is a computer: what is pinned is the project, in every tab.
++                    let location: TogglePeerChatPinnedLocation = .group(groupId._asGroup())
+                     let _ = (context.engine.peers.toggleItemPinned(location: location, itemId: itemId)
+                     |> deliverOnMainQueue).startStandalone(next: { result in
+                         if let strongSelf = self {
+@@ -2378,65 +2375,6 @@
+         
+         let currentPeerId: EnginePeer.Id = context.account.peerId
+         
+-        let contacts: Signal<[ChatListContactPeer], NoError>
+-        if case .chatList(groupId: .root) = location, chatListFilter == nil, case .chatList = mode {
+-            contacts = ApplicationSpecificNotice.displayChatListContacts(accountManager: context.sharedContext.accountManager)
+-            |> distinctUntilChanged
+-            |> mapToSignal { value -> Signal<[ChatListContactPeer], NoError> in
+-                if value {
+-                    return .single([])
+-                }
+-                
+-                return context.engine.messages.chatList(group: .root, count: 10)
+-                |> map { chatList -> Bool in
+-                    if chatList.items.count >= 5 {
+-                        return true
+-                    } else {
+-                        return false
+-                    }
+-                }
+-                |> distinctUntilChanged
+-                |> mapToSignal { hasChats -> Signal<[ChatListContactPeer], NoError> in
+-                    if hasChats {
+-                        return .single([])
+-                    }
+-                    
+-                    return context.engine.data.subscribe(
+-                        TelegramEngine.EngineData.Item.Contacts.List(includePresences: true)
+-                    )
+-                    |> mapToThrottled { next -> Signal<EngineContactList, NoError> in
+-                        return .single(next)
+-                        |> then(
+-                            .complete()
+-                            |> delay(5.0, queue: Queue.concurrentDefaultQueue())
+-                        )
+-                    }
+-                    |> map { contactList -> [ChatListContactPeer] in
+-                        var result: [ChatListContactPeer] = []
+-                        for peer in contactList.peers {
+-                            if peer.id == context.account.peerId {
+-                                continue
+-                            }
+-                            result.append(ChatListContactPeer(
+-                                peer: peer,
+-                                presence: contactList.presences[peer.id] ?? EnginePeer.Presence(status: .longTimeAgo, lastActivity: 0)
+-                            ))
+-                        }
+-                        result.sort(by: { lhs, rhs in
+-                            if lhs.presence.status != rhs.presence.status {
+-                                return lhs.presence.status < rhs.presence.status
+-                            } else {
+-                                return lhs.peer.id < rhs.peer.id
+-                            }
+-                        })
+-                        return result
+-                    }
+-                }
+-            }
+-        } else {
+-            contacts = .single([])
+-        }
+-        
+         let accountPeerId = context.account.peerId
+         
+         let chatListFilters: Signal<[ChatListFilter]?, NoError>
+@@ -2490,11 +2428,12 @@
+             savedMessagesPeer,
+             chatListViewUpdate,
+             self.statePromise.get(),
+-            contacts,
++            // The rows name computers.
++            OpenProgramComputers.changed,
+             chatListFilters,
+             accountIsPremium
+         )
+-        |> mapToQueue { (hideArchivedFolderByDefault, displayArchiveIntro, storageInfo, savedMessagesPeer, updateAndFilter, state, contacts, chatListFilters, accountIsPremiumAndPeer: ChatListNodeAccountPeerState) -> Signal<ChatListNodeListViewTransition, NoError> in
++        |> mapToQueue { (hideArchivedFolderByDefault, displayArchiveIntro, storageInfo, savedMessagesPeer, updateAndFilter, state, _, chatListFilters, accountIsPremiumAndPeer: ChatListNodeAccountPeerState) -> Signal<ChatListNodeListViewTransition, NoError> in
+             let (update, filter) = updateAndFilter
+             let accountIsPremium = accountIsPremiumAndPeer.isPremium
+             
+@@ -2502,7 +2441,7 @@
+             
+             let innerIsMainTab = location == .chatList(groupId: .root) && chatListFilter == nil
+             
+-            var (rawEntries, isLoading) = chatListNodeEntriesForView(view: update.list, state: state, savedMessagesPeer: savedMessagesPeer, foundPeers: state.foundPeers, hideArchivedFolderByDefault: hideArchivedFolderByDefault, displayArchiveIntro: displayArchiveIntro, mode: mode, chatListLocation: location, contacts: contacts, accountPeerId: accountPeerId, isMainTab: innerIsMainTab)
++            var (rawEntries, isLoading) = chatListNodeEntriesForView(view: update.list, state: state, savedMessagesPeer: savedMessagesPeer, foundPeers: state.foundPeers, hideArchivedFolderByDefault: hideArchivedFolderByDefault, displayArchiveIntro: displayArchiveIntro, mode: mode, chatListLocation: location, contacts: [], accountPeerId: accountPeerId, isMainTab: innerIsMainTab)
+             if isSideList, case .savedMessagesChats = location, let parentPeer = accountIsPremiumAndPeer.parentPeer, let allThreadsEntry = chatListSideListAllThreadsEntry(entries: rawEntries, parentPeer: parentPeer) {
+                 rawEntries.append(allThreadsEntry)
+                 rawEntries.sort()
+--- a/Sources/ChatListSearchPaneContainerNode.swift
++++ b/Sources/ChatListSearchPaneContainerNode.swift
+@@ -105,19 +105,11 @@
+         result.append(.topics)
+     } else {
+         result.append(.chats)
+-    }
+-    if hasPublicPosts {
+-        result.append(.publicPosts)
+-    }
+-    result.append(.channels)
+-    result.append(.apps)
+-    if !isForum {
+-        result.append(.globalPosts)
+     }
+-    result.append(contentsOf: [.media, .downloads, .links, .files, .music, .voice])
+-        
+-    if !hasDownloads {
+-        result.removeAll(where: { $0 == .downloads })
++    // OpenProgram: the computers search the words of their conversations. They have no channels, apps or posts,
++    // and do not look files up by their kind.
++    if hasDownloads {
++        result.append(.downloads)
+     }
+     
+     return result
+--- a/Sources/Node/ChatListBadgeNode.swift
++++ b/Sources/Node/ChatListBadgeNode.swift
+@@ -168,7 +168,8 @@
+                             strongSelf.isHiddenInternal = true
+                             if !strongSelf.disableBounce {
+                                 strongSelf.containerNode.layer.animateScale(from: 1.0, to: 0.0001, duration: 0.12, removeOnCompletion: false, completion: { [weak self] finished in
+-                                    if let strongSelf = self {
++                                    // It may have a number again by now.
++                                    if let strongSelf = self, strongSelf.isHiddenInternal {
+                                         strongSelf.isHidden = true
+                                         strongSelf.containerNode.layer.removeAnimation(forKey: "transform.scale")
+                                     }
+--- a/Sources/TabBarChatListFilterController.swift
++++ b/Sources/TabBarChatListFilterController.swift
+@@ -5,6 +5,7 @@
+ import AsyncDisplayKit
+ import TelegramPresentationData
+ import AccountContext
++import AvatarNode
+ import TelegramUIPreferences
+ import TelegramCore
+ 
+@@ -96,14 +97,15 @@
+             keys.append(.basicPeer(peerId))
+         }
+         
+-        return context.account.postbox.combinedView(keys: keys)
++        let views = context.account.postbox.combinedView(keys: keys)
+         |> filter { view -> Bool in
+             // In the transaction that stores a folder user's new secret chat, the totals can already count it while
+             // these keys do not observe it yet. The stage above restarts this one with them; this value would be wrong.
+             let associatedPeerIds = (view.views[associatedPeerIdsKey] as? EngineRawAssociatedPeerIdsView)?.associatedPeerIds ?? [:]
+             return associatedPeerIds == secretChats.associatedPeerIds
+         }
+-        |> map { view -> (Int, [(ChatListFilter, Int, Bool)]) in
++        return combineLatest(views, OpenProgramComputers.changed)
++        |> map { view, _ -> (Int, [(ChatListFilter, Int, Bool)]) in
+             guard let unreadCounts = view.views[unreadKey] as? EngineRawUnreadMessageCountsView else {
+                 return (0, [])
+             }
+@@ -165,7 +167,7 @@
+             for filter in filters {
+                 var count = 0
+                 var unmutedUnreadCount = 0
+-                if case let .filter(_, _, _, data) = filter {
++                if case let .filter(id, _, _, data) = filter {
+                     let tags = chatListFilterBadgeCategoryTags(data.categories)
+                     
+                     if let totalState = totalStates[.root] {
+@@ -212,7 +214,9 @@
+                             }
+                         }
+                     }
+-                    let correction = chatListFilterBadgeCorrection(data: data, accountPeerId: context.account.peerId, unreadChats: unreadChats, secretChatsByUserId: secretChatsByUserId, userIdBySecretChatId: userIdBySecretChatId)
++                    // OpenProgram: a project on several computers counts in the tabs of those that have an unread chat of it.
++                    let folderChats = unreadChats.filter { OpenProgramComputers.isUnread($0.key, in: id) }
++                    let correction = chatListFilterBadgeCorrection(data: data, accountPeerId: context.account.peerId, unreadChats: folderChats, secretChatsByUserId: secretChatsByUserId, userIdBySecretChatId: userIdBySecretChatId)
+                     count += correction.count
+                     unmutedUnreadCount += correction.unmuted
+                 }

@@ -176,8 +176,8 @@ def complete_turn(
         marked = True
         if not continuing and not beside_conversation(req):
             try:
-                mark_session_finished(db, sid, quiet=bool(getattr(req, "quiet_finish", False)),
-                                      own_msg_id=user_msg_id)
+                mark_session_finished(db, sid, stopped=assistant_msg.get("status") == "cancelled",
+                                      quiet=bool(getattr(req, "quiet_finish", False)), own_msg_id=user_msg_id)
             except Exception:
                 marked = False
                 _log.warning("failed to mark session %s finished", sid, exc_info=True)

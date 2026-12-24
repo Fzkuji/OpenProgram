@@ -76,6 +76,11 @@ def _files(config_dir: Optional[str]) -> tuple[Path, Path]:
     return Path.home() / ".claude.json", Path.home() / ".claude"
 
 
+def folder() -> Path:
+    """The usual config folder."""
+    return _files(None)[1]
+
+
 _parsed: dict[tuple[str, Any], tuple[tuple[int, int], Any]] = {}
 
 
@@ -168,6 +173,14 @@ def kept(config_dir: Optional[str] = None) -> Optional[Reading]:
     with _lock:
         reading = _readings.get(_folder(config_dir))
     return reading if reading is not None and reading.mark == mark(config_dir) else None
+
+
+def restore(own: bool, marked: str) -> None:
+    """Take up the usual folder's answer of the Worker before this one, unless one was read
+    since. It is as old as an answer can be: "no sign-in" hands over no key before Claude
+    Code is asked again."""
+    with _lock:
+        _readings.setdefault("", Reading(own, marked, float("-inf")))
 
 
 def expire(config_dir: Optional[str] = None) -> None:

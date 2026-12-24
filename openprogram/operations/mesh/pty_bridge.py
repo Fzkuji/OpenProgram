@@ -14,7 +14,7 @@ import subprocess
 import sys
 import threading
 import time
-from typing import Any, Callable
+from typing import TYPE_CHECKING, Any, Callable
 import uuid
 
 if sys.platform != "win32":
@@ -28,7 +28,6 @@ else:  # pragma: no cover - Windows runtime guard
 
 from openprogram.host._platform.process_ownership import ProcessTreeOwner
 from openprogram.host._platform.terminal import interactive_pty_available
-from openprogram.host._platform.terminal_process import TerminalProcess
 from openprogram.operations.mesh.remote_ops import (
     _resolve_local_project_root,
     _scrub_dlp,
@@ -36,6 +35,9 @@ from openprogram.operations.mesh.remote_ops import (
     _windows_program,
 )
 from openprogram.state.mesh_state import MeshStateStore, get_mesh_state_store
+
+if TYPE_CHECKING:
+    from openprogram.host._platform.terminal_process import TerminalProcess
 
 _log = logging.getLogger(__name__)
 
@@ -92,6 +94,13 @@ class _LivePtyProcess:
         }
     )
     dlp_tails: dict[str, str] = field(default_factory=lambda: {"stdout": "", "stderr": ""})
+
+
+def _start_terminal(argv: list[str], env: dict[str, str], **options: Any) -> TerminalProcess:
+    """Start ``argv`` in a Windows pseudo console, off the event loop."""
+    from openprogram.host._platform.terminal_process import TerminalProcess
+
+    return TerminalProcess(argv, env, **options)
 
 
 def _follow_terminal(
@@ -243,7 +252,7 @@ class MeshPtyManager:
         elif sys.platform == "win32" and interactive_pty_available():
             tree = ProcessTreeOwner()
             terminal = await asyncio.to_thread(
-                TerminalProcess, _windows_program(list(cmd), cwd), env, cwd=str(cwd), cols=c_cols, rows=c_rows, tree=tree)
+                _start_terminal, _windows_program(list(cmd), cwd), env, cwd=str(cwd), cols=c_cols, rows=c_rows, tree=tree)
         else:
             spawn_kwargs: dict[str, Any] = {
                 "stdin": asyncio.subprocess.PIPE,

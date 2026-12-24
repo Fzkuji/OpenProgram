@@ -74,6 +74,30 @@
 </ul>
 </details>
 
+<h2 id="project-files">项目里的文件</h2>
+<p>项目文件夹常常随仓库而来，里面的文件由别人编写。会给对话下指令的文件，只有在 <code translate="no">extension-pins.json</code> 里有一条固定记录正好对应它的文本，或用户在<a href="../execution/project-folder.zh.html#trust">查看文件夹</a>时同意了它的时候才有效。两者都在用户看过文本之后作出；信任整个文件夹则包含其中的所有文件。</p>
+<p>文件改动后重新等待信任；等待中的文件不进入任何提示和列表，也不遮盖同名的其他内容。</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">部分</th><th scope="col">行为</th></tr></thead>
+<tbody>
+<tr><th scope="row">哪些文件</th><td><code translate="no">skills/**/SKILL.md</code>、<code translate="no">.openprogram/commands/**/*.md</code>、<code translate="no">.claude/agents/*.md</code>、<code translate="no">.agents/agents/*.md</code>、<code translate="no">output-styles/*.md</code>。指向项目之外的链接不列出</td></tr>
+<tr><th scope="row">询问</th><td><code translate="no">openprogram projects trust &lt;file&gt;</code> 打印文本，并询问终端前的用户；不带文件时列出当前文件夹所属项目的这些文件，<code translate="no">--withdraw</code> 撤回信任。主目录不是项目，里面的文件属于用户自己。技能还可以在它的页面上和用 <code translate="no">openprogram skills trust</code> 信任</td></tr>
+<tr><th scope="row">API</th><td><code translate="no">GET /api/project-files</code>（<code translate="no">project_id</code> 或 <code translate="no">session_id</code>）列出文件，未信任的带原文。<code translate="no">POST /api/project-files/trust</code> 接受 <code translate="no">{project_id, path, sha256}</code>；文件在读过之后变过则返回 409，<code translate="no">trusted: false</code> 撤回。API key 和权限受限的登录用户不能给予信任</td></tr>
+<tr><th scope="row">固定记录</th><td>文件的种类和路径，加上文本的 SHA-256。文本引用的、位于该文件夹中的脚本一并记录，脚本有改动时信任失效。在链接的 Git worktree 里，主检出中受信任的文本同样有效；在那里撤回信任时，主检出中的信任一并撤回。只有主仓库记录了这个文件夹（<code translate="no">.git/worktrees/&lt;id&gt;/gitdir</code>），它才算链接的 worktree；文件夹自己的 <code translate="no">.git</code> 文件不能作为证明</td></tr>
+<tr><th scope="row">权限规则</th><td>项目设置保存在状态目录。文件夹里的 <code translate="no">.openprogram/settings.json</code> 只在由 0.9.0 之前的版本写入时才读取：文件和项目都早于 2026 年 9 月 14 日，并且 Git 没有跟踪这个文件。其他的不读取，并在日志里记一行。仍有一种情况无法区分：在该日期之前从压缩包解出的文件，所在项目也在该日期之前打开过，它看起来与 OpenProgram 自己写的文件相同</td></tr>
+</tbody>
+</table>
+<p>下面这些遵守其他规则：</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">部分</th><th scope="col">由什么约束</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">AGENTS.md</code>、<code translate="no">CLAUDE.md</code></th><td>首次打开的文件夹，在<a href="../execution/project-folder.zh.html#trust">查看文件夹</a>时同意之后才读取。和各家编程 Agent 一样读入提示（<a href="../../context/composition.zh.html">上下文组成</a>）。它们不给予任何权限：每次工具调用仍由上面各层决定</td></tr>
+<tr><th scope="row"><code translate="no">.openprogram/plugins.json</code></th><td>同样在查看文件夹时询问。按路径列出插件。插件只有按名称启用并受信任之后才运行，已安装的插件还要求文件与固定记录一致（<a href="../../integrations/extensions/skills-and-plugins.zh.html">插件</a>）</td></tr>
+<tr><th scope="row">语言服务器</th><td>读取项目自己的构建配置；沙箱开启时在沙箱内运行</td></tr>
+<tr><th scope="row">Codex、Claude Code 等外部引擎</th><td>经过同样的查看之后，按它们自己的规则读取各自的项目文件</td></tr>
+</tbody>
+</table>
+
 <h2 id="guarantees-and-limits">安全保证、非目标与推荐运行模式</h2>
 <table class="stack">
 <thead><tr><th scope="col">安全保证或限制</th><th scope="col">适用范围与前提条件</th></tr></thead>

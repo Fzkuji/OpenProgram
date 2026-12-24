@@ -1,8 +1,10 @@
 """The outside agents installed on this computer, their sign-in and models (``GET /api/harnesses``).
 
-Read through a short-lived ``codex app-server`` as the Worker starts and kept;
-a reading older than a few minutes is still answered and read again in the
-background, so opening the Harness menu never waits on a process.
+Read through a short-lived ``codex app-server`` as the Worker starts and kept, for the
+next Worker too (``kept.py``) while the files a reading depends on are the same; one older
+than a few minutes is still answered and read again in the background, so opening the
+Harness menu waits on a process only for an agent never read before, or changed while no
+Worker ran.
 """
 from __future__ import annotations
 
@@ -11,7 +13,9 @@ import logging
 from pathlib import Path
 import threading
 import time
-from typing import Any, Optional
+from typing import Any, Callable, Optional
+
+from openprogram.runtime.harnesses import kept
 
 from openprogram.runtime.harnesses.acp.agents import BUILT_IN as _ACP_AGENTS
 
@@ -23,6 +27,8 @@ CACHE_SECONDS = 300.0
 RETRY_SECONDS = 15.0
 
 _cache: dict[str, tuple[float, dict]] = {}
+#: When the reading in ``_cache`` was begun.
+_began: dict[str, float] = {}
 _cache_lock = threading.Lock()
 _read_locks: dict[str, threading.Lock] = {}
 
@@ -65,9 +71,20 @@ def _codex_agents(config: dict) -> list[dict]:
     return agents
 
 
+def _close_behind(close: Callable[[], None]) -> None:
+    """Run ``close`` behind the answer already read: a program may take seconds to end. Not a
+    daemon thread, so that a command line leaves no process of the agent running."""
+    try:
+        threading.Thread(target=close, name="harness-reading-close").start()
+    except RuntimeError:  # this process is ending and starts no thread any more
+        close()
+
+
 def read_codex(machine: Any = None) -> dict:
     """What Codex on this computer, or on ``machine``, is: installed, version, sign-in, plan and models."""
     from openprogram.runtime.harnesses.codex.client import AppServerError, binary_path, binary_version, start_app_server
+    from openprogram.runtime.harnesses.codex.maintenance import latest_for, update_info
+    from openprogram.runtime.harnesses.codex.rate_limits import watch
 
     entry: dict[str, Any] = {
         "id": "codex", "provider": "codex-harness", "label": "Codex",
@@ -78,44 +95,72 @@ def read_codex(machine: Any = None) -> dict:
     if binary is None:
         return entry
     entry["installed"] = True
-    entry["version"] = there[1] if there else binary_version(binary)
+    # What does not depend on another answer is asked beside it: the version, the newest
+    # release (over the network), and each of the app-server's three answers.
+    beside = ThreadPoolExecutor(max_workers=4, thread_name_prefix="codex-reading")
     try:
-        server = start_app_server(**({"machine": machine} if machine is not None else {}))
-    except (AppServerError, OSError) as exc:
-        _log.info("Codex could not be read: %s", exc)
-        entry["error"] = "not_started"
-        return entry
-    from openprogram.runtime.harnesses.codex.rate_limits import watch
-    watch(server)  # beside the reads below, which it does not hold up
-    try:
+        version = None if there else beside.submit(binary_version, binary)
+        # How it was installed is read from the files of this computer.
+        released = beside.submit(latest_for, binary) if machine is None else None
+
+        def said_version() -> str:
+            return version.result() if version else there[1]
         try:
-            account = (server.request("account/read", {}, timeout=15) or {}).get("account")
+            server = start_app_server(**({"machine": machine} if machine is not None else {}))
+        except (AppServerError, OSError) as exc:
+            _log.info("Codex could not be read: %s", exc)
+            entry["version"] = said_version()
+            entry["error"] = "not_started"
+            return entry
+        limits = watch(server)  # beside the reads below, which it does not hold up
+
+        def close() -> None:
+            limits.join()  # asked over the network, for at most its own timeout
+            server.close()
+        try:
+            _read_codex_server(server, beside, entry)
+        except AppServerError as exc:
+            _log.info("Codex models could not be read: %s", exc)
+            entry["version"] = said_version()
+            return entry
+        finally:
+            _close_behind(close)
+        entry["version"] = said_version()
+        if released is None:
+            return entry
+        try:
+            released.result()  # kept for the reading of it here
+            entry.update(update_info(binary, entry["version"], entry["models"]))
+        except Exception:  # noqa: BLE001 - the listing stands without update details
+            _log.debug("Codex update details could not be read", exc_info=True)
+        return entry
+    finally:
+        beside.shutdown(wait=False)
+
+
+def _read_codex_server(server: Any, beside: ThreadPoolExecutor, entry: dict[str, Any]) -> None:
+    """Sign-in, models and agents into ``entry``, from the running app-server."""
+    from openprogram.runtime.harnesses.codex.client import AppServerError
+
+    def asked(method: str, name: str) -> Any:
+        try:
+            return (server.request(method, {}, timeout=15) or {}).get(name)
         except AppServerError:
-            account = None
+            return None
+
+    said, configured = beside.submit(asked, "account/read", "account"), beside.submit(asked, "config/read", "config")
+    try:
+        listing = server.request("model/list", {}, timeout=20) or {}
+    finally:
+        account = said.result()
         if isinstance(account, dict):
             entry["signedIn"] = True
             entry["account"] = str(account.get("type") or "")
             if account.get("planType"):
                 entry["plan"] = str(account["planType"])
-        listing = server.request("model/list", {}, timeout=20) or {}
-        entry["models"] = _codex_models(listing.get("data") or [])
-        try:
-            config = (server.request("config/read", {}, timeout=15) or {}).get("config") or {}
-        except AppServerError:
-            config = {}
-        entry["agents"] = _codex_agents(config if isinstance(config, dict) else {})
-        if machine is not None:
-            return entry  # how it was installed is read from the files of this computer
-        try:
-            from openprogram.runtime.harnesses.codex.maintenance import update_info
-            entry.update(update_info(binary, entry["version"], entry["models"]))
-        except Exception:  # noqa: BLE001 - the listing stands without update details
-            _log.debug("Codex update details could not be read", exc_info=True)
-    except AppServerError as exc:
-        _log.info("Codex models could not be read: %s", exc)
-    finally:
-        server.close()
-    return entry
+    entry["models"] = _codex_models(listing.get("data") or [])
+    config = configured.result()
+    entry["agents"] = _codex_agents(config if isinstance(config, dict) else {})
 
 
 def _probe_dir() -> Path:
@@ -184,9 +229,11 @@ def read_deepseek() -> dict:
             _log.info("DeepSeek Harness models could not be read: %s", exc)
             options = []
         finally:
-            server.close()
-            if session_id:
-                _forget_dsh_session(session_id)
+            def close(opened: Optional[str] = session_id) -> None:
+                server.close()
+                if opened:
+                    _forget_dsh_session(opened)
+            _close_behind(close)
         if options:
             _seen_options["deepseek-harness"] = options  # the next reading opens no session
     entry["models"] = client.read_options(options)[0]
@@ -260,20 +307,24 @@ def read_claude_code(machine: Any = None) -> dict:
         "installed": False, "version": "", "signedIn": False, "models": [], "agents": [],
     }
     there = _find_there(machine, "claude-code")
-    binary = client.binary_path() if machine is None else there[0] if there else None
+    binary = client.binary_path(ask=client.ask_version) if machine is None else there[0] if there else None
     if binary is None:
         return entry
     entry["installed"] = True
-    entry["version"] = there[1] if there else client.binary_version(binary)
     marked = account.mark() if machine is None else ""  # before it starts: a sign-in made meanwhile is another mark
-    try:
-        answer = client.read_listing(binary, **({"machine": machine} if machine is not None else {}))
-    except (client.ClaudeError, OSError) as exc:
-        _log.info("Claude Code could not be read: %s", exc)
-        if machine is None:
-            account.keep(None, None, marked)
-        entry["error"] = "not_started"
-        return entry
+    with ThreadPoolExecutor(max_workers=1, thread_name_prefix="claude-code-reading") as beside:
+        # As where it is installed says, else its ``--version``, asked beside the listing.
+        version = None if there else beside.submit(lambda: client.installed_version(binary) or client.ask_version(binary))
+        try:
+            answer = client.read_listing(binary, **({"machine": machine} if machine is not None else {}))
+        except (client.ClaudeError, OSError) as exc:
+            _log.info("Claude Code could not be read: %s", exc)
+            if machine is None:
+                account.keep(None, None, marked)
+            entry["error"] = "not_started"
+            return entry
+        finally:
+            entry["version"] = version.result() if version else there[1]
     if machine is None:
         account.keep(None, answer, marked)  # how it is signed in is added at each reading of the entry
     else:
@@ -309,16 +360,20 @@ def read_antigravity() -> dict:
         "id": "antigravity", "provider": "antigravity-harness", "label": "Antigravity",
         "installed": app or binary is not None, "version": "", "signedIn": False, "models": [],
         "agents": [{"id": "default", "label": "Default", "kind": "default", "default": True}],
-        "cli": {"installed": binary is not None, "version": agy.binary_version(binary) if binary else ""},
+        "cli": {"installed": binary is not None, "version": ""},
     }
     if not entry["installed"]:
         return entry
+    with ThreadPoolExecutor(max_workers=1, thread_name_prefix="agy-reading") as beside:
+        listed = beside.submit(agy.models, binary) if binary and not app else None
+        if binary:
+            entry["cli"]["version"] = agy.binary_version(binary)
     entry["version"] = client.app_version() if app else entry["cli"]["version"]
     entry["signedIn"] = True
     if app:
         entry["models"] = [dict(model) for model in client.MODELS]
     else:
-        entry["models"] = agy.models(binary) or [{"id": "default", "label": "Default", "default": True}]
+        entry["models"] = listed.result() or [{"id": "default", "label": "Default", "default": True}]
     return entry
 
 
@@ -461,6 +516,76 @@ def _read_added_agents() -> None:
         _log.warning("added ACP agents not read", exc_info=True)
 
 
+def _stamp(harness_id: str) -> Optional[list]:
+    """The files a reading depends on, as they are now: the program, and what says how it is signed
+    in and set up. What only the agent knows is asked behind the answer. None for an ACP agent
+    (:func:`register`), whose reading starts no server and is not kept."""
+    if harness_id == "codex":
+        from openprogram.runtime.harnesses.codex import client
+        home = Path(client.codex_home())
+        return [kept.stamp_of(client.binary_path()), (home / "auth.json").exists(), kept.stamp_of(home / "config.toml")]
+    if harness_id == "claude-code":
+        from openprogram.runtime.harnesses.claude_code import account, client
+        return [kept.stamp_of(client.binary_path()), account.mark(), kept.stamp_of(account.folder() / "agents")]
+    if harness_id == "deepseek-harness":
+        from openprogram.runtime.harnesses.deepseek import client
+        home = client.dsh_home()
+        return [kept.stamp_of(client.binary_path()), client.app_version(), kept.stamps_of(
+            [*sorted(home.glob("*.yaml")), home / "cordis.patch.yml", *sorted(home.glob("profiles/*/*.yml"))])]
+    if harness_id == "gemini-cli":
+        from openprogram.runtime.harnesses.gemini_cli import client
+        return [kept.stamp_of(client.binary_path())]
+    if harness_id == "hermes":
+        from openprogram.runtime.harnesses.hermes import client
+        return [kept.stamp_of(client.binary_path()), client.configured()]
+    if harness_id == "cursor":
+        from openprogram.runtime.harnesses.cursor import client
+        return [kept.stamp_of(client.binary_path())]
+    if harness_id != "antigravity":
+        return None
+    from openprogram.runtime.harnesses.antigravity import agy, client
+    return [kept.stamp_of(agy.binary_path()), client.installed(), client.app_version()]
+
+
+def _take_up(harness_id: str, stamp: list) -> Optional[dict]:
+    """The reading the Worker before this one kept, while the files it depends on are the same."""
+    value = kept.get(harness_id, stamp)
+    if not isinstance(value, dict) or not isinstance(value.get("entry"), dict):
+        return None
+    if harness_id == "claude-code":
+        from openprogram.runtime.harnesses.claude_code import account
+        account.restore(value["own"], stamp[1])
+    elif harness_id == "deepseek-harness":
+        from openprogram.runtime.harnesses.deepseek import client
+        client.take_images(value["images"])
+    elif harness_id in ("gemini-cli", "hermes"):
+        # A turn since the reading may have seen other models.
+        if harness_id == "hermes":
+            from openprogram.runtime.harnesses.hermes import client
+        else:
+            from openprogram.runtime.harnesses.gemini_cli import client
+        seen = client.read_options(client.saved_options())[0]
+        return {**value["entry"], "models": seen or value["entry"]["models"]}
+    return value["entry"]
+
+
+def _keep(harness_id: str, stamp: list, entry: dict) -> None:
+    """Keep a reading that found the agent and its models; ``stamp`` was taken before it."""
+    if not entry.get("installed") or not entry.get("models") or entry.get("error"):
+        return
+    value: dict[str, Any] = {"entry": entry}
+    if harness_id == "claude-code":
+        from openprogram.runtime.harnesses.claude_code import account
+        reading = account.kept()
+        if reading is None or reading.own is None or reading.mark != stamp[1]:
+            return
+        value["own"] = reading.own
+    elif harness_id == "deepseek-harness":
+        from openprogram.runtime.harnesses.deepseek import client
+        value["images"] = client.takes_images()
+    kept.put(harness_id, stamp, value)
+
+
 def list_harnesses(*, refresh: bool = False, machine: Any = None) -> list[dict]:
     """Every harness OpenProgram can drive, as this computer has it, or as ``machine`` does."""
     _read_added_agents()
@@ -548,9 +673,37 @@ def _look_again(harness_id: str) -> None:
         client.forget(harness_id)
 
 
+def _read_behind(harness_id: str, answered: Optional[dict], machine: Any = None) -> None:
+    """Read the harness again behind ``answered``, and say so when it is another now: a
+    conversation shows the efforts of its model from the reading."""
+    def read() -> None:
+        try:
+            entry = _read_harness(harness_id, refresh=True, machine=machine)
+        except RuntimeError:  # a process that is ending starts no thread any more
+            _log.info("%s could not be read again; the last reading stands", harness_id, exc_info=True)
+            return
+        if entry != answered:
+            from openprogram.runtime.events import emit_ws_frame
+            emit_ws_frame({"type": "agent_settings_changed", "data": {}})
+
+    threading.Thread(target=read, daemon=True, name=f"harness-read-{harness_id}").start()
+
+
+def read_all_again() -> None:
+    """Read again every harness of this computer read or being read, on other threads: the login shell
+    has another PATH now, where another program may be found, or one that was not."""
+    with _cache_lock:
+        asked = [(harness_id, _cache[harness_id][1] if harness_id in _cache else None)
+                 for harness_id, lock in _read_locks.items()
+                 if harness_id in _READERS and (harness_id in _cache or lock.locked())]
+    for harness_id, answered in asked:
+        _read_behind(harness_id, answered)
+
+
 def _read_harness(harness_id: str, *, refresh: bool = False, machine: Any = None) -> dict:
-    """The harness as last read. An old reading is returned at once and read
-    again in the background, so only the very first reading waits."""
+    """The harness as last read, by the Worker before this one too. An old reading is
+    returned at once and read again in the background, so only the very first one waits."""
+    from openprogram.runtime.harnesses.claude_code.client import login_path_unchanged_since
     if harness_id not in _READERS:
         _read_added_agents()
     key = _cache_key(harness_id, machine)
@@ -560,22 +713,35 @@ def _read_harness(harness_id: str, *, refresh: bool = False, machine: Any = None
         lock = _read_locks.setdefault(key, threading.Lock())
     if cached and not refresh:
         if now - cached[0] >= CACHE_SECONDS and not lock.locked():
-            threading.Thread(target=_read_harness, args=(harness_id,), kwargs={"refresh": True, "machine": machine},
-                             daemon=True, name=f"harness-read-{harness_id}").start()
+            _read_behind(harness_id, cached[1], machine)
         return cached[1]
     with lock:
         with _cache_lock:
             cached = _cache.get(key)
-        if cached and (not refresh or time.monotonic() - cached[0] < 1.0):
+            began = _began.get(key, 0.0)
+        if cached and (not refresh or (time.monotonic() - cached[0] < 1.0
+                                       and (machine is not None or login_path_unchanged_since(began)))):
             return cached[1]
+        began = time.monotonic()
+        stamp = _stamp(harness_id) if machine is None and kept.in_worker() else None
+        if stamp is not None and cached is None and not refresh:
+            entry = _take_up(harness_id, stamp)
+            if entry is not None:
+                with _cache_lock:
+                    _cache[key] = (time.monotonic() - CACHE_SECONDS, entry)
+                _read_behind(harness_id, entry)
+                return entry
         entry = _READERS[harness_id]() if machine is None else _read_there(harness_id, machine)
         read_at = time.monotonic()
+        if stamp is not None:
+            _keep(harness_id, stamp, entry)
         if entry.get("installed") and not entry.get("models") or machine is not None and not entry.get("installed"):
             # A reading that found no models is tried again soon; so is one of a machine where the
             # agent is missing, or that did not answer: the person is told what to do there.
             read_at -= CACHE_SECONDS - RETRY_SECONDS
         with _cache_lock:
             _cache[key] = (read_at, entry)
+            _began[key] = began
         return entry
 
 
@@ -690,5 +856,6 @@ def update_harness(harness_id: str) -> dict:
 def forget() -> None:
     from openprogram.runtime.harnesses.claude_code import account
     account.forget()
+    kept.forget()
     with _cache_lock:
         _cache.clear()

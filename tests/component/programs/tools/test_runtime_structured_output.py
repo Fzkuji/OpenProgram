@@ -149,7 +149,7 @@ def test_repair_transport_failure_does_not_refresh_exec_attempt_budget(monkeypat
         return '{"answer": "wrong"}'
 
     monkeypatch.setattr(
-        "openprogram.runtime.agent.runtime._retry_sleep_seconds",
+        "openprogram.runtime.agent.runtime.execution._retry_sleep_seconds",
         lambda *args, **kwargs: 0,
     )
     with pytest.raises(Exception, match="repair transport failed"):
@@ -171,7 +171,7 @@ def test_transport_retry_does_not_refresh_validation_retry_budget(monkeypatch):
         return '{"answer": "wrong"}' if len(calls) < 4 else '{"answer": 11}'
 
     monkeypatch.setattr(
-        "openprogram.runtime.agent.runtime._retry_sleep_seconds",
+        "openprogram.runtime.agent.runtime.execution._retry_sleep_seconds",
         lambda *args, **kwargs: 0,
     )
     runtime = Runtime(call=call, model="dummy", max_retries=4)
@@ -495,7 +495,7 @@ def test_async_transport_retry_does_not_refresh_validation_retry_budget(monkeypa
         return '{"answer": "wrong"}' if len(calls) < 4 else '{"answer": 9}'
 
     monkeypatch.setattr(
-        "openprogram.runtime.agent.runtime._retry_sleep_seconds",
+        "openprogram.runtime.agent.runtime.execution._retry_sleep_seconds",
         lambda *args, **kwargs: 0,
     )
     runtime = Runtime(call=call, model="dummy", max_retries=4)
@@ -573,7 +573,7 @@ def test_async_cancellation_after_repair_failure_blocks_outer_retry(monkeypatch)
         return '{"answer": "wrong"}' if len(calls) == 1 else '{"answer": 9}'
 
     monkeypatch.setattr(
-        "openprogram.runtime.agent.runtime._retry_sleep_seconds",
+        "openprogram.runtime.agent.runtime.execution._retry_sleep_seconds",
         lambda *args, **kwargs: 0,
     )
     with cancel_scope(stop), pytest.raises(ExecInterrupt, match="cancelled"):

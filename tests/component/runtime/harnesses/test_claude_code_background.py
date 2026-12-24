@@ -188,6 +188,8 @@ def test_a_command_that_moves_to_the_background_is_waited_for(claude):
 
 def test_a_message_sent_during_the_wait_is_answered_and_the_wait_goes_on(claude, monkeypatch):
     from openprogram.runtime.conversation.turn_runtime import loop_runner
+    from openprogram.runtime.harnesses.claude_code import engine
+    monkeypatch.setattr(engine, "_STEER_QUIET_SECONDS", 0.5)
     waiting: list[dict] = []
     asked = []
 
@@ -209,7 +211,7 @@ def test_a_message_sent_during_the_wait_is_answered_and_the_wait_goes_on(claude,
     monkeypatch.setattr(loop_runner, "_steering_source", source)
     claude.script([
         [_started(BUILD, is_backgrounded=True), _live(BUILD), *FIRST],
-        [INIT, *_says("msg_2", "Half way."), _result(), {"sleep": 4}, {"background_ends": True}, _ended(BUILD), _live(),
+        [INIT, *_says("msg_2", "Half way."), _result(), {"sleep": 1}, {"background_ends": True}, _ended(BUILD), _live(),
          INIT, *_says("msg_3", "The build passed."), _result(origin=NOTIFIED)]])
     (text, _usage, _calls), _frames, blocks = shared._run(shared._request(), context={
         "safe_point_hook": SimpleNamespace(take_open_steers=take_open_steers), "steer_inputs": waiting})

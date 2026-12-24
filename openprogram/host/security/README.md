@@ -11,6 +11,7 @@
 - **`outbound_settings.py`** — The owner's outbound URL policy as stored in ``config.json``
 - **`remote_access.py`** — Where other devices reach this computer's OpenProgram: the local network and anywhere
 - **`runtime_http_audit.py`** — Shared Runtime HTTP denial audit and fail-closed source inventory
+- **`runtime_http_source.py`** — What one Python source says of its Runtime HTTP: the raw transports it calls, the
 - **`safe_http.py`** — Consumer declarations and peer-constrained Runtime HTTP clients
 - **`safe_http_network.py`** — Network backends that only connect to the addresses a URL decision resolved
 - **`url_policy.py`** — Pure URL normalization and address policy for Runtime-owned HTTP

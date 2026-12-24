@@ -390,7 +390,7 @@ def test_a_library_writes_nothing_outside_its_folder_on_windows(fake, tmp_path):
     (_pid, folder), = remote_library.taken_dirs()
     assert sorted(p.relative_to(folder).as_posix() for p in folder.rglob("*") if p.is_file()) == [
         "good/SKILL.md", "good/notes/a.md"]
-    assert [s.name for s in loader.list_skills() if s.source != "builtin"] == ["good"]
+    assert [s.name for s in loader.list_skills(tmp_path) if s.source != "builtin"] == ["good"]
 
 
 @pytest.mark.skipif(os.name != "nt", reason="other systems keep a dot at the end of a name")
@@ -400,7 +400,7 @@ def test_a_name_with_a_dot_at_its_end_is_taken_in_as_windows_opens_it(fake, tmp_
     body = _library(("v1.", ["notes./a. "]), ("mine.", []), ("Tool", []), ("tool", []))
     result = remote_library.take("studio", "Studio", json.dumps(body).encode())
     assert result == {"added": ["Tool", "v1"], "kept": ["mine"], "left_out": ["tool"]}
-    skill = loader.get_skill("v1")
+    skill = loader.get_skill("v1", tmp_path)
     assert skill is not None and loader.skill_resource_tree(skill) == ["notes/a"]
 
 

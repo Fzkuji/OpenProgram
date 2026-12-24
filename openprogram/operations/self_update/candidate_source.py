@@ -117,9 +117,11 @@ def validate_registered_worktree(
 
 
 def validate_candidate_snapshot(candidate: Path, candidate_sha: str) -> None:
-    if git(candidate, "status", "--porcelain=v1", "--untracked-files=all"):
+    # One command for both: the lines of version 2 that start with "#" describe HEAD, any other is a change.
+    lines = git(candidate, "status", "--porcelain=v2", "--branch", "--untracked-files=all").splitlines()
+    if any(not line.startswith("# ") for line in lines):
         raise SelfUpdateToolError("candidate worktree is dirty")
-    if git(candidate, "rev-parse", "HEAD") != candidate_sha:
+    if f"# branch.oid {candidate_sha}" not in lines:
         raise SelfUpdateToolError("candidate_sha is not the worktree HEAD")
 
 

@@ -212,6 +212,8 @@ def test_a_long_collection_is_logged_and_a_short_one_is_not():
     now[0] += 0.3
     log("stop", {"generation": 2, "collected": 12})
     log("stop", {"generation": 2, "collected": 0})  # a stop with no start is not a collection
+    log.stop()
+    log.run()
 
     assert lines == [("gc", {"ms": 300, "generation": 2, "collected": 12})]
 

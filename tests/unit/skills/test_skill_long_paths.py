@@ -28,7 +28,7 @@ def root(tmp_path, monkeypatch) -> Path:
     (folder / "references" / "notes.md").write_text("notes", encoding="utf-8")
     assert len(str(root / NAME / "SKILL.md")) > 260
     monkeypatch.setenv("OPENPROGRAM_DATA_DIR", str(tmp_path / "state"))
-    monkeypatch.setattr(loader, "_source_dirs", lambda cwd=None: [("user", root)])
+    monkeypatch.setattr(loader, "_source_dirs", lambda project=None: [("user", root)])
     monkeypatch.setattr(watcher, "_source_dirs", lambda: [("user", root)])
     monkeypatch.setattr(loader, "user_dir", lambda: root)
     return root
@@ -69,7 +69,7 @@ def test_it_is_shared_and_taken_in(root) -> None:
 def cache(tmp_path, monkeypatch) -> Path:
     cache = tmp_path / "cache"
     monkeypatch.setattr(discovery, "remote_cache_dir", lambda: cache)
-    monkeypatch.setattr(loader, "_source_dirs", lambda cwd=None: [("remote-cache", cache)])
+    monkeypatch.setattr(loader, "_source_dirs", lambda project=None: [("remote-cache", cache)])
     monkeypatch.setattr(discovery.safe_http, "raise_for_status_sanitized", lambda _reply: None)
     return cache
 

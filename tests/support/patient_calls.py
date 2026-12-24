@@ -323,7 +323,14 @@ def _futures_wait(fs, timeout=None, return_when=concurrent.futures.ALL_COMPLETED
             return result
 
 
-class _PatientTimer(threading.Timer):
+class _AnyTimer(type):
+    """A test that asks for ``threading.Timer`` also means the timers of the product."""
+
+    def __instancecheck__(cls, instance):
+        return isinstance(instance, _TIMER)
+
+
+class _PatientTimer(threading.Timer, metaclass=_AnyTimer):
     """What a test starts after a while comes no sooner than the work it is meant to follow."""
 
     def run(self):

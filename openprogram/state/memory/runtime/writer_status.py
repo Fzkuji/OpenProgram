@@ -16,7 +16,7 @@ from weakref import WeakKeyDictionary
 
 from openprogram.host._platform import locking
 from openprogram.state.memory.backend import MemoryWriteFailureCode
-from openprogram.state.store.session.files.atomic_file import atomic_write_text
+from openprogram.host._platform.atomic_file import atomic_write_text
 
 from ..workspace_layout import runtime_dir
 
@@ -262,7 +262,7 @@ def _read_waiting_groups(
     session_store: Any, reading: _Reading,
 ) -> tuple[dict[str, list | None], bool]:
     ids = [
-        session_id for session in session_store.list_sessions(limit=10**9, include_archived=True)
+        session_id for session in session_store.list_sessions(limit=10**9, include_archived=True, with_record=True)
         if (session_id := str(session.get("id") or "").strip())
     ]
     facts = session_store.facts_for(ids, wait=_FACTS_WAIT_SECONDS)

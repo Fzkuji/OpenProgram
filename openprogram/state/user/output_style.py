@@ -7,7 +7,9 @@ first, project dir overriding it:
 
     1. Built-in    — :data:`BUILTIN_STYLES`
     2. User        — ``~/.openprogram/output-styles/<name>.md``
-    3. Project     — ``<cwd>/output-styles/<name>.md``
+    3. Project     — ``<project>/output-styles/<name>.md``, for a
+       conversation of that project and once the person trusts the file
+       (``state.safeguards.project_files``)
 
 Later sources win on a name collision, so a user file named ``concise``
 replaces the built-in of that name. The file's stem is the style name; its
@@ -29,6 +31,7 @@ from pathlib import Path
 from openprogram.state import paths as state_paths
 from openprogram.state.files import frontmatter as _h
 from openprogram.state.files.text_encoding import text_or_none
+from openprogram.state.safeguards.project_files import ProjectFile
 
 DEFAULT_STYLE = "default"
 
@@ -70,38 +73,40 @@ def user_dir() -> Path:
     return state_paths.get_state_dir() / "output-styles"
 
 
-def project_dir(cwd: str | os.PathLike | None = None) -> Path:
-    return Path(cwd or os.getcwd()) / "output-styles"
-
-
-def _read_style_file(path: Path) -> str | None:
-    """Return the style body, or None if the file is unreadable/empty."""
-    text = text_or_none(path)
-    if text is None:
-        return None
+def _body(text: str) -> str:
     _, body = _h.parse_frontmatter(text)
-    body = body.strip()
-    return body or None
+    return body.strip()
 
 
-def list_styles(cwd: str | os.PathLike | None = None) -> dict[str, str]:
+def _style_files(root: Path) -> list[tuple[Path, str]]:
+    """Each ``*.md`` file of a folder that holds a style, with its text."""
+    try:
+        found = sorted(root.glob("*.md")) if root.is_dir() else []
+    except OSError:
+        return []
+    texts = ((md, text_or_none(md)) for md in found)
+    return [(md, text) for md, text in texts if text is not None and _body(text)]
+
+
+def project_files(project: str | os.PathLike) -> list[ProjectFile]:
+    """Every style file of a project, trusted or not. A repository can hold
+    links: one that leads out of the project is left out."""
+    folder = Path(project).resolve()
+    return [ProjectFile("output-style", md.stem, str(md.resolve()), text)
+            for md, text in _style_files(folder / "output-styles") if md.resolve().is_relative_to(folder)]
+
+
+def list_styles(project: str | os.PathLike | None = None) -> dict[str, str]:
     """Every available style name mapped to its prompt text.
 
-    Built-ins first, then user and project ``*.md`` files overriding them.
-    ``default`` is always present and always empty.
+    Built-ins first, then the user's ``*.md`` files and the trusted ones of
+    ``project`` (a folder) overriding them. ``default`` is always present and
+    always empty.
     """
     styles: dict[str, str] = {DEFAULT_STYLE: "", **BUILTIN_STYLES}
-    for root in (user_dir(), project_dir(cwd)):
-        try:
-            if not root.is_dir():
-                continue
-            found = sorted(root.glob("*.md"))
-        except OSError:
-            continue
-        for md in found:
-            body = _read_style_file(md)
-            if body:
-                styles[md.stem] = body
+    styles.update((md.stem, _body(text)) for md, text in _style_files(user_dir()))
+    if project is not None:
+        styles.update((file.name, _body(file.text)) for file in project_files(project) if file.refusal is None)
     return styles
 
 
@@ -117,7 +122,7 @@ def get_active_style() -> str:
     return str(name).strip() if name and str(name).strip() else DEFAULT_STYLE
 
 
-def style_text(name: str | None = None, cwd: str | os.PathLike | None = None) -> str:
+def style_text(name: str | None = None, project: str | os.PathLike | None = None) -> str:
     """Prompt text for ``name`` (default: the active style).
 
     An unknown name resolves to ``""`` rather than raising — a stale config
@@ -126,7 +131,7 @@ def style_text(name: str | None = None, cwd: str | os.PathLike | None = None) ->
     resolved = name or get_active_style()
     if resolved == DEFAULT_STYLE:
         return ""
-    return list_styles(cwd).get(resolved, "")
+    return list_styles(project).get(resolved, "")
 
 
 __all__ = [
@@ -134,7 +139,7 @@ __all__ = [
     "DEFAULT_STYLE",
     "get_active_style",
     "list_styles",
-    "project_dir",
+    "project_files",
     "style_text",
     "user_dir",
 ]

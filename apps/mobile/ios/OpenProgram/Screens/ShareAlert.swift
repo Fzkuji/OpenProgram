@@ -4,7 +4,7 @@ import UIKit
 /// a link shows, who can open it, for how long and with which password, and
 /// the formats of a file. The computer makes the copy and serves the link;
 /// this only asks it. The file needs nothing of Telegram's source, so it can
-/// be type-checked by itself.
+/// be type-checked with `AppLanguage` alone.
 @MainActor
 enum ShareAlert {
     /// One of the computer's calls: method, path, body, and what it answered.
@@ -13,7 +13,7 @@ enum ShareAlert {
     typealias Fetch = (_ path: String, _ answer: @escaping @MainActor (_ content: Data?, _ said: String) -> Void) -> Void
 
     private static var zh: Bool {
-        return Locale.preferredLanguages.first?.hasPrefix("zh") == true
+        return AppLanguage.isChinese
     }
 
     // MARK: - A link
@@ -203,7 +203,11 @@ enum ShareAlert {
         guard let ends = share["expires_at"] as? Double else {
             return zh ? "在你结束前一直有效" : "Until you end it"
         }
-        let at = DateFormatter.localizedString(from: Date(timeIntervalSince1970: ends), dateStyle: .medium, timeStyle: .short)
+        let format = DateFormatter()
+        format.locale = AppLanguage.locale
+        format.dateStyle = .medium
+        format.timeStyle = .short
+        let at = format.string(from: Date(timeIntervalSince1970: ends))
         return zh ? "有效期至 \(at)" : "Until \(at)"
     }
 

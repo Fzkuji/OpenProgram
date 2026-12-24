@@ -40,11 +40,11 @@ author: ...
 
 <h3 id="project-skills">项目的技能</h3>
 <p>对话能用哪些技能，由它所属的项目决定。没有项目的对话和主目录项目没有项目来源。Worker 自己所在的文件夹从不读取。命令行用的是启动它的文件夹。</p>
-<p>项目的技能随仓库而来，是别人写的指令。由用户读过之后信任它，没有任何环节代替用户这样做。</p>
+<p>项目的技能随仓库而来，是别人写的指令。由用户读过之后信任它，没有任何环节代替用户这样做。项目的命令、Agent 和输出风格遵守同一规则，使用同一份记录：<a href="../../runtime/security/security-architecture.zh.html#project-files">项目里的文件</a>。</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">规则</th><th scope="col">说明</th></tr></thead>
 <tbody>
-<tr><th scope="row">信任就是一条固定记录</th><td><code translate="no">extension-pins.json</code> 按路径记录一个 <code translate="no">SKILL.md</code> 的 SHA-256。文件有任何改动，信任即失效；另一个项目里的同名技能不在内。这条记录不涵盖 <code translate="no">SKILL.md</code> 旁边的文件</td></tr>
+<tr><th scope="row">信任就是一条固定记录</th><td><code translate="no">extension-pins.json</code> 按路径记录一个 <code translate="no">SKILL.md</code> 的 SHA-256。文件有任何改动，信任即失效；另一个项目里的同名技能不在内。它引用的、位于该文件夹中的脚本一并记录在 <code translate="no">folder-trust.json</code> 里；<code translate="no">SKILL.md</code> 旁边的其他文件不在内。在<a href="../../runtime/execution/project-folder.zh.html#trust">查看文件夹</a>时同意同样有效</td></tr>
 <tr><th scope="row">没有匹配的记录</th><td>技能只出现在界面里，标为未信任：技能页、<code translate="no">/</code> 菜单、<code translate="no">openprogram skills list</code>。它不进入任何提示和命令列表，也不取代其他来源的同名技能</td></tr>
 <tr><th scope="row">给予信任</th><td>在显示原文的技能页上点“信任这个技能”，或在终端运行 <code translate="no">openprogram skills trust &lt;name&gt;</code>，它先打印全文。请求里写明所显示文本的哈希；文件在此之后变过，就返回 409，什么都不信任。API key 和权限受限的登录用户不能给予信任</td></tr>
 <tr><th scope="row">链接</th><td><code translate="no">skills</code> 文件夹或 <code translate="no">SKILL.md</code> 如果是指向项目文件夹之外的链接，就不列出：它可以指向这台电脑上的任何文件夹或文件</td></tr>

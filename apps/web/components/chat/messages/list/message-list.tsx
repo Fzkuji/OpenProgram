@@ -46,7 +46,7 @@ import { BotStatus, BotTyping } from "../bubbles/bot-message";
 import { BotViewContext } from "./transcript-view-scope";
 import { useBotTimeLabels, useBotView } from "@/lib/chat/transcript/use-bot-view";
 import { useBotViewTransition } from "./use-bot-view-transition";
-import { OperationStatusIndicator, PendingReplyIndicator, TranscriptSkeleton } from "./rows/list-states";
+import { NotConverted, OperationStatusIndicator, PendingReplyIndicator, TranscriptSkeleton } from "./rows/list-states";
 import { operationStatusText } from "@/lib/chat/run/run-operation";
 
 /** The view a chat pane draws: its conversation, else the New chat's own
@@ -102,6 +102,7 @@ export const MessageList = memo(function MessageList({
       || (!status && s.transcriptLoadingId === sessionId);
   });
   const readSettled = useTranscriptReadSettled(sessionId);
+  const notConverted = useSessionStore((s) => sessionId ? s.conversations[sessionId]?.not_converted : undefined);
   const { showJump, jumpToLatest } = useChatAreaStick(
     chatKey,
     lastId,
@@ -194,6 +195,10 @@ export const MessageList = memo(function MessageList({
   if (targetBotView || botView) labelledRows.current = timeLabels;
   const botContext = useMemo(() => botView ? { breaks: timeLabels } : null, [botView, timeLabels]);
   const placedDecisionAnchors = usePlacedDecisions(sessionId, ids);
+
+  if (sessionId && notConverted && ids.length === 0) {
+    return <><TranscriptReadStatus sessionId={sessionId} /><NotConverted reason={notConverted} /></>;
+  }
 
   // Session switch with nothing cached yet: skeleton placeholder
   // instead of an empty area / welcome flash. Minimap etc. wait too.

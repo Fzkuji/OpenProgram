@@ -18,6 +18,7 @@ import signal
 import subprocess
 import sys
 import time
+import traceback
 
 TOOLS = ("security", "codesign", "xcrun", "ditto", "hdiutil", "spctl", "xattr")
 FOLDER = "OPENPROGRAM_TEST_SIGNING"
@@ -138,7 +139,10 @@ def on_stand_ins() -> None:
     def run(args, *rest, **options):
         args = list(map(os.fspath, args))
         name = os.path.basename(args[0])
-        if name in TOOLS:
+        if name in TOOLS and options.get("env") is None:
+            # The process of the program is a fork of this one: starting Python for each took most of a test's time.
+            options["preexec_fn"] = lambda: _forked(name, args[1:], options.get("pass_fds", ()))
+        elif name in TOOLS:
             args = [sys.executable, "-I", "-S", __file__, name, *args[1:]]
         elif args[0] == sys.executable and args[1].endswith(".py"):
             args = [sys.executable, "-I", "-B", __file__, *args[1:]]
@@ -146,6 +150,27 @@ def on_stand_ins() -> None:
             options["env"] = {**options["env"], FOLDER: os.environ[FOLDER]}
         return real(args, *rest, **options)
 
+    def _forked(tool: str, arguments: list[str], kept: tuple[int, ...]) -> None:
+        """Be the program, with its streams and process group already in place, and never return."""
+        first = 3  # the caller waits until the pipe that would report a failed start closes
+        for descriptor in (*sorted(kept), 256):
+            os.closerange(first, descriptor)
+            first = descriptor + 1
+        for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+            if signal.getsignal(number) is not signal.SIG_IGN:
+                signal.signal(number, signal.SIG_DFL)
+        time.sleep = sleep
+        status, words = 0, ""
+        try:
+            os.write(1, _stand_in(tool, arguments).encode())
+        except SystemExit as end:
+            status, words = 1, f"{end.code}\n"
+        except BaseException:
+            status, words = 1, traceback.format_exc()
+        os.write(2, words.encode())
+        os._exit(status)
+
+    sleep = time.sleep
     subprocess.run = run
     sys.platform = "darwin"
     if WAITS_FOR_NOTHING in os.environ:
@@ -244,7 +269,7 @@ def _codesign(state: dict, args: list[str]) -> str:
         if arg.startswith("--extract-certificates="):
             Path(arg.partition("=")[2] + "0").write_bytes(bytes.fromhex(signature["certificate"]))
     if "--verbose=4" in args and signature["identity"] == "-":
-        print("Signature=adhoc", file=sys.stderr)
+        os.write(2, b"Signature=adhoc\n")
     return ""
 
 
@@ -260,7 +285,7 @@ def _other(tool: str, args: list[str]) -> str:
     return ""
 
 
-def _stand_in(tool: str, args: list[str]) -> None:
+def _stand_in(tool: str, args: list[str]) -> str:
     import fcntl
 
     folder = Path(os.environ[FOLDER])
@@ -284,12 +309,12 @@ def _stand_in(tool: str, args: list[str]) -> None:
                 raise SystemExit(words.read_text(encoding="utf-8"))
         said = {"security": _security, "codesign": _codesign}.get(tool, lambda _state, rest: _other(tool, rest))(state, args)
         _save(folder, state)
-    sys.stdout.write(said)
+    return said
 
 
 if __name__ == "__main__":
     if sys.argv[1] in TOOLS:
-        _stand_in(sys.argv[1], sys.argv[2:])
+        sys.stdout.write(_stand_in(sys.argv[1], sys.argv[2:]))
     else:
         import runpy
 

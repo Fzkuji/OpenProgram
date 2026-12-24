@@ -335,6 +335,12 @@ def is_begun(db: Db) -> bool:
                            "AND NOT (space='field' AND key='id'))").fetchone()[0])
 
 
+def is_used(db: Db) -> bool:
+    """Whether it holds anything but its fields and settings: a message, a run, what it follows."""
+    return bool(db.execute("SELECT EXISTS(SELECT 1 FROM node) OR EXISTS(SELECT 1 FROM item WHERE value IS NOT NULL "
+                           "AND space NOT IN ('field','branch'))").fetchone()[0])
+
+
 def withdrawn(db: Db) -> set[int]:
     """The messages that were deleted or rewound, with what they called and what arrived during them."""
     return set(belonging(db, [n for n, in db.execute("SELECT n FROM node WHERE hidden IS NOT NULL")]))

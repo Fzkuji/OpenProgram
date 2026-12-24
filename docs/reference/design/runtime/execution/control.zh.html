@@ -451,7 +451,7 @@
 <thead><tr><th scope="col">情形</th><th scope="col">规则</th></tr></thead>
 <tbody>
 <tr><th scope="row">由谁应用</th><td>结束尝试的线程在返回前应用；其他结束由事件线程应用；上一个进程留下的由启动过程应用；其他进程退出时留下的由 Worker 应用。每个执行同时只有一个线程处理：事件线程推迟该执行的最后一个事件，之后再发送 <code translate="no">execution.updated</code>。</td></tr>
-<tr><th scope="row">执行结束后读取对话</th><td>看到执行已结束、接着要读对话的代码先调用 <code translate="no">wait_until_settled</code>，最多等 5 秒：追加指令、监视另一个对话、ACP。</td></tr>
+<tr><th scope="row">执行结束后读取对话</th><td>看到执行已结束、接着要读对话的代码先调用 <code translate="no">wait_until_settled</code>，最多等 5 秒：追加指令、监视另一个对话、ACP。ACP 进程没有事件线程，所以提示请求先自己应用这个结束：轮次在等待回答时被停止，没有线程会来应用。</td></tr>
 <tr><th scope="row">某一部分失败</th><td>其他部分照常执行，结束仍记为待应用。事件线程 1 秒后重试，之后每次间隔加倍，最长 5 分钟，不会放弃。</td></tr>
 <tr><th scope="row">重复应用</th><td>每一部分都先检查已有内容，所以再应用一次不会改变任何东西</td></tr>
 <tr><th scope="row">启动时已超过 7 天</th><td>记日志并清空，不再应用</td></tr>

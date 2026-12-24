@@ -479,9 +479,11 @@ def test_a_search_does_not_wait_for_the_thread_that_encodes_the_rest(tmp_path: P
 
     class Encoder:
         def encode(self, texts):
-            time.sleep(0.05 if len(texts) > 1 else 0)
+            if len(texts) > 1:
+                searched.wait(0.05)
             return np.ones((len(texts), 2), dtype="<f4")
-    _memory(tmp_path, 400, each=10)     # 63 batches, 3 s
+    searched = threading.Event()
+    _memory(tmp_path, 400, each=10)     # 63 batches, 3 s until the search has its answer
     inspect.search(tmp_path, "atlas")
     vectors = MemoryEmbeddingIndex(tmp_path, encoder=Encoder(), enable_disk_cache=False)
     assert vectors.search("atlas", wait=0.0)
@@ -493,5 +495,6 @@ def test_a_search_does_not_wait_for_the_thread_that_encodes_the_rest(tmp_path: P
     waited = time.monotonic() - began
     assert background.is_alive(), "all was encoded before the search came"
     assert waited < 1.5
+    searched.set()
     background.join(60)
     assert len(vectors._numbers) == len(set(vectors._numbers)) == 4000 and len(vectors._vectors) == 4000

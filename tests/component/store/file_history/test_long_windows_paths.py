@@ -259,3 +259,17 @@ def test_a_converted_conversation_takes_its_long_files_along(tmp_path):
     for kept in (now / "work" / "node_modules", now / "file-undo" / "blobs"):
         [copied] = [path for path in kept.rglob("candidate.*")]
         assert copied.read_bytes() == KEPT and len(str(copied)) > 260
+
+
+def test_an_attachment_with_a_long_path_is_named_as_a_file_of_its_conversation(tmp_path):
+    """Else the message does not keep it, and a sweep removes it."""
+    from openprogram.state.store.record import close_all, open_record
+    from openprogram.state.store.session.files.held import hold
+
+    record = open_record("s" * 60, create=True, root=_deep(tmp_path / "home", 150) / "conversations")
+    path = hold(record.folder, KEPT, name="a.txt", attached=True)
+    assert len(str(path)) > 260 and path == Path(record.files.folder, path.name)
+    _text, [named] = record.files.portable(str(path), attached=True)
+    assert named.stored == path.name and not _text.startswith("\\\\?\\")
+    assert hold(record.folder, KEPT, name="a.txt", attached=True) == path
+    close_all()

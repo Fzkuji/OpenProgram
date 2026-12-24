@@ -95,8 +95,9 @@ test -n "$wheel" || {
 
 OPENPROGRAM_UV_BIN="$uv_bin" "$repo_root/scripts/release/build-base.sh" \
   --embedded-runtime "$runtime_root" --python "$python_bin"
+# Without the cache, where uv would keep every built wheel, unpacked, for good.
 "$uv_bin" pip install --python "$python_bin" --strict --break-system-packages \
-  --no-deps "$wheel"
+  --no-cache --no-deps "$wheel"
 # Installed above; nothing reads the archive again, and it was 35 MB of every
 # runtime and App download.
 rm -rf "$runtime_root/wheel"

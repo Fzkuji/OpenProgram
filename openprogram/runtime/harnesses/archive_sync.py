@@ -269,7 +269,7 @@ def _find_claude_meta(app_dirs: list[Path], source_id: str) -> Optional[Path]:
 def _sync_claude_code(target: Target, archived: bool, *,
                       claude_app: Optional[Path] = None,
                       claude_homes: Optional[list[Path]] = None) -> Outcome:
-    from openprogram.state.store.session.files.atomic_file import atomic_write_text
+    from openprogram.host._platform.atomic_file import atomic_write_text
 
     app_dirs = [Path(claude_app)] if claude_app is not None else app_sync.claude_app_dirs()
     meta_path = _find_claude_meta(app_dirs, target.source_id)
@@ -318,7 +318,7 @@ def _dsh_locked(home: Path, session_id: str) -> bool:
 
 
 def _sync_deepseek(target: Target, archived: bool, *, dsh_home: Optional[Path] = None) -> Outcome:
-    from openprogram.state.store.session.files.atomic_file import atomic_write_text
+    from openprogram.host._platform.atomic_file import atomic_write_text
 
     home = Path(dsh_home or deepseek_harness.default_home())
     ws_path = home / "storages" / "workspace.json"

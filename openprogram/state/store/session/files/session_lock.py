@@ -483,6 +483,8 @@ def session_interprocess_lock(
     if not session_id or session_id in {".", ".."}:
         raise ValueError("session_id is required")
     lock = conversation_lock(session_id, root)
+    if blocking and lock._owner != threading.get_ident():
+        _make_record(session_id, lock.path)
     wait = DEFAULT_WAIT if timeout is None else max(0.0, timeout)
     start = time.monotonic()
     deadline = start + wait
@@ -495,6 +497,17 @@ def session_interprocess_lock(
             lock._unflock()
     finally:
         lock.release()
+
+
+def _make_record(session_id: str, lock_path: str) -> None:
+    """Have a conversation of the old form converted before its lock is taken: the conversion takes the same one."""
+    from openprogram.state.store.record.old_form import bring
+    from openprogram.state.store.record.record import folder_name
+    from openprogram.state.store.session.files.placement import conversations_of, session_looks_present
+
+    root = conversations_of(os.path.dirname(os.path.dirname(lock_path)))
+    if not session_looks_present(os.path.join(root, folder_name(session_id))):
+        bring(root, session_id)
 
 
 def session_lock_available(

@@ -228,6 +228,57 @@ def test_a_fetch_ended_at_its_limit_leaves_no_lock(tmp_path, monkeypatch):
 
 
 @_needs_git
+@pytest.mark.skipif(os.name == "nt", reason="Windows refuses to delete a file another process has open")
+@pytest.mark.parametrize("runner", ["deadline", "review"])
+def test_the_lock_a_running_git_holds_outlives_a_command_ended_beside_it(tmp_path, runner):
+    """The ended command holds no lock itself, and another git took the lock after it had started."""
+    from openprogram.interfaces.server.websocket_actions.turn_files.diff import _git_output
+
+    folder = _repository(tmp_path / "top", f"filter.slow.clean=sleep {_LONG}; cat")
+    (folder / ".gitattributes").write_text("a.txt filter=slow\n")
+    (folder / "a.txt").write_text("c\n")
+    lock = folder / ".git" / "index.lock"
+    # ``git apply`` reads its patch before it locks the index.
+    patch = tmp_path / "patch"
+    os.mkfifo(patch)
+    holder: list[subprocess.Popen] = []
+
+    def take_the_lock() -> None:
+        time.sleep(0.5)
+        holder.append(subprocess.Popen(["git", "add", "a.txt"], cwd=folder))
+
+    other = threading.Thread(target=take_the_lock)
+    other.start()
+    try:
+        if runner == "deadline":
+            with pytest.raises(subprocess.TimeoutExpired):
+                run_with_deadline(["git", "apply", "--cached", str(patch)], cwd=folder, timeout=3)
+        else:
+            with pytest.raises(TimeoutError):
+                _git_output(folder, "apply", "--cached", str(patch), timeout=3)
+        other.join()
+        assert holder[0].poll() is None and lock.exists()
+    finally:
+        other.join()
+        holder[0].terminate()
+        holder[0].wait()
+    assert not lock.exists()
+
+
+@_needs_git
+@pytest.mark.skipif(os.name == "nt", reason="Windows cannot ask a process to end")
+def test_a_git_that_does_not_end_when_asked_is_killed(tmp_path):
+    program = tmp_path / "git"
+    program.write_text(f"#!/bin/sh\ntrap '' TERM\nwhile :; do sleep 0.2; done\n")
+    program.chmod(0o755)
+    began = time.monotonic()
+    with pytest.raises(subprocess.TimeoutExpired):
+        run_with_deadline([str(program), "add", "a.txt"], cwd=tmp_path, timeout=1)
+    assert time.monotonic() - began < _SOON
+
+
+@_needs_git
+@pytest.mark.skipif(os.name != "nt", reason="elsewhere git deletes its own lock and no other is touched")
 def test_the_lock_of_another_git_stays(tmp_path):
     from openprogram.host._platform.git_locks import remove_locks_left_by
 

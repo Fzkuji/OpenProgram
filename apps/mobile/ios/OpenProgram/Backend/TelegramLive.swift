@@ -17,49 +17,84 @@ private func now() -> Int32 {
 /// with an agent in the account's.
 extension TelegramServer {
     func registerLive() {
-        let world = self.world
-        world.touched = { [weak self] chat in
+        let catalogue = self.catalogue
+        catalogue.touched = { [weak self] chat in
             self?.sync(chat)
         }
-        world.removed = { [weak self] chat in
+        catalogue.removed = { [weak self] chat in
             self?.forget(chat)
         }
-        world.working = { [weak self] chat, working in
+        catalogue.gone = { [weak self] chat in
+            self?.forget(chat, gone: true)
+        }
+        catalogue.listed = { [weak self] in
+            self?.pushGoneWhileAway()
+        }
+        catalogue.recounted = { [weak self] rows in
+            for row in rows {
+                self?.pushUnread(row)
+            }
+        }
+        // Telegram says that a chat is read when there is something unread
+        // of it. One that is unread at the computer alone, as when the
+        // person left while the reply was being written, is read as it is opened.
+        catalogue.seen = { [weak self] chat, row in
+            var side = TelegramWorld.Side.agent
+            if case .forum = row {
+                side = .forum
+            }
+            if chat.unread, !chat.news.contains(side) {
+                self?.read(chat, side)
+            }
+        }
+        catalogue.working = { [weak self] chat, working in
             self?.typing(chat, working)
         }
         // A reply as it is written: Telegram's draft of a bot's message, with
-        // its Stop button. The message that ends the turn takes its place;
-        // a stopped draft stays until then, since the computer keeps what
-        // was written of a stopped reply.
-        world.streamed = { [weak self] chat, id in
-            self?.pushTyping(chat, .sendMessageTextDraftAction(.init(flags: bits(0, 1), randomId: id, text: .textWithEntities(.init(text: chat.draftText, entities: [])))))
+        // its Stop button. Its first passage is shown until the reply's message
+        // takes its place, and so stays when it is stopped. A later passage goes
+        // into a message that is there already, which does not take the draft
+        // away: that one goes when it is stopped, as the message has its text then.
+        catalogue.streamed = { [weak self] chat, id in
+            let flags = chat.world.hasMessage(ofDraftIn: chat) ? bits(0) : bits(0, 1)
+            let formatted = chat.drafted.format(chat.draftText)
+            if let rich = formatted.rich {
+                self?.pushTyping(chat, .sendMessageRichMessageDraftAction(.init(flags: flags, randomId: id, richMessage: rich)))
+            } else {
+                self?.pushTyping(chat, .sendMessageTextDraftAction(.init(flags: flags, randomId: id, text: .textWithEntities(.init(text: formatted.text, entities: formatted.entities)))))
+            }
         }
-        world.streamEnded = { [weak self] chat, id in
+        catalogue.streamEnded = { [weak self] chat, id in
             self?.pushTyping(chat, .sendMessageStopDraftAction(.init(randomId: id)))
         }
 
         self.on("messages.sendMessage") { [weak self] request, reply in
-            self?.deliver(request, text: request.string("message"), files: [], randoms: [request.int64("random_id")], reply: reply)
+            self?.deliver(request, text: request.written, files: [], randoms: [request.int64("random_id")], reply: reply)
+        }
+        self.on("messages.editMessage") { [weak self] request, reply in
+            catalogue.whenReady {
+                self?.change(request, reply: reply)
+            }
         }
         // A forum joined, renamed or left, as Telegram is told of a group
         // one was added to or removed from: the chat list takes it from
         // the forum sent along.
-        world.joined = { [weak self] project in
-            self?.push(.updates(.init(updates: [.updateChannel(.init(channelId: project.channel))], users: world.users, chats: [world.channel(project)], date: now(), seq: 0)))
+        catalogue.joined = { [weak self] project in
+            self?.push(.updates(.init(updates: [.updateChannel(.init(channelId: project.channel))], users: catalogue.users, chats: [catalogue.channel(project)], date: now(), seq: 0)))
         }
-        world.left = { [weak self] project in
+        catalogue.left = { [weak self] project in
             self?.push(.updates(.init(updates: [.updateChannel(.init(channelId: project.channel))], users: [], chats: [.channelForbidden(.init(flags: 0, id: project.channel, accessHash: 1, title: project.name, untilDate: nil))], date: now(), seq: 0)))
         }
-        world.retitled = { [weak self] chat in
+        catalogue.retitled = { [weak self] chat in
             for side in [TelegramWorld.Side.forum, .agent] {
-                if let place = world.place(chat, side) {
+                if let place = chat.world.place(chat, side) {
                     self?.push(.updateShort(.init(update: .updateEditForumTopic(.init(flags: bits(0), peer: place.peer, topicId: place.topic, title: chat.title, iconEmojiId: nil, closed: nil, hidden: nil)), date: now())))
                 }
             }
         }
-        world.repinned = { [weak self] chat in
+        catalogue.repinned = { [weak self] chat in
             for side in [TelegramWorld.Side.forum, .agent] {
-                if let place = world.place(chat, side) {
+                if let place = chat.world.place(chat, side) {
                     self?.push(.updateShort(.init(update: .updatePinnedForumTopic(.init(flags: chat.pinned ? bits(0) : 0, peer: place.peer, topicId: place.topic)), date: now())))
                 }
             }
@@ -74,149 +109,192 @@ extension TelegramServer {
         // to an agent outside any topic begins one, named by its first words
         // until the computer names it.
         self.on("messages.createForumTopic") { [weak self] request, reply in
-            world.whenReady {
-                guard let named = world.named(request["peer"]) else {
+            catalogue.whenReady {
+                guard let named = catalogue.named(request["peer"]) else {
                     TelegramServerLog.write("createForumTopic: PEER_ID_INVALID")
                     reply(.error(400, "PEER_ID_INVALID"))
                     return
                 }
                 let side = named.side
-                let chat: TelegramWorld.Chat
-                switch named {
-                case let .forum(project):
-                    chat = world.create(in: project, title: request.string("title"), untitled: request.int32("flags") & bits(4) != 0)
-                case let .agent(agent):
-                    guard let project = world.defaultProject else {
-                        TelegramServerLog.write("createForumTopic: no defaultProject for agent \(agent.id)")
-                        reply(.error(400, "PEER_ID_INVALID"))
-                        return
-                    }
-                    chat = world.create(in: project, title: request.string("title"), agent: agent, untitled: request.int32("flags") & bits(4) != 0)
+                let untitled = request.int32("flags") & bits(4) != 0
+                let title = request.string("title")
+                // A chat that a command begins is not named by it.
+                guard let chat = self?.begin(named, title: untitled && Self.command(title) != nil ? TelegramWorld.unnamed : title, untitled: untitled) else {
+                    TelegramServerLog.write("createForumTopic: no computer for \(named.row)")
+                    reply(.error(400, "PEER_ID_INVALID"))
+                    return
                 }
-                guard let place = world.place(chat, side) else {
+                guard let place = chat.world.place(chat, side) else {
                     TelegramServerLog.write("createForumTopic: no place for \(chat.id) on \(side)")
                     reply(.error(400, "PEER_ID_INVALID"))
                     return
                 }
                 TelegramServerLog.write("createForumTopic \(side) \(chat.id.suffix(6)) topic \(place.topic) title \(chat.title)")
-                chat[keyPath: side.told][place.topic] = ""
-                let opening = world.opening(of: chat, side)
-                let pts = world.nextPts(channel: place.sequence)
+                chat[keyPath: side.told][place.topic] = TelegramRich.mark("")
+                let opening = chat.world.opening(of: chat, side)
+                let pts = catalogue.nextPts(channel: place.sequence)
                 let update: Api.Update = side == .forum ? .updateNewChannelMessage(.init(message: opening, pts: pts, ptsCount: 1)) : .updateNewMessage(.init(message: opening, pts: pts, ptsCount: 1))
-                world.record(update, channel: place.sequence, pts: pts)
-                reply(value(Api.Updates.updates(.init(updates: [.updateMessageID(.init(id: place.topic, randomId: request.int64("random_id"))), update], users: world.users, chats: world.forums(named), date: chat.created, seq: 0))))
+                catalogue.record(update, channel: place.sequence, pts: pts)
+                reply(value(Api.Updates.updates(.init(updates: [.updateMessageID(.init(id: place.topic, randomId: request.int64("random_id"))), update], users: catalogue.users, chats: catalogue.forums(named), date: chat.created, seq: 0))))
                 self?.sync(chat)
             }
         }
 
         /// The chat a call names by `peer` and the topic under `key`.
         func chat(_ request: TelegramRequest, _ key: String) -> TelegramWorld.Chat? {
-            return world.named(request["peer"]).flatMap { world.chat($0, topic: request.int32(key)) }
+            return catalogue.named(request["peer"]).flatMap { catalogue.chat($0, topic: request.int32(key)) }
         }
 
         self.on("messages.editForumTopic") { request in
-            if let chat = chat(request, "topic_id"), let title = request["title"] as? String {
-                chat.untitled = false
-                world.rename(chat, title: title)
-                world.retitled?(chat)
+            // A computer keeps a chat's name. It has no icon and is not closed.
+            guard let chat = chat(request, "topic_id"), let title = request["title"] as? String else {
+                return .error(400, "TOPIC_NOT_MODIFIED")
             }
-            return nothing()
-        }
-        self.on("messages.updatePinnedForumTopic") { request in
-            if let chat = chat(request, "topic_id"), let pinned = request["pinned"] as? Api.Bool {
-                if case .boolTrue = pinned {
-                    world.pin(chat, true)
-                } else {
-                    world.pin(chat, false)
-                }
-                world.repinned?(chat)
-            }
+            chat.untitled = false
+            chat.world.rename(chat, title: title)
+            catalogue.retitled?(chat)
             return nothing()
         }
         self.on("messages.deleteTopicHistory") { request in
             if let chat = chat(request, "top_msg_id") {
-                world.delete(chat)
+                chat.world.delete(chat)
             }
-            return value(Api.messages.AffectedHistory.affectedHistory(.init(pts: world.currentPts, ptsCount: 0, offset: 0)))
+            return value(Api.messages.AffectedHistory.affectedHistory(.init(pts: catalogue.currentPts, ptsCount: 0, offset: 0)))
         }
         self.on("messages.setTyping") { request in
             // The draft's Stop button.
             if let action = request["action"] as? Api.SendMessageAction, case .sendMessageStopDraftAction = action, let chat = chat(request, "top_msg_id") {
-                world.stop(chat)
+                chat.world.stop(chat)
             }
             return value(Api.Bool.boolTrue)
         }
         self.on("messages.readDiscussion") { [weak self] request in
-            if let named = world.named(request["peer"]), let chat = world.chat(named, topic: request.int32("msg_id")) {
-                chat.facing = named.side
-                guard chat.unread else {
-                    return value(Api.Bool.boolTrue)
-                }
-                chat.unread = false
-                world.connection.send(["action": "mark_session_read", "session_id": chat.id])
-                // Read in one place, it is read in the other.
-                let other: TelegramWorld.Side = named.side == .forum ? .agent : .forum
-                if let place = world.place(chat, other) {
-                    self?.pushRead(chat, other, place, upTo: world.end(of: chat, other))
-                }
+            if let named = catalogue.named(request["peer"]), let chat = catalogue.chat(named, topic: request.int32("msg_id")) {
+                chat.news.remove(named.side)
+                self?.read(chat, named.side)
             }
             return value(Api.Bool.boolTrue)
         }
-        // The chat with an agent read as a whole: nothing is kept of that,
-        // a chat is read where it is opened.
-        self.on("messages.readHistory") { _ in
-            value(Api.messages.AffectedMessages.affectedMessages(.init(pts: world.currentPts, ptsCount: 0)))
+        // A row read from the list, with all its unread chats: Telegram marks
+        // the row alone, and is told of each chat.
+        self.on("messages.markDialogUnread") { [weak self] request in
+            guard !request.flag(0), let input = request["peer"] as? Api.InputDialogPeer, case let .inputDialogPeer(data) = input, let named = catalogue.named(data.peer) else {
+                // No computer keeps that a chat is unread once more.
+                return .error(400, "PEER_ID_INVALID")
+            }
+            for chat in catalogue.chats(named) where chat.unread {
+                chat.world.markRead(chat)
+                for side in [TelegramWorld.Side.forum, .agent] {
+                    if let place = chat.world.place(chat, side) {
+                        self?.pushRead(chat, side, place, upTo: chat.world.end(of: chat, side))
+                    }
+                }
+                chat.isRecounted = false
+                catalogue.recount(catalogue.rows(of: chat))
+            }
+            return value(Api.Bool.boolTrue)
+        }
+        // How far Telegram has read a row as a whole, as where all chats of
+        // it are shown: a chat is read by itself, or with the call above, and
+        // the row's number is that of the chats which are unread still.
+        self.on("channels.readHistory") { request in
+            catalogue.recount(catalogue.named(request["channel"]).map { [$0.row] } ?? [])
+            return value(Api.Bool.boolTrue)
+        }
+        self.on("messages.readHistory") { request in
+            catalogue.recount(catalogue.named(request["peer"]).map { [$0.row] } ?? [])
+            return value(Api.messages.AffectedMessages.affectedMessages(.init(pts: catalogue.currentPts, ptsCount: 0)))
         }
     }
 
-    private func ackAndDiscardTransient(text: String, chat: TelegramWorld.Chat, named: TelegramWorld.Named, randoms: [Int64], reply: @escaping Reply) {
-        guard let place = self.world.place(chat, named.side) else {
+    /// The person has read a chat on one side.
+    private func read(_ chat: TelegramWorld.Chat, _ side: TelegramWorld.Side) {
+        chat.facing = side
+        let wasUnread = chat.unread
+        if wasUnread {
+            chat.world.markRead(chat)
+        }
+        // Read in one place, it is read in the other.
+        let other: TelegramWorld.Side = side == .forum ? .agent : .forum
+        if wasUnread || chat.news.contains(other), let place = chat.world.place(chat, other) {
+            self.pushRead(chat, other, place, upTo: chat.world.end(of: chat, other))
+        }
+        // Telegram takes a chat it reads off no row's number.
+        chat.isRecounted = false
+        self.catalogue.recount(self.catalogue.rows(of: chat))
+    }
+
+    /// A new chat in a row of the list, on the computer the person sees there.
+    private func begin(_ named: TelegramCatalogue.Named, title: String, untitled: Bool, message: Int64 = 0) -> TelegramWorld.Chat? {
+        guard let home = self.catalogue.home(of: named.row) else {
+            return nil
+        }
+        var agent: TelegramWorld.Agent?
+        if case let .agent(of) = named {
+            // Its id is the computer's own.
+            agent = home.world.agent(user: of.user)
+        }
+        return home.world.create(in: home.project, title: title, agent: agent, untitled: untitled, message: message)
+    }
+
+    private func ackAndDiscardTransient(text: String, chat: TelegramWorld.Chat, named: TelegramCatalogue.Named, randoms: [Int64], after openings: [Api.Update], reply: @escaping Reply) {
+        guard let place = chat.world.place(chat, named.side) else {
             return
         }
         let nowSec = Int32(Date().timeIntervalSince1970)
-        let tempId = max(self.world.top(of: chat, named.side), 1) + 10_000_000 + Int32.random(in: 1 ... 999_999)
-        var updates: [Api.Update] = []
+        let tempId = max(chat.world.top(of: chat, named.side), 1) + 10_000_000 + Int32.random(in: 1 ... 999_999)
+        var updates = openings
         if let random = randoms.first {
             updates.append(.updateMessageID(.init(id: tempId, randomId: random)))
         }
-        let msg = self.world.message(chat, named.side, id: tempId, out: true, text: text, date: nowSec)
-        let pts = self.world.nextPts(channel: place.sequence)
+        let msg = chat.world.message(chat, named.side, id: tempId, out: true, text: text, date: nowSec)
+        let pts = self.catalogue.nextPts(channel: place.sequence)
         let update: Api.Update = named.side == .forum ? .updateNewChannelMessage(.init(message: msg, pts: pts, ptsCount: 1)) : .updateNewMessage(.init(message: msg, pts: pts, ptsCount: 1))
         updates.append(update)
-        reply(value(Api.Updates.updates(.init(updates: updates, users: self.world.users, chats: self.world.forums(named), date: nowSec, seq: 0))))
+        reply(value(Api.Updates.updates(.init(updates: updates, users: self.catalogue.users, chats: self.catalogue.forums(named), date: nowSec, seq: 0))))
         self.pushGone([tempId], named.side, channel: chat.channel)
     }
 
-    private func handleSlashCommand(_ text: String, chat: TelegramWorld.Chat, named: TelegramWorld.Named, randoms: [Int64], reply: @escaping Reply) -> Bool {
+    /// The command of the app that `text` is, which opens a screen of the chat.
+    private static func command(_ text: String) -> String? {
         let lower = text.lowercased()
-        let cmd: String
-        if lower == "/settings" || lower.hasPrefix("/settings@") {
-            cmd = "settings"
-        } else if lower == "/changes" || lower.hasPrefix("/changes@") {
-            cmd = "changes"
-        } else if lower == "/files" || lower.hasPrefix("/files@") {
-            cmd = "files"
-        } else if lower == "/share" || lower.hasPrefix("/share@") {
-            cmd = "share"
-        } else if lower == "/export" || lower.hasPrefix("/export@") {
-            cmd = "export"
-        } else {
-            return false
+        return ["settings", "changes", "files", "share", "export"].first { lower == "/" + $0 || lower.hasPrefix("/" + $0 + "@") }
+    }
+
+    /// Why a message with these files, or as the call has it, is not sent;
+    /// nil when it can be.
+    private static func refusal(_ request: TelegramRequest, _ files: [TelegramUpload]) -> String? {
+        let zh = TelegramCatalogue.zh
+        if request["schedule_date"] != nil {
+            return zh ? "消息未发送：电脑不会定时发送消息。" : "Message not sent. The computer does not send messages at a set time."
         }
-        self.ackAndDiscardTransient(text: text, chat: chat, named: named, randoms: randoms, reply: reply)
-        DispatchQueue.main.async {
-            OpenProgramHooksSetup.open(command: cmd, chatId: chat.id, projectId: chat.project)
+        if request["rich_message"] != nil && request.string("message").isEmpty {
+            return zh ? "消息未发送：电脑只接收文字和文件。" : "Message not sent. The computer takes text and files only."
         }
-        return true
+        if files.reduce(0, { $0 + $1.data.count }) > TelegramUploads.limitTogether {
+            return zh ? "消息未发送：一条消息的文件合计不能超过 64 MB。" : "Message not sent. The files of one message can have 64 MB together."
+        }
+        return nil
+    }
+
+    static var tooLarge: String {
+        return TelegramCatalogue.zh ? "消息未发送：每个文件不能超过 32 MB。" : "Message not sent. A file can have up to 32 MB."
     }
 
     /// Sends what the person wrote, and the files with it, into the topic
     /// the call names. Telegram gave each message it sent a number of its
     /// own (`randoms`); the answer says which message each has become.
     func deliver(_ request: TelegramRequest, text: String, files: [TelegramUpload], randoms: [Int64], reply: @escaping Reply) {
-        let world = self.world
-        world.whenReady {
-            guard let named = world.named(request["peer"]) else {
+        let catalogue = self.catalogue
+        if let refusal = Self.refusal(request, files) {
+            reply(.error(400, "MESSAGE_NOT_TAKEN"))
+            catalogue.tell(refusal)
+            return
+        }
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let command = files.isEmpty ? Self.command(trimmed) : nil
+        catalogue.whenReady {
+            guard let named = catalogue.named(request["peer"]) else {
                 TelegramServerLog.write("deliver: PEER_ID_INVALID peer=\(String(describing: request["peer"]))")
                 reply(.error(400, "PEER_ID_INVALID"))
                 return
@@ -227,10 +305,11 @@ extension TelegramServer {
             if let to = request["reply_to"] as? Api.InputReplyTo, case let .inputReplyToMessage(data) = to {
                 within = data.topMsgId ?? data.replyToMsgId
                 if let top = data.topMsgId {
-                    resolvedChat = world.chat(named, message: top)
+                    resolvedChat = catalogue.chat(named, message: top)
                 }
-                if resolvedChat == nil {
-                    resolvedChat = world.chat(named, message: data.replyToMsgId)
+                // A message of another project or agent it answers names no chat here.
+                if resolvedChat == nil, data.replyToPeerId == nil {
+                    resolvedChat = catalogue.chat(named, message: data.replyToMsgId)
                     if resolvedChat != nil {
                         within = data.replyToMsgId
                     }
@@ -238,33 +317,23 @@ extension TelegramServer {
             }
             var openingUpdates: [Api.Update] = []
             if resolvedChat == nil {
-                let firstLine = text.trimmingCharacters(in: .whitespacesAndNewlines).components(separatedBy: .newlines).first ?? ""
-                let autoTitle = firstLine.isEmpty ? "New Chat" : String(firstLine.prefix(48))
-                switch named {
-                case let .forum(project):
-                    let created = world.create(in: project, title: autoTitle, untitled: true)
-                    if let place = world.place(created, .forum) {
-                        created[keyPath: TelegramWorld.Side.forum.told][place.topic] = ""
-                        let opening = world.opening(of: created, .forum)
-                        let pts = world.nextPts(channel: place.sequence)
-                        let update: Api.Update = .updateNewChannelMessage(.init(message: opening, pts: pts, ptsCount: 1))
-                        world.record(update, channel: place.sequence, pts: pts)
-                        openingUpdates.append(update)
-                        resolvedChat = created
-                    }
-                case let .agent(agent):
-                    if let project = world.defaultProject {
-                        let created = world.create(in: project, title: autoTitle, agent: agent, untitled: true)
-                        if let place = world.place(created, .agent) {
-                            created[keyPath: TelegramWorld.Side.agent.told][place.topic] = ""
-                            let opening = world.opening(of: created, .agent)
-                            let pts = world.nextPts(channel: place.sequence)
-                            let update: Api.Update = .updateNewMessage(.init(message: opening, pts: pts, ptsCount: 1))
-                            world.record(update, channel: place.sequence, pts: pts)
-                            openingUpdates.append(update)
-                            resolvedChat = created
-                        }
-                    }
+                let message = randoms.first ?? 0
+                let firstLine = command == nil ? trimmed.components(separatedBy: .newlines)[0] : ""
+                let autoTitle = firstLine.isEmpty ? TelegramWorld.unnamed : String(firstLine.prefix(48))
+                // Sent again by a Telegram that has no answer for it, as after
+                // the app was closed, the message is in the chat it began.
+                var begun = message == 0 ? nil : catalogue.chats(named).first(where: { $0.begunBy == message })
+                if begun == nil {
+                    begun = self.begin(named, title: autoTitle, untitled: true, message: message)
+                }
+                if let begun, let place = begun.world.place(begun, named.side) {
+                    begun[keyPath: named.side.told][place.topic] = TelegramRich.mark("")
+                    let opening = begun.world.opening(of: begun, named.side)
+                    let pts = catalogue.nextPts(channel: place.sequence)
+                    let update: Api.Update = named.side == .forum ? .updateNewChannelMessage(.init(message: opening, pts: pts, ptsCount: 1)) : .updateNewMessage(.init(message: opening, pts: pts, ptsCount: 1))
+                    catalogue.record(update, channel: place.sequence, pts: pts)
+                    openingUpdates.append(update)
+                    resolvedChat = begun
                 }
             }
             guard let chat = resolvedChat else {
@@ -274,42 +343,82 @@ extension TelegramServer {
             }
             let side = named.side
             chat.facing = side
-            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-            if files.isEmpty, self.handleSlashCommand(trimmed, chat: chat, named: named, randoms: randoms, reply: reply) {
+            // The next chat begun here runs where the person wrote last.
+            catalogue.choose(chat.world.computer.id, for: named.row)
+            if let command {
+                self.ackAndDiscardTransient(text: trimmed, chat: chat, named: named, randoms: randoms, after: openingUpdates, reply: reply)
+                DispatchQueue.main.async(execute: OpenProgramHooksSetup.opening(command, of: chat))
                 return
             }
-            world.read(chat, side) { _ in
-                self.sync(chat)
-                if files.isEmpty, let wait = world.openCustomQuestion(in: chat), !trimmed.isEmpty {
-                    world.answerWait(wait, in: chat, answer: trimmed, summary: trimmed)
+            // The message it answers, of this chat or of another: any but the one a topic opens with.
+            var answered: (id: Int32, words: String?, chat: TelegramWorld.Chat, side: TelegramWorld.Side)?
+            if let to = request["reply_to"] as? Api.InputReplyTo, case let .inputReplyToMessage(data) = to,
+               let place = data.replyToPeerId.map({ catalogue.named($0) }) ?? named, let other = catalogue.chat(place, message: data.replyToMsgId),
+               data.replyToMsgId != (place.side == .forum ? other.topic : other.direct) {
+                answered = (data.replyToMsgId, data.quoteText, other, place.side)
+            }
+            let deliver = {
+                chat.world.read(chat, side) { _ in
                     self.sync(chat)
-                    self.ackAndDiscardTransient(text: text, chat: chat, named: named, randoms: randoms, reply: reply)
-                    return
-                }
-                world.send(chat, side, text: text, files: files, random: randoms.first ?? 0) { sent in
-                    let entries = sent.map { sent in world.messages(of: chat, side).filter({ sent.ids.contains($0.id) }) } ?? []
-                    guard let sent, let place = world.place(chat, side), let last = entries.last else {
-                        TelegramServerLog.write("deliver: MESSAGE_NOT_TAKEN side=\(side) chat=\(chat.id.suffix(6)) within=\(String(describing: within)) sent=\(sent != nil) entries=\(entries.count)")
-                        // Telegram marks the message as not sent, to be sent again.
-                        reply(.error(400, "MESSAGE_NOT_TAKEN"))
+                    if files.isEmpty, let wait = chat.world.openCustomQuestion(in: chat), !trimmed.isEmpty {
+                        if let answered = wait.type(trimmed) {
+                            chat.world.answerWait(wait, in: chat, answer: answered.answer, summary: answered.summary)
+                        }
+                        self.sync(chat)
+                        self.ackAndDiscardTransient(text: text, chat: chat, named: named, randoms: randoms, after: openingUpdates, reply: reply)
                         return
                     }
-                    var updates: [Api.Update] = openingUpdates
-                    for (index, entry) in entries.enumerated() where index < randoms.count {
-                        updates.append(.updateMessageID(.init(id: entry.id, randomId: randoms[index])))
+                    let quote = answered.flatMap { $0.chat.world.quote(of: $0.id, words: $0.words, in: $0.chat, $0.side) }
+                    chat.world.send(chat, side, text: [quote, text].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n\n"), files: files, random: randoms.first ?? 0) { sent in
+                        let entries = sent.map { sent in chat.world.messages(of: chat, side).filter({ sent.ids.contains($0.id) }) } ?? []
+                        guard let sent, let place = chat.world.place(chat, side), let last = entries.last else {
+                            TelegramServerLog.write("deliver: MESSAGE_NOT_TAKEN side=\(side) chat=\(chat.id.suffix(6)) within=\(String(describing: within)) sent=\(sent != nil) entries=\(entries.count)")
+                            // Telegram marks the message as not sent, to be sent again.
+                            reply(.error(400, "MESSAGE_NOT_TAKEN"))
+                            return
+                        }
+                        var updates: [Api.Update] = openingUpdates
+                        for (index, entry) in entries.enumerated() where index < randoms.count {
+                            updates.append(.updateMessageID(.init(id: entry.id, randomId: randoms[index])))
+                        }
+                        for entry in entries {
+                            chat[keyPath: side.told][entry.id] = entry.mark
+                            let pts = catalogue.nextPts(channel: place.sequence)
+                            let update: Api.Update = side == .forum ? .updateNewChannelMessage(.init(message: entry.message, pts: pts, ptsCount: 1)) : .updateNewMessage(.init(message: entry.message, pts: pts, ptsCount: 1))
+                            catalogue.record(update, channel: place.sequence, pts: pts)
+                            updates.append(update)
+                        }
+                        reply(value(Api.Updates.updates(.init(updates: updates, users: catalogue.users, chats: catalogue.forums(named), date: sent.date, seq: 0))))
+                        self.pushTaken(chat, side, place, upTo: last.id)
+                        // Where the chat is shown besides, the message is news.
+                        self.sync(chat)
                     }
-                    for entry in entries {
-                        chat[keyPath: side.told][entry.id] = entry.text
-                        let pts = world.nextPts(channel: place.sequence)
-                        let update: Api.Update = side == .forum ? .updateNewChannelMessage(.init(message: entry.message, pts: pts, ptsCount: 1)) : .updateNewMessage(.init(message: entry.message, pts: pts, ptsCount: 1))
-                        world.record(update, channel: place.sequence, pts: pts)
-                        updates.append(update)
-                    }
-                    reply(value(Api.Updates.updates(.init(updates: updates, users: world.users, chats: world.forums(named), date: sent.date, seq: 0))))
-                    self.pushTaken(chat, side, place, upTo: last.id)
-                    // Where the chat is shown besides, the message is news.
-                    self.sync(chat)
                 }
+            }
+            if let answered, answered.chat !== chat {
+                answered.chat.world.read(answered.chat, answered.side) { _ in deliver() }
+            } else {
+                deliver()
+            }
+        }
+    }
+
+    /// The person changed the words of a message of theirs: the computer
+    /// answers the new ones on a branch of their own. What it does not take
+    /// stays as it was, and Telegram is told why.
+    private func change(_ request: TelegramRequest, reply: @escaping Reply) {
+        let catalogue = self.catalogue
+        guard let named = catalogue.named(request["peer"]), let chat = catalogue.chat(named, message: request.int32("id")) else {
+            reply(.error(400, "MESSAGE_ID_INVALID"))
+            return
+        }
+        let row = chat.world.messages(of: chat, named.side).first(where: { $0.id == request.int32("id") && $0.out })?.row
+        chat.world.edit(chat, row, text: request.written, withFile: request["media"] != nil) { refusal in
+            if let refusal {
+                catalogue.tell(refusal)
+                reply(.error(400, "MESSAGE_NOT_MODIFIED"))
+            } else {
+                reply(value(Api.Updates.updates(.init(updates: [], users: [], chats: [], date: now(), seq: 0))))
             }
         }
     }
@@ -318,17 +427,21 @@ extension TelegramServer {
     func sync(_ chat: TelegramWorld.Chat) {
         self.sync(chat, .forum)
         self.sync(chat, .agent)
+        chat.readThere = false
+        if chat.isRecounted {
+            chat.isRecounted = false
+            self.catalogue.recount(self.catalogue.rows(of: chat))
+        }
     }
 
     private func sync(_ chat: TelegramWorld.Chat, _ side: TelegramWorld.Side) {
-        let world = self.world
-        guard let place = world.place(chat, side) else {
+        let catalogue = self.catalogue
+        guard let place = chat.world.place(chat, side) else {
             return
         }
-        var forums: [Api.Chat] = []
-        if side == .forum, let project = world.project(channel: chat.channel) {
-            forums = [world.channel(project)]
-        }
+        // Sent along with what is new. Most of what is looked at here is not.
+        lazy var forums: [Api.Chat] = side == .forum ? catalogue.project(channel: chat.channel).map { [catalogue.channel($0)] } ?? [] : []
+        lazy var users = catalogue.users
         if side == .agent, case let .peerUser(owner) = place.peer {
             if chat.toldAgent != 0 && chat.toldAgent != owner.userId {
                 // The chat is another agent's now: with the one before it is gone.
@@ -337,82 +450,129 @@ extension TelegramServer {
             chat.toldAgent = owner.userId
         }
         let told = side.told
-        let entries = world.messages(of: chat, side)
-        var present = Set<Int32>()
+        let entries = chat.world.messages(of: chat, side)
+        let present = Set(entries.lazy.map(\.id))
+        // The line of a chat read in an earlier run of the app is a message Telegram holds with those before it: it stays
+        // under a later line, until the chat is read. Any other line is all Telegram has of a chat not read here.
+        let isLine = !chat.isRead(side)
+        let gone = chat[keyPath: told].keys.filter({ !present.contains($0) && !chat.world.isBefore(chat, side, $0) && !(isLine && chat.world.isMessage(chat, side, $0)) }).sorted()
+        // A message that is written anew stands at a later second than the rows after it had. Telegram finds a row of an
+        // open chat by its time, among rows in the order of their numbers: those rows go first, or it does not find them.
+        if let last = gone.last, entries.contains(where: { $0.id < last && (chat[keyPath: told][$0.id] ?? $0.mark) != $0.mark }) {
+            self.take(gone, from: chat, side)
+        }
         var shownLine = false
         var added: [Int32] = []
         var edited: [Int32] = []
         var written: Int32?
         for entry in entries {
-            present.insert(entry.id)
             if let held = chat[keyPath: told][entry.id] {
-                if held != entry.text {
-                    chat[keyPath: told][entry.id] = entry.text
-                    let message = entry.edited()
+                if held != entry.mark {
+                    chat[keyPath: told][entry.id] = entry.mark
+                    let message = entry.edited
                     edited.append(entry.id)
-                    self.push(channel: place.sequence, users: world.users, chats: forums) { pts in
+                    self.push(channel: place.sequence, edited: entry.id, users: users, chats: forums) { pts in
                         side == .forum ? .updateEditChannelMessage(.init(message: message, pts: pts, ptsCount: 1)) : .updateEditMessage(.init(message: message, pts: pts, ptsCount: 1))
                     }
                 }
             } else {
                 added.append(entry.id)
+                let isReply = !entry.out && entry.id != place.topic
+                // Read at the computer already, or shown here before it said so.
+                let isRead = isReply && isLine && !chat.unread
                 if entry.out {
                     written = entry.id
+                } else if isReply && !isRead {
+                    if isLine, chat.news.contains(side), let held = chat[keyPath: told].keys.max() {
+                        // This line comes in place of the one that was unread.
+                        self.pushRead(chat, side, place, upTo: held)
+                        chat.isRecounted = true
+                    }
+                    chat.news.insert(side)
                 }
-                chat[keyPath: told][entry.id] = entry.text
-                let pts = world.nextPts(channel: place.sequence)
+                chat[keyPath: told][entry.id] = entry.mark
+                let pts = catalogue.nextPts(channel: place.sequence)
                 let new: Api.Update = side == .forum ? .updateNewChannelMessage(.init(message: entry.message, pts: pts, ptsCount: 1)) : .updateNewMessage(.init(message: entry.message, pts: pts, ptsCount: 1))
-                world.record(new, channel: place.sequence, pts: pts)
+                catalogue.record(new, channel: place.sequence, pts: pts)
                 var updates = [new]
-                if side != chat.facing {
+                if side != chat.facing || isRead {
                     // Telegram tells of a message that is unread where it
-                    // arrives. The person has this chat in the other place:
-                    // here it arrives with that place read up to it, in one
-                    // push, so one message is told of once. The topic's own
-                    // unread mark is not this one and stays.
+                    // arrives. The person has this chat in the other place,
+                    // or has read it at the computer: here it arrives with
+                    // the row read up to it, in one push, so one message is
+                    // told of once. The topic's own unread mark is not this
+                    // one and stays, and so do the row's other unread chats.
                     switch side {
                     case .forum:
-                        updates.append(.updateReadChannelInbox(.init(flags: 0, folderId: nil, channelId: chat.channel, maxId: entry.id, stillUnreadCount: 0, pts: pts)))
+                        updates.append(.updateReadChannelInbox(.init(flags: 0, folderId: nil, channelId: chat.channel, maxId: entry.id, stillUnreadCount: catalogue.unread(in: .forum(chat.channel)), pts: pts)))
                     case .agent:
-                        let next = world.nextPts(channel: place.sequence)
-                        let read: Api.Update = .updateReadHistoryInbox(.init(flags: 0, folderId: nil, peer: place.peer, topMsgId: nil, maxId: entry.id, stillUnreadCount: 0, pts: next, ptsCount: 1))
-                        world.record(read, channel: place.sequence, pts: next)
+                        let next = catalogue.nextPts(channel: place.sequence)
+                        let read: Api.Update = .updateReadHistoryInbox(.init(flags: 0, folderId: nil, peer: place.peer, topMsgId: nil, maxId: entry.id, stillUnreadCount: catalogue.unread(in: .agent(chat.toldAgent)), pts: next, ptsCount: 1))
+                        catalogue.record(read, channel: place.sequence, pts: next)
                         updates.append(read)
                     }
                 }
-                self.push(.updates(.init(updates: updates, users: world.users, chats: forums, date: now(), seq: 0)))
-                if chat.total == nil || !chat.shown.contains(side) {
+                self.push(.updates(.init(updates: updates, users: users, chats: forums, date: now(), seq: 0)))
+                if isLine {
                     shownLine = shownLine || entry.id != place.topic
                 }
             }
         }
-        let gone = chat[keyPath: told].keys.filter({ !present.contains($0) }).sorted()
         if !added.isEmpty || !edited.isEmpty || !gone.isEmpty {
             TelegramServerLog.write("sync \(side) \(chat.id.suffix(6)) topic \(place.topic) of \(entries.count): new \(added) edited \(edited) gone \(gone)")
         }
-        if !gone.isEmpty {
-            for id in gone {
-                chat[keyPath: told][id] = nil
-            }
-            self.pushGone(gone, side, channel: chat.channel)
+        self.take(gone.filter({ chat[keyPath: told][$0] != nil }), from: chat, side)
+        if !chat.unread && (shownLine || chat.readThere && chat.news.contains(side)) {
+            // The computer's line for a chat that is read there is not an unread message here,
+            // and what was unread is read once the computer says so.
+            self.pushRead(chat, side, place, upTo: chat.world.end(of: chat, side))
+            chat.isRecounted = true
         }
-        if shownLine && !chat.unread {
-            // The computer's line for a chat that is read there is not an unread message here.
-            self.pushRead(chat, side, place, upTo: world.end(of: chat, side))
-        }
-        if let written {
+        // Telegram has the list's line of a chat it has not opened yet, and with it that nothing the person wrote is
+        // read. The messages it then reads do not say it: it is told once, as the chat is read here.
+        let last = chat.isRead(side) ? entries.last(where: { $0.out && chat[keyPath: told][$0.id] != nil })?.id : nil
+        if let written = written ?? last.flatMap({ $0 > chat.taken[side] ?? 0 ? $0 : nil }) {
             self.pushTaken(chat, side, place, upTo: written)
         }
+        if isLine {
+            self.renew(chat, side, place, chat.world.heldWaits(of: chat, side))
+        }
+    }
+
+    /// Messages Telegram holds from an earlier run of the app are given to it
+    /// as this one writes them, once: the buttons under a request that still
+    /// waits, and all of the demo, whose language may be another by now.
+    private func renew(_ chat: TelegramWorld.Chat, _ side: TelegramWorld.Side, _ place: TelegramWorld.Place, _ entries: [TelegramWorld.Entry]) {
+        for entry in entries where chat.renewed[side, default: []].insert(entry.id).inserted {
+            let message = entry.edited
+            self.push(channel: place.sequence, edited: entry.id, users: self.catalogue.users, chats: side == .forum ? self.catalogue.project(channel: chat.channel).map { [self.catalogue.channel($0)] } ?? [] : []) { pts in
+                side == .forum ? .updateEditChannelMessage(.init(message: message, pts: pts, ptsCount: 1)) : .updateEditMessage(.init(message: message, pts: pts, ptsCount: 1))
+            }
+        }
+    }
+
+    /// Rows of a chat that are no more.
+    private func take(_ gone: [Int32], from chat: TelegramWorld.Chat, _ side: TelegramWorld.Side) {
+        guard !gone.isEmpty else {
+            return
+        }
+        for id in gone {
+            chat[keyPath: side.told][id] = nil
+        }
+        self.pushGone(gone, side, channel: chat.channel)
     }
 
     /// What the person wrote in a chat, up to `id`, is with the computer:
     /// the agent it is for has read it, wherever it was written.
     private func pushTaken(_ chat: TelegramWorld.Chat, _ side: TelegramWorld.Side, _ place: TelegramWorld.Place, upTo id: Int32) {
+        // Telegram takes a whole row for read as the person writes in one chat of it.
+        chat.isRecounted = true
+        chat.taken[side] = id
         switch side {
         case .forum:
             self.push(.updateShort(.init(update: .updateReadChannelDiscussionOutbox(.init(channelId: chat.channel, topMsgId: place.topic, readMaxId: id)), date: now())))
         case .agent:
-            self.push(channel: TelegramWorld.account) { pts in
+            self.push(channel: TelegramIdentity.account) { pts in
                 .updateReadHistoryOutbox(.init(peer: place.peer, maxId: id, pts: pts, ptsCount: 1))
             }
         }
@@ -425,45 +585,89 @@ extension TelegramServer {
                 .updateDeleteChannelMessages(.init(channelId: channel, messages: gone, pts: pts, ptsCount: 1))
             }
         case .agent:
-            self.push(channel: TelegramWorld.account) { pts in
+            self.push(channel: TelegramIdentity.account) { pts in
                 .updateDeleteMessages(.init(messages: gone, pts: pts, ptsCount: 1))
             }
         }
     }
 
     /// Chats deleted on the computer while the app was closed are deleted
-    /// here as the chat list is read again.
+    /// here once Telegram has read the chat list again and the computer has
+    /// given its own: whichever is later.
     func pushGoneWhileAway() {
-        for (space, ids) in self.world.takeGone() {
+        guard self.chatListRead else {
+            return
+        }
+        for world in self.catalogue.worlds where world.isDemoAgain {
+            for chat in world.chats.values {
+                for side in [TelegramWorld.Side.forum, .agent] {
+                    if let place = world.place(chat, side) {
+                        self.renew(chat, side, place, world.heldMessages(of: chat, side))
+                    }
+                }
+            }
+        }
+        for (space, ids) in self.catalogue.takeGone() {
             TelegramServerLog.write("gone while away in \(space): \(ids)")
-            self.pushGone(ids, space == TelegramWorld.account ? .agent : .forum, channel: space)
+            self.pushGone(ids, space == TelegramIdentity.account ? .agent : .forum, channel: space)
+        }
+    }
+
+    /// The number on a row of the list: how many of its chats are unread.
+    private func pushUnread(_ row: TelegramCatalogue.Row) {
+        let unread = self.catalogue.unread(in: row)
+        switch row {
+        case let .forum(channel):
+            guard let chat = self.catalogue.project(channel: channel).flatMap({ self.catalogue.chats(of: $0).first }) else {
+                return
+            }
+            let highest = self.catalogue.highest(beside: chat, .forum)
+            self.push(.updateShort(.init(update: .updateReadChannelInbox(.init(flags: 0, folderId: nil, channelId: channel, maxId: highest, stillUnreadCount: unread, pts: self.catalogue.pts(channel: channel))), date: now())))
+        case let .agent(user):
+            guard let chat = self.catalogue.agent(user: user).flatMap({ self.catalogue.chats(with: $0).first }) else {
+                return
+            }
+            let highest = self.catalogue.highest(beside: chat, .agent)
+            self.push(channel: TelegramIdentity.account) { pts in
+                .updateReadHistoryInbox(.init(flags: 0, folderId: nil, peer: .peerUser(.init(userId: user)), topMsgId: nil, maxId: highest, stillUnreadCount: unread, pts: pts, ptsCount: 1))
+            }
         }
     }
 
     /// A chat's incoming messages are read up to `id`.
     private func pushRead(_ chat: TelegramWorld.Chat, _ side: TelegramWorld.Side, _ place: TelegramWorld.Place, upTo id: Int32) {
+        chat.news.remove(side)
         switch side {
         case .forum:
             self.push(.updateShort(.init(update: .updateReadChannelDiscussionInbox(.init(flags: 0, channelId: chat.channel, topMsgId: place.topic, readMaxId: id, broadcastId: nil, broadcastPost: nil)), date: now())))
         case .agent:
-            self.push(channel: TelegramWorld.account) { pts in
+            self.push(channel: TelegramIdentity.account) { pts in
                 .updateReadHistoryInbox(.init(flags: bits(1), folderId: nil, peer: place.peer, topMsgId: place.topic, maxId: id, stillUnreadCount: 0, pts: pts, ptsCount: 1))
             }
         }
     }
 
-    /// A chat that is gone: so are its messages.
-    private func forget(_ chat: TelegramWorld.Chat) {
+    /// A chat that is not shown any more: neither are its messages. One that
+    /// is `gone` from its computer has no numbers either, and what Telegram
+    /// holds of it from an earlier run goes too.
+    private func forget(_ chat: TelegramWorld.Chat, gone: Bool = false) {
+        if gone {
+            TelegramGlance.drop(chat)
+        }
         self.typing(chat, false)
-        self.forget(chat, .forum)
-        self.forget(chat, .agent)
+        self.forget(chat, .forum, gone: gone)
+        self.forget(chat, .agent, gone: gone)
     }
 
-    private func forget(_ chat: TelegramWorld.Chat, _ side: TelegramWorld.Side) {
-        let gone = chat[keyPath: side.told].keys.sorted()
+    private func forget(_ chat: TelegramWorld.Chat, _ side: TelegramWorld.Side, gone all: Bool = false) {
+        var held = Set(chat[keyPath: side.told].keys)
+        if all {
+            held.formUnion(chat.world.releaseNumbers(of: chat, side))
+        }
+        let gone = held.sorted()
         TelegramServerLog.write("forget \(side) \(chat.id.suffix(6)): \(gone)")
         chat[keyPath: side.told] = [:]
-        if side == .forum && self.world.project(channel: chat.channel) == nil {
+        if side == .forum && self.catalogue.project(channel: chat.channel) == nil {
             return
         }
         if !gone.isEmpty {
@@ -475,26 +679,28 @@ extension TelegramServer {
     /// line a few seconds after an update, so it is said again while it holds.
     private func typing(_ chat: TelegramWorld.Chat, _ working: Bool) {
         if working {
-            if self.working.insert(chat.id).inserted {
+            if !chat.typing {
+                chat.typing = true
                 self.sayTyping(chat)
             }
-        } else if self.working.remove(chat.id) != nil {
+        } else if chat.typing {
+            chat.typing = false
             self.pushTyping(chat, .sendMessageCancelAction)
         }
     }
 
     private func pushTyping(_ chat: TelegramWorld.Chat, _ action: Api.SendMessageAction) {
-        let author = self.world.author(of: chat)
-        if self.world.place(chat, .forum) != nil {
+        let author = chat.world.author(of: chat)
+        if chat.world.place(chat, .forum) != nil {
             self.push(.updateShort(.init(update: .updateChannelUserTyping(.init(flags: bits(0), channelId: chat.channel, topMsgId: chat.topic, fromId: author, action: action)), date: now())))
         }
-        if self.world.place(chat, .agent) != nil, case let .peerUser(agent) = author {
+        if chat.world.place(chat, .agent) != nil, case let .peerUser(agent) = author {
             self.push(.updateShort(.init(update: .updateUserTyping(.init(flags: bits(0), userId: agent.userId, topMsgId: chat.direct, action: action)), date: now())))
         }
     }
 
     private func sayTyping(_ chat: TelegramWorld.Chat) {
-        guard self.working.contains(chat.id) else {
+        guard chat.typing else {
             return
         }
         self.pushTyping(chat, .sendMessageTypingAction)

@@ -23,7 +23,7 @@ from typing import Any, Optional, TypeVar
 from openprogram.host._platform import changes
 from openprogram.state.store import recordings
 from openprogram.state.store.record import reading
-from openprogram.state.store.record.database import WAIT
+from openprogram.state.store.record.database import WAIT, database_path
 from openprogram.state.store.record.documents import DOCUMENT, NAMED, is_open
 from openprogram.state.store.record.packing import dumps
 from openprogram.state.store.record.record import Record
@@ -55,7 +55,7 @@ def _writes() -> dict[str, "Conversation"]:
 
 def being_written(path: str) -> Optional["Conversation"]:
     """The conversation this thread is writing, when its record is the one at ``path``."""
-    return _writes().get(path)
+    return _writes().get(database_path(path))
 
 
 def this_thread_writes() -> bool:

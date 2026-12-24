@@ -56,7 +56,8 @@ def test_the_root_of_a_drive_holds_the_files_below_it(tmp_path, project):
     assert shared._resolve_entry("p1", relative)[1] is None
     assert shared._resolve("p1", "") == (str(root), None)
     assert mutations._read_file("p1", relative)["content"] == "text"
-    assert check_path_safety(str(tmp_path / "note.txt"), [str(root)])["safe"]
+    # A write into a whole disk is asked about, whatever the project's folder is.
+    assert not check_path_safety(str(tmp_path / "note.txt"), [str(root)])["safe"]
 
 
 def test_a_neighbouring_folder_and_the_parent_stay_outside(tmp_path, project):

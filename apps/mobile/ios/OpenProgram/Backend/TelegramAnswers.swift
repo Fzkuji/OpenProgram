@@ -40,19 +40,19 @@ private func json(_ value: Any) -> Api.JSONValue {
 /// settings: what a datacenter knows without looking at any chat.
 extension TelegramServer {
     func registerAccount() {
-        let world = self.world
+        let catalogue = self.catalogue
 
         self.on("updates.getState") { _ in
-            value(world.state)
+            value(catalogue.state)
         }
         self.on("updates.getDifference") { request, reply in
-            world.whenReady {
+            catalogue.whenReady {
                 // What this run pushed in the chats with agents and Telegram missed.
-                if let missed = world.updates(channel: TelegramWorld.account, after: request.int32("pts")) {
+                if let missed = catalogue.updates(channel: TelegramIdentity.account, after: request.int32("pts")) {
                     if missed.isEmpty {
                         reply(value(Api.updates.Difference.differenceEmpty(.init(date: Int32(Date().timeIntervalSince1970), seq: 1))))
                     } else {
-                        reply(value(Api.updates.Difference.difference(.init(flags: 0, topics: nil, newMessages: [], newEncryptedMessages: [], otherUpdates: missed, chats: [], users: world.users, state: world.state))))
+                        reply(value(Api.updates.Difference.difference(.init(flags: 0, topics: nil, newMessages: [], newEncryptedMessages: [], otherUpdates: missed, chats: [], users: catalogue.users, state: catalogue.state))))
                     }
                     return
                 }
@@ -60,7 +60,7 @@ extension TelegramServer {
                 // the computer went on without it: too long to catch up on,
                 // so Telegram reads the chat list again and every chat when
                 // it is opened.
-                reply(value(Api.updates.Difference.differenceTooLong(.init(pts: world.currentPts))))
+                reply(value(Api.updates.Difference.differenceTooLong(.init(pts: catalogue.currentPts))))
             }
         }
         self.on("help.getConfig") { _ in
@@ -71,8 +71,16 @@ extension TelegramServer {
         }
         self.on("help.getAppConfig") { _ in
             // Nothing is sold here: Telegram leaves out Premium, Stars and
-            // Business where a datacenter says they cannot be bought.
-            value(Api.help.AppConfig.appConfig(.init(hash: 1, config: json(["premium_purchase_blocked": true, "stars_purchase_blocked": true] as [String: Any]))))
+            // Business where a datacenter says they cannot be bought. A tab
+            // for each computer, with all its projects, is no paid extra:
+            // Telegram locks the eleventh, and pins nothing in one of more
+            // than a hundred. Nor is there a number of pinned rows or chats
+            // after which the next is refused, as a computer refuses none.
+            // The message box sends what is written in it to an agent, however
+            // long and beside files too: no formatted messages, which have no
+            // text (2 is Telegram's plain box), no limit to a caption, and no
+            // assistant of Telegram's own.
+            value(Api.help.AppConfig.appConfig(.init(hash: 1, config: json(["premium_purchase_blocked": true, "stars_purchase_blocked": true, "dialog_filters_limit_default": 1000, "dialog_filters_chats_limit_default": 100_000, "dialogs_pinned_limit_default": 1000, "dialogs_folder_pinned_limit_default": 1000, "topics_pinned_limit": 1000.0, "ios_rich_input_mode": 2, "ios_disable_ai_chat": 1, "caption_length_limit_default": 1_000_000] as [String: Any]))))
         }
         // No wallet has been made, which ends Telegram's asking.
         self.on("wallet.getState") { _ in
@@ -86,12 +94,12 @@ extension TelegramServer {
                 }
                 switch input {
                 case .inputUserSelf:
-                    users.append(world.selfUser)
+                    users.append(catalogue.selfUser)
                 case let .inputUser(data):
                     if data.userId == TelegramIdentity.selfId {
-                        users.append(world.selfUser)
-                    } else if let agent = world.agents.first(where: { $0.user == data.userId }) {
-                        users.append(world.user(agent))
+                        users.append(catalogue.selfUser)
+                    } else if let agent = catalogue.agents.first(where: { $0.user == data.userId }) {
+                        users.append(TelegramWorld.user(agent))
                     }
                 default:
                     break
@@ -104,11 +112,11 @@ extension TelegramServer {
             if let input = request["id"] as? Api.InputUser, case let .inputUser(data) = input {
                 id = data.userId
             }
-            let agent = world.agents.first(where: { $0.user == id })
-            let user = agent.map(world.user) ?? world.selfUser
+            let agent = catalogue.agents.first(where: { $0.user == id })
+            let user = agent.map(TelegramWorld.user) ?? catalogue.selfUser
             let settings = Api.PeerSettings.peerSettings(.init(flags: 0, geoDistance: nil, requestChatTitle: nil, requestChatDate: nil, businessBotId: nil, businessBotManageUrl: nil, chargePaidMessageStars: nil, registrationMonth: nil, phoneCountry: nil, nameChangeDate: nil, photoChangeDate: nil, botInviterId: nil, botOwnerId: nil))
             let about = agent.flatMap { $0.about.isEmpty ? nil : $0.about }
-            let zh = Locale.preferredLanguages.first?.hasPrefix("zh") == true
+            let zh = AppLanguage.isChinese
             let botInfo: Api.BotInfo? = agent.map { agent in
                 let commands: [Api.BotCommand] = [
                     .botCommand(.init(flags: 0, command: "settings", description: zh ? "模型、思考强度与权限设置" : "Model, thinking & permission settings")),
@@ -121,19 +129,23 @@ extension TelegramServer {
                 let botFlags = bits(0, 2) | (about == nil ? 0 : bits(1))
                 return .botInfo(.init(flags: botFlags, userId: agent.user, description: about, descriptionPhoto: nil, descriptionDocument: nil, commands: commands, menuButton: nil, privacyPolicyUrl: nil, appSettings: nil, verifierSettings: nil))
             }
-            let full = Api.UserFull.userFull(.init(flags: (about == nil ? 0 : bits(1)) | (botInfo == nil ? 0 : bits(3)), flags2: 0, id: id, about: about, settings: settings, personalPhoto: nil, profilePhoto: nil, fallbackPhoto: nil, notifySettings: world.notifySettings, botInfo: botInfo, pinnedMsgId: nil, commonChatsCount: 0, folderId: nil, ttlPeriod: nil, theme: nil, privateForwardName: nil, botGroupAdminRights: nil, botBroadcastAdminRights: nil, wallpaper: nil, stories: nil, businessWorkHours: nil, businessLocation: nil, businessGreetingMessage: nil, businessAwayMessage: nil, businessIntro: nil, birthday: nil, personalChannelId: nil, personalChannelMessage: nil, stargiftsCount: nil, starrefProgram: nil, botVerification: nil, sendPaidMessagesStars: nil, disallowedGifts: nil, starsRating: nil, starsMyPendingRating: nil, starsMyPendingRatingDate: nil, mainTab: nil, savedMusic: nil, note: nil, botManagerId: nil, walletCard: nil, shareTheme: nil, botProfileWidget: nil))
+            let photo = agent.flatMap(TelegramAgentPhotos.photo)
+            let full = Api.UserFull.userFull(.init(flags: (about == nil ? 0 : bits(1)) | (photo == nil ? 0 : bits(2)) | (botInfo == nil ? 0 : bits(3)), flags2: 0, id: id, about: about, settings: settings, personalPhoto: nil, profilePhoto: photo, fallbackPhoto: nil, notifySettings: catalogue.notifySettings(.agent(id)), botInfo: botInfo, pinnedMsgId: nil, commonChatsCount: 0, folderId: nil, ttlPeriod: nil, theme: nil, privateForwardName: nil, botGroupAdminRights: nil, botBroadcastAdminRights: nil, wallpaper: nil, stories: nil, businessWorkHours: nil, businessLocation: nil, businessGreetingMessage: nil, businessAwayMessage: nil, businessIntro: nil, birthday: nil, personalChannelId: nil, personalChannelMessage: nil, stargiftsCount: nil, starrefProgram: nil, botVerification: nil, sendPaidMessagesStars: nil, disallowedGifts: nil, starsRating: nil, starsMyPendingRating: nil, starsMyPendingRatingDate: nil, mainTab: nil, savedMusic: nil, note: nil, botManagerId: nil, walletCard: nil, shareTheme: nil, botProfileWidget: nil))
             return value(Api.users.UserFull.userFull(.init(fullUser: full, chats: [], users: [user])))
         }
         self.on("contacts.getContacts") { _, reply in
-            world.whenReady {
-                let contacts = world.agents.map { Api.Contact.contact(.init(userId: $0.user, mutual: .boolTrue)) }
-                reply(value(Api.contacts.Contacts.contacts(.init(contacts: contacts, savedCount: Int32(contacts.count), users: world.agents.map(world.user)))))
+            catalogue.whenReady {
+                let contacts = catalogue.agents.map { Api.Contact.contact(.init(userId: $0.user, mutual: .boolTrue)) }
+                reply(value(Api.contacts.Contacts.contacts(.init(contacts: contacts, savedCount: Int32(contacts.count), users: catalogue.agents.map(TelegramWorld.user)))))
             }
         }
-        self.on("messages.getDialogFilters") { _ in
-            value(Api.messages.DialogFilters.dialogFilters(.init(flags: 0, filters: [])))
+        self.on("messages.getDialogFilters") { _, reply in
+            catalogue.whenReady {
+                let tabs = catalogue.tabs
+                reply(value(Api.messages.DialogFilters.dialogFilters(.init(flags: 0, filters: tabs.isEmpty ? [] : [.dialogFilterDefault] + tabs.map(\.folder)))))
+            }
         }
-        for name in ["account.updateStatus", "messages.setTyping", "messages.readDiscussion", "channels.readHistory", "account.registerDevice", "account.unregisterDevice", "messages.readHistory", "account.updateDeviceLocked", "help.saveAppLog"] {
+        for name in ["account.updateStatus", "messages.setTyping", "account.registerDevice", "account.unregisterDevice", "account.updateDeviceLocked", "help.saveAppLog"] {
             self.on(name) { _ in
                 yes
             }
@@ -142,67 +154,74 @@ extension TelegramServer {
 
     /// The chat list: projects as forums, a project's chats as its topics.
     func registerChats() {
-        let world = self.world
+        let catalogue = self.catalogue
 
         /// The rows of the chat list: a project's forum, and optionally agent
         /// dialogs when queried specifically by peer (`messages.getPeerDialogs`).
-        func dialogs(of projects: [TelegramWorld.Project], _ agents: [TelegramWorld.Agent]) -> (dialogs: [Api.Dialog], messages: [Api.Message], chats: [Api.Chat], topics: [Api.ForumTopic]) {
+        func dialogs(of projects: [TelegramCatalogue.Project], _ agents: [TelegramWorld.Agent]) -> (dialogs: [Api.Dialog], messages: [Api.Message], chats: [Api.Chat], topics: [Api.ForumTopic]) {
             var dialogs: [Api.Dialog] = []
             var messages: [Api.Message] = []
             var topics: [Api.ForumTopic] = []
             for project in projects {
-                let (dialog, top) = world.dialog(project)
+                let (dialog, top) = catalogue.dialog(project)
                 dialogs.append(dialog)
                 if let top {
                     messages.append(top)
                 }
-                if let topic = world.topic(under: project) {
+                if let topic = catalogue.topic(under: project) {
                     topics.append(topic)
                 }
             }
             for agent in agents {
-                let (dialog, top) = world.dialog(agent)
+                let (dialog, top) = catalogue.dialog(agent)
                 dialogs.append(dialog)
                 if let top {
                     messages.append(top)
                 }
-                if let topic = world.topic(under: agent) {
+                if let topic = catalogue.topic(under: agent) {
                     topics.append(topic)
                 }
             }
-            return (dialogs, messages, projects.map(world.channel), topics)
+            return (dialogs, messages, projects.map(catalogue.channel), topics)
         }
 
         self.on("messages.getDialogs") { [weak self] request, reply in
-            world.whenReady {
+            catalogue.whenReady {
                 // Folder 0 is Projects; folder 1 (archive) is Agents.
                 let folderId = request.int32("folder_id")
                 let first = request.int32("offset_date") == 0 && request.int32("offset_id") == 0
                 let res: (dialogs: [Api.Dialog], messages: [Api.Message], chats: [Api.Chat], topics: [Api.ForumTopic])
                 if first && folderId == 0 {
-                    res = dialogs(of: world.projects, [])
+                    res = dialogs(of: catalogue.projects, [])
                 } else if first && folderId == 1 {
-                    res = dialogs(of: [], world.agents)
+                    res = dialogs(of: [], catalogue.agents)
                 } else {
                     res = ([], [], [], [])
                 }
-                reply(value(Api.messages.Dialogs.dialogs(.init(flags: bits(0), topics: res.topics, dialogs: res.dialogs, messages: res.messages, chats: res.chats, users: world.users))))
+                reply(value(Api.messages.Dialogs.dialogs(.init(flags: bits(0), topics: res.topics, dialogs: res.dialogs, messages: res.messages, chats: res.chats, users: catalogue.users))))
                 if first && folderId == 0 {
                     // After the answer, which says where each forum stands.
+                    self?.chatListRead = true
+                    catalogue.chatListRead()
                     self?.pushGoneWhileAway()
                 }
             }
         }
-        self.on("messages.getPinnedDialogs") { _ in
-            value(Api.messages.PeerDialogs.peerDialogs(.init(flags: 0, topics: nil, dialogs: [], messages: [], chats: [], users: [], state: world.state)))
+        self.on("messages.getPinnedDialogs") { request, reply in
+            catalogue.whenReady {
+                let isProjects = request.int32("folder_id") == 0
+                let (dialogs, messages, chats, topics) = dialogs(of: isProjects ? catalogue.pinnedProjects : [], isProjects ? [] : catalogue.pinnedAgents)
+                reply(value(Api.messages.PeerDialogs.peerDialogs(.init(flags: bits(0), topics: topics, dialogs: dialogs, messages: messages, chats: chats, users: catalogue.users, state: catalogue.state))))
+            }
         }
         self.on("messages.getPeerDialogs") { request, reply in
-            world.whenReady {
-                var projects: [TelegramWorld.Project] = []
+            catalogue.whenReady {
+                var projects: [TelegramCatalogue.Project] = []
                 var agents: [TelegramWorld.Agent] = []
+                var folders: [Api.Dialog] = []
                 for input in (request["peers"] as? [Any]) ?? [] {
                     if let input = input as? Api.InputDialogPeer, case let .inputDialogPeer(data) = input {
-                        switch world.named(data.peer) {
+                        switch catalogue.named(data.peer) {
                         case let .forum(project):
                             projects.append(project)
                         case let .agent(agent):
@@ -210,65 +229,63 @@ extension TelegramServer {
                         case nil:
                             break
                         }
-                    } else if let input = input as? Api.InputDialogPeer, case let .inputDialogPeerFolder(folderData) = input, folderData.folderId == 1 {
-                        for agent in world.agents where !agents.contains(where: { $0.id == agent.id }) {
-                            agents.append(agent)
-                        }
+                    } else if let input = input as? Api.InputDialogPeer, case let .inputDialogPeerFolder(folder) = input, folder.folderId == 1 {
+                        folders += catalogue.agentsFolder.map { [$0] } ?? []
                     }
                 }
                 let (dialogs, messages, chats, topics) = dialogs(of: projects, agents)
-                reply(value(Api.messages.PeerDialogs.peerDialogs(.init(flags: bits(0), topics: topics, dialogs: dialogs, messages: messages, chats: chats, users: world.users, state: world.state))))
+                reply(value(Api.messages.PeerDialogs.peerDialogs(.init(flags: bits(0), topics: topics, dialogs: dialogs + folders, messages: messages, chats: chats, users: catalogue.users, state: catalogue.state))))
             }
         }
         self.on("channels.getChannels") { request, reply in
-            world.whenReady {
+            catalogue.whenReady {
                 let ids = ((request["id"] as? [Any]) ?? []).compactMap(channelId)
-                reply(value(Api.messages.Chats.chats(.init(chats: world.projects.filter({ ids.contains($0.channel) }).map(world.channel)))))
+                reply(value(Api.messages.Chats.chats(.init(chats: catalogue.projects.filter({ ids.contains($0.channel) }).map(catalogue.channel)))))
             }
         }
         self.on("channels.getFullChannel") { request, reply in
-            world.whenReady {
-                guard let id = channelId(request["channel"]), let project = world.project(channel: id) else {
+            catalogue.whenReady {
+                guard let id = channelId(request["channel"]), let project = catalogue.project(channel: id) else {
                     reply(.error(400, "CHANNEL_INVALID"))
                     return
                 }
-                let (dialog, _) = world.dialog(project)
+                let (dialog, _) = catalogue.dialog(project)
                 var top: Int32 = 0
                 var unread: Int32 = 0
                 if case let .dialog(data) = dialog {
                     top = data.topMessage
                     unread = data.unreadCount
                 }
-                let full = Api.ChatFull.channelFull(.init(flags: bits(0), flags2: 0, id: project.channel, about: "", participantsCount: Int32(world.chats(of: project).count), adminsCount: nil, kickedCount: nil, bannedCount: nil, onlineCount: nil, readInboxMaxId: unread == 0 ? top : 0, readOutboxMaxId: top, unreadCount: unread, chatPhoto: .photoEmpty(.init(id: 0)), notifySettings: world.notifySettings, exportedInvite: nil, botInfo: [], migratedFromChatId: nil, migratedFromMaxId: nil, pinnedMsgId: nil, stickerset: nil, availableMinId: nil, folderId: nil, linkedChatId: nil, location: nil, slowmodeSeconds: nil, slowmodeNextSendDate: nil, statsDc: nil, pts: world.pts(channel: project.channel), call: nil, ttlPeriod: nil, pendingSuggestions: nil, groupcallDefaultJoinAs: nil, themeEmoticon: nil, requestsPending: nil, recentRequesters: nil, defaultSendAs: nil, availableReactions: nil, reactionsLimit: nil, stories: nil, wallpaper: nil, boostsApplied: nil, boostsUnrestrict: nil, emojiset: nil, botVerification: nil, stargiftsCount: nil, sendPaidMessagesStars: nil, mainTab: nil, guardBotId: nil, shareTheme: nil))
-                reply(value(Api.messages.ChatFull.chatFull(.init(fullChat: full, chats: [world.channel(project)], users: world.users))))
+                let full = Api.ChatFull.channelFull(.init(flags: bits(0), flags2: 0, id: project.channel, about: "", participantsCount: Int32(catalogue.chats(of: project).count), adminsCount: nil, kickedCount: nil, bannedCount: nil, onlineCount: nil, readInboxMaxId: unread == 0 ? top : 0, readOutboxMaxId: top, unreadCount: unread, chatPhoto: .photoEmpty(.init(id: 0)), notifySettings: catalogue.notifySettings(.forum(project.channel)), exportedInvite: nil, botInfo: [], migratedFromChatId: nil, migratedFromMaxId: nil, pinnedMsgId: nil, stickerset: nil, availableMinId: nil, folderId: nil, linkedChatId: nil, location: nil, slowmodeSeconds: nil, slowmodeNextSendDate: nil, statsDc: nil, pts: catalogue.pts(channel: project.channel), call: nil, ttlPeriod: nil, pendingSuggestions: nil, groupcallDefaultJoinAs: nil, themeEmoticon: nil, requestsPending: nil, recentRequesters: nil, defaultSendAs: nil, availableReactions: nil, reactionsLimit: nil, stories: nil, wallpaper: nil, boostsApplied: nil, boostsUnrestrict: nil, emojiset: nil, botVerification: nil, stargiftsCount: nil, sendPaidMessagesStars: nil, mainTab: nil, guardBotId: nil, shareTheme: nil))
+                reply(value(Api.messages.ChatFull.chatFull(.init(fullChat: full, chats: [catalogue.channel(project)], users: catalogue.users))))
             }
         }
 
-        func topics(_ chats: [TelegramWorld.Chat], of named: TelegramWorld.Named, count: Int) -> TelegramAnswer {
+        func topics(_ chats: [TelegramWorld.Chat], of named: TelegramCatalogue.Named, count: Int) -> TelegramAnswer {
             let side = named.side
-            return value(Api.messages.ForumTopics.forumTopics(.init(flags: 0, topIcons: nil, count: Int32(count), topics: chats.map { world.topic($0, side) }, messages: chats.map { world.last(of: $0, side).message }, chats: world.forums(named), users: world.users, pts: world.pts(channel: world.sequence(named)))))
+            return value(Api.messages.ForumTopics.forumTopics(.init(flags: 0, topIcons: nil, count: Int32(count), topics: chats.map { $0.world.topic($0, side) }, messages: chats.map { $0.world.last(of: $0, side).message }, chats: catalogue.forums(named), users: catalogue.users, pts: catalogue.pts(channel: catalogue.sequence(named)))))
         }
 
         // The forum's members: the person, who runs its topics, and the agents.
         self.on("channels.getParticipants") { request, reply in
-            world.whenReady {
-                guard let id = channelId(request["channel"]), let project = world.project(channel: id) else {
+            catalogue.whenReady {
+                guard let id = channelId(request["channel"]), let project = catalogue.project(channel: id) else {
                     reply(.error(400, "CHANNEL_INVALID"))
                     return
                 }
                 var members: [Api.ChannelParticipant] = []
                 if request.int32("offset") == 0 {
-                    let date = world.chats(of: project).map(\.created).min() ?? 0
+                    let date = catalogue.begun(project.channel) ?? 0
                     members.append(.channelParticipantAdmin(.init(flags: bits(1), userId: TelegramIdentity.selfId, inviterId: TelegramIdentity.selfId, promotedBy: TelegramIdentity.selfId, date: date, adminRights: .chatAdminRights(.init(flags: bits(3, 13))), rank: nil)))
-                    members += world.agents.map { .channelParticipant(.init(flags: 0, userId: $0.user, date: date, subscriptionUntilDate: nil, rank: nil)) }
+                    members += catalogue.agents(in: project).map { .channelParticipant(.init(flags: 0, userId: $0.user, date: date, subscriptionUntilDate: nil, rank: nil)) }
                 }
-                reply(value(Api.channels.ChannelParticipants.channelParticipants(.init(count: Int32(world.agents.count + 1), participants: members, chats: [world.channel(project)], users: world.users))))
+                reply(value(Api.channels.ChannelParticipants.channelParticipants(.init(count: Int32(catalogue.agents(in: project).count + 1), participants: members, chats: [catalogue.channel(project)], users: catalogue.users))))
             }
         }
         // One member of the forum: the person runs its topics, an agent is in it.
         self.on("channels.getParticipant") { request, reply in
-            world.whenReady {
-                guard let id = channelId(request["channel"]), let project = world.project(channel: id) else {
+            catalogue.whenReady {
+                guard let id = channelId(request["channel"]), let project = catalogue.project(channel: id) else {
                     reply(.error(400, "CHANNEL_INVALID"))
                     return
                 }
@@ -277,16 +294,16 @@ extension TelegramServer {
                     user = data.userId
                 }
                 let member: Api.ChannelParticipant
-                let date = world.chats(of: project).map(\.created).min() ?? 0
+                let date = catalogue.begun(project.channel) ?? 0
                 if user == TelegramIdentity.selfId {
                     member = .channelParticipantAdmin(.init(flags: bits(1), userId: user, inviterId: user, promotedBy: user, date: date, adminRights: .chatAdminRights(.init(flags: bits(3, 13))), rank: nil))
-                } else if world.agents.contains(where: { $0.user == user }) {
+                } else if catalogue.agents.contains(where: { $0.user == user }) {
                     member = .channelParticipant(.init(flags: 0, userId: user, date: date, subscriptionUntilDate: nil, rank: nil))
                 } else {
                     reply(.error(400, "USER_NOT_PARTICIPANT"))
                     return
                 }
-                reply(value(Api.channels.ChannelParticipant.channelParticipant(.init(participant: member, chats: [world.channel(project)], users: world.users))))
+                reply(value(Api.channels.ChannelParticipant.channelParticipant(.init(participant: member, chats: [catalogue.channel(project)], users: catalogue.users))))
             }
         }
         self.on("channels.getSendAs") { _ in
@@ -294,13 +311,13 @@ extension TelegramServer {
         }
 
         self.on("messages.getForumTopics") { request, reply in
-            world.whenReady {
-                guard let named = world.named(request["peer"]) else {
+            catalogue.whenReady {
+                guard let named = catalogue.named(request["peer"]) else {
                     reply(.error(400, "CHANNEL_INVALID"))
                     return
                 }
                 // A project's chats, or an agent's, are one page; a search is by title.
-                var all = world.chats(named)
+                var all = catalogue.chats(named)
                 if let query = request["q"] as? String, !query.isEmpty {
                     all = all.filter { $0.title.localizedCaseInsensitiveContains(query) }
                 }
@@ -309,35 +326,52 @@ extension TelegramServer {
             }
         }
         self.on("messages.getForumTopicsByID") { request, reply in
-            world.whenReady {
-                guard let named = world.named(request["peer"]) else {
+            catalogue.whenReady {
+                guard let named = catalogue.named(request["peer"]) else {
                     reply(.error(400, "CHANNEL_INVALID"))
                     return
                 }
                 let wanted = (request["topics"] as? [Any] ?? []).compactMap { $0 as? Int32 }
-                let found = wanted.compactMap { world.chat(named, topic: $0) }
+                let found = wanted.compactMap { catalogue.chat(named, topic: $0) }
                 reply(topics(found, of: named, count: found.count))
             }
         }
         self.on("updates.getChannelDifference") { request, reply in
-            world.whenReady {
-                guard let id = channelId(request["channel"]), let project = world.project(channel: id) else {
+            catalogue.whenReady {
+                guard let id = channelId(request["channel"]), let project = catalogue.project(channel: id) else {
                     reply(.error(400, "CHANNEL_INVALID"))
                     return
                 }
-                let pts = world.pts(channel: id)
-                if let missed = world.updates(channel: id, after: request.int32("pts")) {
+                let pts = catalogue.pts(channel: id)
+                if let missed = catalogue.updates(channel: id, after: request.int32("pts")) {
                     if missed.isEmpty {
                         reply(value(Api.updates.ChannelDifference.channelDifferenceEmpty(.init(flags: bits(0), pts: pts, timeout: nil))))
                     } else {
-                        reply(value(Api.updates.ChannelDifference.channelDifference(.init(flags: bits(0), pts: pts, timeout: nil, topics: nil, newMessages: [], otherUpdates: missed, chats: [world.channel(project)], users: world.users))))
+                        reply(value(Api.updates.ChannelDifference.channelDifference(.init(flags: bits(0), pts: pts, timeout: nil, topics: nil, newMessages: [], otherUpdates: missed, chats: [catalogue.channel(project)], users: catalogue.users))))
                     }
                 } else {
                     // What Telegram holds of this forum is from an earlier run: it starts over from the forum's row.
-                    let (dialog, top) = world.dialog(project)
-                    reply(value(Api.updates.ChannelDifference.channelDifferenceTooLong(.init(flags: bits(0, 2), timeout: nil, topics: world.topic(under: project).map { [$0] } ?? [], dialog: dialog, messages: top.map { [$0] } ?? [], chats: [world.channel(project)], users: world.users))))
+                    let (dialog, top) = catalogue.dialog(project)
+                    reply(value(Api.updates.ChannelDifference.channelDifferenceTooLong(.init(flags: bits(0, 2), timeout: nil, topics: catalogue.topic(under: project).map { [$0] } ?? [], dialog: dialog, messages: top.map { [$0] } ?? [], chats: [catalogue.channel(project)], users: catalogue.users))))
                 }
             }
         }
+    }
+}
+
+private extension TelegramCatalogue {
+    /// The folder of the agents (Telegram's archive) as one row: how much in
+    /// it is not read. Telegram takes the muted counts for those of all.
+    var agentsFolder: Api.Dialog? {
+        let rows = self.agents.compactMap { agent -> (user: Int64, top: Int32, unread: Int32)? in
+            guard case let .dialog(row) = self.dialog(agent).dialog else {
+                return nil
+            }
+            return (agent.user, row.topMessage, row.unreadCount)
+        }
+        guard let first = rows.first else {
+            return nil
+        }
+        return .dialogFolder(.init(flags: 0, folder: .folder(.init(flags: 0, id: 1, title: "", photo: nil)), peer: .peerUser(.init(userId: first.user)), topMessage: first.top, unreadMutedPeersCount: Int32(rows.filter { $0.unread > 0 }.count), unreadUnmutedPeersCount: 0, unreadMutedMessagesCount: rows.reduce(0) { $0 + $1.unread }, unreadUnmutedMessagesCount: 0))
     }
 }

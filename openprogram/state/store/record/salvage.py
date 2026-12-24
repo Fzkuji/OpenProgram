@@ -17,7 +17,7 @@ from typing import Any
 
 import zstandard
 
-from openprogram.host._platform.filesystem import remove_tree
+from openprogram.host._platform.filesystem import deep_directory, remove_tree
 
 from .database import taking_place
 from .packing import dumps, unpack
@@ -73,7 +73,7 @@ def salvage(path: str | os.PathLike[str], target: str | os.PathLike[str]) -> Sal
 
 def repair(folder: str | os.PathLike[str]) -> Salvaged:
     """Put what can be read of a damaged record in its place. The damaged file stays beside it."""
-    folder = Path(folder)
+    folder = deep_directory(folder)
     work = folder / WORK
     stamp = os.stat(folder / RECORD).st_mtime_ns // 1_000_000
     with taking_place(folder / RECORD) as put:      # what is written meanwhile would be lost

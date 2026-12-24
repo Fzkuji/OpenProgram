@@ -25,7 +25,9 @@ from typing import Any, NamedTuple
 
 import zstandard
 
-from openprogram.host._platform.filesystem import O_BINARY, filesystem_path, replace_file, restrict_directory_to_user, sync_directory
+from openprogram.host._platform.filesystem import (
+    O_BINARY, filesystem_path, plain_path, replace_file, restrict_directory_to_user, sync_directory,
+)
 
 from .database import flush_file
 from .packing import dumps, frame, loads, pack, unpack
@@ -101,9 +103,11 @@ def _extension(name: str | None, type: str | None) -> str:
 class Files:
     """The folder ``files/`` of one record."""
 
-    def __init__(self, folder: str) -> None:
-        self.home = folder
-        self.folder = os.path.join(folder, "files")
+    def __init__(self, folder: str, *, scratch: bool = False) -> None:
+        self.home = plain_path(folder)
+        # In a record nobody can see yet, the flush of the whole of it also empties the cache of the drive.
+        self._scratch = scratch
+        self.folder = os.path.join(self.home, "files")
         self._entries_changed = False
         self._spelled: list[tuple[str, str]] | None = None
         self._elsewhere: tuple[str, re.Pattern[str]] | None = None
@@ -111,15 +115,12 @@ class Files:
     def path(self, stored: str) -> Path:
         if not is_stored_name(stored):
             raise ValueError(f"not the name of a stored file: {stored!r}")
-        return Path(self.folder, stored)
+        return Path(filesystem_path(os.path.join(self.folder, stored)))
 
     def keep(self, content: bytes | str | os.PathLike[str], *, name: str | None = None,
              type: str | None = None) -> Kept:
         """Bring ``content``, bytes or the path of a file, to the disk. Done outside the write."""
-        if not os.path.isdir(self.folder):
-            os.makedirs(self.folder, exist_ok=True)
-            restrict_directory_to_user(self.folder)
-            sync_directory(os.path.dirname(self.folder))
+        self._make_folder()
         temporary = filesystem_path(os.path.join(self.folder, f".{uuid.uuid4().hex}.tmp"))
         digest, size = hashlib.sha256(), 0
         try:
@@ -140,17 +141,24 @@ class Files:
                     if source is not None:
                         source.close()
                 target.flush()
-                flush_file(target.fileno())
+                (os.fsync if self._scratch else flush_file)(target.fileno())
         except BaseException:
             self.discard(temporary)
             raise
         return Kept(stored_name(digest.hexdigest(), name, type), size, name, type, temporary)
 
+    def _make_folder(self) -> None:
+        folder = filesystem_path(self.folder)
+        if not os.path.isdir(folder):
+            os.makedirs(folder, exist_ok=True)
+            restrict_directory_to_user(folder)
+            sync_directory(self.home)
+
     def publish(self, kept: Kept) -> None:
         """Give a kept file its name, inside the write that adds its row: a purge of the same content cannot run now."""
         target = self.path(kept.stored)
         if not os.path.exists(kept.temporary):
-            if os.path.exists(filesystem_path(target)):
+            if target.exists():
                 return  # the same one was named before
             raise FileNotFoundError(kept.temporary)
         replace_file(kept.temporary, target)
@@ -161,12 +169,11 @@ class Files:
 
         One that is missing there is missing here too: its text is lost, and nothing else.
         """
-        source, target = (Path(filesystem_path(files.path(stored))) for files in (other, self))
+        source, target = other.path(stored), self.path(stored)
         if not source.exists():
             _log.warning("%s is missing", source)
             return
-        target.parent.mkdir(exist_ok=True)
-        restrict_directory_to_user(target.parent)
+        self._make_folder()
         if not target.exists():
             try:
                 os.link(source, target)
@@ -189,7 +196,7 @@ class Files:
             sync_directory(self.folder)
 
     def read(self, stored: str) -> bytes:
-        return Path(filesystem_path(self.path(stored))).read_bytes()
+        return self.path(stored).read_bytes()
 
     @staticmethod
     def discard(path: str) -> bool:

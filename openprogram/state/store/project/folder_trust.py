@@ -9,7 +9,7 @@ them and agreed. The answer is kept per folder in ``<state>/folder-trust.json``:
     {"version": 1, "folders": {"<folder>": {
         "path": "...", "state": "ask" | "all" | "off", "by": "person" | "update",
         "files": {"AGENTS.md": ["<sha256>"]}, "declined": {"b.md": ["<sha256>"]},
-        "noted": ["sub/AGENTS.md"], "at": 1.0}}}
+        "noted": ["sub/AGENTS.md"], "forgotten": 1.0, "at": 1.0}}}
 
 ``ask``: a file takes effect once the person has agreed to exactly this text,
 so a changed or a new one asks again; the last texts agreed to stay agreed,
@@ -21,6 +21,11 @@ question existed.
 
 A script that such a file names (``named_files``) is asked about in the same way:
 the file takes effect while the person has agreed to the script as it is.
+
+Skills, slash commands and agents are in the review, but whether one counts is
+decided in ``state.safeguards.project_files``, by an answer of the person alone:
+``by: update`` and a review that is switched off are none. A pin made there
+before ``forgotten``, the last answer ``off`` or ``reset``, does not count.
 
 The folder of a record is the top of the git checkout, or the project's folder
 outside git. A linked worktree counts as its main checkout. A folder without a
@@ -235,7 +240,7 @@ def _main_checkout(root: Path) -> Optional[Path]:
         if _key(back.resolve()) != _key(link.resolve()):
             return None
         return kept.parent.parent.parent
-    except OSError:
+    except (OSError, ValueError, RuntimeError):  # no path, or links in a circle
         return None
 
 
@@ -446,8 +451,9 @@ def _read(path: Path, hashed: int = MAX_HASHED) -> Optional[Text]:
 
 
 def allows(path: str | os.PathLike, *, note: bool = False) -> bool:
-    """Whether the file at ``path`` may take effect. With ``note`` one that may not is listed in the
-    review of its folder, also where a look through the folder would not find it."""
+    """Whether the file at ``path`` may take effect; for a skill, a command or an agent of OpenProgram
+    ``project_files.refusal`` says it. With ``note`` one that may not is listed in the review of its
+    folder, also where a look through the folder would not find it."""
     if not asks():
         return True
     at = Path(path).expanduser().absolute()
@@ -580,14 +586,6 @@ def checkout_of(folder: str | os.PathLike) -> Optional[Path]:
 def uses_every_file(folder: str | os.PathLike) -> bool:
     """Whether every file of the folder takes effect, for whatever reason."""
     return not asks() or (_record(root_of(folder))[1] or {}).get("state") == "all"
-
-
-def used_before(folder: str | os.PathLike) -> bool:
-    """Whether the folder was a project before this question existed."""
-    if _all_are_the_owners():
-        return True
-    _at, record = _record(root_of(folder))
-    return record is not None and record.get("by") == "update"
 
 
 def trusted_by_person(folder: str | os.PathLike) -> bool:
@@ -779,6 +777,7 @@ def keep_answer(key: str, path: str, answer: str, files: Mapping[str, str] | Non
                 _with_text(record, str(name), str(sha), "declined")
         elif answer != "always":
             record["files"] = {}
+            record["forgotten"] = time.time()
         record.update(state={"always": "all", "off": "off"}.get(answer, "ask"), by="person", at=time.time())
         if answer != "files":
             record.pop("noted", None)
@@ -809,13 +808,32 @@ def record_there(machine_id: str, folder: str, computer: str) -> tuple[str, Opti
     return "", None
 
 
-def agree_to(path: str | os.PathLike) -> None:
-    """The person chose this file by name, which is the answer about it."""
+def _is_text(there: Text, sha256: str) -> bool:
+    """Whether the file holds the text of this ``project_files.text_sha256``. A skill's keeps its byte order mark."""
+    from openprogram.state.files.text_encoding import decoded
+    from openprogram.state.safeguards.project_files import text_sha256
+
+    if there.size > len(there.data):
+        return False
+    texts = [decoded(there.data)]
+    if there.data.startswith(b"\xef\xbb\xbf"):
+        texts.append(f"\ufeff{texts[0]}")
+    return sha256 in map(text_sha256, texts)
+
+
+def _in_effect(at: Path) -> bool:
+    """Whether the file counts by what the person said here."""
+    return agreed_to(at) if own_kind(at.as_posix()) in ("skill", "command", "agent") else allows(at)
+
+
+def agree_to(path: str | os.PathLike, shown: str = "") -> None:
+    """The person chose this file by name, which is the answer about it. ``shown`` is the
+    ``project_files.text_sha256`` of the text they read: a file that holds another one by now is not agreed to."""
     if _all_are_the_owners():
         return
     at = Path(path).expanduser().absolute()
     there = _read(at)
-    if there is None or allows(at):
+    if there is None or shown and not _is_text(there, shown) or (agreed_to(at) if shown else _in_effect(at)):
         return
     place = main_place(at.parent.resolve()) / at.name
     folder, _record_there = _record(place.parent)
@@ -840,33 +858,54 @@ def _recorded(path: str | os.PathLike) -> tuple[Path, str, Optional[dict[str, An
     return folder, relative, record, _read(at)
 
 
-def agreed_to(path: str | os.PathLike) -> bool:
+def agreed_to(path: str | os.PathLike, shown: str = "") -> bool:
     """Whether the person agreed to this text of the file by its name, or to every file of its folder. Unlike
-    :func:`allows` this does not hold for a folder that was in use before the question existed."""
+    :func:`allows` this does not hold for a folder that was in use before the question existed. ``shown`` is the
+    ``project_files.text_sha256`` of the text that is about to be used: the file may hold another one by now."""
     folder, relative, record, there = _recorded(path)
-    if (record or {}).get("state") == "all":
-        return (record or {}).get("by") == "person"
-    return there is not None and there.sha256 in _texts(record).get(relative, ()) and \
+    if (record or {}).get("state") == "all" and (record or {}).get("by") == "person":
+        return True
+    return there is not None and (not shown or _is_text(there, shown)) and there.sha256 in _texts(record).get(relative, ()) and \
         _scripts_agreed(Path(path).expanduser().absolute(), folder, record, there)
 
 
 def scripts_changed(path: str | os.PathLike) -> bool:
-    """Whether a script that the file names is not the one the person agreed to."""
-    folder, _relative_there, record, there = _recorded(path)
-    return there is not None and asks() and (record or {}).get("state") != "all" and \
+    """Whether a script that the file names is not the one the person agreed to with this text of the file."""
+    folder, relative, record, there = _recorded(path)
+    return there is not None and there.sha256 in _texts(record).get(relative, ()) and \
         not _scripts_agreed(Path(path).expanduser().absolute(), folder, record, there)
 
 
-def take_back(path: str | os.PathLike) -> None:
-    """The person does not agree to this text of the file any more; it stays off without a question."""
+def scripts_of(path: str | os.PathLike) -> list[str]:
+    """The files of the folder that the file names to be run, which are agreed to with it."""
+    folder, _relative_there, _record_there, there = _recorded(path)
+    return sorted(_scripts(Path(path).expanduser().absolute(), folder, there)) if there is not None else []
+
+
+def changed(path: str | os.PathLike) -> bool:
+    """Whether the person agreed to the file when it held another text."""
+    _folder, relative, record, there = _recorded(path)
+    agreed = _texts(record).get(relative, ())
+    return bool(agreed) and there is not None and there.sha256 not in agreed
+
+
+def forgotten_at(path: str | os.PathLike) -> float:
+    """When the person last said that no file of the folder counts, or that all of them ask again; 0 for never."""
+    return float((_recorded(path)[2] or {}).get("forgotten") or 0.0)
+
+
+def take_back(path: str | os.PathLike) -> bool:
+    """The person does not agree to this text of the file any more; it stays off without a question.
+    False when they had not agreed to it."""
     folder, relative, record, there = _recorded(path)
     if there is None or there.sha256 not in _texts(record).get(relative, ()):
-        return
+        return False
     with _document.changing() as (document, _there):
         kept = document["folders"].get(_key(folder))
         if isinstance(kept, dict):
             _with_text(kept, relative, there.sha256, "declined")
     _announce()
+    return True
 
 
 def waits(path: str | os.PathLike) -> bool:
@@ -885,7 +924,7 @@ def edited_by_person(path: str | os.PathLike) -> Iterator[None]:
     """
     at = Path(path)
     _folder, relative, record, there = _recorded(at)
-    theirs = takes_effect(at.as_posix()) and (there is None or there.empty or allows(at)) or \
+    theirs = takes_effect(at.as_posix()) and (there is None or there.empty or _in_effect(at)) or \
         there is not None and there.sha256 in _texts(record).get(relative, ())    # a script, too
     yield
     if theirs:
@@ -931,7 +970,7 @@ def pending_for_engine(folder: str | os.PathLike, engine: str) -> list[SteeringF
 
 __all__ = [
     "ENVIRONMENT", "INSTRUCTIONS", "MAX_SHOWN", "OWN_PLACES", "Review", "Row", "STATES", "SteeringFile", "TOPIC", "Text",
-    "agree_to", "agreed_to", "allows", "asked_about", "asks", "begin", "checkout_of", "claude_code_settings", "decide", "digest", "engine_places", "keep_answer",
+    "agree_to", "agreed_to", "allows", "asked_about", "asks", "begin", "changed", "checkout_of", "claude_code_settings", "decide", "digest", "engine_places", "forgotten_at", "keep_answer",
     "key_there", "main_place", "moved", "opened", "pending_for_engine", "record_there", "refusal", "refused_elsewhere", "review", "root_of",
-    "scripts_changed", "sort_out", "take_back", "trusted_by_person", "used_before", "uses_every_file", "visible", "waits",
+    "scripts_changed", "scripts_of", "sort_out", "take_back", "trusted_by_person", "uses_every_file", "visible", "waits",
 ]

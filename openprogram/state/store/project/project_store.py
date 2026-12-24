@@ -54,6 +54,7 @@ import time
 import uuid
 from contextlib import contextmanager
 from dataclasses import dataclass, field, asdict
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterable, Optional
 from openprogram.host._platform.filesystem import replace_file
@@ -61,12 +62,13 @@ from openprogram.host._platform.process_ownership import ProcessTreeOwner, run_w
 from openprogram.host.language import tr
 from openprogram.state.facts import host as host_facts
 from openprogram.state.store.project import layout as project_layout
-from openprogram.state.store.project import command_settings, folder_trust, registry
+from openprogram.state.store.project import command_settings, folder_trust, registry, same_project
 from openprogram.state.store.project.registry import ProjectStoreError
-from openprogram.state.store.session.files.atomic_file import atomic_write_text
+from openprogram.host._platform.atomic_file import atomic_write_text
 from openprogram.state.store.session.files.session_lock import registry_file_lock
 from openprogram.state.files.git_long_paths import LONG_PATH_OPTIONS, keep_long_paths
 from openprogram.state.files.text_encoding import read_text
+from openprogram.state.files.unchanged import Unchanged
 
 
 DEFAULT_PROJECT_ID = "default"
@@ -120,6 +122,11 @@ class Project:
     location_revision: int = 0
     location_state: str = "available"
     machine_id: str = LOCAL_MACHINE_ID
+    # What ``same_as`` is made of (see :mod:`.same_project`): the repository the
+    # folder is in, as last read, and the person's own choice.
+    git_origin: str = ""
+    git_worktree: bool = False
+    same_as_choice: str = ""
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -146,6 +153,9 @@ class Project:
             location_revision=int(d.get("location_revision") or 0),
             location_state=d.get("location_state", "available") or "available",
             machine_id=str(d.get("machine_id") or "").strip() or LOCAL_MACHINE_ID,
+            git_origin=d.get("git_origin", "") or "",
+            git_worktree=bool(d.get("git_worktree", False)),
+            same_as_choice=d.get("same_as_choice", "") or "",
         )
 
 
@@ -494,6 +504,31 @@ def get_project(project_id: str) -> Optional[Project]:
     return Project.from_dict(d) if d else None
 
 
+def same_as_by_project() -> dict[str, str]:
+    """``{project id: same_as}`` of every registered project, from the records alone."""
+    return same_project.same_as_of(list_projects())
+
+
+def refresh_repositories() -> None:
+    """Read again which Git repository each project's folder is in.
+
+    Runs behind a listing: an origin can be added or changed at any time. The
+    projects are held only to write what changed.
+    """
+    found = {}
+    for project in _here_projects():
+        now = same_project.read_repository(project.path)
+        if now is not None and now != (project.git_origin, project.git_worktree):
+            found[project.id] = (project.path, now)
+    if not found:
+        return
+    with registry.changing():
+        for project_id, (path, now) in found.items():
+            row = registry.row(project_id)
+            if row is not None and row.get("path") == path:
+                registry.save({**row, "git_origin": now.origin, "git_worktree": now.worktree})
+
+
 def _upsert(project: Project, *, capture_identity: bool = False, replace_identity: bool = False) -> Project:
     """Write a project record. Identity is captured only when asked.
 
@@ -516,6 +551,9 @@ def _upsert(project: Project, *, capture_identity: bool = False, replace_identit
             project.directory_identity = captured["directory_identity"]
             project.native_bookmark = captured["native_bookmark"]
             project.volume_id = captured["volume_id"]
+            repository = same_project.read_repository(project.path)
+            if repository is not None:
+                project.git_origin, project.git_worktree = repository
         registry.save(project.to_dict())
     return project
 
@@ -560,10 +598,17 @@ def set_location_state(project_id: str, state: str) -> Optional[Project]:
 
 
 def update_project(project_id: str, patch: dict) -> Project:
-    """Validate and atomically edit display metadata; preserve main path/bindings."""
+    """Validate and atomically edit display metadata; preserve main path/bindings.
+
+    ``same_as_choice`` is the person's answer to which projects of other
+    computers this one is: ``separate`` for none, another project's
+    ``same_as`` (or one ``chosen:<uuid>`` given to both when that one has
+    none), and an empty text to follow the rules again.
+    """
     if not isinstance(project_id, str) or not project_id:
         raise ValueError(tr("project_id is required", "需要 project_id"))
-    if not isinstance(patch, dict) or not patch or set(patch) - {"name", "icon", "description", "source_folders"}:
+    if not isinstance(patch, dict) or not patch or set(patch) - {
+            "name", "icon", "description", "source_folders", "same_as_choice"}:
         raise ValueError(tr("unsupported project fields", "不支持的项目字段"))
     values = dict(patch)
     for key, limit in (("name", 200), ("icon", 32), ("description", 2000)):
@@ -578,6 +623,8 @@ def update_project(project_id: str, patch: dict) -> Project:
             raise ValueError(tr("source_folders must be a list of at most 32 directories",
                                 "source_folders 必须是最多 32 个文件夹的列表"))
         values["source_folders"] = _normalized_folders(get_project(project_id), folders)
+    if "same_as_choice" in values:
+        values["same_as_choice"] = same_project.checked_choice(values["same_as_choice"])
     with registry.changing():
         row = registry.row(project_id)
         if row is None:
@@ -587,6 +634,12 @@ def update_project(project_id: str, patch: dict) -> Project:
             setattr(project, key, value)
         if "name" in values:
             project.custom_name = True
+        chosen = values.get("same_as_choice", "")
+        if chosen not in ("", same_project.SEPARATE):
+            # One computer has one project of a value: the last choice of it holds.
+            for other in registry.rows().values():
+                if other["id"] != project_id and other.get("same_as_choice") == chosen:
+                    registry.save({**other, "same_as_choice": ""})
         canonical_project_path = (
             str(Path(project.path).expanduser().resolve())
             if project.path and folder_is_here(project)
@@ -705,7 +758,50 @@ def _normalized_folders(project: Optional[Project], folders: list) -> list[str]:
 # ── project-level settings ──────────────────────────────────────────────
 # 项目级配置（权限规则、以后的项目级工具/模型偏好等）。
 # 每个项目 (含主目录项目) 的配置落在 <state>/projects/<id>/settings.json;
-# 旧版写在 <project>/.openprogram/settings.json 的仍可读.
+# 旧版写在 <project>/.openprogram/settings.json 的仍可读 (_written_by_former_version).
+
+#: 0.9.0, released on 13 September 2026, is the first version that writes a
+#: project's settings in the state directory.
+_SETTINGS_LEFT_PROJECT_FOLDERS = datetime(2026, 9, 14, tzinfo=timezone.utc).timestamp()
+_settings_left_out: set[Path] = set()
+
+
+def _in_git_index(file: Path) -> bool:
+    """Whether the repository ``file`` lies in tracks it. OSError when Git
+    cannot say."""
+    if not any((folder / ".git").exists() for folder in file.parents):
+        return False
+    code, _ = _git_answer(file.parent, "-c", "core.fsmonitor=false", "ls-files", "--error-unmatch", "--", file.name)
+    if code not in (0, 1):
+        raise OSError(f"git ls-files ended with {code}")
+    return code == 0
+
+
+_settings_in_index = Unchanged(_in_git_index)
+
+
+def _written_by_former_version(project: Project, settings: Path) -> bool:
+    """Whether OpenProgram wrote this file in the project's folder. A
+    repository can carry one too, whose rules would allow commands nobody
+    here allowed: that one is newer on this disk, or its project is, or Git
+    tracks it, which OpenProgram's own ``.openprogram/.gitignore`` prevents.
+    The log names each such file once."""
+    try:
+        written = settings.stat().st_mtime
+    except OSError:
+        return False
+    try:
+        if (max(written, project.created_at) < _SETTINGS_LEFT_PROJECT_FOLDERS
+                and not _settings_in_index(settings)):
+            return True
+    except (OSError, subprocess.TimeoutExpired):
+        _log.debug("cannot tell whether OpenProgram wrote %s", settings, exc_info=True)
+    if settings not in _settings_left_out:
+        _settings_left_out.add(settings)
+        _log.warning("%s came with the project's folder and is not read; "
+                     "set permission rules in the project's settings", settings)
+    return False
+
 
 def _settings_path_for(project: Project) -> Path:
     if project.is_default:
@@ -715,8 +811,7 @@ def _settings_path_for(project: Project) -> Path:
         return owned
     if project.path and folder_is_here(project):
         legacy = Path(project.path).expanduser() / ".openprogram" / "settings.json"
-        # Of a folder opened since then the file is somebody else's, and it could allow commands.
-        if legacy.exists() and not owned.exists() and folder_trust.used_before(project.path):
+        if _written_by_former_version(project, legacy):
             return legacy
     return owned
 
@@ -1154,14 +1249,19 @@ def _conversations() -> Path:
 
 
 def _named_by(session_id: str) -> Optional[str]:
-    """The project a conversation names, read from its record alone."""
-    from openprogram.state.store.record.database import StoreError
+    """The project a conversation names, read from its record alone, or from its row while it has none."""
+    from openprogram.state.store.record.database import Deleted, StoreError
     from openprogram.state.store.record.reading import item
     from openprogram.state.store.record.record import folder_name, visit
     if not session_id:
         return None
+    root = _conversations()
     try:
-        found = visit(_conversations() / folder_name(session_id), lambda db: item(db, "field", "project"))
+        found = visit(root / folder_name(session_id), lambda db: item(db, "field", "project"))
+    except (FileNotFoundError, Deleted):
+        catalog = _catalog()
+        row = None if catalog is None else catalog.conversation(session_id)
+        found = None if row is None else row.project
     except (OSError, StoreError, ValueError):
         return None
     return found if isinstance(found, str) and found else None
@@ -1176,8 +1276,9 @@ def project_for_session(session_id: str) -> Optional[Project]:
 def _catalog():
     """The list of the conversations, or None before the first one."""
     from openprogram.state.store.catalog import open_catalog
+    from openprogram.state.store.record.old_form import any_left
     root = _conversations()
-    if not root.is_dir():
+    if not root.is_dir() and not any_left(root):
         return None
     catalog = open_catalog(root)
     if catalog.compared is None:
@@ -1220,6 +1321,8 @@ __all__ = [
     "list_projects",
     "get_project",
     "get_default_project",
+    "same_as_by_project",
+    "refresh_repositories",
     "resolve_project",
     "conversation_ids",
     "conversations_by_project",

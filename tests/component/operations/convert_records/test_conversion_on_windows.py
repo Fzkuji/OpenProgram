@@ -12,8 +12,9 @@ from types import SimpleNamespace
 import pytest
 
 from openprogram.host._platform.filesystem import deep_directory, remove_tree
-from openprogram.operations.convert_records import any_left, conversion, convert_some, places, waiting
-from openprogram.state.store.record import Record, close_all
+from openprogram.state.store.record.old_form import any_left
+from openprogram.operations.convert_records import conversion, convert_some, places, waiting
+from openprogram.state.store.record import Record, close_all, old_form
 from tests.support.old_conversations import unpack
 
 ALL = {"everything", "helpers", "copied", "rewound", "summarized", "at-work"}
@@ -30,7 +31,7 @@ def test_a_state_directory_with_a_long_path_is_converted(tmp_path: Path, length:
     unpack(deep_directory(state))
     try:
         assert states(convert_some(state)) == dict.fromkeys(ALL, "converted")
-        assert waiting(deep_directory(state)) == [] and places.old_conversations(deep_directory(state)) == {}
+        assert waiting(deep_directory(state)) == [] and places.old_conversations(deep_directory(state)).found == {}
         record = Record(deep_directory(state) / "conversations/everything")
         named = [part.attrs["path"] for message in record.walk() for part in message.parts if part.type == "file"]
         assert named and not [path for path in named if path.startswith("\\\\?\\")]     # as the texts name them
@@ -63,10 +64,10 @@ def test_the_time_of_a_step_goes_to_conversations_and_not_to_finding_them(state:
     clock = [0.0]
     find = places.old_conversations
 
-    def slow(state: Path) -> dict[str, Path]:
+    def slow(state: Path) -> old_form.Look:
         clock[0] += 100
         return find(state)
-    monkeypatch.setattr(conversion, "time", SimpleNamespace(monotonic=lambda: clock[0], time=time.time))
+    monkeypatch.setattr(conversion, "time", SimpleNamespace(monotonic=lambda: clock[0], time=time.time, process_time=time.process_time))
     monkeypatch.setattr(places, "old_conversations", slow)
     step = convert_some(state, seconds=50)
     assert set(states(step)) == ALL and not step.more
@@ -74,16 +75,13 @@ def test_the_time_of_a_step_goes_to_conversations_and_not_to_finding_them(state:
 
 def test_a_list_that_cannot_be_read_does_not_say_that_nothing_is_left(state: Path) -> None:
     """What old conversations name in the shared folder is kept until none is left."""
-    assert waiting(state) == [] and any_left(state)         # before the first step
+    root = state / "conversations"
+    assert waiting(state) and any_left(root)         # before the first step
     convert_some(state, seconds=0)
-    listed = state / "conversations/.converting/list.json"
-    whole = listed.read_bytes()
-    listed.write_bytes(b"")
-    assert waiting(state) == [] and any_left(state)
-    listed.write_bytes(whole)
-    assert any_left(state)
+    (root / ".converting/list.json").write_bytes(b"")
+    assert waiting(state) and any_left(root)
     convert_some(state)
-    assert not any_left(state)
+    assert not waiting(state) and not any_left(root)
 
 
 def test_an_error_of_the_database_ends_the_step_of_that_conversation_only(state: Path, monkeypatch: pytest.MonkeyPatch) -> None:

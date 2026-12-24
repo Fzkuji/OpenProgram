@@ -1,6 +1,7 @@
 """A step of a long turn counts the messages it added, not its whole history."""
 from __future__ import annotations
 
+from _thread import get_ident
 import asyncio
 from collections import Counter
 import threading
@@ -19,6 +20,7 @@ from openprogram.runtime.context import request_history
 from openprogram.runtime.context.token_accounting import tokens
 from tests.support.histories import Story
 from tests.support.request_bytes import WIRES, sent, wire_model
+from tests.support.working_time import WorkingTime
 
 STEPS = 6
 SECRETS = [f"ghp_{number}aB3dE5fG7hJ9kL1mN3pQ5rS7tU9vW1xY3" for number in (10, 20, 30)]
@@ -108,8 +110,16 @@ def _calls_of_one_step(messages, wire=None, change=list):
     history = change(Story(1, images=False, **(
         {"api": adapter.api, "provider": adapter.provider, "model": adapter.id} if adapter else {})).grow(messages).messages)
 
-    def count(_frame, event, _arg):
-        calls[0] += event in ("call", "c_call")
+    of_the_turn: dict[int, bool] = {}
+
+    def count(frame, event, _arg):
+        thread = get_ident()
+        if thread not in of_the_turn:
+            while frame.f_back is not None:
+                frame = frame.f_back
+            # The clock of the tests looks every tenth of a second, however much the turn does.
+            of_the_turn[thread] = frame.f_code is not WorkingTime._tick.__code__
+        calls[0] += of_the_turn[thread] and event in ("call", "c_call")
 
     def at_request(number, context):
         if number == 5 and not adapter:

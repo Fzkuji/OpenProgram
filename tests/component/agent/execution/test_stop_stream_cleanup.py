@@ -12,7 +12,6 @@ from __future__ import annotations
 import asyncio
 import gc
 import logging
-import sys
 import threading
 import time
 import warnings
@@ -197,45 +196,39 @@ def _stop_mid_read(h, provider):
     execution = _chat(h)
     _wait(provider.reading.is_set, timeout=10)
     current = h.store.get_execution(execution.execution_id)
-    stopped_at = time.monotonic()
     result = _command(h, "execution.cancel", current, "stop-mid-read")
     assert result["status"] in {"accepted", "applying", "applied"}
     _wait(lambda: h.store.get_execution(execution.execution_id).status.value == "cancelled", timeout=5)
-    took = time.monotonic() - stopped_at
     _wait(lambda: not h.server._is_run_active(h.session_id), timeout=10)
     _wait(_turn_loops_closed, timeout=15)
-    return took
 
 
 def _stop_and_collect(h, provider, caplog):
     """Stop mid-read, wait for the turn's loop to close, and report what it left.
 
-    Returns the stop's duration, the provider tasks that never finished and
-    the generators still running. The provider's references are dropped and
+    Returns the provider tasks that never finished and the generators still
+    running. The provider's references are dropped and
     the collector run, so a task destroyed pending is reported to its loop.
     """
     with caplog.at_level(logging.ERROR, logger="asyncio"):
-        took = _stop_mid_read(h, provider)
+        _stop_mid_read(h, provider)
         unfinished = [repr(task) for task in provider.tasks if not task.done()]
         running = [repr(generator) for generator in provider.generators if generator.ag_running]
         provider.tasks.clear()
         provider.generators.clear()
         for _ in range(3):  # a generator chain is finalized one level a pass
             gc.collect()
-    return took, unfinished, running
+    return unfinished, running
 
 
-def _assert_close_not_waited_for(provider, took: float, limit: float) -> None:
+def _assert_close_not_waited_for(provider) -> None:
     """The stop ended while the provider's close was still under way.
 
-    Between leaving its loop and its final status a turn writes and flushes
-    its records. Windows takes 0.1 s for that, and more than 1 s while the
-    disk is busy, so there the turn's leaving is compared with the end of the
-    close instead of the whole stop with a limit.
+    The turn's leaving is compared with the end of the close. How long the
+    whole stop takes says nothing about it: the turn also writes and flushes
+    its records, which takes longer the busier the machine is.
     """
-    if sys.platform != "win32":
-        assert took < limit, f"the stop took {took:.2f}s"
-    elif provider.close_s and provider.closed:
+    if provider.close_s and provider.closed:
         assert provider.turn_left[0] < provider.closed[0], "the turn waited for the provider's close"
 
 
@@ -271,13 +264,13 @@ def test_a_stop_mid_read_leaves_no_task_or_generator_for_the_closed_loop(
     if bridge_delay_s is not None:
         _late_cancel_bridge(monkeypatch, bridge_delay_s)
 
-    took, unfinished, running = _stop_and_collect(h, provider, caplog)
+    unfinished, running = _stop_and_collect(h, provider, caplog)
 
     assert unfinished == []
     assert running == []
     assert loop_reports == []
     assert _asyncio_errors(caplog) == []
-    _assert_close_not_waited_for(provider, took, min(close_s, 0.5) or 0.5)
+    _assert_close_not_waited_for(provider)
     if bridge_delay_s:
         # The cancel reached the provider before the stop signal did, so the
         # provider was not already closing: its close ran to its end.
@@ -313,13 +306,13 @@ def test_a_stop_read_as_the_next_event_is_ready_does_not_wait_for_the_close(
 
     monkeypatch.setattr(streaming, "_poll_steerable_event", poll_until_a_frame_is_ready)
 
-    took, unfinished, running = _stop_and_collect(h, provider, caplog)
+    unfinished, running = _stop_and_collect(h, provider, caplog)
 
     assert unfinished == []
     assert running == []
     assert loop_reports == []
     assert _asyncio_errors(caplog) == []
-    _assert_close_not_waited_for(provider, took, 0.3)
+    _assert_close_not_waited_for(provider)
 
 
 def test_a_reply_the_provider_aborts_itself_ends_with_typed_text(
@@ -355,7 +348,7 @@ def test_a_reply_the_provider_aborts_itself_ends_with_typed_text(
 
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
-        _, unfinished, running = _stop_and_collect(h, provider, caplog)
+        unfinished, running = _stop_and_collect(h, provider, caplog)
 
     assert finals, "the provider's aborted final message never reached the loop"
     assert [type(block).__name__ for block in finals[0].content] == ["TextContent"]

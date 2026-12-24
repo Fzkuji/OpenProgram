@@ -20,6 +20,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from enum import Enum
+from functools import lru_cache
 from http import HTTPStatus
 from pathlib import Path
 from time import monotonic
@@ -1114,6 +1115,57 @@ class _Lookups:
         return self.answers[hostname, port]
 
 
+def _tls_context(
+    ca_bundle: str | os.PathLike[str] | None, *, http2: bool, system: bool = False,
+) -> ssl.SSLContext:
+    """The TLS context of every transport that trusts the same certificates.
+
+    One holds the whole certificate bundle (0.6 MB) and takes 10 ms of processor
+    time to make, and channels make a client for each request. A bundle whose
+    file changed is read again. ``http2`` keeps those that offer it apart: a
+    connection pool writes the protocols it offers into the context. ``system``
+    is ``OutboundSecurityConfig.system_certificates``.
+    """
+    if ca_bundle is None:
+        return _shared_tls_context(None, None, http2, system)
+    found = os.stat(ca_bundle)
+    return _shared_tls_context(
+        os.fspath(ca_bundle), (found.st_ino, found.st_size, found.st_mtime_ns), http2, system)
+
+
+@lru_cache(maxsize=8)
+def _shared_tls_context(
+    ca_bundle: str | None, file: tuple[int, int, int] | None, http2: bool, system: bool,
+) -> ssl.SSLContext:
+    if system:
+        verify = _system_tls_context(ca_bundle)
+    else:
+        verify = True if ca_bundle is None else ssl.create_default_context(cafile=ca_bundle)
+    return httpx.create_ssl_context(verify=verify, trust_env=False)
+
+
+def _system_tls_context(ca_bundle: str | None) -> ssl.SSLContext:
+    """One that trusts the operating system's certificates, the ones shipped here and those of ``ca_bundle``."""
+    import certifi
+
+    context = ssl.create_default_context()
+    context.load_verify_locations(cafile=certifi.where())
+    found = ssl.get_default_verify_paths()
+    if sys.platform.startswith("linux") and not (found.cafile or os.path.isfile("/etc/ssl/certs/ca-certificates.crt")):
+        # A Python that was built elsewhere looks where Debian keeps them; these are Fedora's and SUSE's.
+        for place in ("/etc/pki/tls/certs/ca-bundle.crt", "/etc/ssl/ca-bundle.pem"):
+            if os.path.isfile(place):
+                context.load_verify_locations(cafile=place)
+    # As Git and the browsers check: the certificates of older private authorities
+    # lack fields that Python 3.13 asks for.
+    context.verify_flags &= ~ssl.VERIFY_X509_STRICT
+    if ca_bundle is not None:
+        context.load_verify_locations(cafile=ca_bundle)
+        # The file may have the server's own certificate and not its authority's.
+        context.verify_flags |= ssl.VERIFY_X509_PARTIAL_CHAIN
+    return context
+
+
 class _ManagedTransportBase:
     def __init__(
         self,
@@ -1130,31 +1182,11 @@ class _ManagedTransportBase:
         self._callback_origin = callback_origin
         self._security = security or OutboundSecurityConfig()
         self._audit_events: deque[AuditEvent] = deque(maxlen=AUDIT_EVENT_CAPACITY)
-        verify = self._security.ca_bundle
-        if self._security.system_certificates:
-            import certifi
-
-            context = ssl.create_default_context()
-            context.load_verify_locations(cafile=certifi.where())
-            found = ssl.get_default_verify_paths()
-            if sys.platform.startswith("linux") and not (found.cafile or os.path.isfile("/etc/ssl/certs/ca-certificates.crt")):
-                # A Python that was built elsewhere looks where Debian keeps them; these are Fedora's and SUSE's.
-                for place in ("/etc/pki/tls/certs/ca-bundle.crt", "/etc/ssl/ca-bundle.pem"):
-                    if os.path.isfile(place):
-                        context.load_verify_locations(cafile=place)
-            # As Git and the browsers check: the certificates of older private authorities
-            # lack fields that Python 3.13 asks for.
-            context.verify_flags &= ~ssl.VERIFY_X509_STRICT
-            if verify is not None:
-                context.load_verify_locations(cafile=verify)
-                # The file may have the server's own certificate and not its authority's.
-                context.verify_flags |= ssl.VERIFY_X509_PARTIAL_CHAIN
-            verify = context
-        elif verify is not None:
-            verify = ssl.create_default_context(cafile=verify)
-        else:
-            verify = True
-        self._ssl_context = httpx.create_ssl_context(verify=verify, trust_env=False)
+        security = self._security
+        #: For HTTP/1.1, and for the direct connections that offer HTTP/2 where it is installed.
+        self._ssl_context = _tls_context(security.ca_bundle, http2=False, system=security.system_certificates)
+        self._direct_ssl_context = _tls_context(
+            security.ca_bundle, http2=_HTTP2_AVAILABLE, system=security.system_certificates)
 
     @property
     def audit_events(self) -> tuple[AuditEvent, ...]:
@@ -1414,7 +1446,7 @@ class ManagedHTTPTransport(_ManagedTransportBase, httpx.BaseTransport):
             if (cached := self._checkout_cached(cache_key)) is not None:
                 return cached
             pool = httpcore.ConnectionPool(
-                ssl_context=self._ssl_context,
+                ssl_context=self._direct_ssl_context,
                 retries=self._security.retries,
                 network_backend=DecisionNetworkBackend(decision),
                 local_address=self._security.local_address,
@@ -1671,11 +1703,11 @@ class AsyncManagedHTTPTransport(_ManagedTransportBase, httpx.AsyncBaseTransport)
             self._require_proxy_route(decision)
         if self._security.policy_proxy is None:
             return self._pool_cache_key(decision, "direct"), decision, lambda **pool: httpcore.AsyncConnectionPool(
-                ssl_context=self._ssl_context,
                 retries=self._security.retries,
                 local_address=self._security.local_address,
                 socket_options=self._security.socket_options or None,
                 http1=True,
+                ssl_context=self._ssl_context if pool.get("http2") is False else self._direct_ssl_context,
                 **{"http2": _HTTP2_AVAILABLE, **pool},
             )
         policy_proxy = self._evaluate_proxy(resolver)

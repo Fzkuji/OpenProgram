@@ -31,7 +31,8 @@ from tests.support.working_time import WorkingTime, clock
 TESTS = Path(__file__).resolve().parents[1]
 #: These stand between the tests and the originals and must reach the originals.
 _LEFT_OUT = {TESTS / "support" / name for name in (
-    "working_time.py", "patient_calls.py", "patient_tests.py", "host_guard.py", "loop_guard.py", "patched_imports.py")}
+    "working_time.py", "patient_calls.py", "patient_tests.py", "host_guard.py", "loop_guard.py", "patched_imports.py",
+    "around_tests.py", "files_on_demand.py")}
 
 # Calls ---------------------------------------------------------------------
 

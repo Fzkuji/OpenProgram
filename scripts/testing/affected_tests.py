@@ -10,8 +10,13 @@ Usage (from the repository root):
     python -m scripts.testing.affected_tests --run --slow    # include slow tests
     python -m scripts.testing.affected_tests --run --report FILE  # results as JSON
 
-The gate adds ``--stage first`` or ``rest`` with ``--plan FILE``, to stop after what
-fails soonest, and ``--earlier FILE``, to leave out what earlier runs prove for this tree.
+``--run`` begins with the counted work and then runs all other commands side by side,
+within one limit of processors (``OPENPROGRAM_TEST_PROCESSES``: a number, or ``3-8`` for as
+many as there is room for, see processors.py). It prints each output whole, in a fixed order.
+
+The gate adds ``--progress FILE``, to be told of every result as it comes in, and
+``--earlier FILE``, to leave out what earlier runs prove for this tree. ``--stage first``
+or ``rest`` with ``--plan FILE`` runs only what fails soonest, or only what that left.
 
 Python, by what tests executed: ``--run`` records which functions and lines of
 the repository each test file executes (``record_executed.py``), and a change
@@ -78,16 +83,19 @@ import math
 import os
 from pathlib import Path, PurePosixPath
 import posixpath
+from queue import Empty, SimpleQueue
 import re
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+from threading import Thread
 import time
-from typing import Iterable
+from typing import Iterable, Iterator
 
-from scripts.testing import executed_code
+from scripts.testing import executed_code, processors
 from scripts.testing.record_executed import FOLDER_VARIABLE
 from scripts.testing.source_facts import TOP_FOLDERS, Facts, facts_of, module_name
 
@@ -142,9 +150,12 @@ WEB_TYPECHECK = ["node", CLI_TSC, "--noEmit", "-p", "."]
 REQUIRED_NODE_TREE = "node_modules"
 EXIT_UNAVAILABLE = 2
 PROCESSES_VARIABLE = "OPENPROGRAM_TEST_PROCESSES"
+XDIST_PROCESSES = "PYTEST_XDIST_AUTO_NUM_WORKERS"  # what `-n auto` means
 # A test over its time limit ends its process, which pytest-xdist replaces and
 # names the test. After this many pytest-xdist stops, and what is left has not run.
 WORKER_RESTARTS = 50
+# So many failures of one command are named when it ends; its output has them all.
+LISTED = 20
 # Checks that answer for their whole application and take minutes.
 REUSABLE_COMMANDS = ("tsc", "CLI Vitest", "CLI tsc")
 # A Python test that needs node and its packages says one of these.
@@ -774,7 +785,8 @@ def _select_web(
 _DECIDE_EVERY_NAME = {"conftest.py", "pyproject.toml", "setup.py", "uv.lock",
                       "package.json", "package-lock.json", ".npmrc"}
 _DECIDE_EVERY_PATH = {f"scripts/testing/{name}.py" for name in (
-    "affected_tests", "source_facts", "source_units", "executed_code", "record", "record_executed", "in_child/sitecustomize", "gate")}
+    "affected_tests", "run_order", "source_facts", "source_units", "executed_code", "record", "record_executed",
+    "in_child/sitecustomize", "gate", "memory_disk", "processors")}
 
 
 def decides_every_result(path: str, graph: PythonGraph) -> bool:
@@ -790,6 +802,7 @@ class Proven:
     python: dict[str, tuple[str, str]] = field(default_factory=dict)  # path -> ("whole" or "fast", commit)
     web: dict[str, str] = field(default_factory=dict)
     commands: dict[str, str] = field(default_factory=dict)  # label -> commit
+    scopes: dict[str, list[list[str]]] = field(default_factory=dict)  # label -> the files asked about, of each run
 
 
 def _typechecked(path: str, graph: WebGraph) -> bool:
@@ -828,6 +841,9 @@ def proven_by(runs: list[dict], root: Path, files: list[str], graphs: Graphs) ->
             held.discard("tsc")
         for label in held:
             proven.commands.setdefault(label, commit)
+        for label, scope in run["passed"].get("scopes", {}).items():
+            if not getattr(reached, SCOPED_COMMANDS[label]):
+                proven.scopes.setdefault(label, []).append(scope)
     return proven
 
 
@@ -846,14 +862,21 @@ def without_proven(selection: Selection, proven: Proven, *, slow: bool = False) 
                                           ("CLI tsc", selection.cli_changes)) if wanted and label in proven.commands]
     if len([label for label in labels if label.startswith("CLI")]) == 1:
         labels = [label for label in labels if label == "tsc"]  # they are planned together
+    scopes = {}
+    for label, name in SCOPED_COMMANDS.items():
+        if wanted := getattr(selection, name):
+            asked = wanted if isinstance(wanted, list) else []
+            if any("--all" in scope or set(asked) <= set(scope) for scope in proven.scopes.get(label, [])):
+                scopes[label] = asked
     left = replace(
         selection,
         python_tests={path: reason for path, reason in selection.python_tests.items() if path not in python},
         web_tests={path: reason for path, reason in selection.web_tests.items() if path not in web},
         typecheck=[] if "tsc" in labels else selection.typecheck,
         cli_changes=[] if "CLI tsc" in labels else selection.cli_changes,
+        **{SCOPED_COMMANDS[label]: type(getattr(selection, SCOPED_COMMANDS[label]))() for label in scopes},
     )
-    return left, {"python": python, "web": web, "commands": labels}
+    return left, {"python": python, "web": web, "commands": labels, "scopes": scopes}
 
 
 def stages(selection: Selection, failed_before: Iterable[str] = ()) -> tuple[Selection, Selection]:
@@ -884,7 +907,22 @@ def python_executable(root: Path) -> str:
     return ".venv/bin/python" if venv.exists() else sys.executable
 
 
-WITHOUT_SLOW = "not live and not browser and not slow"
+# An option of run_order.py: the test files that run whole.
+SLOW_ONLY_IN = "--slow-only-in="
+RUN_ORDER = "scripts.testing.run_order"
+
+
+def without_slow(command: list[str]) -> frozenset[str] | None:
+    """The files of a pytest that run whole, when all others leave their slow tests out; else None."""
+    for part in command:
+        if part.startswith(SLOW_ONLY_IN):
+            return frozenset(part.removeprefix(SLOW_ONLY_IN).split(","))
+    return None
+
+
+def _processes_asked() -> str:
+    """How many test processes may run: a number, or the least and the most (``3-8``)."""
+    return os.environ.get(PROCESSES_VARIABLE, "3")
 
 
 def commands(
@@ -892,9 +930,10 @@ def commands(
 ) -> list[tuple[str, list[str]]]:
     """(working directory relative to root, argv) for each command to run.
 
-    A changed test file runs whole; every other selected file runs without
-    its slow tests unless ``slow`` is set. A budget of counted work may rise
-    above the one of ``base`` only with a new reason.
+    One pytest holds all Python tests: two would each start their processes and
+    each end with some of them idle. A changed test file runs whole; every
+    other selected file runs without its slow tests unless ``slow`` is set. A
+    budget of counted work may rise above the one of ``base`` only with a new reason.
     """
     planned: list[tuple[str, list[str]]] = []
     # Local checks share the machine with the interactive clients. Limit
@@ -902,17 +941,15 @@ def commands(
     # which runs once on the machine, says how many it has room for.
     # worksteal keeps the tests of a file together, so what they share is built
     # once; handing them out singly cost a tenth more on the contracts.
-    pytest = [python_executable(root), "-m", "pytest", "-q", "-p", "no:cacheprovider",
-              "-n", "auto", f"--maxprocesses={os.environ.get(PROCESSES_VARIABLE, '3')}", "--dist", "worksteal",
-              f"--max-worker-restart={WORKER_RESTARTS}"]
-    changed = sorted(path for path, reason in selection.python_tests.items() if reason == CHANGED_TEST)
-    reached = sorted(path for path, reason in selection.python_tests.items() if reason != CHANGED_TEST)
-    if slow:
-        changed, reached = sorted(selection.python_tests), []
-    if reached:
-        planned.append((".", [*pytest, "-m", WITHOUT_SLOW, *reached]))
-    if changed:
-        planned.append((".", [*pytest, "-m", "not live and not browser", *changed]))
+    # One file that cannot be imported does not keep the others from running.
+    if selection.python_tests:
+        changed = sorted(path for path, reason in selection.python_tests.items() if reason == CHANGED_TEST)
+        planned.append((".", [
+            python_executable(root), "-m", "pytest", "-q", "-p", "no:cacheprovider", "-p", RUN_ORDER,
+            "-n", "auto", f"--maxprocesses={processors.spread(_processes_asked())[1]}", "--dist", "worksteal",
+            f"--max-worker-restart={WORKER_RESTARTS}", "--continue-on-collection-errors",
+            "-m", "not live and not browser", *([] if slow else [f"{SLOW_ONLY_IN}{','.join(changed)}"]),
+            *sorted(selection.python_tests)]))
     if selection.web_tests:
         web_tests = sorted(
             PurePosixPath(path).relative_to(WEB_ROOT).as_posix() for path in selection.web_tests
@@ -985,17 +1022,31 @@ def _drop_nested_link(tree: Path) -> None:
         nested.unlink()
 
 
+def _clone_folder(source: Path, target: Path) -> bool:
+    """Clone a folder in one call of the system, where there is one: ``cp`` clones file by file, which took
+    over two minutes for the packages of the repository instead of five seconds."""
+    if sys.platform != "darwin":
+        return False
+    import ctypes
+
+    if ctypes.CDLL(None).clonefile(os.fsencode(source), os.fsencode(target), 0) == 0:
+        return True
+    shutil.rmtree(target, ignore_errors=True)
+    return False
+
+
 def _clone_tree(source: Path, target: Path) -> str | None:
     """Copy-on-write clone, renamed into place so a concurrent run never sees half."""
     target.parent.mkdir(parents=True, exist_ok=True)
     partial = target.with_name(f"{target.name}.cloning-{os.getpid()}")
-    flag = ["-c"] if sys.platform == "darwin" else ["--reflink=auto"]
-    result = subprocess.run(
-        ["cp", *flag, "-R", "-p", str(source), str(partial)], capture_output=True, text=True
-    )
-    if result.returncode != 0:
-        shutil.rmtree(partial, ignore_errors=True)
-        return f"cloning {source} failed: {result.stderr.strip() or result.returncode}"
+    if not _clone_folder(source, partial):
+        flag = ["-c"] if sys.platform == "darwin" else ["--reflink=auto"]
+        result = subprocess.run(
+            ["cp", *flag, "-R", "-p", str(source), str(partial)], capture_output=True, text=True
+        )
+        if result.returncode != 0:
+            shutil.rmtree(partial, ignore_errors=True)
+            return f"cloning {source} failed: {result.stderr.strip() or result.returncode}"
     _drop_nested_link(partial)
     try:
         partial.rename(target)
@@ -1073,20 +1124,28 @@ def web_test_count(lines: Iterable[str]) -> int | None:
     return total
 
 
+#: Commands that run now, each with what it has printed; ended when this process is.
+_RUNNING: dict[subprocess.Popen, list[str]] = {}
+
+
 def _stream(command: list[str], directory: Path, *, env: dict[str, str] | None = None) -> tuple[int, list[str]]:
-    """Run, echoing output as it comes, and return the lines as well."""
+    """Run and return the output, which is printed whole when it is its turn; a failing test is named at once."""
+    lines: list[str] = []
     process = subprocess.Popen(
         command, cwd=directory, env=_test_environment() if env is None else env,
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
         text=True, errors="replace",
     )
-    lines: list[str] = []
-    assert process.stdout is not None
-    for line in process.stdout:
-        sys.stdout.write(line)
-        sys.stdout.flush()
-        lines.append(line)
-    return process.wait(), lines
+    _RUNNING[process] = lines
+    try:
+        assert process.stdout is not None
+        for line in process.stdout:
+            if line.startswith("failing now: "):
+                print(line, end="", flush=True)
+            lines.append(line)
+        return process.wait(), lines
+    finally:
+        del _RUNNING[process]
 
 
 def _test_environment() -> dict[str, str]:
@@ -1096,31 +1155,49 @@ def _test_environment() -> dict[str, str]:
     return {name: value for name, value in os.environ.items() if name != "PYTHONDONTWRITEBYTECODE"}
 
 
-def _run_recorded(label: str, command: list[str], directory: Path, *, measured: bool) -> tuple[int, list[str], dict]:
-    """Run one check; a measured pytest names failures as they happen, times each file
-    and records what it executes."""
+def _run_recorded(label: str, command: list[str], directory: Path, *, progress: Path | None,
+                  order: dict | None, processes: processors.Processes) -> tuple[int, list[str], dict]:
+    """Run one check; a measured pytest names failures as they happen, times each file and records what
+    it executes. Returns what it wrote of each test file that ended."""
     command = _with_kept_state(label, command)
-    if label != "pytest" or not measured:
+    if label != "pytest":
         return *_stream(command, directory), {}
-    with TemporaryDirectory(prefix="openprogram-test-record-", ignore_cleanup_errors=True) as folder:
-        record, executed = Path(folder) / "files.json", Path(folder) / "executed"
+    environment = _test_environment()
+    if processes.follows:
+        environment[XDIST_PROCESSES] = str(processes.number)
+    if progress is None:
+        return *_stream(command, directory, env=environment), {}
+    with processes.in_use(), TemporaryDirectory(prefix="openprogram-test-record-", ignore_cleanup_errors=True) as folder:
+        executed, sequence = Path(folder) / "executed", Path(folder) / "order.json"
         executed.mkdir()
+        sequence.write_text(json.dumps({**(order or {}), "processes": str(processes.note)}), encoding="utf-8")
         status, lines = _stream([*command[:3], "-p", "scripts.testing.record", "-p", "scripts.testing.record_executed",
-                                 *command[3:]], directory,
-                                env={**_test_environment(), "OPENPROGRAM_TEST_RECORD": str(record),
+                                 *command[3:], f"--run-order={sequence}"], directory,
+                                env={**environment, "OPENPROGRAM_TEST_RECORD": str(progress),
                                      FOLDER_VARIABLE: str(executed)})
-        _keep_executed(executed, directory)
-        try:
-            return status, lines, json.loads(record.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return status, lines, {}
+        ended = {line["file"]: line for line in read_progress(progress) if "file" in line}
+        _keep_executed(executed, directory, ended)
+        return status, lines, ended
 
 
-def _keep_executed(folder: Path, root: Path) -> None:
+def read_progress(path: Path) -> list[dict]:
+    """The lines written so far, also those of a run that was killed while it wrote one."""
+    try:
+        written = path.read_bytes().split(b"\n")[:-1]
+    except FileNotFoundError:
+        return []
+    return [json.loads(line) for line in written if line.startswith(b"{") and line.endswith(b"}")]
+
+
+def _keep_executed(folder: Path, root: Path, ended: dict[str, dict]) -> None:
     """Without a record the wider rule decides, so a failure here is told and changes no result."""
     store = executed_code.store_of(root)
     if store is None:
         return
+    outcomes = folder / "outcomes.json"
+    if not outcomes.exists():  # stopped: the files that ended are recorded as in any other run
+        outcomes.write_text(json.dumps({file: {"tests": line["started"], "failed": line["failed"], "skipped": line["skipped"]}
+                                        for file, line in ended.items()}), encoding="utf-8")
     try:
         kept = executed_code.keep(folder, root, store)
     except Exception as error:  # noqa: BLE001 - see above
@@ -1129,18 +1206,43 @@ def _keep_executed(folder: Path, root: Path) -> None:
         print(f"recorded what {kept} test files execute")
 
 
-def _note_passed(passed: dict, directory: str, command: list[str], label: str, failure: FailedCommand | None) -> None:
-    """Add what a finished command proved; one that stopped early proves nothing."""
+def proved_by(directory: str, command: list[str], failure: FailedCommand | None) -> dict:
+    """What a finished command proved; one that stopped early proves nothing."""
+    passed: dict = {"python": {}, "web": [], "commands": [], "scopes": {}}
     if failure is not None and not failure.complete:
-        return
-    failed = set(failure.files) if failure else set()
+        return passed
+    label, failed = _label(command), set(failure.files) if failure else set()
     if label == "pytest":
-        how = "fast" if WITHOUT_SLOW in command else "whole"
-        passed["python"].update({part: how for part in command if part.startswith("tests/") and part not in failed})
+        passed["python"] = {part: how_run(part, command) for part in command if part.startswith("tests/") and part not in failed}
     elif label == "node --test":
-        passed["web"] += [f"{directory}/{part}" for part in command if part.endswith(".test.mjs") and part not in failed]
+        passed["web"] = [f"{directory}/{part}" for part in command if part.endswith(".test.mjs") and part not in failed]
     elif failure is None and label in REUSABLE_COMMANDS:
-        passed["commands"].append(label)
+        passed["commands"] = [label]
+    elif failure is None and label in SCOPED_COMMANDS:
+        passed["scopes"] = {label: _scope(command)}
+    return passed
+
+
+def alone(command: list[str]) -> list[str]:
+    """A pytest without the options of ``run_order.py``: for a few tests they say nothing, and an older
+    commit does not have them."""
+    if not _is_pytest(command) or RUN_ORDER not in command:
+        return list(command)
+    at = command.index(RUN_ORDER)
+    return [part for part in (*command[:at - 1], *command[at + 1:]) if not part.startswith(SLOW_ONLY_IN)]
+
+
+def how_run(file: str, command: list[str]) -> str:
+    whole = without_slow(command)
+    return "whole" if whole is None or file in whole else "fast"
+
+
+def _scope(command: list[str]) -> list[str]:
+    """The files a check was asked about; none for the counted work, which has one answer for a tree."""
+    for check in (LINT_RATCHET, ASYNC_BLOCKING):
+        if check in command:
+            return command[command.index(check) + 1:] or ["--all"]
+    return []
 
 
 def _with_kept_state(label: str, command: list[str]) -> list[str]:
@@ -1188,6 +1290,9 @@ def needs_node(root: Path, test: str) -> bool:
 
 WORKER_WORK, PAGE_WORK = "counted work of the Worker", "counted work of the page"
 COUNTED_WORK = frozenset({WORKER_WORK, PAGE_WORK})
+# What each of these checks looks at is a field of the selection.
+SCOPED_COMMANDS = {"lint ratchet": "lint_ratchet", "async blocking check": "async_blocking",
+                   WORKER_WORK: "worker_work", PAGE_WORK: "page_work"}
 
 
 def _is_pytest(command: list[str]) -> bool:
@@ -1244,23 +1349,57 @@ _CHECK_FAILURE = {
     # Without the numbers, which move a little between runs; they are on the next line.
     WORKER_WORK: _OVER_BUDGET, PAGE_WORK: _OVER_BUDGET,
 }
+_CHECK_FAILURE["CLI tsc"] = _CHECK_FAILURE["tsc"]
 _POSITION = re.compile(r"\(\d+,\d+\)(?=:)|:\d+(?=:)")
+_VITEST_FAILURE = re.compile(r"^ FAIL  (tests/\S+)(?: > (.+)| \[ .* \])$")
+#: Vitest passes every test and still exits 1 over an error that no test waited for.
+_VITEST_UNHANDLED = re.compile(r"^⎯+ (?!Unhandled Errors )(?:Unhandled|Uncaught) [\w ]+ ⎯+$")
+_VITEST_ORIGIN = re.compile(r'^This error originated in "([^"]+)" test file\.')
+_VITEST_LATEST = re.compile(r"""^The latest test that might've caused the error is "(.*)"\. It might mean""")
+
+
+def _vitest_failures(clean: list[str]) -> dict[str, tuple[str, str]]:
+    """What failed in a run of Vitest: name -> (test file or "", what else is known of it).
+
+    The message of an unhandled error may change between two runs, so it is no part of the name.
+    """
+    found: dict[str, tuple[str, str]] = {}
+    message = file = latest = ""
+    unhandled = False
+
+    def finish() -> None:
+        if unhandled:
+            name = f"{file}: unhandled error" if file else "unhandled error"
+            detail = message + (f" (while or after {latest!r} ran)" if latest else "")
+            earlier = found.get(name)
+            found[name] = (file, f"{earlier[1]}; {detail}" if earlier else detail)
+
+    for line in clean:
+        if match := _VITEST_FAILURE.match(line):
+            found[match[1] + (f": {match[2]}" if match[2] else "")] = (match[1], "")
+        elif _VITEST_UNHANDLED.match(line):
+            finish()
+            unhandled, message, file, latest = True, "", "", ""
+        elif unhandled:
+            message = message or line.strip()
+            if match := _VITEST_ORIGIN.match(line):
+                file = match[1]
+            elif match := _VITEST_LATEST.match(line):
+                latest = match[1]
+    finish()
+    return found
 
 
 def judge(directory: str, command: list[str], status: int, lines: Iterable[str]) -> FailedCommand | None:
     """What failed in a finished command, read from its output; None when it passed."""
     label = _label(command)
     clean = [_ANSI.sub("", line).rstrip() for line in lines]
-    if directory == CLI_ROOT:
-        # The terminal commands check the entire workspace. A failed or
-        # uncollected run must not be excused by a missing file on the parent.
-        if status == 0 and (label != "CLI Vitest" or _vitest_passed(clean)):
+    if status == 0:
+        ran = {"node --test": lambda: web_test_count(clean), "CLI Vitest": lambda: _vitest_passed(clean)}.get(label)
+        if ran is None or ran():
             return None
-        return FailedCommand(directory, list(command), status, [], [], False)
-    if status == 0 and (label != "node --test" or web_test_count(clean)):
-        return None
     if label == "pytest" and status == 5 and (
-            WITHOUT_SLOW in command or any(re.search(r"\b\d+ deselected\b", line) for line in clean)):
+            without_slow(command) is not None or any(re.search(r"\b\d+ deselected\b", line) for line in clean)):
         return None  # tests are there, all left out by their markers (pytest-xdist does not say so)
     failures: list[str] = []
     files: set[str] = set()
@@ -1275,6 +1414,11 @@ def judge(directory: str, command: list[str], status: int, lines: Iterable[str])
                 name = re.sub(r" \([\d.]+ms\)$", "", following.lstrip("✖ "))
                 failures.append(f"{match.group(1)}: {name}")
                 files.add(match.group(1))
+    elif label == "CLI Vitest":
+        found = _vitest_failures(clean)
+        failures = list(found)
+        # Without a file named, only the whole suite can answer again.
+        files = {file for file, _detail in found.values()} if all(file for file, _detail in found.values()) else set()
     else:
         seen: dict[str, int] = {}
         for line in clean:
@@ -1284,17 +1428,20 @@ def judge(directory: str, command: list[str], status: int, lines: Iterable[str])
                 # A second identical problem in one file is a further failure.
                 failures.append(line if seen[line] == 1 else f"{line} ({seen[line]})")
     # tsc exits 2 when it reports type errors; for the others 2 means they stopped early.
-    finished = status == 1 or label == "tsc" and status == 2
+    finished = status == 1 or label in ("tsc", "CLI tsc") and status == 2
     complete = finished and bool(failures) and not (label == "pytest" and (
         any(map(_NOTHING_RAN.match, clean)) or sum(map(bool, map(_WORKER_ENDED.match, clean))) > WORKER_RESTARTS))
-    return FailedCommand(directory, list(command), status, failures, sorted(files), complete)
+    return FailedCommand(directory, alone(command), status, failures, sorted(files), complete)
 
 
-def numbers_of(command: list[str], lines: Iterable[str]) -> dict[str, str]:
-    """For the checks of counted work, what each failure says below its name: both numbers and what grew most."""
+def details_of(command: list[str], lines: Iterable[str]) -> dict[str, str]:
+    """What stands below the name of a failure and may read differently next time: the numbers of counted
+    work and what grew most, the message of an error no test of the terminal waited for."""
+    clean = [_ANSI.sub("", line).rstrip() for line in lines]
+    if _label(command) == "CLI Vitest":
+        return {name: detail for name, (_file, detail) in _vitest_failures(clean).items() if detail}
     if _label(command) not in COUNTED_WORK:
         return {}
-    clean = [line.rstrip() for line in lines]
     return {line: below.strip() for line, below in zip(clean, clean[1:])
             if _OVER_BUDGET.match(line) and below.startswith("    ")}
 
@@ -1312,13 +1459,132 @@ def adds_work(numbers: str, parent: str) -> bool:
     return now > int(counts[1][3].replace(",", "")) + max(0, passes - budget)
 
 
+#: Processors a command keeps busy beside the tests; one for those not named.
+PROCESSORS = {"node --test": 2, "CLI Vitest": 2}
+#: Started before the others of their part, because they take longest.
+_LONGEST = ("node --test", "CLI Vitest", "lint ratchet", "docs check")
+_PRINTED_LAST = ("node --test", "CLI Vitest", "pytest")
+#: So often a run says what it is still doing.
+SAY_SECONDS = 60
+
+
+@dataclass
+class _Job:
+    directory: str
+    command: list[str]
+    label: str
+    first: bool  # part of what is most likely to fail, see ``stages``
+    began: float = 0.0
+    seconds: float = 0.0
+    status: int = 0
+    lines: list[str] = field(default_factory=list)
+    ended: dict[str, dict] = field(default_factory=dict)  # what a pytest wrote of each test file
+    error: BaseException | None = None
+
+    def run(self, root: Path, progress: Path | None, order: dict | None, processes: processors.Processes) -> None:
+        self.began = time.monotonic()
+        try:
+            if self.directory == CLI_ROOT:
+                self.status, self.lines = _stream_cli(self.command, root / self.directory)
+            else:
+                self.status, self.lines, self.ended = _run_recorded(
+                    self.label, self.command, root / self.directory, progress=progress, order=order, processes=processes)
+        except BaseException as error:  # noqa: BLE001 - raised again in the thread that waits
+            self.error = error
+        self.seconds = round(time.monotonic() - self.began, 1)
+
+
+def _may_start(job: _Job, running: list[_Job], processes: int) -> bool:
+    """One budget for all commands: the processes the gate found room for.
+
+    Tests wait for the disk and for programs they start; a process of pytest keeps a quarter to 0.6 of
+    a processor busy (measured with two of them on four sets of tests). So the other commands share a
+    number of processors half as large while pytest runs.
+
+    The counted work runs apart: beside two processes of pytest three of five runs were over budget,
+    alone one of six. On a machine with much to do a send may read a whole conversation again.
+    """
+    if job.label in COUNTED_WORK or any(one.label in COUNTED_WORK for one in running):
+        return not running
+    if job.label == "pytest" or not (others := [one for one in running if one.label != "pytest"]):
+        return True
+    room = max(1, processes // 2) if len(others) < len(running) else processes
+    return sum(PROCESSORS.get(one.label, 1) for one in (*others, job)) <= room
+
+
+def _side_by_side(jobs: list[_Job], root: Path, progress: Path | None, order: dict | None) -> Iterator[_Job]:
+    """Run the commands, several at a time; each is handed back when it has ended."""
+    done: SimpleQueue[_Job | None] = SimpleQueue()  # None: there is room for another number of them
+    with TemporaryDirectory(prefix="openprogram-test-processes-") as folder, processors.Processes(
+            _processes_asked(), Path(folder) / "processes", lambda: done.put(None)) as processes:
+        yield from _within(processes, jobs, done, root, progress, order)
+
+
+def _within(processes: processors.Processes, jobs: list[_Job], done: SimpleQueue[_Job | None], root: Path,
+            progress: Path | None, order: dict | None) -> Iterator[_Job]:
+    threads: list[Thread] = []
+    waiting = sorted(jobs, key=lambda job: (job.label not in COUNTED_WORK, job.label != "pytest", not job.first,
+                                            _LONGEST.index(job.label) if job.label in _LONGEST else len(_LONGEST)))
+    running: list[_Job] = []
+
+    def work(job: _Job) -> None:
+        job.run(root, progress, order, processes)
+        done.put(job)
+
+    try:
+        while waiting or running:
+            for job in [*waiting]:
+                if _may_start(job, running, processes.number):
+                    waiting.remove(job)
+                    running.append(job)
+                    threads.append(Thread(target=work, args=(job,), daemon=True))
+                    threads[-1].start()
+            try:
+                job = done.get(timeout=SAY_SECONDS)
+            except Empty:
+                print("still running: " + ", ".join(f"{one.label} for {time.monotonic() - one.began:.0f} s" for one in running)
+                      + _tests_done(), flush=True)
+                continue
+            if job is None:
+                continue
+            running.remove(job)
+            if job.error is not None:
+                raise job.error
+            yield job
+    finally:
+        # Ended by a signal or an error. The pytest is waited for: what its files executed is kept.
+        while any(thread.is_alive() for thread in threads):
+            for process in [*_RUNNING]:
+                process.terminate()
+            for thread in threads:
+                thread.join(0.2)
+
+
+def _tests_done() -> str:
+    for process, lines in [*_RUNNING.items()]:
+        if "pytest" in process.args:
+            shown = [match[1] for line in lines[-50:] if (match := re.search(r"\[ *(\d+)%\]$", line.rstrip()))]
+            return f"; {shown[-1]} % of the Python tests have run" if shown else ""
+    return ""
+
+
+def _tell(progress: Path | None, line: dict) -> None:
+    if progress is not None:
+        with progress.open("ab", buffering=0) as stream:
+            stream.write(json.dumps(line).encode() + b"\n")
+
+
 def run_planned(planned: list[tuple[str, list[str]]], root: Path = ROOT, *, docs_tool_blocks: bool = True,
-                report: dict | None = None) -> int:
+                report: dict | None = None, progress: Path | None = None, order: dict | None = None,
+                second_part: int | None = None) -> int:
     """Run everything that can run. 0 all passed, 1 a failure, 2 Node checks could not run.
 
     ``docs_tool_blocks`` is off in the main checkout without named paths: the
     docs tool failing there may come from another session's half-edited file.
     ``report`` receives the failed commands and why anything could not run.
+    ``progress`` receives each result as it comes, one line of JSON for each test
+    file (``record.py``) and for each command. The commands from ``second_part``
+    on do not hold up a run that is to stop after what fails soonest.
     """
     needs_packages = {id(command) for directory, command in planned if directory == WEB_ROOT or _label(command) == PAGE_WORK}
     web_commands = [command for _directory, command in planned if id(command) in needs_packages]
@@ -1326,46 +1592,49 @@ def run_planned(planned: list[tuple[str, list[str]]], root: Path = ROOT, *, docs
                   if arg.startswith("tests/") and needs_node(root, arg)]
     unavailable = prepare_web(root) if web_commands or node_tests else None
     cli_unavailable = prepare_cli(root) if any(directory == CLI_ROOT for directory, _ in planned) else None
-    failed: list[str] = []
     if report is not None:
         report.update(unavailable=unavailable or cli_unavailable, failed=[], durations={}, seconds={})
-        report.setdefault("passed", {"python": {}, "web": [], "commands": []})
-    for directory, command in planned:
-        label = _label(command)
+        report.setdefault("passed", {"python": {}, "web": [], "commands": [], "scopes": {}})
+    jobs: list[_Job] = []
+    for number, (directory, command) in enumerate(planned):
         if (unavailable and id(command) in needs_packages) or (cli_unavailable and directory == CLI_ROOT):
             continue
         if unavailable and node_tests and _is_pytest(command):
             command = [arg for arg in command if arg not in node_tests]
             if not any(arg.startswith("tests/") for arg in command):
                 continue
-        print(f"\n$ {render_command(directory, command)}", flush=True)
-        began = time.monotonic()
-        if directory == CLI_ROOT:
-            status, lines = _stream_cli(command, root / directory)
-        else:
-            status, lines, durations = _run_recorded(label, command, root / directory, measured=report is not None)
-            if report is not None:
-                report["durations"].update(durations)
+        jobs.append(_Job(directory, command, _label(command), second_part is None or number < second_part))
+    _tell(progress, {"plan": [[job.label, job.first] for job in jobs], "pytest": next(
+                         (job.command for job in jobs if job.label == "pytest"), []), "first": (order or {}).get("first", []),
+                     "unavailable": unavailable or cli_unavailable,
+                     **{name: (report or {}).get(name, empty) for name, empty in (
+                         ("uncovered", []), ("untouched", []),
+                         ("passed", {"python": {}, "web": [], "commands": [], "scopes": {}}))}})
+    failed: list[str] = []
+    ended: list[_Job] = []
+    unprinted = sorted(jobs, key=lambda job: (job.label in _PRINTED_LAST, _PRINTED_LAST.index(job.label)
+                                              if job.label in _PRINTED_LAST else 0))
+    for job in _side_by_side(jobs, root, progress, order):
+        failure = judge(job.directory, job.command, job.status, job.lines)
+        if failure and job.label == "docs check" and job.status == 2 and not docs_tool_blocks:
+            failure = None
+        proved = proved_by(job.directory, job.command, failure)
+        _tell(progress, {"command": job.label, "first": job.first, "seconds": job.seconds, "passed": proved,
+                         "failed": asdict(failure) if failure else None,
+                         "details": details_of(job.command, job.lines) if failure else {}})
+        named = "".join(f"\n  {name}" for name in failure.failures[:LISTED]) if failure else ""
+        print(f"{job.label}: {'failed' if failure else 'ended'} after {job.seconds:.0f} s{named}", flush=True)
         if report is not None:
-            report["seconds"][label] = report["seconds"].get(label, 0.0) + round(time.monotonic() - began, 1)
-        failure = judge(directory, command, status, lines)
-        if report is not None and failure and (docs_tool_blocks or label != "docs check" or status != 2):
-            report["failed"].append(asdict(failure))
-        if report is not None:
-            _note_passed(report["passed"], directory, command, label, failure)
-        if label == "docs check" and status == 2:
-            print("docs check could not run (exit 2): this is the tool, not a page", file=sys.stderr)
-            if docs_tool_blocks:
-                failed.append("docs check could not run")
-        elif status == 5 and WITHOUT_SLOW in command:
-            print("every selected test here is slow; --slow runs them")
-        elif status != 0:
-            failed.append(label)
-        elif label == "node --test" and not web_test_count(lines):
-            print("node --test finished without running a test", file=sys.stderr)
-            failed.append("node --test (0 tests)")
-        elif label == "CLI Vitest" and failure:
-            failed.append("CLI Vitest (no passing tests)")
+            report["durations"].update({file: [line["seconds"], line["tests"]] for file, line in job.ended.items()})
+            report["seconds"][job.label] = round(report["seconds"].get(job.label, 0.0) + job.seconds, 1)
+            if failure:
+                report["failed"].append(asdict(failure))
+            _add_passed(report["passed"], proved)
+        ended.append(job)
+        while unprinted and unprinted[0] in ended:
+            shown = unprinted.pop(0)
+            print(f"\n$ {render_command(shown.directory, shown.command)}\n{''.join(shown.lines)}", end="", flush=True)
+            _explain(shown, failed, docs_tool_blocks)
     if cli_unavailable:
         print(f"\nCOULD NOT RUN CLI Vitest and the typecheck: {cli_unavailable}", file=sys.stderr)
     if unavailable and web_commands:
@@ -1386,6 +1655,30 @@ def run_planned(planned: list[tuple[str, list[str]]], root: Path = ROOT, *, docs
     return 0
 
 
+def _add_passed(passed: dict, more: dict) -> None:
+    passed["python"].update(more["python"])
+    passed["scopes"].update(more["scopes"])
+    for kind in ("web", "commands"):
+        passed[kind] += more[kind]
+
+
+def _explain(job: _Job, failed: list[str], docs_tool_blocks: bool) -> None:
+    """Below the output of a command: what its exit status means where the output does not say it."""
+    if job.label == "docs check" and job.status == 2:
+        print("docs check could not run (exit 2): this is the tool, not a page", file=sys.stderr)
+        if docs_tool_blocks:
+            failed.append("docs check could not run")
+    elif job.status == 5 and without_slow(job.command) is not None:
+        print("every selected test here is slow; --slow runs them")
+    elif job.status != 0:
+        failed.append(job.label)
+    elif job.label == "node --test" and not web_test_count(job.lines):
+        print("node --test finished without running a test", file=sys.stderr)
+        failed.append("node --test (0 tests)")
+    elif job.label == "CLI Vitest" and judge(job.directory, job.command, job.status, job.lines):
+        failed.append("CLI Vitest (no passing tests)")
+
+
 # --------------------------------------------------------------------- main
 
 
@@ -1402,6 +1695,8 @@ def main(argv: list[str] | None = None) -> int:
                         help="also run the slow tests of files that did not change")
     parser.add_argument("--report", metavar="FILE", type=Path,
                         help="with --run, write what failed and passed as JSON (scripts/testing/gate.py reads it)")
+    parser.add_argument("--progress", metavar="FILE", type=Path,
+                        help="with --run, append each result as it comes, one line of JSON (scripts/testing/gate.py reads it)")
     parser.add_argument("--earlier", metavar="FILE", type=Path,
                         help="results of earlier runs as JSON: leave out what they prove for this tree")
     parser.add_argument("--plan", metavar="FILE", type=Path,
@@ -1441,11 +1736,15 @@ def main(argv: list[str] | None = None) -> int:
     selection, reused = without_proven(selection, proven_by(earlier, ROOT, files, graphs) if earlier else Proven(),
                                        slow=arguments.slow)
     parts = stages(selection, failed_before)
+    order = {"soon": sorted(failed_before), "first": sorted(parts[0].python_tests), "seconds": _measured_seconds(ROOT)}
     if arguments.stage:
         # Kept, not chosen again: the first part adds records, by which another choice would come out.
         arguments.plan.write_text(json.dumps({"changed": len(changed), "rest": asdict(parts[1]), "untouched": selection.untouched}), encoding="utf-8")
         parts = parts[:1]
-    planned = [command for part in parts for command in commands(part, ROOT, slow=arguments.slow, base=base)]
+    else:
+        # In one run: what most likely fails goes first in the one pytest that holds every Python test.
+        parts = (replace(parts[0], python_tests=selection.python_tests), replace(parts[1], python_tests={}))
+    planned = [commands(part, ROOT, slow=arguments.slow, base=base) for part in parts]
     python_total, web_total = suite_sizes(ROOT, files)
 
     print(f"changed files: {len(changed)}")
@@ -1479,13 +1778,23 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if any(reused.values()):
         print(f"proven by earlier runs and not reached since: {len(reused['python'])} python and "
-              f"{len(reused['web'])} web test files" + "".join(f", {label}" for label in reused["commands"]))
+              f"{len(reused['web'])} web test files" + "".join(f", {label}" for label in [*reused["commands"], *reused["scopes"]]))
     if not selected.python_tests and not selected.web_tests and not selected.cli_changes:
         print(f"\nno test covers these {len(changed)} changes; the selector is wrong", file=sys.stderr)
         return 1
     # What is proven holds for this tree too: the next run may start from it.
     report = {"uncovered": sorted(set(selection.uncovered)), "untouched": selection.untouched, "passed": reused}
-    return _run_commands(arguments, planned, report, docs_tool_blocks=bool(arguments.paths) or linked)
+    return _run_commands(arguments, planned, report, order, docs_tool_blocks=bool(arguments.paths) or linked)
+
+
+def _measured_seconds(root: Path) -> dict[str, float]:
+    """What each test file took in the last gate that ran it."""
+    store = executed_code.store_of(root)
+    try:
+        kept = json.loads((store.parent / "durations.json").read_text(encoding="utf-8")) if store else {}
+    except (OSError, ValueError):
+        return {}
+    return {file: one["seconds"] for file, one in kept.items()}
 
 
 def _run_rest(arguments: argparse.Namespace) -> int:
@@ -1495,17 +1804,23 @@ def _run_rest(arguments: argparse.Namespace) -> int:
     print("\nsecond part: everything selected that has not run yet")
     print(f"changed files: {plan['changed']}\npython test files: {len(rest.python_tests)}\nweb test files: {len(rest.web_tests)}")
     planned = commands(rest, ROOT, slow=arguments.slow, base=arguments.base)
-    return _run_commands(arguments, planned, {"uncovered": [], "untouched": plan["untouched"]}, docs_tool_blocks=True)
+    return _run_commands(arguments, [planned], {"uncovered": [], "untouched": plan["untouched"]},
+                         {"seconds": _measured_seconds(ROOT)}, docs_tool_blocks=True)
 
 
-def _run_commands(arguments: argparse.Namespace, planned: list[tuple[str, list[str]]], report: dict, *,
+def _run_commands(arguments: argparse.Namespace, parts: list[list[tuple[str, list[str]]]], report: dict, order: dict, *,
                   docs_tool_blocks: bool) -> int:
+    planned = [command for part in parts for command in part]
     print("\ncommands:")
     for directory, command in planned:
         print(f"  {render_command(directory, command)}")
     if not arguments.run:
         return 0
-    status = run_planned(planned, ROOT, docs_tool_blocks=docs_tool_blocks, report=report)
+    # The gate ends a run with this signal: what has passed until then is kept.
+    signal.signal(signal.SIGTERM, lambda number, _frame: sys.exit(128 + number))
+    with TemporaryDirectory(prefix="openprogram-test-progress-") as folder:
+        status = run_planned(planned, ROOT, docs_tool_blocks=docs_tool_blocks, report=report, order=order,
+                             progress=arguments.progress or Path(folder) / "progress", second_part=len(parts[0]))
     if arguments.report:
         arguments.report.write_text(json.dumps(report, indent=2), encoding="utf-8")
     return status

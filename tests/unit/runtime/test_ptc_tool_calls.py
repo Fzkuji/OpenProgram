@@ -423,6 +423,10 @@ def _ways(monkeypatch, way: str) -> dict[str, Any]:
 
     if way == "over its output":  # as in a container, and on Windows
         monkeypatch.setattr(runner, "sys", SimpleNamespace(platform="win32", executable=sys.executable))
+        if sys.platform != "win32":     # which alone has the job that owns the interpreter and what it starts
+            async def without_job(cmd, *, memory_limit_mb, **options):
+                return await asyncio.create_subprocess_exec(*cmd, **options), None
+            monkeypatch.setattr(runner, "start_unsandboxed_windows", without_job)
         return {"isolation_mode": "host", "use_warm_pool": False}
     return {"use_warm_pool": way == "kept"}
 

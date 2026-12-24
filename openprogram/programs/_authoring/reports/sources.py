@@ -90,7 +90,7 @@ def conversation_candidates(week):
     sunday = monday + timedelta(days=6)
     db = default_db()
     result, consumed, seen, size = [], [], set(), 0
-    for session in db.list_sessions(limit=20):
+    for session in db.list_sessions(limit=20, with_record=True):
         sid = session['id']
         if session_read_violation(db, sid):
             continue

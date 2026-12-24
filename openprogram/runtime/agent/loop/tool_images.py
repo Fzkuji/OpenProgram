@@ -20,7 +20,8 @@ from openprogram.models.providers.types import AgentToolResult, ImageContent, Te
 _log = logging.getLogger(__name__)
 
 _EXTENSIONS = {"image/png": ".png", "image/jpeg": ".jpg", "image/gif": ".gif", "image/webp": ".webp",
-               "image/bmp": ".bmp", "image/tiff": ".tiff", "image/x-icon": ".ico", "image/avif": ".avif"}
+               "image/bmp": ".bmp", "image/tiff": ".tiff", "image/x-icon": ".ico", "image/avif": ".avif",
+               "image/heic": ".heic"}
 
 
 def _bytes_of(block: ImageContent) -> bytes:

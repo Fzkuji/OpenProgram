@@ -18,13 +18,12 @@ import struct
 import subprocess
 import threading
 import time
-from typing import Any
+from typing import TYPE_CHECKING, Any
 import uuid
 
 from openprogram.host._platform.filesystem import copy_tree, remove_tree, replace_file
 from openprogram.host._platform.process_ownership import ProcessTreeOwner, no_window_creation_flags
 from openprogram.host._platform.terminal import interactive_pty_available
-from openprogram.host._platform.terminal_process import TerminalProcess
 from openprogram.state.object_store import (
     ObjectStore,
     open_object_store,
@@ -32,6 +31,9 @@ from openprogram.state.object_store import (
     unpack_directory_tar_gz,
 )
 from openprogram.state.relational import RelationalStore, SchemaMigration, open_relational_store
+
+if TYPE_CHECKING:
+    from openprogram.host._platform.terminal_process import TerminalProcess
 
 _SNAPSHOT_MIGRATIONS = (
     SchemaMigration(
@@ -683,6 +685,8 @@ class PtySessionStream:
                 self._tree = ProcessTreeOwner()
                 popen = self._tree.popen
             if self._tree is not None and interactive_pty_available():
+                from openprogram.host._platform.terminal_process import TerminalProcess
+
                 self._proc = self._terminal = TerminalProcess(
                     self.argv, sub_env, cwd=self.cwd, cols=self.cols, rows=self.rows, tree=self._tree)
             else:

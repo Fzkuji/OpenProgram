@@ -199,6 +199,7 @@ def json_copy(value):
 
 
 def test_a_conversation_followed_for_its_live_tree_can_still_be_deleted(tmp_path, monkeypatch) -> None:
+    """Windows moves no folder below which another one is watched, and a deletion moves the folder away."""
     from openprogram.host._platform import changes, file_events
     from openprogram.runtime.execution.projections import dag
     from openprogram.state.store.record import Record
@@ -228,3 +229,4 @@ def test_a_conversation_followed_for_its_live_tree_can_still_be_deleted(tmp_path
         assert not folder.exists() and not list((folder.parent / ".trash").glob("*"))
     finally:
         changes.stop_watching()
+        store.close()

@@ -155,13 +155,17 @@ def _branched_from(session_row: dict) -> dict | None:
     title, exists, point = "", False, None
     try:
         from openprogram.runtime.context.session_database import default_db
+        from openprogram.state.store.record.old_form import is_old
         db = default_db()
-        source = db.get_session(source_id)
-        exists = source is not None
+        # From the list: to open the source would convert one that waits, however long it is.
+        source = db.listed_session(source_id)
+        exists = source is not None or db.is_there(source_id)
         title = str((source or {}).get("title") or "")
-        if exists and forked:
+        if exists and forked and not is_old(db.conversations_path, source_id):
             from openprogram.runtime.context.session_dag.branch_session import fork_point
             point = fork_point(source_id, str(lineage["msg_id"]), store=db)
+    except OSError:
+        exists = True       # nobody could look: that does not mean it was deleted
     except Exception:  # noqa: BLE001 — the banner falls back to a generic name
         title, exists, point = "", False, None
     return {"session_id": lineage["session_id"],
@@ -222,14 +226,6 @@ def _create_session_for_load(_s, session_id, *, hydrate_messages: bool):
         return _s._get_or_create_session(session_id)
 
 
-def _is_there(db, session_id: str) -> bool:
-    """Whether the conversation is there; one of an older form is converted first."""
-    from openprogram.operations.utility_host import conversations
-
-    return db.get_session(session_id) is not None or (
-        conversations.convert_now(session_id) and db.get_session(session_id) is not None)
-
-
 async def _find_or_hydrate_session(_s, session_id, *, hydrate_messages: bool = True):
     """The in-memory session, hydrated from SessionDB on a cold load; None when it does not exist."""
     with _s._sessions_lock:
@@ -246,8 +242,13 @@ async def _find_or_hydrate_session(_s, session_id, *, hydrate_messages: bool = T
         if trace is not None:
             trace.cold = True
         from openprogram.runtime.context.session_database import default_db as _db_probe
+        from openprogram.state.store.record.old_form import StillOld
         try:
-            _exists = await _session_io(_is_there, _db_probe(), session_id)
+            _exists = await _session_io(_db_probe().get_session, session_id) is not None
+        except StillOld:
+            raise       # it is there: the answer says why it cannot be shown
+        except OSError as exc:
+            raise _read_failed(session_id, exc) from exc     # nobody could see whether it is there: it is not shown as a new one
         except Exception:
             _exists = False
         if _exists:
@@ -371,8 +372,23 @@ async def _send_session_loaded(ws, _s, cmd: dict, conv: dict, session_id, transc
     return run_task, refresh_context_after_load
 
 
+#: What a read always answers with, whatever ``fields`` names: the transcript, and what it is matched by.
+_LOADED_ALWAYS = frozenset({"request_id", "action", "id"})
+
+
 def _session_loaded_data(_s, cmd: dict, conv: dict, session_id, transcript: dict, head, spawned_branch, selection):
-    """The ``session_loaded`` frame's data, ``run_task`` and ``refresh_context_after_load``."""
+    """The ``session_loaded`` frame's data, ``run_task`` and ``refresh_context_after_load``.
+
+    ``fields`` in the command names the fields the client reads beside the
+    transcript. The others are neither sent nor worked out where that takes a
+    read of its own, and the context is counted only for one that shows it.
+    """
+    fields = cmd.get("fields")
+    named = {*_LOADED_ALWAYS, *transcript, *(f for f in fields if isinstance(f, str))} if isinstance(fields, list) else None
+
+    def reads(name: str) -> bool:
+        return named is None or name in named
+
     from openprogram.runtime.context.session_database import default_db as _ddb
     from openprogram.runtime.conversation.session_settings.session_config import (
         _config_from_row,
@@ -397,24 +413,27 @@ def _session_loaded_data(_s, cmd: dict, conv: dict, session_id, transcript: dict
     _run_active = _s._is_selected_run_active(conv["id"])
     _run_task = _s._run_identity(conv["id"]) if _run_active else None
     _running_branches = _s._running_branches(conv["id"])
-    _stats, refresh_context_after_load = _context_stats_for_load(conv, _db_sess.get("head_id"))
+    _stats, refresh_context_after_load = (
+        _context_stats_for_load(conv, _db_sess.get("head_id")) if reads("context_stats") else (None, False))
     from openprogram.interfaces.server.websocket_actions.permissions import _external_permission_preset
     _is_ag, _ag_preset = _external_permission_preset(_db_sess, _db_sess.get("active_branch_id"), {})
     from openprogram.interfaces.server.routes.execution.runtime import build_agent_settings_payload
     _agent_settings = None
     try:
-        _agent_settings = build_agent_settings_payload(
-            _s,
-            session_id=session_id,
-            conv=conv,
-            branch_id=_db_sess.get("active_branch_id"),
-        )
+        if reads("agent_settings"):
+            _agent_settings = build_agent_settings_payload(
+                _s,
+                session_id=session_id,
+                conv=conv,
+                branch_id=_db_sess.get("active_branch_id"),
+            )
     except Exception as _e:
         _s._log(f"[load_session] agent_settings snapshot skipped {session_id}: {_e}")
     _branches_payload = None
     try:
         from openprogram.state.store.session.graph.branches import build_branches_payload
-        _branches_payload = build_branches_payload(session_id, include_graph=False)
+        if reads("branches"):
+            _branches_payload = build_branches_payload(session_id, include_graph=False)
     except Exception as _e:
         _s._log(f"[load_session] branches snapshot skipped {session_id}: {_e}")
     from openprogram.programs.tools.planning.goal.presentation import history_projection
@@ -424,7 +443,7 @@ def _session_loaded_data(_s, cmd: dict, conv: dict, session_id, transcript: dict
         "request_id": cmd.get("request_id"),
         "action": "load_session",
         "id": conv["id"],
-        "summary": build_session_row(session_id),
+        "summary": build_session_row(session_id) if reads("summary") else None,
         "title": _db_sess.get("title", ""),
         "agent_id": _db_sess.get("agent_id"),
         "active_branch_id": _db_sess.get("active_branch_id"),
@@ -455,11 +474,11 @@ def _session_loaded_data(_s, cmd: dict, conv: dict, session_id, transcript: dict
         # from this on load; live changes ride goal_update frames.
         "goal": history_projection((_db_sess.get("extra_meta") or {}).get("goal"), session_id),
         # The research (/research) of the selected branch; live changes ride research_update frames.
-        "research": _session_research(session_id, _db_sess.get("active_branch_id")),
+        "research": _session_research(session_id, _db_sess.get("active_branch_id")) if reads("research") else None,
         # The task lists drawn under the turns that changed the plan
         # hydrate from these; live changes ride todos_update frames.
-        "todos": _session_todos(session_id),
-        "todo_plans": _session_todo_plans(session_id),
+        "todos": _session_todos(session_id) if reads("todos") else [],
+        "todo_plans": _session_todo_plans(session_id) if reads("todo_plans") else [],
         "settings": {
             "tools_override": run_cfg.tools_override,
             "web_search": run_cfg.web_search,
@@ -484,6 +503,8 @@ def _session_loaded_data(_s, cmd: dict, conv: dict, session_id, transcript: dict
         **_undecided,
         "status": _db_sess.get("status", "idle"),
     }
+    if named is not None:
+        data = {name: value for name, value in data.items() if name in named}
     return data, _run_task, refresh_context_after_load
 
 

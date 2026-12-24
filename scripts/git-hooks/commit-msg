@@ -1,0 +1,21 @@
+#!/bin/sh
+# Installed into .git/hooks by scripts/git-hooks/install.sh, on every deploy and publish.
+# A commit says what changed, never which AI tool wrote it: tools add such lines by
+# themselves, so they are taken out here instead of being left to memory.
+set -eu
+message="$1"
+clean="$(mktemp)"
+trap 'rm -f "$clean"' EXIT
+tools='claude|anthropic|openai|chatgpt|codex|copilot|gemini|cursor|devin|aider|windsurf|opencode|amp code'
+awk -v tools="$tools" '
+  {
+    line = tolower($0)
+    if (line ~ "^[^a-z]*co-?authored-by:.*(" tools ")") next
+    if (line ~ "^[^a-z]*(generated|written|made|created|assisted)[ -](with|by|using)[^a-z]+((the|an?|help|assistance|of) )*(" tools ")") next
+    if (line ~ "^[^a-z]*(claude|codex)[a-z-]*-session:") next
+    print
+  }' "$message" >"$clean"
+cmp -s "$message" "$clean" || {
+  cat "$clean" >"$message"
+  echo "commit-msg: took out the lines naming an AI tool as author" >&2
+}

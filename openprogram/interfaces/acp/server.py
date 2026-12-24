@@ -517,6 +517,22 @@ class ACPServer:
             })
         return _stop(result, final, _last_failure(adapter.store, execution_id))
 
+    @staticmethod
+    def _settle(store, execution_id: str) -> None:
+        """Have the end of an execution applied to its conversation.
+
+        A turn that runs does that itself, in its own thread. One that is
+        stopped while it waits for an answer has no thread left, and unlike
+        the Worker this process has none that looks after such endings.
+        """
+        from openprogram.runtime.execution.event_effects import settle_ending, wait_until_settled
+
+        try:
+            settle_ending(store, execution_id)
+        except Exception:  # noqa: BLE001 - it stays owed, and the next Worker applies it
+            _log.warning("the ending of execution %s is not settled", execution_id, exc_info=True)
+        wait_until_settled(store, execution_id)
+
     def _follow(self, sess: _Session, store, execution_id: str):
         """Wait for the execution to end and its turn to announce it.
 
@@ -530,7 +546,6 @@ class ACPServer:
             TERMINAL_EXECUTION_STATUSES,
             ExecutionStatus,
         )
-        from openprogram.runtime.execution.event_effects import wait_until_settled
         from openprogram.runtime.execution.waits import DurableWaitStore, question_frame_data
 
         waits = DurableWaitStore(store)
@@ -542,7 +557,7 @@ class ACPServer:
             if record is None or record.status in TERMINAL_EXECUTION_STATUSES:
                 # The turn's last frames come after its end is recorded, and
                 # belong before the answer to this prompt.
-                wait_until_settled(store, execution_id)
+                self._settle(store, execution_id)
                 return record, None
             with sess.lock:
                 if sess.execution_id == execution_id and not sess.cancel_in_flight:
@@ -552,7 +567,7 @@ class ACPServer:
                 if time.monotonic() >= stop_by:
                     return record, None
             elif record.status is ExecutionStatus.RECONCILIATION_REQUIRED:
-                wait_until_settled(store, execution_id)
+                self._settle(store, execution_id)
                 return record, ("the turn stopped and needs reconciliation "
                                 f"({record.reason_code or 'unknown'}); open it in OpenProgram")
             elif record.status is ExecutionStatus.PAUSED:

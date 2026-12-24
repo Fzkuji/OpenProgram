@@ -179,11 +179,15 @@ def commit(
     recoverability: str | None = None,
     workspace_root: str | None = None,
     moved_from: str | None = None,
+    moved_in: bool = False,
+    folder_modes: dict[str, str] | None = None,
+    found: dict | None = None,
 ) -> None:
     value = load(manifest_path)
     entry = value.get("files", {}).get(backup_basename)
     if not entry:
         raise KeyError(f"no prepared mutation for {backup_basename}")
+    pass_through(entry, found)
     entry.pop("pending", None)
     entry.update({
         "status": "committed",
@@ -200,8 +204,45 @@ def commit(
         entry["workspace_root"] = workspace_root
     if moved_from:
         entry["moved_from"] = moved_from
+    if moved_in:
+        entry["moved_in"] = True
+    if folder_modes:
+        # What the folders were first is nearest to the state before the turn.
+        entry["folder_modes"] = {**folder_modes, **(entry.get("folder_modes") or {})}
     value["version"] = 2
     save(manifest_path, value)
+
+
+def content_key(state: dict | None) -> str | None:
+    """The digest of a recorded state that has content; an empty file has none to lose."""
+    state = state or {}
+    return state.get("digest") if state.get("kind") == "regular" and state.get("size") != 0 else None
+
+
+def pass_through(entry: dict, found: dict | None) -> None:
+    """Note the contents that the next ``after`` of an entry replaces.
+
+    An entry keeps one before and one after. ``between`` lists what the file
+    held after the turn's first write until its last one, each with the
+    workspace ``sequence`` at which it was seen last: what a write left, and
+    what the next one ``found``.
+    """
+    left = {**(entry.get("after") or {}), "sequence": entry.get("mutation_sequence")}
+    # A pending entry has its after there already.
+    for state in (found,) if entry.get("pending") else (left, found):
+        if (key := content_key(state)) is None:
+            continue
+        between = entry.setdefault("between", [])
+        if between and between[-1]["digest"] == key:
+            between.pop()
+        between.append({name: state.get(name) for name in ("kind", "digest", "size", "sequence")})
+
+
+def contents_after_first_write(entry: dict) -> list[dict]:
+    """What the file held since the turn first wrote it, oldest first, each with its workspace ``sequence``."""
+    # Records from before ``between`` hold only what the newest write found.
+    return [*(entry.get("between") or ([entry["found"]] if entry.get("found") else [])),
+            {**(entry.get("after") or {}), "sequence": entry.get("mutation_sequence")}]
 
 
 def abort(manifest_path: Path, backup_basename: str, error: str | None = None) -> None:
@@ -243,11 +284,16 @@ def entries(manifest_path: Path) -> list[tuple[str, dict]]:
     return list(load(manifest_path).get("files", {}).items())
 
 
-def mark_pending(manifest_path: Path, backup_basename: str) -> None:
-    """Retain the published receipt while a subsequent attempt is unfinished."""
+def mark_pending(manifest_path: Path, backup_basename: str, found: dict | None = None) -> None:
+    """Retain the published receipt while a subsequent attempt is unfinished.
+
+    ``found`` is what this attempt starts from; ``before`` stays what the turn started from.
+    """
     value = load(manifest_path)
     entry = value["files"][backup_basename]
-    if not entry.get("pending"):
+    held = list(entry.get("between") or [])
+    pass_through(entry, found)
+    if not entry.get("pending") or held != (entry.get("between") or []):
         entry["pending"] = True
         save(manifest_path, value)
 

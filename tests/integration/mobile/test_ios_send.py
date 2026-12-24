@@ -1,6 +1,7 @@
 """The iOS client keeps a sent message until the Worker answers for it.
 
-Builds the app's own ``TelegramWorld.swift`` and ``ComputerConnection.swift``
+Builds the app's own state of the computers (``TelegramCatalogue.swift``,
+``TelegramWorld.swift``, ``TelegramKept.swift``) and ``ComputerConnection.swift``
 for macOS, with stand-ins for the files that need Telegram's source
 (``ios_client/``), and runs them against a loopback Worker that loses
 connections and answers on purpose, or with no socket at all (``offline``).
@@ -9,20 +10,31 @@ The app itself is not built here.
 from __future__ import annotations
 
 import asyncio
+import ast
+import base64
+from collections import Counter
+import contextlib
+import fcntl
+import hashlib
+import hmac
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
 import queue
 import shutil
+import socket
 import subprocess
 import sys
 import threading
 import time
-from types import SimpleNamespace
+import tomllib
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
 from openprogram.interfaces.send_refusal import SEND_REFUSALS
+from openprogram.state.settings import get_settings
 from tests.component.agent.execution.test_agent_continuation_real import (  # noqa: F401
     _WebSocket,
     real_agent_chat,
@@ -44,19 +56,45 @@ BACKEND = ROOT / "apps/mobile/ios/OpenProgram/Backend"
 CLOSE = object()
 
 
-@pytest.fixture(scope="module")
+@pytest.fixture(scope="session")
 def client_binary(tmp_path_factory) -> Path:
-    out = tmp_path_factory.mktemp("ios-client")
-    # The reader of the Worker's attachment markers, without the rest of a
-    # file that builds Telegram's media objects.
+    """The client, built once for all processes of a run: the compiler takes ten seconds and every core."""
+    run = tmp_path_factory.getbasetemp()
+    if os.environ.get("PYTEST_XDIST_WORKER"):
+        run = run.parent
+    out = run / "ios-client"
+    with open(run / "ios-client.lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if not (out / "client").exists():
+            shutil.rmtree(out, ignore_errors=True)
+            out.mkdir()
+            _build_client(out)
+    return out / "client"
+
+
+def _build_client(out: Path) -> None:
+    # The Worker's attachment markers and what is known of a file, without the
+    # rest of a file that builds Telegram's media objects.
     media = (BACKEND / "TelegramMedia.swift").read_text(encoding="utf-8")
-    start = media.index("struct TelegramFile:")
-    end = media.index("\n}\n", media.index("enum TelegramMarkers {")) + 3
-    (out / "TelegramMarkers.swift").write_text("import Foundation\n" + media[start:end], encoding="utf-8")
-    # What a wait holds, without how Telegram draws it.
-    waits = (BACKEND / "TelegramWaits.swift").read_text(encoding="utf-8")
-    held = waits[waits.index("final class TelegramWaitItem {"):waits.index("    private static func scopeTitle(")]
-    (out / "TelegramWaitItem.swift").write_text("import Foundation\n" + held + "}\n", encoding="utf-8")
+    end = media.index("    // MARK: What Telegram is told of a file")
+    (out / "TelegramMedia.swift").write_text(media[:end].replace("import TelegramApi\n", "") + '''
+    var known: [String] { return self.facts.keys.filter { $0.hasPrefix("/") }.sorted() }
+
+    func media(_ file: TelegramFile, session: String, date: Int32) -> (media: Api.MessageMedia, kind: TelegramFileFacts.Kind)? {
+        return self.facts[file.path].map { (.messageMediaEmpty, $0.kind(named: file.name)) }
+    }
+}
+''', encoding="utf-8")
+    # What is kept of a file being uploaded, without what Telegram names it by.
+    uploads = media[media.index("final class TelegramUploads {"):media.index("    private func take(")]
+    (out / "TelegramUploads.swift").write_text("import Foundation\n" + uploads + "}\n", encoding="utf-8")
+    # What a call holds, without how it is read from Telegram's bytes.
+    request = (BACKEND / "TelegramRequest.swift").read_text(encoding="utf-8")
+    (out / "TelegramRequest.swift").write_text(
+        "import Foundation\n" + request[request.index("/// One call of Telegram's API"):request.index("private let vectorConstructor")], encoding="utf-8")
+    # Which thoughts are translated, without the call that does it.
+    thinking = (BACKEND / "TelegramThinkingTranslation.swift").read_text(encoding="utf-8")
+    (out / "TelegramThinkingTranslation.swift").write_text(thinking[:thinking.index("extension TelegramServer {")], encoding="utf-8")
     # An extension in the same file reaches the decoder and the frames that
     # wait for a socket, which the app keeps private.
     connection = (BACKEND / "ComputerConnection.swift").read_text(encoding="utf-8")
@@ -69,20 +107,33 @@ extension ComputerConnection {
 }
 ''', encoding="utf-8")
     compiler = ["swiftc", "-Onone", "-swift-version", "5", "-module-cache-path", str(out / "modules")]
+    # The app imports the module; what it uses of it is built with the client.
+    (out / "module.swift").write_text("")
     for command in (
-        [*compiler, "-parse-as-library", "-emit-module", "-emit-library", "-static",
-         "-module-name", "TelegramApi", str(HERE / "TelegramApi.swift"), "-o", "libTelegramApi.a"],
-        [*compiler, "-I", ".", "-L", ".", "-lTelegramApi", str(HERE / "main.swift"), str(HERE / "StandIns.swift"),
-         "TelegramMarkers.swift", "TelegramWaitItem.swift", "ComputerConnection.swift",
+        [*compiler, "-parse-as-library", "-emit-module", "-module-name", "TelegramApi", "module.swift"],
+        [*compiler, "-I", ".", *(str(HERE / f"{name}.swift") for name in ("main", "StandIns", "TelegramApi")),
+         "TelegramMedia.swift", "TelegramUploads.swift", "ComputerConnection.swift", "TelegramRequest.swift", "TelegramThinkingTranslation.swift",
          *(str(BACKEND / f"{name}.swift") for name in (
-             "TelegramWorld", "TelegramToolResults", "TelegramIdentity", "Wire.generated")), "-o", "client"],
+             "AppLanguage", "PairingLink", "TelegramCatalogue", "TelegramComputerNames", "TelegramProjectComputers", "TelegramGlance", "TelegramLoadFailure", "TelegramObjects", "TelegramReplyMark", "TelegramWritten", "TelegramTurnChoices", "TelegramLive", "TelegramArrangement", "TelegramSearch", "TelegramDemo", "Computers", "ComputerReach", "TelegramWorld", "TelegramTranscript", "TelegramKept",
+             "TelegramToolResults", "TelegramSettings", "TelegramToolWords", "TelegramApproval", "TelegramWaitItem", "TelegramWaits", "TelegramPassage", "TelegramQuotes", "TelegramEdits", "TelegramFileLinks", "TelegramIdentity", "Wire.generated")), "-o", "client.new"],
     ):
         built = subprocess.run(command, cwd=out, capture_output=True, text=True, timeout=110)
         assert built.returncode == 0, built.stderr
-    return out / "client"
+    (out / "client.new").rename(out / "client")
 
 
 UNDECIDED = {"run_active": False, "restart_undecided": True}
+
+
+def proof(credential: str, path: str, state: str) -> dict:
+    """What the Worker that gave ``credential`` answers to the challenge in ``path``."""
+    asked = {name: values[0] for name, values in parse_qs(urlsplit(path).query).items()}
+    _, device, secret = credential.split(".")
+    assert asked["device"] == device
+    message = (b"openprogram-device-challenge-v1\0" + base64.urlsafe_b64decode(asked["nonce"] + "=")
+               + b"\0" + state.encode())
+    code = hmac.digest(hashlib.sha256(secret.encode()).digest(), message, "sha256")
+    return {"device": state, "proof": base64.urlsafe_b64encode(code).decode().rstrip("=")}
 
 
 class Worker:
@@ -90,18 +141,63 @@ class Worker:
     them, and returns the frames to send, or a coroutine that does; ``CLOSE``
     among them ends the connection there."""
 
-    def __init__(self, answer, capabilities=("repeat_send",), branch=None, turns=()) -> None:
+    def __init__(self, answer, capabilities=("repeat_send",), branch=None, turns=(), host=None, revision=None) -> None:
         self.answer = answer
         self.capabilities = capabilities
         self.chats: list[dict] = []
         self.commands: list[dict] = []
         self.turns: list[dict] = list(turns)
+        # The number of the last change of ``c``; without one the phone is not told of changes, and reads again.
+        self.revision: int | None = revision
+        # How many of the newest turns a read gives; the others are read as pages. None: all of them.
+        self.newest: int | None = None
         self.unlisted: set[str] = set()
+        # Fields of the rows of single conversations, by id.
+        self.rows: dict[str, dict] = {}
+        self.marked: list[dict] = []
+        # The renames, flags and deletions it was sent, and the request ids of those it made. It refuses
+        # them with this code, or makes them and ends the connection before it answers. ``current``: it
+        # answers each by its id and makes none twice; a Worker from before does neither.
+        self.changes: list[dict] = []
+        self.made: list[str] = []
+        self.refuses: str | None = None
+        self.leaves = False
+        self.current = True
+        self.deleted: set[str] = set()
+        # The code a chat is refused with when it is read; "" leaves the question unanswered.
+        self.unread: str | None = None
         self.branch: str | None = branch
         # The run state of ``c``; None leaves a question about it unanswered.
         self.run: dict | None = {"run_active": False}
         self.asked = 0
+        # What the phone read, by the action that asks for it.
+        self.reads: Counter[str] = Counter()
+        # What its HTTP paths and sockets were asked for, and what it says to
+        # the phone's credential: 401 for one it does not accept.
+        self.requests: Counter[str] = Counter()
+        self.session = 204
+        # The credential it gave the phone, which it can prove without being sent it, and what it proves. A
+        # number: it answers with that status, 400 as a Worker from before that does not know the question.
+        self.credential: str | None = None
+        self.proves: str | int = 400
+        # The requests that carried a credential, and sockets that are not opened until this is set again.
+        self.told: list[str] = []
+        self.opens = True
+        # Until this is set, a question whether it accepts the phone is not answered.
+        self.answers = threading.Event()
+        self.answers.set()
+        # Its permanent id and name; a Worker from before has none.
+        self.host: dict | None = host
+        # The linked computers it leads to, by the path of their passage.
+        self.linked: dict[str, Worker] = {}
+        self.same_as: str | None = None
+        # Its agents; None: they are not found.
+        self.agents: list[dict] | None = None
+        # The settings it lists, and what it says to a change: nothing at first.
+        self.settings: list[dict] = []
+        self.changed: list[dict] = []
         self.outputs: list[dict] = []
+        self.models: dict | None = None
         self.output: dict = {}
         self._late: set[asyncio.Task] = set()
         self._ready = threading.Event()
@@ -113,11 +209,39 @@ class Worker:
         from websockets.asyncio.server import serve
 
         self._loop, self._stop = asyncio.get_running_loop(), asyncio.Event()
-        async with serve(self._handle, "127.0.0.1", 0, max_size=None) as server:
+        # The phone's HTTP calls, for the agents and a chat's questions, find nothing but ``agents``.
+        async def other_paths(ws, request):
+            asked = request.path.partition("?")[0]
+            self.requests[asked] += 1
+            if "Authorization" in request.headers:
+                self.told.append(asked)
+            if asked == "/api/auth/challenge":
+                return self._challenge(ws, request.path)
+            path = next((asked.removeprefix(passage) for passage in self.linked if asked.startswith(passage)), asked)
+            if path == "/ws":
+                while not self.opens:
+                    await asyncio.sleep(0.01)
+                return ws.respond(self.session, "") if self.session != 204 else None
+            if path == "/api/agents" and self.agents is not None:
+                return ws.respond(200, json.dumps({"agents": self.agents}))
+            if path == "/api/auth/session":
+                session = self.session
+                while not self.answers.is_set():
+                    await asyncio.sleep(0.01)
+                return ws.respond(session, "")
+            return ws.respond(404, "")
+
+        async with serve(self._handle, "127.0.0.1", 0, max_size=None, process_request=other_paths) as server:
             self._server = server
             self.origin = f"http://127.0.0.1:{server.sockets[0].getsockname()[1]}"
             self._ready.set()
             await self._stop.wait()
+
+    def _challenge(self, ws, path: str):
+        """``DeviceRegistry.prove`` as a phone sees it."""
+        if isinstance(self.proves, int):
+            return ws.respond(self.proves, "")
+        return ws.respond(200, json.dumps(proof(self.credential, path, self.proves)))
 
     def close(self) -> None:
         if not self._thread.is_alive():
@@ -146,9 +270,17 @@ class Worker:
             for ws in self._server.connections])
 
     async def _handle(self, ws) -> None:
+        for passage, linked in self.linked.items():
+            if ws.request.path.startswith(passage):
+                await linked._serve_socket(ws)
+                return
+        await self._serve_socket(ws)
+
+    async def _serve_socket(self, ws) -> None:
         if self.capabilities is not None:
             await ws.send(json.dumps({"type": "worker_capabilities", "data": {},
-                                      "server": {"capabilities": list(self.capabilities)}}))
+                                      "server": {"capabilities": list(self.capabilities),
+                                                 **({"host": self.host} if self.host else {})}}))
         async for text in ws:
             if text == "ping":
                 await ws.send(json.dumps({"type": "pong"}))
@@ -171,24 +303,55 @@ class Worker:
 
     def _reply(self, cmd: dict):
         action = cmd.get("action")
+        if action in ("list_projects", "list_sessions", "load_session"):
+            self.reads[action] += 1
         if action == "list_projects":
             return [{"type": "projects_list", "data": {"projects": [
-                {"id": "p", "name": "Project", "is_default": True, "session_ids": ["c", "far"]}]}}]
+                {"id": "p", "name": "Project", "is_default": True, "session_ids": ["c", "far"],
+                 **({"same_as": self.same_as} if self.same_as is not None else {})}]}}]
+        if action == "list_machines":
+            return [{"type": "machines", "data": {"items": [
+                {"id": passage.rsplit("/", 1)[1], "name": linked.host["name"], "host_id": linked.host["id"],
+                 "enabled": True, "connection": {"kind": "openprogram"}} for passage, linked in self.linked.items()]}}]
         if action == "list_sessions":
             row = {"title": "Chat", "created_at": 1.0, "updated_at": 2.0}
             begun = dict.fromkeys(chat["session_id"] for chat in self.chats)
-            return [{"type": "sessions_list", "local_only": True, "request_id": cmd.get("request_id"), "data": [
-                {"id": "c", **row}, {"id": "far", "machine_id": "m2", **row},
-                *({"id": id_, **row} for id_ in begun if id_ not in ("c", "far", *self.unlisted))]}]
+            return [{"type": "sessions_list", "request_id": cmd.get("request_id"), "data": [item for item in (
+                {"id": "c", **row, **self.rows.get("c", {})},
+                {"id": "far", "machine_id": "m2", **row, **self.rows.get("far", {})},
+                *({"id": id_, **row} for id_ in begun if id_ not in ("c", "far", *self.unlisted))) if item["id"] not in self.deleted]}]
+        if action == "load_session" and self.unread is None and "history_before" in cmd:
+            end = [turn["id"] for turn in self.turns].index(cmd["history_before"])
+            start = max(0, end - self.newest)
+            return [{"type": "session_history_page", "data": {
+                "id": cmd["session_id"], "action": "load_session", "request_id": cmd["request_id"],
+                "turns": self.turns[start:end], "window": {**self.window(), "start": start}}}]
+        if action == "load_session" and self.unread is not None:
+            about = {name: cmd[name] for name in ("action", "request_id", "session_id")}
+            if self.unread == "forbidden":
+                return [{"type": "error", "error": "forbidden", "detail": "missing scope", **about}]
+            return [{"type": "operation_error", "data": {**about, "code": self.unread, "message": "internal wording"}}] if self.unread else []
         if action == "load_session":
             return [{"type": "session_loaded", "data": {
                 "id": cmd["session_id"], "action": "load_session", "request_id": cmd.get("request_id"),
                 "active_branch_id": self.branch,
-                **(UNDECIDED if self.run is None else self.run), "turns": self.turns, "window": {"start": 0, "total": len(self.turns)}}}]
+                **(UNDECIDED if self.run is None else self.run), "turns": self.turns[self.window()["start"]:], "window": self.window()}}]
         if action == "get_full_tool_output":
             self.outputs.append(cmd)
             names = {name: cmd[name] for name in ("session_id", "message_id", "node_id", "request_id")}
             return [{"type": "full_tool_output", "data": {**names, **self.output}}]
+        if action == "get_settings":
+            return [{"type": "settings", "data": self.settings}]
+        if action == "set_setting":
+            self.changed.append(cmd)
+            return []
+        if action in ("mark_session_read", "mark_sessions_read"):
+            self.marked.append(cmd)
+        if action in ("rename_session", "update_session_flags", "delete_session"):
+            self.changes.append(cmd)
+            return self._change(cmd)
+        if action == "list_models" and self.models is not None:
+            return [{"type": "models_list", "data": self.models}]
         if action == "get_run_state":
             self.asked += 1
             return [self.run_state()] if self.run is not None else []
@@ -199,6 +362,51 @@ class Worker:
             self.commands.append(cmd)
             return self.command_result(cmd)
         return []
+
+    def _change(self, cmd: dict) -> list:
+        """As ``websocket_actions/session/lifecycle.py`` answers."""
+        chat = cmd["session_id"]
+        about = {name: cmd.get(name) for name in ("action", "request_id", "session_id")}
+        named = {"rename_session": "session_rename_result", "delete_session": "session_delete_result",
+                 "update_session_flags": "session_flags_result"}[cmd["action"]]
+        if self.refuses == "forbidden":
+            return [{"type": "error", "error": "forbidden", "detail": "missing scope", **about}]
+        if self.refuses:
+            return [{"type": named, "data": {**about, "status": "failed", "code": self.refuses}}]
+        news = []
+        if not self.current or about["request_id"] not in self.made:
+            self.made.append(about["request_id"])
+            if cmd["action"] == "delete_session":
+                self.deleted.add(chat)
+                news = [{"type": "session_deleted", "session_id": chat}]
+            else:
+                new = {name: cmd[name] for name in ("title", "pinned") if name in cmd}
+                self.rows.setdefault(chat, {}).update(new)
+                news = [{"type": "session_updated", "data": {"id": chat, **new}}]
+        if self.leaves:
+            self.leaves = False
+            return [CLOSE]
+        if not self.current:
+            return news
+        now = self.rows.get(chat, {})
+        held = {"title": now.get("title"), "flags": {"pinned": now.get("pinned", False)}}
+        return [*news, {"type": named, "data": {**about, **held, "status": "ok"}}]
+
+    def window(self) -> dict:
+        numbered = {} if self.revision is None else {"revision": self.revision}
+        start = 0 if self.newest is None else max(0, len(self.turns) - self.newest)
+        return {"start": start, "total": len(self.turns), **numbered}
+
+    def write(self, new: dict) -> None:
+        """A turn comes to ``c``, or the last one is another, and every phone that has it open is told."""
+        if self.turns and self.turns[-1]["id"] == new["id"]:
+            self.turns.pop()
+        after = self.turns[-1]["id"] if self.turns else None
+        self.turns.append(new)
+        self.revision += 1
+        self.push({"type": "transcript_update", "data": {
+            "session_id": "c", "view": "c", "previous": self.revision - 1, "revision": self.revision,
+            "changes": [{"kind": "turn_upsert", "turn": new, "afterTurnId": after}]}})
 
     def run_state(self) -> dict:
         return {"type": "run_state", "data": {"session_id": "c", "run_task": None, **(self.run or {})}}
@@ -211,15 +419,21 @@ class Worker:
 
 class Phone:
     def __init__(self, binary: Path, origin: str | list[str], home: Path, heartbeat: float | None = None,
-                 restart_hold: str | None = None) -> None:
+                 restart_hold: str | None = None, speed: float | None = None, retry: str | None = None,
+                 wait_limit: float | None = None, credential: str | None = None) -> None:
         self.events: list[dict] = []
+        self.credential = credential
         self._lines: queue.Queue = queue.Queue()
         self._process = subprocess.Popen(
             [str(binary), *([origin] if isinstance(origin, str) else origin)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
             text=True, env={
                 **os.environ, "CFFIXED_USER_HOME": str(home), "NO_PROXY": "*",
                 **({"HEARTBEAT_SECONDS": str(heartbeat)} if heartbeat else {}),
-                **({"RESTART_HOLD_SECONDS": restart_hold} if restart_hold else {})})
+                **({"RESTART_HOLD_SECONDS": restart_hold} if restart_hold else {}),
+                **({"CLOCK_SPEED": str(speed)} if speed else {}),
+                **({"RETRY_SECONDS": retry} if retry else {}),
+                **({"WAIT_LIMIT_SECONDS": str(wait_limit)} if wait_limit else {}),
+                **({"CREDENTIAL": credential} if credential else {})})
         self._reader = threading.Thread(target=self._read, daemon=True)
         self._reader.start()
 
@@ -267,10 +481,10 @@ def connect(client_binary, tmp_path):
     open_things: list = []
 
     def start(answer, chat: str = "c", heartbeat: float | None = None,
-              restart_hold: str | None = None, **worker) -> tuple[Phone, Worker]:
+              restart_hold: str | None = None, speed: float | None = None, language: str = "en", **worker) -> tuple[Phone, Worker]:
         server = Worker(answer, **worker)
         open_things.append(server)
-        phone = Phone(client_binary, server.origin, tmp_path, heartbeat, restart_hold)
+        phone = Phone(client_binary, [server.origin, "-AppleLanguages", f"({language})"], tmp_path, heartbeat, restart_hold, speed)
         open_things.insert(0, phone)
         phone.until("ready")
         phone.do("read", chat=chat)
@@ -310,8 +524,10 @@ def repeats(again: dict, first: dict) -> bool:
             and len({again["request_id"], first["request_id"], first["client_request_id"]}) == 3)
 
 
-def turn(number: int, text: str) -> dict:
-    return {"id": f"t{number}", "rows": [{"id": f"u{number}", "role": "user", "content": text, "timestamp": 5.0}]}
+def turn(number: int, text: str, request: str | None = None) -> dict:
+    """``request``: the ``client_request_id`` it was sent under, which the Worker keeps with it."""
+    named = {"clientRequestId": request} if request else {}
+    return {"id": f"t{number}", "rows": [{"id": f"u{number}", "role": "user", "content": text, "timestamp": 5.0, **named}]}
 
 
 def ids(server: Worker) -> list[str]:
@@ -336,6 +552,18 @@ def test_a_lost_ack_repeats_the_send_and_shows_one_message(connect):
     assert len(server.chats) == 2 and repeats(server.chats[1], server.chats[0])
     assert texts(phone.shown()) == ["hello"]
     assert phone.alerts() == []
+
+
+def test_the_lists_are_read_once_and_then_follow_the_computer(connect):
+    """A Worker answers each reading of the lists with every conversation it has."""
+    phone, server = connect(lambda cmd, number: [])
+    for number in range(20):
+        server.push({"type": "session_updated", "data": {
+            "id": f"n{number}", "title": "Imported", "created_at": 3.0, "updated_at": 4.0 + number}})
+    assert wait_until(lambda: "gone" not in phone.shown("n19"))
+    phone.do("read", chat="n19")
+    phone.until("read", found=True)
+    assert server.reads == {"list_projects": 1, "list_sessions": 1, "load_session": 2}
 
 
 def test_a_message_waits_through_a_disconnect_for_its_ack(connect):
@@ -435,17 +663,6 @@ def test_a_message_sent_again_after_the_app_was_ended_keeps_its_id(connect, clie
         phone.close()
 
 
-def test_messages_end_when_their_world_is_let_go(connect):
-    """The combined list drops a world it stops: its sends are told all the same."""
-    phone, server = connect(lambda cmd, number: [])
-    for name in ("m", "queued"):
-        phone.do("send", chat="c", text=name, **{"as": name})
-    assert wait_until(lambda: server.chats)
-    phone.do("let go")
-    for name in ("m", "queued"):
-        phone.until("sent", **{"as": name}, taken=False)
-
-
 def test_a_send_that_was_not_saved_goes_again_under_a_new_id(connect):
     phone, server = connect(lambda cmd, number: [refusal(cmd, "send_not_saved")] if number == 1 else [ack(cmd)])
     for name, taken in (("m", False), ("again", True)):
@@ -459,7 +676,7 @@ def test_files_of_a_message_taken_earlier_are_known_by_their_place(connect):
 
     def answer(cmd, number):
         if number == 1:
-            server.turns.append(turn(1, marker))
+            server.turns.append(turn(1, marker, cmd["client_request_id"]))
             return [CLOSE]
         return [refusal(cmd, "request_admitted")]
 
@@ -470,6 +687,11 @@ def test_files_of_a_message_taken_earlier_are_known_by_their_place(connect):
     assert shown["known"] == ["/kept/a.txt"]
     assert [row["files"] for turn in shown["turns"] for row in turn] == [["/kept/a.txt"]]
     assert server.chats[0]["attachments"] == server.chats[1]["attachments"]
+    # Telegram keeps their bytes until the computer is removed.
+    phone.do("forget", id="one")
+    photo, document = sorted(phone.until("forgotten")["files"], reverse=True)
+    assert photo.startswith("telegram-cloud-photo-size-2-") and photo.endswith("-y")
+    assert document == photo.replace("photo-size", "document").removesuffix("-y")
 
 
 def test_a_new_chat_is_begun_once(connect):
@@ -594,27 +816,34 @@ def test_a_phone_without_the_right_to_send_is_told(connect):
     assert "missing scope" not in phone.until("alert")["text"]
 
 
+def test_messages_go_on_when_another_computer_is_paired(connect):
+    phone, server = connect(lambda cmd, number: [CLOSE] if number == 1 else [ack(cmd)])
+    phone.do("send", chat="c", text="hello", **{"as": "m"})
+    phone.do("computer", origin=NOWHERE, id="two")
+    phone.until("sent", taken=True)
+    assert repeats(server.chats[1], server.chats[0])
+
+
 @pytest.mark.parametrize("reached", [True, False])
-def test_messages_end_when_the_phone_moves_to_another_computer(connect, reached):
+def test_messages_end_when_the_computer_is_removed(connect, reached):
     phone, server = connect(lambda cmd, number: [] if reached else [CLOSE])
-    other = SimpleNamespace(origin="http://127.0.0.1:9")
     phone.do("send", chat="c", text="hello", **{"as": "m"})
     if not reached:
         phone.until("reachable", open=False)
     else:
         assert wait_until(lambda: server.chats)
-    phone.do("computer", origin=other.origin, id="two")
+    phone.do("forget", id="one")
     phone.until("sent", taken=False)
     phone.until("alert")
 
 
-@pytest.mark.slow
 def test_an_answer_may_take_longer_than_thirty_seconds(connect):
+    """33 seconds by the clock of the app, whose timers and limits run ten times as fast here."""
     async def late(cmd):
-        await asyncio.sleep(33)
+        await asyncio.sleep(3.3)
         return [ack(cmd)]
 
-    phone, server = connect(lambda cmd, number: late(cmd))
+    phone, server = connect(lambda cmd, number: late(cmd), speed=10)
     phone.do("send", chat="c", text="hello", **{"as": "m"})
     phone.until("sent", timeout=100, taken=True)
     assert len(set(ids(server))) == 1
@@ -674,7 +903,7 @@ def test_an_address_found_while_the_old_socket_is_open_is_used_next(connect, sil
 
 def test_a_file_on_its_way_does_not_hold_the_socket_of_a_network_left_behind(connect):
     """The time a slow upload may take is for a connection that still works."""
-    phone, home = connect(lambda cmd, number: [ack(cmd)])
+    phone, home = connect(lambda cmd, number: [ack(cmd)], speed=5)
     away = Worker(lambda cmd, number: [ack(cmd)])
     try:
         home.reading(False)
@@ -701,7 +930,7 @@ def test_the_rest_of_a_shortened_tool_result_is_read_from_the_computer(connect):
     phone, server = connect(lambda cmd, number: [], turns=[{"id": "t1", "rows": [{
         "id": "a1", "role": "assistant", "content": "", "timestamp": 5.0, "blocks": [{
             "type": "tool", "tool": "bash", "tool_call_id": "call", "result": "x" * 256, "truncated": True,
-            "total_bytes": 40002, "message_id": "a1", "node_id": "node"}]}]}])
+            "total_bytes": 40002, "message_id": "a1", "node_id": "node"}]}]}], revision=1)
     assert result_shown(phone) == (256, 1500, True)
 
     server.output = {"error": "tool output not found"}
@@ -716,19 +945,82 @@ def test_the_rest_of_a_shortened_tool_result_is_read_from_the_computer(connect):
     asked = {name: server.outputs[-1][name] for name in ("session_id", "message_id", "node_id")}
     assert asked == {"session_id": "c", "message_id": "a1", "node_id": "node"}
 
-    # The next part is here already, and the chat read again keeps it.
+    # The next part is here already, and a change of the chat keeps it.
     phone.do("show more", chat="c")
     phone.until("more", refusal="")
     assert len(server.outputs) == 2
-    server.turns.append(turn(2, "later"))
-    server.push({"type": "running_task_clear", "data": {"session_id": "c"}})
+    server.write(turn(2, "later"))
     assert wait_until(lambda: len(phone.shown()["turns"]) == 2)
     assert result_shown(phone) == (40000, 32000, False)
 
 
+def test_the_rest_of_a_long_tool_input_is_shown_in_steps(connect):
+    phone, server = connect(lambda cmd, number: [], turns=[{"id": "t1", "rows": [{
+        "id": "a1", "role": "assistant", "content": "", "timestamp": 5.0, "blocks": [{
+            "type": "tool", "tool": "write", "tool_call_id": "call", "input": {"text": "x" * 20000}, "result": "ok"}]}]}])
+
+    def shown() -> tuple[int, int]:
+        phone.do("result", chat="c")
+        found = phone.until("result")
+        return found["input"], found["shown"]
+
+    assert shown() == (1500, 1500)
+    for length in (16000, 32000):
+        phone.do("show more", chat="c", part="input")
+        phone.until("more", refusal="")
+        assert shown() == (length, 1500)
+    assert not server.outputs
+
+
+def setting_result(key: str, **fields) -> dict:
+    return {"type": "setting_result", "data": {"key": key, **fields}}
+
+
+def test_a_setting_is_kept_or_refused_as_the_computer_says(connect):
+    phone, server = connect(lambda cmd, number: [])
+    server.settings = json.loads(json.dumps(get_settings(), default=str))
+    phone.do("computer settings")
+    rows = {row["key"]: row for row in phone.until("computer settings")["rows"]}
+    assert rows.keys() == {row["key"] for row in server.settings}
+    kinds = {row["key"]: row["widget"] for row in server.settings}
+    assert {key: row["kind"] for key, row in rows.items()} == {
+        key: {"enum": "choice"}.get(kind, kind) for key, kind in kinds.items()}
+    assert rows["sessions.auto_archive_after_days"]["shown"] == "Off"
+    assert "Takes effect on next start" in rows["ui.web_port"]["explanation"]
+    assert [key for key, row in rows.items() if row["question"]] == ["ui.web_port", "web.host", "web.anywhere"]
+    assert rows["execution.auto_resume_window_seconds"]["negative"] and not rows["ui.web_port"]["negative"]
+
+    def change(value, *answers):
+        phone.do("change setting", key="memory.writer.idle_minutes", value=value)
+        wait_until(lambda: server.changed)
+        assert server.changed.pop() == {"action": "set_setting", "key": "memory.writer.idle_minutes", "value": value}
+        for answer in answers:
+            server.push(answer)
+        return phone.until("setting")
+
+    # Another setting's answer is not taken for this one's.
+    kept = change("90", setting_result("memory.writer.enabled", applied="live", value=False),
+                  setting_result("memory.writer.idle_minutes", applied="live", value=90, note="noted"))
+    assert (kept["result"], kept["kept"], kept["note"]) == ("saved", "90", "noted")
+    refused = change("x", setting_result("memory.writer.idle_minutes", error="must be a whole number"))
+    assert (refused["result"], refused["reason"]) == ("refused", "must be a whole number")
+
+    # A connection that ends before the answer says nothing about it, and nothing is sent later.
+    phone.do("change setting", key="memory.writer.idle_minutes", value="60")
+    wait_until(lambda: server.changed)
+    server.drop()
+    assert phone.until("setting", timeout=10)["result"] == "unanswered"
+    wait_until(lambda: server.reads["list_projects"] == 2)
+    assert len(server.changed) == 1
+
+
 def restarted_with_a_queue(connect, run: dict | None, **options):
     """A turn runs and a message waits behind it as the Worker restarts."""
-    phone, server = connect(lambda cmd, number: [ack(cmd)], **options)
+    def answer(cmd, number):
+        server.run = {"run_active": True, "run_task": {"execution_id": "e1", "status_version": 1}} if number == 1 else run
+        return [ack(cmd)]
+
+    phone, server = connect(answer, **options)
     phone.do("send", chat="c", text="long work", **{"as": "m"})
     phone.until("sent", **{"as": "m"}, taken=True)
     phone.do("send", chat="c", text="then this", **{"as": "n"})
@@ -740,13 +1032,13 @@ def restarted_with_a_queue(connect, run: dict | None, **options):
 
 
 def test_a_queued_message_does_not_replace_a_turn_the_restart_continues(connect):
-    phone, server = restarted_with_a_queue(connect, UNDECIDED)
-    time.sleep(2.5)
+    phone, server = restarted_with_a_queue(connect, UNDECIDED, speed=5)
+    time.sleep(0.5)  # 2.5 seconds for the app
     assert phone.shown()["waiting"] == 1
 
     server.run = {"run_active": True, "run_task": {"execution_id": "e1", "status_version": 1}}
     server.push(server.run_state())
-    time.sleep(2.5)
+    time.sleep(0.5)
     assert phone.shown()["waiting"] == 1 and len(server.chats) == 1
 
     server.run = {"run_active": False}
@@ -814,6 +1106,7 @@ def test_the_phones_frames_follow_the_wire_definition(connect):
         return frame
 
     def answer(cmd, _number):
+        server.run = {"run_active": True, "run_task": {"execution_id": "e1", "status_version": 4}}
         return [ack(cmd, execution_id="e1", status_version=4), asked("w1"), asked("w2")]
 
     phone, server = connect(answer)
@@ -859,8 +1152,8 @@ def offline(client_binary, tmp_path):
     before the next command, and no timer runs."""
     phones: list[Phone] = []
 
-    def start(*capabilities: str, language: str = "en") -> Phone:
-        phones.append(Phone(client_binary, ["--offline", *capabilities, "-AppleLanguages", f"({language})"], tmp_path))
+    def start(*capabilities: str, language: str = "en", **options) -> Phone:
+        phones.append(Phone(client_binary, ["--offline", *capabilities, "-AppleLanguages", f"({language})"], tmp_path, **options))
         return phones[0]
 
     yield start
@@ -926,21 +1219,29 @@ def test_offline_every_refusal_is_told_in_the_persons_language(offline, code):
 
 def test_offline_a_refusal_leaves_the_other_conversation_as_it_is(offline):
     phone = offline("repeat_send")
+    phone.do("read", chat="d")
     for chat, name in [("c", "first"), ("d", "other"), ("d", "queued")]:
         phone.do("send", chat=chat, text=name, files=FILE if name == "queued" else [], **{"as": name})
     first, other = outgoing(phone)
-    phone.do("frame", frame=ack(other, execution_id="e1", status_version=1))
-    phone.do("frame", frame={"type": "chat_response", "data": {
-        "session_id": "d", "type": "stream_event", "event": {"type": "text", "text": "half an ans"}}})
+
+    def written(text: str, offset: int) -> dict:
+        return {"type": "chat_response", "data": {
+            "session_id": "d", "type": "stream_event", "event": {"type": "text", "text": text},
+            "row_id": "a1", "item_id": "b0", "item_index": 0, "offset": offset}}
+
+    begun = turn(1, "other", other["client_request_id"])
+    begun["rows"].append({"id": "a1", "role": "assistant", "content": "", "blocks": [], "status": "running", "timestamp": 6.0})
+    phone.do("frame", frame=ack(other, execution_id="e1", status_version=1, first_read={
+        "turns": [begun], "window": {"start": 0, "total": 1, "revision": 1}}))
+    phone.do("frame", frame=written("half an ans", 0))
     phone.do("frame", frame=forbidden(first))
     phone.do("frame", frame=forbidden(other))
 
     shown = phone.shown("d")
-    assert (shown["draft"], shown["waiting"], texts(shown)) == ("half an ans", 1, ["other"])
+    assert (shown["writing"], shown["waiting"], texts(shown)) == ("half an ans", 1, ["other", ""])
     assert outcomes(phone) == {"other": True, "first": False}
-    phone.do("frame", frame={"type": "chat_response", "data": {
-        "session_id": "d", "type": "stream_event", "event": {"type": "text", "text": "wer"}}})
-    assert phone.shown("d")["draft"] == "half an answer"
+    phone.do("frame", frame=written("answer", 8))
+    assert phone.shown("d")["writing"] == "half an answer"
 
 
 def test_offline_the_same_logical_id_in_two_conversations(offline):
@@ -1102,3 +1403,1766 @@ def test_an_id_the_computer_ended_is_not_used_again(connect, code):
         phone.do("send", chat="c", text="hello", random=7, **{"as": name})
         phone.until("sent", **{"as": name}, taken=taken)
     assert len(set(ids(server))) == 2
+
+
+# -- What the phone keeps of a computer, and several computers together ---
+
+
+NOWHERE = "http://127.0.0.1:9"
+
+
+def support(home: Path) -> Path:
+    folder = home / "Library/Application Support"
+    folder.mkdir(parents=True, exist_ok=True)
+    return folder
+
+
+def rows(phone: Phone) -> list[dict]:
+    """The rows of the project list, each with its conversations."""
+    phone.do("rows")
+    return phone.until("rows")["rows"]
+
+
+def told(phone: Phone) -> dict[str, int]:
+    phone.do("told")
+    return phone.until("told")["times"]
+
+
+@pytest.fixture
+def again(client_binary, tmp_path):
+    """The app opened once more, with what it kept."""
+    phones: list[Phone] = []
+
+    def start(origin: str | list[str], **options) -> Phone:
+        phones.append(Phone(client_binary, origin, tmp_path, **options))
+        phones[-1].until("ready")
+        return phones[-1]
+
+    yield start
+    for phone in phones:
+        phone.close()
+
+
+def kept(home: Path, name: str, computer: str = "one") -> dict:
+    path = support(home) / "computers" / computer / name
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+
+
+def test_what_telegram_keeps_goes_with_its_numbers(connect, tmp_path):
+    """The numbers are gone, as after the app was removed while its shared folder stayed."""
+    database = tmp_path / "telegram-data"
+    database.mkdir()
+    phone, _server = connect(lambda cmd, number: [])
+    rows(phone)
+    assert not database.exists()
+
+
+def test_a_store_of_the_app_before_keeps_every_number(connect, tmp_path):
+    """Its conversations were named by their id alone, one computer a forum."""
+    folder = support(tmp_path)
+    forum = {"c": {"opening": 40, "line": [2, 55], "top": "1.0", "rows": {"0.0": 50, "1.0": 55}},
+             "far": {"opening": 41, "rows": {}}}
+    agent = {"one/c": {"opening": 60, "rows": {"0.0": 61}}, "one/far": {"opening": 62, "rows": {}}}
+    (folder / "telegram-identity.json").write_text(json.dumps({
+        "counting": 2, "channels": {"one/p": 1007, "two/p": 1009}, "users": {"one/main": 1001},
+        "numbers": {"1007": forum, "0": agent, "1009": {"c": {"opening": 70, "rows": {}}}}}), encoding="utf-8")
+    facts = {"/kept/a.txt": {"size": 5, "type": "text/plain", "width": 0, "height": 0}}
+    (folder / "telegram-files.json").write_text(json.dumps(facts), encoding="utf-8")
+    database = tmp_path / "telegram-data"
+    database.mkdir()
+
+    phone, _server = connect(lambda cmd, number: [])
+    [row] = rows(phone)
+    assert row["channel"] == 1007
+    assert {chat["id"]: (chat["topic"], chat["direct"]) for chat in row["chats"]} == {"c": (40, 60), "far": (41, 62)}
+    for turn_, number in ((0, 50), (1, 55)):
+        phone.do("stamp", chat="c", turn=turn_)
+        assert phone.until("stamp")["forum"] == number
+    assert phone.shown()["known"] == ["/kept/a.txt"]
+    assert database.exists()
+
+    def stored() -> dict:
+        return json.loads((folder / "telegram-identity.json").read_text(encoding="utf-8"))
+
+    assert wait_until(lambda: stored().get("naming") == 1)
+    assert stored()["numbers"]["1007"]["one/c"] == forum["c"]
+    assert set(stored()["numbers"]["1009"]) == {"two/c"}
+    # Telegram has the files under numbers made of their paths alone.
+    assert kept(tmp_path, "files.json") == {"byPath": True, "facts": facts}
+    assert not (folder / "telegram-files.json").exists()
+
+
+def test_the_numbers_of_messages_are_kept_by_a_line_each(connect, again, tmp_path):
+    phone, server = connect(lambda cmd, number: [], turns=[turn(number, f"question {number}") for number in range(20)], revision=1)
+    whole, journal = support(tmp_path) / "telegram-identity.json", support(tmp_path) / "telegram-identity.log"
+
+    def stamps(phone: Phone) -> list[tuple[int, int]]:
+        given = []
+        for number in range(21):
+            phone.do("stamp", chat="c", turn=number)
+            stamp = phone.until("stamp")
+            given.append((stamp["forum"], stamp["agent"]))
+        return given
+
+    assert wait_until(whole.exists)
+    written, lines = whole.read_bytes(), journal.stat().st_size
+    server.write(turn(20, "question 20"))
+    assert wait_until(lambda: len(phone.shown()["turns"]) == 21)
+    before = stamps(phone)
+    assert len({number for given in before for number in given[:1]}) == 21
+    assert wait_until(lambda: journal.stat().st_size > lines and kept(tmp_path, "lists.json"))
+    assert whole.read_bytes() == written
+    phone.close()
+
+    phone = again(NOWHERE)
+    assert stamps(phone) == before
+    phone.close()
+    # The app was ended while it wrote a line: the others count, and both files are put together.
+    with journal.open("ab") as file:
+        file.write(b'["row",1001,"one/c","20')
+    phone = again(NOWHERE)
+    assert stamps(phone) == before
+    assert wait_until(lambda: journal.stat().st_size == 0 and whole.read_bytes() != written)
+    phone.close()
+    assert stamps(again(NOWHERE)) == before
+
+
+def test_the_app_opens_with_the_computer_off(connect, again, tmp_path):
+    phone, server = connect(lambda cmd, number: [], turns=[turn(1, "hello"), turn(2, "again")])
+    before = rows(phone)
+    assert wait_until(lambda: kept(tmp_path, "lists.json"))
+    phone.close()
+    server.close()
+
+    phone = again(NOWHERE)
+    assert rows(phone) == before
+    phone.do("read", chat="c")
+    # The computer would be waited for 20 seconds.
+    phone.until("read", timeout=5, found=True)
+    assert texts(phone.shown()) == ["hello", "again"]
+    # What the phone kept is what Telegram is given first, and no news.
+    assert told(phone).get("one", 0) <= 1
+
+
+def test_a_kept_page_gives_way_to_the_computers_own(connect, again, tmp_path):
+    phone, server = connect(lambda cmd, number: [ack(cmd)], turns=[turn(1, "hello")])
+    assert wait_until(lambda: kept(tmp_path, "lists.json"))
+    phone.close()
+    server.close()
+
+    phone = again(NOWHERE)
+    phone.do("read", chat="c")
+    phone.until("read", found=True)
+    later = Worker(lambda cmd, number: [ack(cmd)], turns=[turn(1, "hello"), turn(2, "written meanwhile")], revision=1)
+    try:
+        phone.do("computer", origin=later.origin, id="one")
+        phone.do("send", chat="c", text="next", **{"as": "m"})
+        phone.until("sent", taken=True)
+        # The message comes after what the phone had not seen.
+        assert texts(phone.shown()) == ["hello", "written meanwhile", "next"]
+        assert later.reads["load_session"] == 1
+    finally:
+        later.close()
+
+
+def told_of(phone: Phone) -> dict:
+    phone.do("pushed")
+    return phone.until("pushed")
+
+
+def test_a_message_another_came_before_is_numbered_after_it(connect):
+    """Telegram takes messages by their numbers: what came first stands first there too, also from a computer
+    whose clock is ahead."""
+    now = time.time()
+    phone, server = connect(lambda cmd, number: [], turns=[answered(1, "hello", "read", now - 60)], revision=1)
+    phone.do("open", chat="c")
+    phone.do("send", chat="c", text="next", **{"as": "m"})
+    assert wait_until(lambda: server.chats)
+    server.write(answered(2, "asked elsewhere", "answered meanwhile", now + 60))
+    assert wait_until(lambda: "answered meanwhile" in texts(phone.shown()))
+    phone.do("messages", chat="c")
+    found = phone.until("messages")["messages"]
+    assert [message["text"] for message in found] == ["hello", "read", "asked elsewhere", "answered meanwhile", "next"]
+
+
+def answered(number: int, asked: str, reply: str, at: float) -> dict:
+    return {"id": f"t{number}", "rows": [
+        {"id": f"u{number}", "role": "user", "content": asked, "timestamp": at},
+        {"id": f"a{number}", "role": "assistant", "content": reply, "timestamp": at + 1}]}
+
+
+def test_what_the_person_wrote_is_read_once_its_chat_is(connect):
+    """Telegram has a chat from the list first, whose line says nothing of what the person wrote."""
+    phone, server = connect(lambda cmd, number: [ack(cmd)], turns=[answered(1, "hello", "done", time.time() - 60)], revision=1)
+    ticks: list[dict] = []
+    assert wait_until(lambda: ticks.extend(told_of(phone)["ticks"]) or ticks)
+    phone.do("messages", chat="c")
+    asked = next(message["id"] for message in phone.until("messages")["messages"] if message["text"] == "hello")
+    assert {tick["upTo"] for tick in ticks} == {asked}
+    # It is said once, and again for the next message.
+    phone.do("write", chat="c", text="more")
+    phone.until("written", error="")
+    [tick] = told_of(phone)["ticks"]
+    assert tick["upTo"] > asked
+
+
+def test_a_request_shown_in_an_earlier_run_is_given_as_this_one_shows_it(connect, again, tmp_path):
+    asked = {"type": "question.asked", "data": {
+        "id": "w", "session_id": "c", "kind": "approval", "execution_id": "e", "wait_generation": 1, "expected_version": 1,
+        "tool": "edit_file", "args": {"path": "a.py"}, "detail": "", "allowed_scopes": ["once"], "created_at": time.time(), "expires_at": 0}}
+    phone, server = connect(lambda cmd, number: [], turns=[answered(1, "hello", "done", time.time() - 60)])
+    server.push(asked)
+    assert wait_until(lambda: messages(phone)[-1][1])
+    phone.do("messages", chat="c")
+    number = phone.until("messages")["messages"][-1]["id"]
+    assert wait_until(lambda: kept(tmp_path, "lists.json"))
+    time.sleep(0.3)
+    phone.close()
+
+    phone = again(server.origin)
+    assert wait_until(lambda: phone.shown()["title"])
+    seen: list[dict] = []
+
+    def renewed() -> list[dict]:
+        seen.extend(told_of(phone)["messages"])
+        return [message for message in seen if message["kind"] == "edit" and message["id"] == number]
+
+    assert wait_until(lambda: server.push(asked) or renewed())
+    server.push(asked)
+    phone.shown()
+    assert len(renewed()) == 1, "once"
+
+
+@pytest.mark.parametrize("language", ["en", "zh-Hans"])
+def test_offline_the_demo_is_in_one_language_and_each_file_is_what_its_name_says(offline, language):
+    phone = offline("repeat_send", language=language)
+    phone.do("demo")
+    demo = phone.until("demo")
+    said = json.dumps([demo["chats"], demo["files"]["README.md"]], ensure_ascii=False)
+    chinese = [letter for letter in said if "\u4e00" <= letter <= "\u9fff"]
+    assert bool(chinese) is (language == "zh-Hans")
+    if chinese:
+        assert "Lines 1" not in said and "sliding-window" not in said and "Atomic" not in said
+    files = demo["files"]
+    assert files["README.md"].startswith("# OpenProgram")
+    assert tomllib.loads(files["pyproject.toml"])["project"]["name"] == "openprogram"
+    for path, content in files.items():
+        if path.endswith(".py"):
+            ast.parse(content)
+    assert demo["sizes"] == {path: len(content.encode()) for path, content in files.items()}
+
+
+def test_a_conversation_begun_with_the_computer_off_is_sent_by_the_next_run(connect, again, tmp_path):
+    phone, server = connect(lambda cmd, number: [])
+    assert wait_until(lambda: kept(tmp_path, "lists.json"))
+    phone.close()
+    server.close()
+
+    phone = again(NOWHERE)
+    phone.do("create")
+    unused = phone.until("created")["chat"]
+    phone.do("create", random=7)
+    chat = phone.until("created")["chat"]
+    phone.do("send", chat=chat, text="hello", random=7, **{"as": "m"})
+    assert phone.shown(chat)["waiting"] == 1
+    number = next(found["topic"] for found in rows(phone)[0]["chats"] if found["id"] == chat)
+    # Numbers are written a moment after they are given.
+    assert wait_until(lambda: any(chat in path.read_text(encoding="utf-8") for path in support(tmp_path).glob("telegram-identity.*")))
+    phone.close()
+
+    worker = Worker(lambda cmd, number: [ack(cmd)])
+    phone = again(worker.origin)
+    try:
+        [found] = [found for found in rows(phone)[0]["chats"] if found["id"] == chat]
+        assert found["topic"] == number and phone.shown(chat)["title"] == "New"
+        assert phone.shown(unused).get("gone"), "nothing was written in it"
+        # Telegram sends the message again: it has no answer for it.
+        phone.do("send", chat=chat, text="hello", random=7, **{"as": "m"})
+        phone.until("sent", taken=True)
+        assert [(cmd["session_id"], cmd["text"], cmd["project_id"]) for cmd in worker.chats] == [(chat, "hello", "p")]
+        assert kept(tmp_path, "own.json")["begun"] == {}
+    finally:
+        worker.close()
+
+
+def test_what_was_read_with_the_computer_off_is_told_once_it_is_back(connect, again, tmp_path):
+    """A reply written after it stays unread, and the mark puts no
+    conversation on the screen of the phone."""
+    phone, server = connect(lambda cmd, number: [])
+    for chat in ("c", "far"):
+        server.push({"type": "session_updated", "data": {"id": chat, "unread": True}})
+    assert wait_until(lambda: phone.shown("far")["unread"])
+    assert wait_until(lambda: sum(bool(row.get("unread")) for row in kept(tmp_path, "lists.json").get("sessions", [])) == 2)
+    phone.close()
+    server.close()
+
+    phone = again(NOWHERE)
+    for chat in ("c", "far"):
+        phone.do("mark read", chat=chat)
+    assert not phone.shown("c")["unread"]
+    phone.close()
+
+    worker = Worker(lambda cmd, number: [])
+    worker.rows = {"c": {"unread": True}, "far": {"unread": True, "updated_at": 9.0}}
+    phone = again(worker.origin)
+    try:
+        assert wait_until(lambda: worker.marked)
+        assert worker.marked == [{"action": "mark_sessions_read", "session_ids": ["c"]}]
+        assert not phone.shown("c")["unread"] and phone.shown("far")["unread"]
+        worker.push({"type": "session_updated", "data": {"id": "c", "unread": False}})
+        assert wait_until(lambda: kept(tmp_path, "own.json")["reads"] == {})
+    finally:
+        worker.close()
+
+
+def test_one_changed_row_is_one_changed_conversation(connect):
+    phone, server = connect(lambda cmd, number: [])
+    for number in range(50):
+        server.push({"type": "session_updated", "data": {
+            "id": f"n{number}", "title": "Imported", "created_at": 3.0, "updated_at": 4.0 + number}})
+    assert wait_until(lambda: "gone" not in phone.shown("n49"))
+    before = told(phone)["one"]
+    server.push({"type": "session_updated", "data": {"id": "n7", "preview": "new", "updated_at": 90.0}})
+    server.push({"type": "session_updated", "data": {"id": "n8", "preview": "new", "updated_at": 91.0}})
+    assert wait_until(lambda: told(phone)["one"] - before >= 2)
+    phone.shown()
+    assert told(phone)["one"] - before == 2
+
+
+def test_the_pages_kept_have_a_limit_and_go_with_the_computer(connect, tmp_path):
+    phone, server = connect(lambda cmd, number: [], turns=[turn(1, "hello")])
+    for number in range(35):
+        server.push({"type": "session_updated", "data": {
+            "id": f"n{number}", "title": "Imported", "created_at": 3.0, "updated_at": 4.0}})
+    assert wait_until(lambda: "gone" not in phone.shown("n34"))
+    for number in range(35):
+        phone.do("read", chat=f"n{number}")
+        phone.until("read", found=True)
+    folder = support(tmp_path) / "computers/one"
+    assert wait_until(lambda: (folder / "pages/n34").exists() and len(list((folder / "pages").iterdir())) == 30)
+    assert not (folder / "pages/n0").exists()
+    # Deleted on the computer, its page goes as well.
+    server.push({"type": "session_deleted", "session_id": "n34"})
+    assert wait_until(lambda: phone.shown("n34").get("gone") and not (folder / "pages/n34").exists())
+
+    phone.do("forget", id="one")
+    assert wait_until(lambda: not folder.exists())
+
+
+def lists(home: Path, computer: str, same_as: str | None, *chats: str) -> None:
+    """What the phone kept of a computer with one project."""
+    folder = support(home) / "computers" / computer
+    folder.mkdir(parents=True)
+    (folder / "lists.json").write_text(json.dumps({
+        "projects": [{"id": "p", "name": "Project", "is_default": True, "session_ids": list(chats), "same_as": same_as}],
+        "sessions": [{"id": chat, "title": f"{chat} on {computer}", "created_at": 1577836900.0 + place,
+                      "updated_at": 1577836900.0 + place} for place, chat in enumerate(chats)],
+        "agents": [{"id": "main", "name": "Agent"}]}), encoding="utf-8")
+
+
+def projects_of(phone: Phone, computer: str, same_as: str | None, *chats: str) -> None:
+    phone.do("frame", on=computer, frame={"type": "projects_list", "data": {"projects": [
+        {"id": "p", "name": "Project", "is_default": True, "session_ids": list(chats), "same_as": same_as}]}})
+
+
+def test_offline_a_project_of_two_computers_is_one_row(offline, tmp_path):
+    lists(tmp_path, "one", "git:host/a/b", "c", "d")
+    lists(tmp_path, "two", "git:host/a/b", "c", "e")
+    phone = offline("repeat_send")
+    [alone] = rows(phone)
+    phone.do("add", id="two")
+    [row] = rows(phone)
+    assert (row["channel"], row["computers"]) == (alone["channel"], ["one", "two"])
+    # One id on two computers is two conversations, each with its own numbers.
+    assert sorted((chat["id"], chat["computer"]) for chat in row["chats"]) == [
+        ("c", "one"), ("c", "two"), ("d", "one"), ("e", "two")]
+    assert len({chat["topic"] for chat in row["chats"]}) == len({chat["direct"] for chat in row["chats"]}) == 4
+    first = [chat for chat in row["chats"] if chat["computer"] == "one"]
+    assert first == alone["chats"]
+
+    # What one computer sends changes nothing of the other.
+    before = told(phone)
+    phone.do("frame", on="two", frame={"type": "session_updated", "data": {"id": "c", "preview": "new"}})
+    assert told(phone) == {**before, "two": before.get("two", 0) + 1}
+    assert [chat for chat in rows(phone)[0]["chats"] if chat["computer"] == "one"] == first
+
+    # The person shows it separately: the first keeps the number of the row.
+    projects_of(phone, "two", None, "c", "e")
+    one, two = rows(phone)
+    # Two rows of one name each say where they are.
+    assert one == {**alone, "name": "Project · one"} and two["computers"] == ["two"] and two["channel"] > one["channel"]
+    assert {chat["id"] for chat in two["chats"]} == {"c", "e"}
+
+
+def test_offline_two_rows_become_one_under_the_older_number(offline, tmp_path):
+    """Their name says nothing: the computers have to say it is one project."""
+    lists(tmp_path, "one", None, "c")
+    lists(tmp_path, "two", None, "c")
+    phone = offline("repeat_send")
+    phone.do("add", id="two")
+    one, two = rows(phone)
+    assert (one["computers"], two["computers"]) == (["one"], ["two"])
+    assert (one["name"], two["name"]) == ("Project · one", "Project · two")
+    phone.do("stamp", on="two", chat="c", turn=0)
+    message = phone.until("stamp")["forum"]
+
+    for computer in ("one", "two"):
+        projects_of(phone, computer, "git:host/a/b", "c")
+    [row] = rows(phone)
+    assert (row["channel"], row["computers"], row["name"]) == (one["channel"], ["one", "two"], "Project")
+    assert [chat for chat in row["chats"] if chat["computer"] == "one"] == one["chats"]
+    [moved] = [chat for chat in row["chats"] if chat["computer"] == "two"]
+    # Both conversations began in the same second, so the second one moves on.
+    assert (moved["direct"], moved["topic"]) == (two["chats"][0]["direct"], one["chats"][0]["topic"] + 1)
+    phone.do("stamp", on="two", chat="c", turn=0)
+    assert phone.until("stamp")["forum"] == max(message, moved["topic"] + 1)
+
+
+# -- Several computers at once ---------------------------------------------
+
+
+class Silent:
+    """A computer that is asleep: its address takes connections and says nothing."""
+
+    def __init__(self) -> None:
+        self._socket = socket.create_server(("127.0.0.1", 0))
+        self.origin = f"http://127.0.0.1:{self._socket.getsockname()[1]}"
+        self.taken: list[tuple[float, socket.socket]] = []
+        threading.Thread(target=self._take, daemon=True).start()
+
+    def _take(self) -> None:
+        while True:
+            try:
+                self.taken.append((time.monotonic(), self._socket.accept()[0]))
+            except OSError:
+                return
+
+    def close(self) -> None:
+        # Closing alone does not end an ``accept`` that waits.
+        with contextlib.suppress(OSError):
+            self._socket.shutdown(socket.SHUT_RDWR)
+        self._socket.close()
+        for _, taken in self.taken:
+            taken.close()
+
+
+FIVE = ("one", "two", "three", "four", "five")
+CREDENTIAL = f"opd1.0123456789abcdef.{'s' * 43}"
+OTHER_CREDENTIAL = f"opd1.0123456789abcdef.{'t' * 43}"
+
+
+@pytest.fixture
+def five(again, tmp_path):
+    """A phone with five computers it has lists of; three of them are asleep."""
+    awake = [Worker(lambda cmd, number: [ack(cmd)]) for _ in range(2)]
+    asleep = [Silent() for _ in range(3)]
+    for computer in FIVE:
+        lists(tmp_path, computer, "git:host/a/b", "c")
+    for worker in awake:
+        worker.same_as = "git:host/a/b"
+    # The app's pauses, a hundred times as fast.
+    phone = again([thing.origin for thing in (*awake, *asleep)], retry="0.05,0.1,0.2,0.4,0.6", credential=CREDENTIAL)
+    yield phone, awake, asleep
+    for thing in (*awake, *asleep):
+        thing.close()
+
+
+def on(phone: Phone, computer: str) -> set[str]:
+    return {chat["id"] for row in rows(phone) for chat in row["chats"] if chat["computer"] == computer}
+
+
+def test_five_computers_of_which_three_are_silent(five):
+    phone, awake, asleep = five
+    # The first answer is made of what the phone kept: three of them say nothing.
+    [row] = rows(phone)
+    assert row["computers"] == list(FIVE)
+    assert all("c" in on(phone, computer) for computer in FIVE)
+    assert wait_until(lambda: all(worker.reads["list_sessions"] for worker in awake))
+    assert wait_until(lambda: on(phone, "two") == {"c", "far"})
+
+    # One conversation of one computer changed: nothing else is looked at.
+    before = told(phone)
+    awake[0].push({"type": "session_updated", "data": {"id": "c", "preview": "new", "updated_at": 1577837000.0}})
+    assert wait_until(lambda: told(phone)["one"] == before["one"] + 1)
+    assert {**told(phone), "one": 0} == {**before, "one": 0}
+
+    # It proves who it is and says it does not accept the phone any more: only its rows go.
+    awake[1].credential, awake[1].proves = CREDENTIAL, "revoked"
+    awake[1].drop()
+    assert "two" in phone.until("alert")["text"]
+    assert wait_until(lambda: rows(phone)[0]["computers"] == ["one", "three", "four", "five"])
+    assert on(phone, "two") == set()
+    assert all("c" in on(phone, computer) for computer in FIVE if computer != "two")
+    assert awake[0].requests["/ws"] == 1
+    assert awake[0].reads == {"list_projects": 1, "list_sessions": 1}
+
+
+def test_an_absent_computer_is_tried_less_and_less_often(again, tmp_path):
+    """Refused at once, as by a computer whose Worker is stopped: the pauses
+    alone decide how often it is asked."""
+    worker = Worker(lambda cmd, number: [])
+    worker.session = 503
+    lists(tmp_path, "one", "", "c")
+    try:
+        phone = again(worker.origin, retry="0.1,0.2,0.4,0.8,1.2")
+        phone.do("pauses")
+        said = phone.until("pauses")
+        assert (said["seconds"], said["wait"]) == ([5, 10, 20, 40, 60], 24 * 3600)
+        time.sleep(1.8)
+        # Past the fourth attempt there is one in 1.2 seconds, in the app one a minute.
+        before = worker.requests["/api/auth/session"]
+        time.sleep(3.6)
+        assert 2 <= worker.requests["/api/auth/session"] - before <= 3
+        # What the person does with it is not held up by the pause.
+        before = worker.requests["/api/auth/session"]
+        worker.session = 204
+        phone.do("wake")
+        phone.until("reachable", timeout=1, open=True)
+        assert worker.requests["/api/auth/session"] == before + 1
+        assert on(phone, "one") >= {"c"}
+    finally:
+        worker.close()
+
+
+def test_a_linked_computer_is_reached_through_the_paired_one(again):
+    """And directly once the phone is paired with it itself: one entry, one
+    connection, and its conversations keep their numbers."""
+    omen = Worker(lambda cmd, number: [ack(cmd)], host={"id": "h2", "name": "Omen"})
+    studio = Worker(lambda cmd, number: [ack(cmd)], capabilities=("repeat_send", "machine_passage"),
+                    host={"id": "h1", "name": "Mac Studio"})
+    studio.linked["/via/omen-pc"] = omen
+    omen.same_as = studio.same_as = "git:host/a/b"
+    try:
+        phone = again(studio.origin)
+        assert wait_until(lambda: [row["computers"] for row in rows(phone)] == [["one", "via-h2"]])
+        # Each lists its own: a row another computer has is not shown twice.
+        assert wait_until(lambda: on(phone, "one") == {"c"} and "c" in on(phone, "via-h2"))
+        phone.do("computers")
+        assert [(item["name"], item["linked"]) for item in phone.until("computers")["computers"]] == [
+            ("Mac Studio", False), ("Omen", True)]
+        phone.do("send", on="via-h2", chat="c", text="hello", **{"as": "m"})
+        phone.until("sent", taken=True)
+        assert (len(omen.chats), len(studio.chats)) == (1, 0)
+        assert studio.requests["/via/omen-pc/ws"] == 1 and omen.requests["/ws"] == 0
+        before = [chat for chat in rows(phone)[0]["chats"] if chat["computer"] == "via-h2"]
+
+        phone.do("computer", id="via-h2", origin=omen.origin)
+        assert wait_until(lambda: omen.requests["/ws"] == 1)
+        phone.do("send", on="via-h2", chat="c", text="directly", **{"as": "n"})
+        phone.until("sent", **{"as": "n"}, taken=True)
+        phone.do("reached", on="via-h2")
+        assert phone.until("reached")["base"] == omen.origin
+        after = [chat for chat in rows(phone)[0]["chats"] if chat["computer"] == "via-h2"]
+        assert {(chat["id"], chat["topic"]) for chat in after} == {(chat["id"], chat["topic"]) for chat in before}
+    finally:
+        studio.close()
+        omen.close()
+
+
+# -- Finding a computer again ----------------------------------------------
+
+
+@pytest.fixture
+def slow(again):
+    """A phone and its Worker, with the app's own waits four times as fast."""
+    worker = Worker(lambda cmd, number: [ack(cmd)])
+    phone = again(worker.origin, speed=4)
+    assert wait_until(lambda: on(phone, "one") >= {"c"})
+    yield phone, worker
+    worker.reading(True)
+    worker.close()
+
+
+@pytest.mark.parametrize("reason", ["wake", "open"])
+def test_a_silent_socket_is_found_as_the_person_looks(slow, reason):
+    """Coming back to the app, a new network, or opening a chat: three seconds for a sign of life, where
+    the heartbeat alone takes ten to twenty-five."""
+    phone, worker = slow
+    before = worker.requests["/ws"]
+    worker.reading(False)
+    begun = time.monotonic()
+    phone.do(reason, chat="c")
+    phone.until("reachable", open=False)
+    assert 0.7 < time.monotonic() - begun < 1.5
+    phone.until("reachable", timeout=2, open=True)
+    assert worker.requests["/ws"] == before + 1
+    phone.do("read", chat="c")
+    phone.until("read", timeout=1, found=True)
+
+
+def test_opening_a_chat_ends_the_pause(slow):
+    phone, worker = slow
+    worker.session = 503
+    worker.drop()
+    phone.until("reachable", open=False)
+    asked = worker.requests["/api/auth/session"]
+    # One attempt after half a second; the next would come five after that.
+    assert wait_until(lambda: worker.requests["/api/auth/session"] == asked + 1)
+    worker.session = 204
+    phone.do("open", chat="c")
+    phone.until("reachable", timeout=0.5, open=True)
+
+
+def test_opening_a_chat_during_an_attempt_ends_the_pause_after_it(slow):
+    phone, worker = slow
+    worker.session = 503
+    worker.answers.clear()
+    asked = worker.requests["/api/auth/session"]
+    worker.drop()
+    assert wait_until(lambda: worker.requests["/api/auth/session"] == asked + 1)
+    phone.do("open", chat="c")
+    phone.shown()
+    worker.session = 204
+    worker.answers.set()
+    # The attempt under way fails; without the chat opened the next would come after a pause.
+    phone.until("reachable", timeout=0.5, open=True)
+
+
+def test_a_socket_being_opened_on_a_network_that_is_gone_is_given_up(slow):
+    phone, worker = slow
+    before = worker.requests["/ws"]
+    worker.opens = False
+    worker.drop()
+    assert wait_until(lambda: worker.requests["/ws"] == before + 1)
+    phone.do("wake")
+    # The first is waited for five seconds.
+    assert wait_until(lambda: worker.requests["/ws"] == before + 2, timeout=0.8)
+    worker.opens = True
+    phone.until("reachable", timeout=1, open=True)
+
+
+@pytest.fixture
+def paired(again, tmp_path):
+    """A phone and the computer that gave it its credential."""
+    worker = Worker(lambda cmd, number: [ack(cmd)])
+    worker.credential, worker.proves = CREDENTIAL, "paired"
+
+    def start(**state) -> tuple[Phone, Worker]:
+        for name, value in state.items():
+            setattr(worker, name, value)
+        lists(tmp_path, "one", "", "c")
+        return again(worker.origin, retry="0.05", credential=CREDENTIAL), worker
+
+    yield start
+    worker.close()
+
+
+def standing(phone: Phone) -> tuple[list[str], str]:
+    """The computers the phone has, and what it says of the first."""
+    phone.do("computers")
+    return [item["id"] for item in phone.until("computers")["computers"]], phone.events[-1]["states"][0]
+
+
+def test_a_computer_proves_itself_before_it_is_sent_the_credential(paired):
+    phone, worker = paired()
+    phone.until("reachable", open=True)
+    assert next(iter(worker.requests)) == "/api/auth/challenge"
+    assert wait_until(lambda: "/api/agents" in worker.told)
+    assert set(worker.told) == {"/ws", "/api/agents"}
+    asked = worker.requests["/api/auth/challenge"]
+    worker.drop()
+    phone.until("reachable", open=False)
+    phone.until("reachable", open=True)
+    assert worker.requests["/api/auth/challenge"] == asked + 1
+
+
+@pytest.mark.parametrize("answer", ["another computer's proof", 401, 400, 404])
+def test_another_device_at_the_address_gets_nothing_and_ends_nothing(paired, answer):
+    """It may accept or refuse any credential, or say it is an older Worker."""
+    # Agents that are not answered would be asked for all along, also as the device changes.
+    phone, worker = paired(agents=[])
+    phone.until("reachable", open=True)
+    assert wait_until(lambda: "/api/agents" in worker.told)
+    # From here on it is another device that answers there.
+    worker.told.clear()
+    if isinstance(answer, int):
+        worker.proves, worker.session = answer, 401 if answer == 401 else 204
+    else:
+        worker.credential, worker.proves = OTHER_CREDENTIAL, "revoked"
+    asked = worker.requests["/api/auth/challenge"]
+    worker.drop()
+    phone.until("reachable", open=False)
+    assert wait_until(lambda: worker.requests["/api/auth/challenge"] >= asked + 3)
+    phone.do("open", chat="c")
+    assert worker.told == []
+    computers, state = standing(phone)
+    assert computers == ["one"] and on(phone, "one") >= {"c"}
+    assert state.startswith("Not connected" if answer == 404 else "Its address does not accept this phone")
+    assert phone.alerts() == []
+
+    # Its own computer is there again.
+    worker.credential, worker.proves, worker.session = CREDENTIAL, "paired", 204
+    phone.until("reachable", open=True)
+    assert standing(phone)[1] == "Connected"
+
+
+def test_the_computer_itself_ends_the_pairing(paired):
+    phone, worker = paired(proves="revoked")
+    assert "no longer accepts this phone" in phone.until("alert")["text"]
+    phone.do("computers")
+    phone.until("no computer")
+    assert worker.told == []
+
+
+def test_an_older_computer_is_asked_with_the_credential(paired):
+    """Its Worker cannot prove itself: it works as before, and its refusal, which anyone at the address
+    could give, no longer ends the pairing."""
+    phone, worker = paired(proves=400)
+    phone.until("reachable", open=True)
+    assert worker.requests["/api/auth/challenge"] == worker.requests["/api/auth/session"] == 1
+    assert wait_until(lambda: worker.requests["/api/agents"] == 1)
+    worker.session = 401
+    worker.drop()
+    phone.until("reachable", open=False)
+    assert wait_until(lambda: standing(phone) == (["one"], "Its address does not accept this phone · pair again"))
+    worker.session = 204
+    phone.until("reachable", open=True)
+    assert wait_until(lambda: worker.requests["/api/agents"] == 2)
+
+    # Updated, it proves itself, and nothing at its address passes for the older one from then on.
+    worker.proves = "paired"
+    worker.drop()
+    phone.until("reachable", open=False)
+    phone.until("reachable", open=True)
+    assert wait_until(lambda: worker.requests["/api/agents"] == 3)
+    worker.told.clear()
+    worker.proves = 400
+    worker.drop()
+    assert wait_until(lambda: standing(phone)[1].startswith("Its address does not accept"))
+    assert worker.told == []
+
+
+def test_a_linked_computer_is_reached_once_the_paired_one_proved_itself(again):
+    omen = Worker(lambda cmd, number: [], host={"id": "h2", "name": "Omen"})
+    studio = Worker(lambda cmd, number: [], capabilities=("machine_passage",), host={"id": "h1", "name": "Mac Studio"})
+    studio.credential, studio.proves = CREDENTIAL, "paired"
+    studio.linked["/via/omen-pc"] = omen
+    # Agents that are not answered would be asked for all along, also as the connections end.
+    studio.agents = []
+    try:
+        phone = again(studio.origin, retry="0.05", credential=CREDENTIAL)
+        assert wait_until(lambda: studio.requests["/api/agents"] == studio.requests["/via/omen-pc/api/agents"] == 1)
+        studio.credential = OTHER_CREDENTIAL
+        studio.told.clear()
+        asked = studio.requests["/api/auth/challenge"]
+        studio.drop()
+        assert wait_until(lambda: studio.requests["/api/auth/challenge"] >= asked + 6)
+        assert studio.told == []
+        phone.do("computers")
+        assert len(phone.until("computers")["computers"]) == 2
+    finally:
+        studio.close()
+        omen.close()
+
+
+def test_offline_telegram_is_never_given_a_point_it_has_passed(client_binary, tmp_path):
+    """It skips what comes at one, so the account's updates go on past the last run's however many those were."""
+    def sequence(phone: Phone, **fields) -> tuple[int, int]:
+        phone.do("sequence", **fields)
+        said = phone.until("sequence")
+        return said["at"], said["missed"]
+
+    first = Phone(client_binary, "offline", tmp_path)
+    reached, _ = sequence(first, steps=5000)
+    first.close()
+    second = Phone(client_binary, "offline", tmp_path)
+    try:
+        begun, missed = sequence(second, after=reached)
+        assert begun > reached and missed == -1
+        # What this run gave is asked for as usual; a Telegram that stands further, as when the kept
+        # points are lost, reads everything again and is gone past.
+        assert sequence(second, after=begun) == (begun, 0)
+        assert sequence(second, after=begun + 9000) == (begun + 9001, -1)
+    finally:
+        second.close()
+
+
+def changed(phone: Phone, change: str, id: str, **fields) -> dict:
+    phone.do("list", change=change, id=id, **fields)
+    return phone.until("list")
+
+
+def test_offline_a_computer_is_one_entry_however_it_is_paired(offline):
+    phone = offline()
+    changed(phone, "pair", "d1", name="Mac Studio", addresses=["http://10.0.0.5:1"], host="h1")
+    # Paired again: known by its permanent id, under its first entry.
+    [entry] = changed(phone, "pair", "d2", name="Studio", addresses=["https://studio.example"], host="h1")["computers"]
+    assert entry == {"id": "d1", "name": "Studio", "routes": [["https://studio.example", "d1"]]}
+
+    # An entry from before the permanent id says who it is only when it connects.
+    changed(phone, "pair", "d3", name="Omen", addresses=["http://10.0.0.6:1"])
+    changed(phone, "pair", "d4", name="Omen", addresses=["https://omen.example"], host="h2")
+    said = changed(phone, "learn", "d3", host="h2")
+    assert said["gone"] == ["d4"] and [item["id"] for item in said["computers"]] == ["d1", "d3"]
+    assert [base for base, _ in said["computers"][1]["routes"]] == ["http://10.0.0.6:1", "https://omen.example"]
+
+
+def test_offline_the_newer_credential_goes_to_the_older_entry(offline):
+    phone = offline()
+    changed(phone, "pair", "d1", addresses=["http://10.0.0.5:1"])
+    changed(phone, "learn", "d1", host="h1")
+    changed(phone, "pair", "d2", addresses=["http://10.0.0.9:1"])
+    said = changed(phone, "learn", "d2", host="h1")
+    assert (said["gone"], said["moved"]) == (["d2"], ["d2", "d1"])
+    assert [item["id"] for item in said["computers"]] == ["d1"]
+
+
+def test_offline_linked_computers_come_and_go_with_the_one_they_are_linked_to(offline):
+    phone = offline()
+    machines = [{"id": "omen", "name": "Omen", "host": "h2"}, {"id": "lab", "name": "Lab", "host": "h3"}]
+    changed(phone, "pair", "d1", addresses=["https://one.example"], host="h1")
+    said = changed(phone, "link", "d1", machines=machines)
+    assert [(item["id"], item["routes"]) for item in said["computers"][1:]] == [
+        ("via-h2", [["https://one.example/via/omen", "d1"]]), ("via-h3", [["https://one.example/via/lab", "d1"]])]
+
+    # A direct way comes before the passage, and ends without it being lost.
+    said = changed(phone, "pair", "d2", addresses=["https://omen.example"], host="h2")
+    assert said["computers"][1]["routes"] == [["https://omen.example", "via-h2"], ["https://one.example/via/omen", "d1"]]
+    said = changed(phone, "refuse", "via-h2")
+    assert said["gone"] == [] and said["computers"][1]["routes"] == [["https://one.example/via/omen", "d1"]]
+
+    # One the person removed stays away; the others follow the list.
+    assert changed(phone, "remove", "via-h3")["gone"] == ["via-h3"]
+    assert [item["id"] for item in changed(phone, "link", "d1", machines=machines)["computers"]] == ["d1", "via-h2"]
+    assert changed(phone, "link", "d1", machines=[])["gone"] == ["via-h2"]
+    # Linked again after its own list no longer had it, it is new.
+    said = changed(phone, "link", "d1", machines=machines)
+    assert [item["id"] for item in said["computers"]] == ["d1", "via-h2", "via-h3"]
+    phone.do("gone with", id="d1")
+    assert sorted(phone.until("gone with")["ids"]) == ["via-h2", "via-h3"]
+    assert sorted(changed(phone, "refuse", "d1")["gone"]) == ["d1", "via-h2", "via-h3"]
+
+
+def test_offline_a_removed_computer_stays_away_from_every_list_that_has_it(offline):
+    """Two paired computers list it, and one of the lists arrives without it."""
+    phone = offline()
+    lab = [{"id": "lab", "name": "Lab", "host": "h3"}]
+    for id_, host in (("d1", "h1"), ("d2", "h2")):
+        changed(phone, "pair", id_, addresses=[f"https://{id_}.example"], host=host)
+        changed(phone, "link", id_, machines=lab)
+    # Reached through the other one, it does not leave with one of them.
+    phone.do("gone with", id="d1")
+    assert phone.until("gone with")["ids"] == []
+    changed(phone, "remove", "via-h3")
+
+    def after(id_: str, machines: list) -> list[str]:
+        return [item["id"] for item in changed(phone, "link", id_, machines=machines)["computers"]]
+
+    assert after("d1", []) == ["d1", "d2"]
+    assert after("d2", lab) == ["d1", "d2"]
+    assert after("d1", lab) == ["d1", "d2", "via-h3"]
+    # Paired itself it is wanted again.
+    changed(phone, "remove", "via-h3")
+    changed(phone, "pair", "d3", addresses=["https://lab.example"], host="h3")
+    assert after("d2", lab) == ["d1", "d2", "d3"]
+
+
+@pytest.mark.parametrize("text, addresses", [
+    ("http://10.0.0.5:18100/#pair=abc&via=https%3A%2F%2Fmac.example", ["http://10.0.0.5:18100", "https://mac.example"]),
+    ("https://mac.example#pair=abc", ["https://mac.example"]),
+    ("https://openprogram.io/pair.html#link=http%3A%2F%2F10.0.0.5%3A18100%2F%23pair%3Dabc", ["http://10.0.0.5:18100"]),
+    ("https://blog.example/post#pair=abc", None),
+    ("https://blog.example/?a=1#pair=abc", None),
+    ("https://openprogram.io/#pair=abc", None),
+    ("https://openprogram.io/pair.html#link=https%3A%2F%2Fopenprogram.io%2F%23pair%3Dabc", None),
+    ("https://user@mac.example/#pair=abc", None),
+    ("tg://login?token=abc", None),
+])
+def test_offline_only_a_computers_own_address_is_a_pairing_link(offline, text, addresses):
+    phone = offline()
+    phone.do("pairing link", text=text)
+    said = phone.until("pairing link")
+    if addresses is None:
+        assert "not an OpenProgram pairing code" in said["refusal"]
+    else:
+        assert (said["addresses"], said["code"]) == (addresses, "abc")
+
+
+@pytest.mark.parametrize("language, again, local", [("en", "pairs with Mac again", "Local Network"), ("zh-Hans", "与 Mac 重新配对", "本地网络")])
+def test_offline_a_pairing_link_says_where_it_leads_before_it_is_used(offline, language, again, local):
+    phone = offline(language=language)
+    changed(phone, "pair", "d1", name="Mac", addresses=["http://10.0.0.5:18100"])
+    phone.do("pairing link", text="http://10.0.0.5:18100/#pair=abc")
+    said = phone.until("pairing link")
+    assert "http://10.0.0.5:18100" in said["question"] and again in said["question"]
+    assert "10.0.0.5:18100" in said["unreachable"] and local in said["unreachable"]
+    phone.do("pairing link", text="https://other.example/#pair=abc")
+    said = phone.until("pairing link")
+    assert said["question"] == "https://other.example" and local not in said["unreachable"]
+
+
+@pytest.mark.parametrize("state, done, asked", [
+    ("paired", True, ["/api/auth/devices/old", "/api/auth/devices/gone"]), ("revoked", True, []), (None, False, [])])
+def test_offline_a_credential_no_longer_used_is_ended_at_its_computer(offline, state, done, asked):
+    """Only at the computer that proves it gave the credential; None: another device is at its address."""
+    deleted: list[tuple[str, str]] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            own = CREDENTIAL if state else OTHER_CREDENTIAL
+            self._answer(200, json.dumps(proof(own, self.path, state or "paired")).encode())
+
+        def do_DELETE(self):
+            deleted.append((self.path, self.headers["Authorization"]))
+            self._answer(404 if self.path.endswith("gone") else 204)
+
+        def _answer(self, status: int, body: bytes = b""):
+            self.send_response(status)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        phone = offline(credential=CREDENTIAL)
+        phone.do("revoke", at=f"http://127.0.0.1:{server.server_port}", devices=["old", "gone"])
+        assert phone.until("revoked")["done"] is done
+        assert deleted == [(path, f"Bearer {CREDENTIAL}") for path in asked]
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def marks(phone: Phone) -> dict[str, dict]:
+    phone.do("marks")
+    return {mark["row"]: mark for mark in phone.until("marks")["marks"]}
+
+
+def test_offline_a_mixed_list_names_the_computer_of_each_conversation(offline, tmp_path):
+    lists(tmp_path, "one", "git:host/a/b", "c", "d")
+    lists(tmp_path, "two", "git:host/a/b", "e")
+    phone = offline("repeat_send")
+    # With one computer nothing is named.
+    assert marks(phone) == {}
+    phone.do("add", id="two")
+    [row] = rows(phone)
+    mark = marks(phone)[f"p{row['channel']}"]
+    assert mark["name"] == "one, two"
+    assert mark["names"] == {str(chat["topic"]): chat["computer"] for chat in row["chats"]}
+    # Neither has opened a connection.
+    assert all(mark["subtitles"][str(chat["topic"])].startswith(f"{chat['computer']} is not connected") for chat in row["chats"])
+    assert mark["choices"] == ["one", "two"]
+    # One line of the panel under the other: "Runs on", "two · not connected".
+    assert (mark["title"], mark["new"]) in {("Runs on", f"{name} · not connected") for name in ("one", "two")}
+
+    # Apart again, both have one name: the title says which computer it is of.
+    projects_of(phone, "two", "", "e")
+    apart = rows(phone)
+    assert [found["name"] for found in apart] == ["Project · one", "Project · two"]
+    for found in apart:
+        mark = marks(phone)[f"p{found['channel']}"]
+        assert mark["name"] == ", ".join(found["computers"])
+        assert set(mark["names"].values()) == set(found["computers"])
+        assert mark["choices"] == [] and mark["new"].startswith(f"{mark['name']} · not connected")
+
+
+def tabs(phone: Phone) -> dict:
+    phone.do("tabs")
+    return phone.until("tabs")
+
+
+def test_offline_each_computer_is_a_tab_over_the_projects(offline, tmp_path):
+    lists(tmp_path, "one", "git:host/a/b", "c")
+    lists(tmp_path, "two", "git:host/a/b", "e")
+    phone = offline("repeat_send")
+    assert tabs(phone)["tabs"] == []
+    phone.do("add", id="two")
+    [row] = rows(phone)
+    both = tabs(phone)
+    # The project of two computers is one row, in the tab of each.
+    assert [(tab["title"], tab["channels"]) for tab in both["tabs"]] == [
+        ("one", [row["channel"]]), ("two", [row["channel"]])]
+    assert len({tab["id"] for tab in both["tabs"]}) == 2 and min(tab["id"] for tab in both["tabs"]) > 1
+
+    projects_of(phone, "two", "", "e")
+    [first, second] = rows(phone)
+    apart = tabs(phone)
+    assert [tab["channels"] for tab in apart["tabs"]] == [[first["channel"]], [second["channel"]]]
+    # A tab keeps its number, and Telegram is told that its content is another.
+    assert [tab["id"] for tab in apart["tabs"]] == [tab["id"] for tab in both["tabs"]]
+    assert apart["again"] > both["again"]
+
+
+def test_offline_a_tab_counts_the_unread_chats_of_its_own_computer(offline, tmp_path):
+    lists(tmp_path, "one", "git:host/a/b", "c")
+    lists(tmp_path, "two", "git:host/a/b", "e")
+    held = support(tmp_path) / "computers" / "two" / "lists.json"
+    content = json.loads(held.read_text(encoding="utf-8"))
+    content["sessions"][0]["unread"] = True
+    held.write_text(json.dumps(content), encoding="utf-8")
+    phone = offline("repeat_send")
+    phone.do("add", id="two")
+    [row] = rows(phone)
+    ids = {tab["title"]: tab["id"] for tab in tabs(phone)["tabs"]}
+    # The row has one number; only the tab of the chat's computer counts it.
+    assert marks(phone)[f"p{row['channel']}"]["unread"] == [ids["two"]]
+
+
+def test_offline_a_chat_keeps_the_colour_of_its_icon_on_another_phone(client_binary, tmp_path):
+    def colours() -> list[int]:
+        phone = Phone(client_binary, ["--offline", "repeat_send"], tmp_path)
+        try:
+            phone.do("colour", chat="c")
+            return phone.until("colour")["colours"]
+        finally:
+            phone.close()
+
+    lists(tmp_path, "one", None, "x", "c")
+    before = colours()
+    assert before[0] == before[1]
+    # The phone forgets the numbers it gave, and the computer gives another beginning.
+    for file in support(tmp_path).glob("telegram-*"):
+        file.unlink()
+    held = support(tmp_path) / "computers" / "one" / "lists.json"
+    content = json.loads(held.read_text(encoding="utf-8"))
+    for place, row in enumerate(content["sessions"]):
+        row["created_at"] += 7 + place
+    held.write_text(json.dumps(content), encoding="utf-8")
+    assert colours() == before
+
+
+@pytest.mark.parametrize(("language", "thought", "into"), [
+    ("en", "Inspecting the lock in auth.py", ""),
+    ("en", "检查 auth.py 中的限流中间件", "en"),
+    ("en", "Je vais regarder le fichier et corriger la fonction qui compte les demandes.", "en"),
+    ("zh-Hans", "检查 openprogram/interfaces/server/auth.py 中的限流中间件与存储锁逻辑", ""),
+    ("zh-Hans", "Inspecting the lock in auth.py", "zh"),
+])
+def test_offline_only_a_thought_in_another_language_is_offered_translated(offline, language, thought, into):
+    phone = offline("repeat_send", language=language)
+    phone.do("thought", text=thought)
+    assert phone.until("thought")["into"] == into
+
+
+def test_a_computer_without_lists_has_its_tab_and_takes_it_along(again, tmp_path):
+    lists(tmp_path, "one", None, "c")
+    phone = again(NOWHERE)
+    phone.do("computer", id="two", origin=NOWHERE)
+    assert wait_until(lambda: len(tabs(phone)["tabs"]) == 2)
+    both = tabs(phone)
+    assert [(tab["title"], len(tab["channels"])) for tab in both["tabs"]] == [("one", 1), ("two", 0)]
+    assert both["again"] == 1
+    phone.do("forget", id="two")
+    assert wait_until(lambda: tabs(phone)["tabs"] == [])
+    assert tabs(phone)["again"] == 2
+
+
+def test_a_new_conversation_runs_where_the_person_wrote_last(again, tmp_path):
+    """The choice does not change by itself, not even as its computer goes away."""
+    workers = [Worker(lambda cmd, number: [ack(cmd)]) for _ in range(2)]
+    for worker, updated in zip(workers, (5.0, 9.0), strict=True):
+        worker.same_as = "git:host/a/b"
+        worker.rows = {"c": {"updated_at": updated}}
+
+    def home() -> str:
+        phone.do("home", channel=rows(phone)[0]["channel"])
+        return phone.until("home")["computer"]
+
+    try:
+        phone = again([worker.origin for worker in workers])
+        assert wait_until(lambda: len(rows(phone)) == 1 and home() == "two"), "the newest conversation"
+        phone.do("choose", on="one", channel=rows(phone)[0]["channel"])
+        assert home() == "one"
+        workers[1].push({"type": "session_updated", "data": {"id": "c", "updated_at": 90.0}})
+        workers[0].close()
+        assert wait_until(lambda: marks(phone)[f"p{rows(phone)[0]['channel']}"]["new"].startswith("one · not connected"))
+        assert home() == "one"
+        assert wait_until(lambda: all(kept(tmp_path, "lists.json", computer) for computer in ("one", "two")))
+        phone.close()
+        # The next run knows it, before any computer has answered.
+        phone = again([NOWHERE, NOWHERE])
+        assert home() == "one"
+    finally:
+        for worker in workers:
+            worker.close()
+
+
+def test_a_message_waits_for_an_absent_computer_as_long_as_it_may(connect, again, tmp_path):
+    phone, server = connect(lambda cmd, number: [])
+    assert wait_until(lambda: kept(tmp_path, "lists.json"))
+    phone.close()
+    server.close()
+
+    phone = again(NOWHERE, wait_limit=2.0)
+    begun = time.monotonic()
+    phone.do("send", chat="c", text="hello", random=7, **{"as": "m"})
+    phone.do("send", chat="c", text="deleted", random=8, **{"as": "n"})
+    assert phone.shown()["waiting"] == 2
+    phone.do("withdraw", random=8)
+    assert phone.shown()["waiting"] == 1
+    phone.until("sent", **{"as": "m"}, taken=False)
+    # The second it began to wait counts whole.
+    assert time.monotonic() - begun >= 1.0
+    assert "24" in phone.until("alert")["text"]
+    assert phone.shown()["waiting"] == 0
+    phone.close()
+
+    # Neither goes out when the computer is back.
+    worker = Worker(lambda cmd, number: [ack(cmd)])
+    try:
+        phone = again(worker.origin)
+        phone.do("read", chat="c")
+        phone.until("read", found=True)
+        assert worker.chats == []
+    finally:
+        worker.close()
+
+
+def test_a_read_mark_says_what_the_phone_had_seen(connect):
+    phone, server = connect(lambda cmd, number: [], capabilities=("read_up_to",))
+    server.push({"type": "session_updated", "data": {"id": "c", "unread": True, "unread_at": 12.5}})
+    assert wait_until(lambda: phone.shown()["unread"])
+    phone.do("mark read", chat="c")
+    assert wait_until(lambda: server.marked)
+    assert server.marked == [{"action": "mark_session_read", "session_id": "c", "read_up_to": 12.5}]
+
+
+# What a change costs: the phone shows many chats, and one of them changes.
+
+
+def reply(number: int, text: str) -> dict:
+    asked = turn(number, f"question {number}")
+    asked["rows"].append({"id": f"a{number}", "role": "assistant", "content": text, "timestamp": 6.0, "status": "completed",
+                          "blocks": [{"type": "text", "text": text}]})
+    return asked
+
+
+def pushed(phone: Phone) -> dict:
+    phone.do("pushed")
+    return phone.until("pushed")
+
+
+def test_a_failed_reply_says_why(connect):
+    """The transcript keeps the reason beside what the reply says, which may be nothing."""
+    turns = [reply(0, ""), reply(1, "Half of it")]
+    for turn_of in turns:
+        turn_of["rows"][-1].update(status="error", errorDetail="[error] ValueError: no such model")
+    turns[0]["rows"][-1]["blocks"] = []
+    phone, _server = connect(lambda cmd, number: [], turns=turns, revision=1)
+    phone.do("read", chat="c")
+    phone.until("read", found=True)
+    said = "\N{WARNING SIGN}\N{VARIATION SELECTOR-16} ValueError: no such model"
+    assert texts(phone.shown("c")) == ["question 0", said, "question 1", f"Half of it\n\n{said}"]
+
+
+def test_a_change_of_one_chat_costs_work_for_that_one(connect):
+    phone, server = connect(lambda cmd, number: [], turns=[reply(number, f"answer {number}") for number in range(30)], revision=1)
+    for number in range(40):
+        server.push({"type": "session_updated", "data": {
+            "id": f"n{number}", "title": "Imported", "created_at": 3.0, "updated_at": 4.0 + number}})
+    assert wait_until(lambda: "gone" not in phone.shown("n39"))
+    phone.do("told")
+    phone.until("told")
+    pushed(phone)
+
+    server.push({"type": "session_updated", "data": {"id": "n7", "title": "Imported", "preview": "later", "updated_at": 90.0}})
+    seen: list[dict] = []
+    assert wait_until(lambda: seen.append(pushed(phone)) or seen[-1]["messages"])
+    assert [message["text"] for message in seen[-1]["messages"]] == ["later"]
+    assert seen[-1]["cost"] == {"formats": 0, "touched": ["n7"]}
+
+    # The 31st answer of a chat is formatted; the 30 before it were, and stay as they are.
+    server.write(reply(30, "answer 30"))
+    assert wait_until(lambda: seen.append(pushed(phone)) or seen[-1]["messages"])
+    assert [message["text"] for message in seen[-1]["messages"]] == ["question 30", "answer 30"]
+    assert seen[-1]["cost"] == {"formats": 1, "touched": ["c"]}
+
+
+HELD = 10  # `TelegramWorld.held`
+
+
+def numbers(phone: Phone, chat: str) -> dict[str, int]:
+    phone.do("messages", chat=chat)
+    return {message["text"]: message["id"] for message in phone.until("messages")["messages"]}
+
+
+def visited(phone: Phone, *chats: str) -> None:
+    """The person looks at each of these conversations."""
+    for chat in chats:
+        phone.do("read", chat=chat)
+        phone.until("read", found=True)
+        phone.do("open", chat=chat)
+        phone.do("close", chat=chat)
+
+
+@pytest.fixture
+def released(connect):
+    """A phone that let the turns of ``n0`` go, whose six turns Telegram has. The computer gives them two at a time."""
+    phone, server = connect(lambda cmd, number: [], turns=[reply(number, f"answer {number}") for number in range(6)], revision=1)
+    for number in range(HELD + 1):
+        server.push({"type": "session_updated", "data": {
+            "id": f"n{number}", "title": "Imported", "created_at": 3.0, "updated_at": 7.0}})
+    assert wait_until(lambda: "gone" not in phone.shown(f"n{HELD}"))
+    visited(phone, "n0")
+    before = numbers(phone, "n0")
+    assert len(before) == 12
+    visited(phone, *(f"n{number}" for number in range(1, HELD + 1)))
+    assert phone.shown("n0")["turns"] == []
+    pushed(phone)
+    server.newest = 2
+    return phone, server, before
+
+
+def test_a_chat_let_go_keeps_its_messages_and_has_the_new_ones_when_it_is_opened(released):
+    phone, server, before = released
+    server.turns = [*server.turns[:1], reply(1, "written anew"), *server.turns[2:], reply(6, "answer 6")]
+    server.push({"type": "session_updated", "data": {"id": "n0", "preview": "question 6", "updated_at": 90.0}})
+    seen: list[dict] = []
+    assert wait_until(lambda: seen.append(pushed(phone)) or seen[-1]["messages"])
+    # The list's line comes after what Telegram has, and nothing was read for it.
+    assert [message["text"] for message in seen[-1]["messages"]] == ["question 6"]
+    assert seen[-1]["gone"] == []
+    reads = server.reads["load_session"]
+    phone.do("open", chat="n0")
+    assert wait_until(lambda: seen.append(pushed(phone)) or phone.shown("n0")["turns"] and len(phone.shown("n0")["turns"]) >= 6)
+    seen.append(pushed(phone))
+    came = [(message["kind"], message["text"]) for part in seen for message in part["messages"]]
+    # What is new, and the turn before the newest ones that is another now.
+    assert ("new", "question 6") in came and ("edit", "written anew") in came
+    assert not [gone for part in seen for gone in part["gone"] if gone in before.values()]
+    now = numbers(phone, "n0")
+    assert {text: number for text, number in now.items() if text in before} == {
+        text: number for text, number in before.items() if text in now}
+    assert server.reads["load_session"] > reads
+
+
+def test_a_chat_let_go_is_as_telegram_has_it_with_the_computer_off(released):
+    phone, server, before = released
+    server.close()
+    phone.until("reachable", open=False)
+    phone.do("open", chat="n0")
+    phone.do("send", chat="n0", text="later", **{"as": "m"})
+    assert wait_until(lambda: phone.shown("n0")["waiting"] == 1)
+    assert pushed(phone)["gone"] == []
+
+
+@pytest.mark.parametrize("last", ["a later reply", "**answer** 0"])
+def test_a_reply_of_the_same_second_is_another_message_after_the_app_was_closed(connect, again, last):
+    """The list counts in seconds. Its line is the message Telegram has only where the words are that message's."""
+    told = {"title": "Read", "preview": "question 0", "created_at": 3.0, "updated_at": 7.0}
+    phone, server = connect(lambda cmd, number: [], turns=[reply(0, "**answer** 0")], revision=1)
+    server.rows["c"] = {**told, "last": {"role": "assistant", "text": "answer 0"}}
+    server.push({"type": "session_updated", "data": {"id": "c", **server.rows["c"]}})
+    assert wait_until(lambda: phone.shown("c")["title"] == "Read")
+    visited(phone, "c")
+    before = numbers(phone, "c")
+    phone.close()
+
+    server.rows["c"] = {**told, "last": {"role": "assistant", "text": last.replace("*", "")}}
+    phone = again(server.origin)
+    now: list[dict[str, int]] = []
+    assert wait_until(lambda: now.append(numbers(phone, "c")) or list(now[-1]) == [last.replace("*", "")]), now
+    assert (now[-1].popitem()[1] == before["**answer** 0"]) == (last == "**answer** 0")
+    assert not [number for number in pushed(phone)["gone"] if number in before.values()]
+
+
+def test_a_result_of_the_same_length_is_another_one(connect):
+    def used(result: str) -> dict:
+        turn = reply(0, "answer")
+        turn["rows"][1]["blocks"].append({"type": "tool", "tool": "bash", "tool_call_id": "call", "input": "{}", "result": result})
+        return turn
+
+    phone, server = connect(lambda cmd, number: [], turns=[used("one")], revision=1)
+    visited(phone, "c")
+    phone.do("open", chat="c")
+    pushed(phone)
+    server.write(used("two"))
+    seen: list[dict] = []
+    assert wait_until(lambda: seen.extend(pushed(phone)["messages"]) or seen)
+    assert [(message["kind"], message["text"]) for message in seen] == [("edit", "answer")]
+
+
+def test_of_a_reply_that_goes_on_only_the_last_edit_is_kept(connect):
+    phone, server = connect(lambda cmd, number: [], turns=[reply(0, "begun")], revision=1)
+    visited(phone, "c")
+    phone.do("open", chat="c")
+    phone.do("missed")
+    before = phone.until("missed")["pts"]
+    for number in range(5):
+        server.write(reply(0, f"written {number}"))
+        assert wait_until(lambda: texts(phone.shown("c"))[-1] == f"written {number}")
+        assert wait_until(lambda: pushed(phone)["messages"])
+    phone.do("missed", after=before)
+    missed = phone.until("missed")
+    # Of the five edits four went; what is no edit stays.
+    assert missed["count"] >= 1 and missed["pts"] - before - missed["count"] == 4
+    phone.do("free")
+    phone.do("missed", after=before)
+    assert phone.until("missed")["count"] is None
+
+
+def test_a_warning_of_little_memory_lets_go_what_is_not_on_the_screen(connect):
+    phone, server = connect(lambda cmd, number: [], turns=[reply(0, "answer")], revision=1)
+    server.push({"type": "session_updated", "data": {"id": "n0", "title": "Imported", "created_at": 3.0, "updated_at": 7.0}})
+    assert wait_until(lambda: "gone" not in phone.shown("n0"))
+    visited(phone, "n0")
+    phone.do("open", chat="c")
+    phone.do("free")
+    assert phone.shown("n0")["turns"] == []
+    assert texts(phone.shown("c")) == ["question 0", "answer"]
+
+
+def test_a_screen_does_not_wait_for_the_queue_that_answers_telegram(connect):
+    phone, _ = connect(lambda cmd, number: [])
+
+    def known() -> bool:
+        phone.do("keep busy", chat="c", seconds=0)
+        return phone.until("glance")["project"]
+
+    assert wait_until(known)
+    phone.do("keep busy", chat="c", seconds=1)
+    glance = phone.until("glance")
+    assert glance["waited"] < 0.1
+    assert glance["project"] is True and glance["computers"] == ["one"]
+
+
+# -- What the person changes stands until the computer answers -------------
+
+
+def unanswered(home: Path) -> dict:
+    """The changes the phone keeps for the computer."""
+    return kept(home, "own.json").get("changes") or {}
+
+
+def as_shown(phone: Phone, chat: str) -> tuple | None:
+    found = phone.shown(chat)
+    return None if found.get("gone") else (found["title"], found["pinned"])
+
+
+CHANGES = [("rename", {"title": "Mine"}, ("Mine", False)), ("pin", {"pinned": True}, ("Chat", True)), ("delete", {}, None)]
+
+
+@pytest.mark.parametrize(("change", "fields", "after"), CHANGES)
+def test_a_change_made_on_a_silent_socket_is_made_once(slow, tmp_path, change, fields, after):
+    phone, worker = slow
+    worker.reading(False)
+    phone.do(change, chat="c", **fields)
+    assert as_shown(phone, "c") == after
+    assert wait_until(lambda: unanswered(tmp_path))
+    phone.do("wake")
+    phone.until("reachable", open=False)
+    phone.until("reachable", open=True)
+    assert wait_until(lambda: worker.made)
+    assert wait_until(lambda: not unanswered(tmp_path))
+    assert as_shown(phone, "c") == after
+    # What the dead socket still held comes as well, and another connection asks for nothing again.
+    worker.reading(True)
+    worker.drop()
+    phone.until("reachable", open=False)
+    phone.until("reachable", open=True)
+    phone.do("read", chat="far")
+    phone.until("read", found=True)
+    assert len(worker.made) == 1 and len({cmd["request_id"] for cmd in worker.changes}) == 1
+    assert as_shown(phone, "c") == after
+
+
+def test_a_read_mark_made_on_a_silent_socket_arrives(slow):
+    phone, worker = slow
+    worker.rows["c"] = {"unread": True}
+    worker.push({"type": "session_updated", "data": {"id": "c", "unread": True}})
+    assert wait_until(lambda: phone.shown()["unread"])
+    worker.reading(False)
+    phone.do("mark read", chat="c")
+    phone.do("wake")
+    phone.until("reachable", open=False)
+    assert wait_until(lambda: worker.marked)
+    assert worker.marked == [{"action": "mark_sessions_read", "session_ids": ["c"]}]
+    assert not phone.shown()["unread"]
+
+
+def test_changes_made_with_the_computer_off_are_made_by_a_later_run(connect, again, tmp_path):
+    phone, server = connect(lambda cmd, number: [])
+    assert wait_until(lambda: kept(tmp_path, "lists.json"))
+    phone.close()
+    server.close()
+
+    phone = again(NOWHERE)
+    phone.do("rename", chat="c", title="First")
+    phone.do("rename", chat="c", title=" Mine ")
+    phone.do("pin", chat="c", pinned=True)
+    phone.do("delete", chat="far")
+    assert wait_until(lambda: set(unanswered(tmp_path)) == {"c", "far"} and set(unanswered(tmp_path)["c"]) == {"title", "pinned"})
+    assert phone.alerts() == []
+    phone.close()
+
+    phone = again(NOWHERE)
+    assert as_shown(phone, "c") == ("Mine", True) and as_shown(phone, "far") is None
+    phone.close()
+
+    worker = Worker(lambda cmd, number: [])
+    phone = again(worker.origin)
+    try:
+        assert wait_until(lambda: len(worker.made) == 3)
+        assert [(cmd["action"], cmd["session_id"], cmd.get("title"), cmd.get("pinned")) for cmd in worker.changes] == [
+            ("update_session_flags", "c", None, True), ("rename_session", "c", "Mine", None), ("delete_session", "far", None, None)]
+        assert wait_until(lambda: not unanswered(tmp_path))
+        assert as_shown(phone, "c") == ("Mine", True) and as_shown(phone, "far") is None
+    finally:
+        worker.close()
+
+
+@pytest.mark.parametrize("meanwhile", [None, "Theirs"])
+def test_a_change_whose_answer_was_lost_does_not_undo_a_later_one(connect, tmp_path, meanwhile):
+    """The list tells that it was made. Where somebody else has changed it since, the computer does."""
+    phone, server = connect(lambda cmd, number: [])
+    server.leaves = True
+    phone.do("rename", chat="c", title="Mine")
+    phone.until("reachable", open=False)
+    if meanwhile:
+        server.rows["c"]["title"] = meanwhile
+    phone.until("reachable", open=True)
+    assert wait_until(lambda: not unanswered(tmp_path))
+    assert phone.shown()["title"] == server.rows["c"]["title"] == (meanwhile or "Mine")
+    assert len(server.made) == 1 and len(server.changes) == (2 if meanwhile else 1)
+    assert phone.alerts() == []
+
+
+@pytest.mark.parametrize(("code", "reason"), [
+    ("forbidden", "one does not allow this phone to do that."), ("not_saved", "one could not save it.")])
+@pytest.mark.parametrize(("change", "fields", "said"), [
+    ("rename", {"title": "Mine"}, "The chat was not renamed to “Mine”"), ("pin", {"pinned": True}, "“Chat” was not pinned"),
+    ("delete", {}, "“Chat” was not deleted")])
+def test_a_refused_change_is_undone_and_says_why(connect, tmp_path, change, fields, said, code, reason):
+    phone, server = connect(lambda cmd, number: [])
+    server.refuses = code
+    phone.do(change, chat="c", **fields)
+    assert phone.until("alert")["text"] == f"{said}: {reason}"
+    assert as_shown(phone, "c") == ("Chat", False)
+    assert wait_until(lambda: not unanswered(tmp_path))
+    assert len(server.changes) == 1
+
+
+@pytest.mark.parametrize(("change", "fields", "after"), CHANGES)
+def test_an_older_computer_that_does_not_answer_a_change_makes_it(connect, tmp_path, change, fields, after):
+    """The row it sends to everyone is its answer."""
+    phone, server = connect(lambda cmd, number: [])
+    server.current = False
+    phone.do(change, chat="c", **fields)
+    assert wait_until(lambda: server.made)
+    assert wait_until(lambda: kept(tmp_path, "own.json") and not unanswered(tmp_path))
+    assert as_shown(phone, "c") == after
+    server.drop()
+    phone.until("reachable", open=False)
+    phone.until("reachable", open=True)
+    phone.do("read", chat="far")
+    phone.until("read", found=True)
+    assert len(server.changes) == 1 and as_shown(phone, "c") == after
+
+
+# -- A chat that cannot be read --------------------------------------------
+
+
+def messages(phone: Phone, chat: str = "c") -> list[tuple[str, list[str]]]:
+    """What Telegram is given of a chat, below its first message."""
+    phone.do("messages", chat=chat)
+    return [(message["text"], message["buttons"]) for message in phone.until("messages")["messages"]]
+
+
+def failure(reason: str) -> tuple[str, list[str]]:
+    return f"This chat could not be loaded. {reason}", ["Try Again"]
+
+
+@pytest.mark.parametrize(("code", "reason"), [
+    ("session_not_found", "one does not have this chat any more."), ("forbidden", "one does not allow this phone to read it."),
+    ("history_unavailable", "one could not read it (history_unavailable)."), ("", "one did not answer.")])
+def test_a_chat_that_cannot_be_read_says_why_and_is_read_again(slow, code, reason):
+    phone, worker = slow
+    worker.unread = code
+    phone.do("read", chat="c")
+    phone.until("read", found=False)
+    assert messages(phone)[-1] == failure(reason)
+    phone.do("read again", chat="c")
+    assert phone.until("read again")["failure"] == failure(reason)[0]
+
+    worker.unread, worker.turns = None, [turn(1, "hello"), turn(2, "again")]
+    phone.do("read again", chat="c")
+    assert phone.until("read again")["failure"] == ""
+    assert messages(phone) == [("hello", []), ("again", [])]
+
+
+def test_telegram_is_told_every_turn_of_a_chat_it_was_answered_for_with_a_failure(slow):
+    """It does not ask for them: not for the newest, nor for those before."""
+    phone, worker = slow
+    worker.unread = "history_unavailable"
+    phone.do("read", chat="c")
+    phone.until("read", found=False)
+    pushed(phone)
+    worker.unread, worker.newest, worker.turns = None, 2, [turn(number, f"question {number}") for number in range(1, 8)]
+    for number, asked in enumerate(worker.turns):
+        asked["rows"][0]["timestamp"] = 1_600_000_000.0 + number
+    phone.do("read again", chat="c")
+    assert phone.until("read again")["failure"] == ""
+    told = sorted(pushed(phone)["messages"], key=lambda message: message["id"])
+    assert [message["text"] for message in told] == [f"question {number}" for number in range(1, 8)]
+    # Told once: from here on they are Telegram's.
+    phone.do("read again", chat="c")
+    phone.until("read again")
+    assert pushed(phone)["messages"] == []
+
+
+def test_a_chat_without_a_connection_says_so_and_comes_with_the_connection(again, tmp_path):
+    worker = Worker(lambda cmd, number: [], turns=[turn(1, "hello")])
+    worker.session = 503
+    lists(tmp_path, "one", "", "c")
+    try:
+        phone = again(worker.origin, retry="0.2")
+        phone.do("read", chat="c")
+        phone.until("read", timeout=2, found=False)
+        assert messages(phone)[-1] == failure("one is not connected.")
+        worker.session = 204
+        assert wait_until(lambda: messages(phone) == [("hello", [])])
+    finally:
+        worker.close()
+
+
+def test_a_chat_being_read_when_the_connection_ends_is_read_on_the_next(slow):
+    phone, worker = slow
+    worker.unread, worker.turns = "", [turn(1, "hello")]
+    asked = worker.reads["load_session"]
+    phone.do("read", chat="c")
+    assert wait_until(lambda: worker.reads["load_session"] == asked + 1)
+    worker.unread = None
+    worker.drop()
+    phone.until("read", timeout=2, found=True)
+    assert messages(phone) == [("hello", [])]
+
+
+# -- The start -------------------------------------------------------------
+
+
+def test_the_first_answer_is_not_held_up_by_a_computer_that_is_away(client_binary, tmp_path):
+    """Neither with lists kept nor, as after pairing with it, without any."""
+    for lists_kept in (False, True):
+        if lists_kept:
+            lists(tmp_path, "one", "", "c")
+        phone = Phone(client_binary, NOWHERE, tmp_path)
+        try:
+            phone.until("ready", timeout=2)
+            assert bool(rows(phone)) == lists_kept
+        finally:
+            phone.close()
+
+
+def test_the_lists_of_a_computer_that_was_away_at_the_start_come_later(client_binary, tmp_path):
+    worker = Worker(lambda cmd, number: [])
+    worker.session = 503
+    phone = Phone(client_binary, worker.origin, tmp_path, retry="0.1")
+    try:
+        phone.until("ready", timeout=2)
+        assert rows(phone) == []
+        worker.session = 204
+        assert wait_until(lambda: [chat["id"] for row in rows(phone) for chat in row["chats"]])
+    finally:
+        phone.close()
+        worker.close()
+
+
+def test_agents_that_could_not_be_read_are_asked_for_again(again):
+    worker = Worker(lambda cmd, number: [])
+    try:
+        again(worker.origin, retry="0.05")
+        assert wait_until(lambda: worker.requests["/api/agents"] >= 3)
+        assert worker.requests["/ws"] == 1
+    finally:
+        worker.close()
+
+
+def test_no_file_is_decoded_twice_at_the_start(connect, again, tmp_path):
+    phone, server = connect(lambda cmd, number: [], turns=[turn(1, "hello")])
+    phone.do("pin", chat="c", pinned=True)
+    assert wait_until(lambda: kept(tmp_path, "lists.json") and kept(tmp_path, "own.json"))
+    numbers = support(tmp_path) / "telegram-identity.json"
+    assert wait_until(numbers.exists)
+    phone.close()
+    server.close()
+
+    phone = again(NOWHERE)
+    phone.do("decoded")
+    decoded = [(item["type"], item["bytes"]) for item in phone.until("decoded")["all"]]
+    assert len(decoded) == len(set(decoded))
+    assert [size for name, size in decoded if "TelegramIdentity" in name] == [numbers.stat().st_size]
+
+
+# -- What is read of a text -----------------------------------------------
+
+
+@pytest.mark.parametrize(("text", "finished"), [
+    ("One line", ""),
+    ("One.\n\n", ""),
+    ("One.\n\nTwo", "One.\n\n"),
+    ("One.\n\nTwo.\n\nThr", "One.\n\nTwo.\n\n"),
+    ("One.\n\n```\na\n\nb", "One.\n\n"),
+    ("```\na\n\nb\n```\n\nTwo", "```\na\n\nb\n```\n\n"),
+    ("````\n```\n\nb\n```\n\nc", ""),
+    ("- a\n\n- b\n\n  more\n\nEnd", "- a\n\n- b\n\n  more\n\n"),
+    ("1. a\n\n2", ""),
+    ("Ü 👩‍👩‍👧\n\nß", "Ü 👩‍👩‍👧\n\n"),
+])
+def test_offline_the_beginning_of_a_text_that_does_not_change_any_more(offline, text, finished):
+    phone = offline()
+    phone.do("finished", text=text)
+    assert phone.until("finished")["text"] == finished
+
+
+@pytest.mark.parametrize(("markdown", "text", "quotes"), [
+    ("a > b", "a > b", []),
+    ("> one\n> two\n\nYes", "one\ntwo\nYes", ["one\ntwo"]),
+    ("Before\n\n> 👍 one\n>\n> two\n\nAfter", "Before\n\n👍 one\n\ntwo\nAfter", ["👍 one\n\ntwo"]),
+    ("> one\n\nA\n\n> two", "one\nA\n\ntwo", ["one", "two"]),
+])
+def test_offline_quotes_are_read_and_written_as_markdown(offline, markdown, text, quotes):
+    phone = offline()
+    phone.do("quotes", text=markdown)
+    found = phone.until("quotes")
+    assert (found["text"], found["quotes"], found["again"]) == (text, quotes, markdown)
+
+
+# What the message box holds, and what the computer gets of it.
+
+PASTED = """# Plan
+
+- one
+- two `code`
+
+| a | b |
+| - | - |
+| 1 | **2** |
+
+```py
+x = 1  # not_a_heading
+```
+> quoted https://example.com
+"""
+
+
+@pytest.mark.parametrize("text", [PASTED, "x = a*b*c; y = `z`", "word " * 2000 + "end", "  spaces and\ttabs kept"])
+def test_what_is_typed_or_pasted_arrives_character_for_character(connect, text):
+    phone, server = connect(lambda cmd, number: [ack(cmd)])
+    # Telegram marks an address and a command by itself.
+    phone.do("write", chat="c", text=text, entities=[["url", 0, 5], ["command", 2, 6]], **{"as": "m"})
+    phone.until("written", error="")
+    assert [cmd["text"] for cmd in server.chats] == [text]
+
+
+@pytest.mark.parametrize(("text", "entities", "sent"), [
+    ("one two three", [["bold", 4, 3]], "one **two** three"),
+    ("one two three", [["italic", 0, 13], ["bold", 4, 3]], "*one **two** three*"),
+    ("one two", [["bold", 3, 4]], "one **two**"),
+    ("one\ntwo", [["bold", 0, 7]], "**one**\n**two**"),
+    ("a b c", [["strike", 0, 1], ["code", 2, 1], ["link", 4, 1, "https://e.com/x"]], "~~a~~ `b` [c](https://e.com/x)"),
+    ("a", [["link", 0, 1, "https://e.com/x (1)"]], "[a](<https://e.com/x (1)>)"),
+    ("a`b", [["code", 0, 3]], "``a`b``"),
+    ("x", [["code", 0, 1], ["bold", 0, 1]], "**`x`**"),
+    ("see x = 1\ny = 2 there", [["pre", 4, 11, "py"]], "see \n```py\nx = 1\ny = 2\n```\n there"),
+    ("run\nls\n", [["pre", 4, 3, ""], ["bold", 4, 2]], "run\n```\nls\n```\n"),
+    ("they said\nno\nand I", [["quote", 0, 12]], "> they said\n> no\n\nand I"),
+    ("said\nx", [["quote", 0, 6], ["pre", 5, 1, "c"]], "> said\n> ```c\n> x\n> ```"),
+    # Telegram counts in UTF-16 units.
+    ("\U0001f600 \u7c97\u4f53 x", [["bold", 3, 2], ["code", 6, 1]], "\U0001f600 **\u7c97\u4f53** `x`"),
+    ("abcdef", [["bold", 0, 4], ["italic", 2, 4]], "**ab*cd***ef"),
+])
+def test_a_format_that_was_chosen_arrives_as_markdown(connect, text, entities, sent):
+    phone, server = connect(lambda cmd, number: [ack(cmd)])
+    phone.do("write", chat="c", text=text, entities=entities, **{"as": "m"})
+    phone.until("written", error="")
+    assert [cmd["text"] for cmd in server.chats] == [sent]
+
+
+def test_the_caption_of_a_file_arrives_as_markdown(connect):
+    phone, server = connect(lambda cmd, number: [ack(cmd)])
+    phone.do("write", chat="c", text="run ls", entities=[["code", 4, 2]], files=[{"name": "a.txt", "content": "a"}], **{"as": "m"})
+    assert wait_until(lambda: server.chats)
+    assert server.chats[0]["text"] == "run `ls`" and len(server.chats[0]["attachments"]) == 1
+
+
+@pytest.mark.parametrize(("call", "reason"), [
+    ({"text": "later", "at": 2_000_000_000}, "at a set time"),
+    ({"text": "later", "at": 2_000_000_000, "files": [{"name": "a", "content": "a"}]}, "at a set time"),
+    ({"text": "", "rich": "a table"}, "text and files only"),
+    ({"text": "", "files": [{"name": f"{n}", "bytes": 25 << 20} for n in range(3)]}, "64 MB together"),
+])
+def test_what_cannot_be_sent_is_refused_with_a_reason(connect, call, reason):
+    phone, server = connect(lambda cmd, number: [ack(cmd)])
+    phone.do("write", chat="c", **call, **{"as": "m"})
+    phone.until("written", error="MESSAGE_NOT_TAKEN")
+    assert reason in phone.until("alert", popup=True)["text"]
+    assert server.chats == [] and texts(phone.shown()) == []
+
+
+def test_a_file_above_the_limit_is_said_once(connect):
+    phone, _ = connect(lambda cmd, number: [])
+    phone.do("upload", parts=[16 << 20, 16 << 20, 1, 1])
+    assert phone.until("uploaded")["kept"] == [True, True, False, False]
+    assert phone.alerts() == ["exceeded"]
+
+
+def test_an_answer_to_a_message_quotes_it(connect):
+    server_turn = {"id": "t1", "rows": [
+        {"id": "u1", "role": "user", "content": "first", "timestamp": 5.0},
+        {"id": "a1", "role": "assistant", "content": "One.\nTwo.", "timestamp": 6.0}]}
+    phone, server = connect(lambda cmd, number: [ack(cmd)], turns=[server_turn])
+    phone.do("shown messages", chat="c")
+    reply = next(item for item in phone.until("shown messages")["messages"] if item["text"].startswith("One."))
+    phone.do("write", chat="c", text="why?", answers=reply["id"], **{"as": "m"})
+    phone.until("written", error="")
+    assert server.chats[0]["text"] == "> One.\n> Two.\n\nwhy?"
+
+
+@pytest.mark.parametrize(("quote", "sent"), [("Two.", "> Two.\n\nwhy?"), ("x" * 1100, "> " + "x" * 1024 + "\u2026\n\nwhy?")])
+def test_an_answer_to_a_part_of_a_message_quotes_that_part(connect, quote, sent):
+    phone, server = connect(lambda cmd, number: [ack(cmd)], turns=[turn(1, "first")])
+    phone.do("shown messages", chat="c")
+    number = phone.until("shown messages")["messages"][-1]["id"]
+    phone.do("write", chat="c", text="why?", answers=number, quote=quote, **{"as": "m"})
+    phone.until("written", error="")
+    assert server.chats[0]["text"] == sent
+
+
+def test_an_answer_in_another_chat_quotes_the_message(connect):
+    """Telegram's Reply in Another Chat. A project it is answered from is named with it."""
+    phone, server = connect(lambda cmd, number: [ack(cmd)], turns=[turn(1, "first")])
+    server.push({"type": "session_updated", "data": {"id": "n", "title": "Other", "created_at": 3.0, "updated_at": 4.0}})
+    assert wait_until(lambda: "gone" not in phone.shown("n"))
+    phone.do("shown messages", chat="c")
+    number = phone.until("shown messages")["messages"][-1]["id"]
+    phone.do("write", chat="n", text="why?", answers=number, quote="Two.", **{"as": "m"})
+    phone.until("written", **{"as": "m"}, error="")
+    phone.do("write", chat="n", text="and?", answers=number, quote="Two.", **{"from": 1001, "as": "n"})
+    phone.until("written", **{"as": "n"}, error="")
+    assert [(sent["session_id"], sent["text"]) for sent in server.chats] == [("n", "> Two.\n\nwhy?"), ("n", "> Two.\n\nand?")]
+
+
+def test_a_command_opens_its_screen_and_does_not_name_the_chat_it_begins(connect):
+    phone, server = connect(lambda cmd, number: [ack(cmd)])
+    phone.do("write", text="/settings", **{"as": "m"})
+    opened = phone.until("opened", screen="settings")
+    assert opened["title"] == "New chat"
+    phone.do("write", chat=opened["chat"], text="Hello", **{"as": "n"})
+    phone.until("written", **{"as": "n"}, error="")
+    assert [cmd["text"] for cmd in server.chats] == ["Hello"]
+    phone.do("begin topic", title="/files@agent_bot")
+    assert "New chat" in phone.until("topic")["titles"]
+
+
+def test_a_choice_without_an_answer_goes_back_and_is_not_sent_later(connect):
+    """This Worker never answers it."""
+    phone, _ = connect(lambda cmd, number: [], speed=10)
+    phone.do("set", chat="c", kind="permission", value="plan")
+    assert phone.until("settings", pending=True)["permission"] == "plan"
+    # Chosen again before the answer, the last choice is what is sent next.
+    phone.do("set", chat="c", kind="unattended", value=True)
+    assert phone.until("settings", after="permission", pending=True)["permission"] == ""
+    assert phone.until("settings", after="unattended", pending=False)["unattended"] is False
+    assert len([text for text in phone.alerts() if "did not confirm" in text]) == 2
+
+
+def test_the_models_come_as_they_are_read(connect):
+    phone, server = connect(lambda cmd, number: [], speed=10)
+    server.models = {"provider": "used", "models": ["a", "used:b"]}
+    phone.do("models", chat="c")
+    assert phone.until("models")["models"] in ([], ["used:a", "used:b"])
+    assert phone.until("models", complete=True)["models"] == ["used:a", "used:b"]

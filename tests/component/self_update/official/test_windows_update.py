@@ -245,7 +245,8 @@ def test_a_ref_that_is_read_meanwhile_still_moves(tmp_path, write) -> None:
 
 
 def test_a_ref_that_moved_is_refused_at_once(tmp_path, monkeypatch) -> None:
-    monkeypatch.setattr(repository.sys, "platform", "win32")
+    # This module alone: elsewhere the name decides how a process is started.
+    monkeypatch.setattr(repository, "sys", SimpleNamespace(**{**vars(sys), "platform": "win32"}))
     monkeypatch.setattr(repository.time, "sleep", lambda _seconds: pytest.fail("the answer stays the same"))
     git(tmp_path, "init", "-q", "--bare", "--initial-branch=local", ".")
     tree = repository.git_output(tmp_path, "mktree", input="")

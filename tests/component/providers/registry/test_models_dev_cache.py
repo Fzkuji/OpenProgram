@@ -40,6 +40,7 @@ def _reset_cache(tmp_path, monkeypatch):
     # test's safe_client / disk-path patches. Tests that exercise refresh
     # drain the list while those patches still apply (unit disk-cache
     # pattern). Leftover callbacks are dropped, not run after teardown.
+    monkeypatch.delenv("OPENPROGRAM_NO_CATALOGUE_FETCH")
     scheduled: list = []
     monkeypatch.setattr(md, "_disk_cache_path", lambda: tmp_path / "models_dev.json")
     monkeypatch.setattr(

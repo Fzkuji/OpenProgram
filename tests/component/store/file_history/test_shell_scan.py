@@ -177,6 +177,23 @@ def test_a_file_read_in_the_tick_it_was_written_is_read_again(work, counted, mon
     assert counted["open"] == 1
 
 
+def test_files_are_read_for_their_digest_up_to_a_budget(work, monkeypatch):
+    """However many files have the size of one the conversation wrote; those Git has come last, and a later command reads none again."""
+    _checkout(work, {f"tracked/{number}": f"{number:03d}\n" * 25 for number in range(10)})
+    _write(work, {f"new/{number}": f"{number + 100}\n" * 25 for number in range(10)} | {"other": "x"})
+    read = []
+    real = workspace_scan.digest_seen
+    monkeypatch.setattr(workspace_scan, "digest_seen", lambda path, item: read.append(os.path.basename(
+        os.path.dirname(path))) or real(path, item))
+    space = workspace_scan.workspace(work)
+    for _command in range(2):
+        scan = space.scan()
+        space.keep_contents(scan, max_total_bytes=0)
+        space.name_contents(scan, {100}, 1250)
+    assert read == ["new"] * 10 + ["tracked"] * 2
+    assert sum(item.digest is not None for item in scan.files.values()) == 12
+
+
 def test_file_5000_of_a_checkout_goes_back(store, work):
     Session(store, "s")
     text = {f"src/{number // 100:02d}/{number:04d}.txt": f"{number:04d}\n" + "x" * 1000 for number in range(5100)}

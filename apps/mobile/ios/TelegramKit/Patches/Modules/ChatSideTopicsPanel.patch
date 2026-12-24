@@ -1,0 +1,21 @@
+The menu of a pinned tab has no Reorder: a computer keeps that a conversation
+is pinned, and no order of the pinned ones. Nothing else differs from
+Telegram's file.
+
+--- a/Sources/ChatSideTopicsPanel.swift
++++ b/Sources/ChatSideTopicsPanel.swift
+@@ -2169,12 +2169,8 @@
+                                     }
+                                 })
+                             },
+-                            reorder: { [weak self] in
+-                                guard let self else {
+-                                    return
+-                                }
+-                                self.updateIsReordering(isReordering: true)
+-                            },
++                            // A computer keeps that a conversation is pinned, and no order of the pinned ones.
++                            reorder: nil,
+                             onDeleted: { [weak self] in
+                                 guard let self, let component = self.component else {
+                                     return

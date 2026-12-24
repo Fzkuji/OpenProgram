@@ -20,7 +20,9 @@
 #                    an installer patch release (builds installers + layers, same as vX.Y.0).
 #                    For any installer release, main and the tag are pushed and the
 #                    Release workflow is dispatched; it builds the installers,
-#                    the runtime layers and the release page. Once it
+#                    the runtime layers and the release page, while this Mac
+#                    makes the Apple silicon command-line package
+#                    (scripts/release/build-mac-package.sh). Once it
 #                    finished, scripts/release/announce-when-built.sh, left
 #                    running in the background, announces it in channel.json
 #                    and every install offers it; nothing is run by hand.
@@ -30,13 +32,15 @@
 #                    the page with the notes. One whose runtime or shell inputs
 #                    changed needs an installer release (`--full` or vX.(Y+1).0)
 #                    and is refused before anything moves.
-# A release also needs a passed update drill of its code (update-gate.py run).
+# A release also needs a passed update drill of its code (update-gate.py run),
+# or --skip-update-drill with the reason, which the output then shows.
 # Every release also dispatches the website workflow (docs-pages.yml), so the
 # site at project_site.SITE_URL shows the released tree. A sync without a tag
 # leaves the site as it is.
 #
 # Usage: scripts/publishing/publish-github.sh -m "summary" [--source <ref>] [--tag vX.Y.Z[.W]]
 #                                  [--office-archive <file>] [--no-push] [--dry-run]
+#                                  [--skip-update-drill <reason>]
 #   -m         what this sync brings; required when the source differs from main
 #   --source   commit to squash (default: dev)
 #   --tag      release main: needs the version places
@@ -46,6 +50,8 @@
 #              an installer release's local copy of the pinned Office archive:
 #              checked against its pin, and put on the tag's draft release
 #              when neither the newest release nor that draft has it
+#   --skip-update-drill
+#              release code no installation was updated to before, and say why
 #   --no-push  add the sync to local main only
 #   --dry-run  show the sync's message and checks, change nothing
 set -euo pipefail
@@ -57,6 +63,7 @@ summary=""
 source_ref="dev"
 tag=""
 office_archive=""
+skip_drill=""
 push=1
 dry_run=0
 while test "$#" -gt 0; do
@@ -65,6 +72,10 @@ while test "$#" -gt 0; do
     --source) source_ref="${2:-}"; shift 2 ;;
     --tag) tag="${2:-}"; shift 2 ;;
     --office-archive) office_archive="${2:-}"; shift 2 ;;
+    --skip-update-drill)
+      skip_drill="${2:-}"
+      if test -z "$skip_drill"; then printf -- '--skip-update-drill needs the reason\n' >&2; exit 2; fi
+      shift 2 ;;
     --no-push) push=0; shift ;;
     --dry-run) dry_run=1; shift ;;
     *) printf 'unknown argument: %s\n' "$1" >&2; exit 2 ;;
@@ -221,6 +232,10 @@ check_update_drills() {
   if "$python" -B "$repo_root/scripts/release/update-gate.py" check --commit "$source_commit"; then
     return
   fi
+  if test -n "$skip_drill"; then
+    printf 'releasing %s without a passed update drill: %s\n' "$tag" "$skip_drill" >&2
+    return
+  fi
   if test "$dry_run" -eq 1; then
     printf 'a real run would refuse %s here\n' "$tag" >&2
     return
@@ -353,6 +368,7 @@ else
     fi
     printf '\nLocal-Source: %s\n' "$source_commit"
   } >"$message_file"
+  sh scripts/git-hooks/commit-msg "$message_file"
   printf 'sync of %s on top of main %s\n\n' \
     "$(git rev-parse --short "$source_commit")" "${main_head:+$(git rev-parse --short "$main_head")}"
   cat "$message_file"
@@ -409,6 +425,18 @@ if test -n "$tag" && git ls-remote --exit-code --tags origin "refs/tags/$tag" >/
   printf 'GitHub already has the tag %s, and a released tag never moves; nothing was pushed.\n' "$tag" >&2
   exit 1
 fi
+# GitHub often has no Apple silicon machine free, so that command-line package
+# is made here, unless the repository variable gives it back to GitHub. The
+# whole list is asked for, so a variable that is not set differs from no answer.
+mac_on_github="${OPENPROGRAM_RELEASE_MAC_ARM64_ON_GITHUB:-}"
+if test "$builds_installers" -eq 1 && test -z "$mac_on_github"; then
+  mac_on_github="$(gh api --paginate repos/Fzkuji/OpenProgram/actions/variables \
+    --jq '.variables[] | select(.name == "OPENPROGRAM_RELEASE_MAC_ARM64_ON_GITHUB") | .value')" || {
+    printf 'cannot read the repository variables, so whether GitHub makes the Apple silicon package is not known; nothing was pushed.\n' >&2
+    printf 'try again, or say what the variable holds: OPENPROGRAM_RELEASE_MAC_ARM64_ON_GITHUB=false (this Mac makes it) or true\n' >&2
+    exit 1
+  }
+fi
 git log --format='%an %ae %cn %ce%n%B' "$uploading" | check_retired_accounts "the history being uploaded" --stdin
 # Refuse to upload a sync signed by anyone else. The history GitHub
 # already has (the years before 1.0.0, many authors) is not uploaded again.
@@ -439,6 +467,18 @@ if test "$builds_installers" -eq 1; then
   publish_site
   printf 'tagged %s as %s; the Release workflow builds its installers, runtime layers and release page from here.\n' \
     "$short_main" "$tag"
+  release_home="${OPENPROGRAM_RELEASE_HOME:-$HOME/.openprogram-release}"
+  mkdir -p "$release_home"
+  keep_awake=()
+  command -v caffeinate >/dev/null 2>&1 && keep_awake=(caffeinate -i)
+  # The workflow reads the variable in any case and with spaces around it (release-matrix.py).
+  if test "$(printf '%s' "$mac_on_github" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')" != true; then
+    mac_log="$release_home/mac-package-$tag.log"
+    nohup "${keep_awake[@]}" bash "$repo_root/scripts/release/build-mac-package.sh" "$tag" \
+      >>"$mac_log" 2>&1 </dev/null &
+    disown
+    printf 'this Mac makes the Apple silicon command-line package of %s (log: %s)\n' "$tag" "$mac_log"
+  fi
   run=""
   for _ in $(seq 1 30); do
     run="$(gh run list -R Fzkuji/OpenProgram -w release.yml -L 1 --json databaseId --jq '.[0].databaseId // 0')"
@@ -452,11 +492,7 @@ if test "$builds_installers" -eq 1; then
     exit 1
   fi
   # Announced by itself once the run finished; nothing to run afterwards.
-  release_home="${OPENPROGRAM_RELEASE_HOME:-$HOME/.openprogram-release}"
-  mkdir -p "$release_home"
   announce_log="$release_home/announce-$tag.log"
-  keep_awake=()
-  command -v caffeinate >/dev/null 2>&1 && keep_awake=(caffeinate -i)
   nohup "${keep_awake[@]}" bash "$repo_root/scripts/release/announce-when-built.sh" "$tag" "$run" \
     >>"$announce_log" 2>&1 </dev/null &
   disown

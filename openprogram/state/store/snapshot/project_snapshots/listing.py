@@ -44,6 +44,9 @@ class Notes(NamedTuple):
     #: The permission bits most files have, and the files that have others.
     mode: str
     modes: dict[str, tuple[str, ...]]
+    #: The same for the folders, the project's own as ``""``. Empty on Windows, and in a snapshot from before this was noted.
+    folder_mode: str = ""
+    folder_modes: dict[str, tuple[str, ...]] = {}
 
     def knows(self, path: str) -> bool:
         """Whether the snapshot says what was at ``path``: its content, or that nothing was there."""
@@ -55,18 +58,25 @@ class Notes(NamedTuple):
         """The permission bits of the files that do not have :attr:`mode`."""
         return {path: mode for mode, paths in self.modes.items() for path in paths}
 
+    def mode_of_folder(self) -> Callable[[str], int | None]:
+        """A function that returns the permission bits of a folder, where they are known."""
+        others = {path: mode for mode, paths in self.folder_modes.items() for path in paths}
+        return lambda path: int(others.get(path, self.folder_mode), 8) if self.folder_mode and self.knows(path) else None
+
     def as_json(self) -> dict:
-        return {**self._asdict(), "modes": {mode: list(paths) for mode, paths in self.modes.items()}}
+        return self._asdict()
 
     @classmethod
     def from_json(cls, value: dict) -> "Notes":
         return cls(value["left_out"], tuple(value["unread"]), tuple(value["empty"]), value["mode"],
-                   {mode: tuple(paths) for mode, paths in value["modes"].items()})
+                   {mode: tuple(paths) for mode, paths in value["modes"].items()}, value.get("folder_mode", ""),
+                   {mode: tuple(paths) for mode, paths in value.get("folder_modes", {}).items()})
 
 
 class Listing(NamedTuple):
-    #: Each file with its size, its time of change and the time of its record (on Windows, of its making).
-    files: dict[str, tuple[int, int, int]]
+    #: Each file with its size, its time of change, the time of its record (on Windows, of its making)
+    #: and its inode, which is 0 where a folder does not list it, as on Windows.
+    files: dict[str, tuple[int, int, int, int]]
     notes: Notes
     bytes: int
 
@@ -107,8 +117,9 @@ def list_folder(
     """
     base = str(deep_directory(root))
     own = os.path.normcase(own) if own else None
-    files: dict[str, tuple[int, int, int]] = {}
+    files: dict[str, tuple[int, int, int, int]] = {}
     bits: dict[str, int] = {}
+    folder_bits = {"": stat.S_IMODE(os.stat(base).st_mode)} if os.name != "nt" else {}
     left_out: dict[str, str | list] = {}
     unread: list[str] = []
     empty: list[str] = []
@@ -145,6 +156,8 @@ def list_folder(
                             left_out[path] = "folder"
                         else:
                             folders.append(path)
+                            if folder_bits:
+                                folder_bits[path] = stat.S_IMODE(info.st_mode)
                     elif not stat.S_ISREG(info.st_mode):
                         left_out[path] = "special"
                     elif getattr(info, "st_file_attributes", 0) & _NOT_HERE:
@@ -152,7 +165,7 @@ def list_folder(
                     elif info.st_size > MAX_FILE_BYTES and path not in tracked():
                         left_out[path] = ["large", info.st_size, info.st_mtime_ns]
                     else:
-                        files[path] = info.st_size, info.st_mtime_ns, info.st_ctime_ns
+                        files[path] = info.st_size, info.st_mtime_ns, info.st_ctime_ns, info.st_ino
                         bits[path] = stat.S_IMODE(info.st_mode)
                         total += info.st_size
                         if len(files) > max_files or total > max_bytes:
@@ -170,21 +183,27 @@ def list_folder(
     for path in apart:
         info = _ordinary(base, path, linked)
         if info is not None:
-            files[path] = info.st_size, info.st_mtime_ns, info.st_ctime_ns
+            files[path] = info.st_size, info.st_mtime_ns, info.st_ctime_ns, info.st_ino
             bits[path] = stat.S_IMODE(info.st_mode)
             total += info.st_size
     if len(files) > max_files or total > max_bytes:
         raise TooLarge(root)
-    common = Counter(bits.values()).most_common(1)
-    mode = common[0][0] if common else 0o644
-    others: dict[str, list[str]] = {}
-    for path, own_mode in bits.items():
-        if own_mode != mode:
-            others.setdefault(f"{own_mode:04o}", []).append(path)
     return Listing(files, Notes(
-        dict(sorted(left_out.items())), tuple(sorted(unread)), tuple(sorted(empty)), f"{mode:04o}",
-        {each: tuple(sorted(paths)) for each, paths in sorted(others.items())},
+        dict(sorted(left_out.items())), tuple(sorted(unread)), tuple(sorted(empty)),
+        *_most_and_others(bits, "0644"), *_most_and_others(folder_bits, ""),
     ), total)
+
+
+def _most_and_others(bits: dict[str, int], none: str) -> tuple[str, dict[str, tuple[str, ...]]]:
+    """The permission bits most of the paths have, or ``none`` without any, and the paths that have others."""
+    common = Counter(bits.values()).most_common(1)
+    if not common:
+        return none, {}
+    others: dict[str, list[str]] = {}
+    for path, own in bits.items():
+        if own != common[0][0]:
+            others.setdefault(f"{own:04o}", []).append(path)
+    return f"{common[0][0]:04o}", {each: tuple(sorted(paths)) for each, paths in sorted(others.items())}
 
 
 def _ordinary(base: str, path: str, linked: dict[str, bool]) -> os.stat_result | None:

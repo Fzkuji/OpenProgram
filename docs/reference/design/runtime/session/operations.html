@@ -36,6 +36,7 @@
 <tr><th scope="row"><code translate="no">archived=True</code></th><td>Only archived</td></tr>
 <tr><th scope="row">Sidebar payload</th><td>Every row: the client switches active, archived, all without a round trip</td></tr>
 <tr><th scope="row">Archive, WebSocket</th><td><code translate="no">{"action": "update_session_flags", "session_id": ..., "archived": true}</code></td></tr>
+<tr id="repeated-change"><th scope="row">Rename or flag with a <code translate="no">request_id</code></th><td>Answered with <code translate="no">session_rename_result</code> or <code translate="no">session_flags_result</code>: <code translate="no">status</code>, a <code translate="no">code</code> when it failed (<code translate="no">session_not_found</code>, <code translate="no">not_saved</code>, <code translate="no">invalid_request</code>), and the title or flags there are now. The conversation keeps the ids of its last 32 changes; one sent again is answered and changes nothing, so a client whose connection ended before the answer can repeat it without undoing a later change</td></tr>
 <tr><th scope="row">Archive, REST</th><td><code translate="no">POST /api/sessions/archive</code>, <code translate="no">POST /api/sessions/unarchive</code>, body <code translate="no">{"session_id": ...}</code></td></tr>
 <tr><th scope="row">Archive, CLI</th><td><code translate="no">openprogram sessions archive &lt;id&gt;</code>, <code translate="no">openprogram sessions unarchive &lt;id&gt;</code></td></tr>
 <tr><th scope="row">Delete, WebSocket</th><td><code translate="no">{"action": "delete_session", "session_id": ..., "request_id": ...}</code></td></tr>
@@ -51,7 +52,7 @@
 <li>No conversation is read. The list is in <code translate="no">catalog.sqlite</code>; a missing or damaged file is made again from the records by the first list.</li>
 <li>A <code translate="no">running</code> row is shown as <code translate="no">idle</code> and not written back; another process may be running it. Execution recovery is separate, and reads only conversations in which something is unfinished.</li>
 <li>After the first list is served, <a href="storage-consistency.html#registry-sweep">reconciliation</a> looks at what a killed process left.</li>
-<li>Conversations of older versions are <a href="conversation-record.html#conversion">converted</a> in the background.</li>
+<li>Conversations of older versions are <a href="conversation-conversion.html">converted</a> in the background and listed meanwhile. The start does not wait for it.</li>
 </ol>
 <p class="note">A folder without <code translate="no">record.sqlite</code> is no conversation; nothing is moved or removed because of it. There is no expiry and no limit on the number of conversations.</p>
 
@@ -189,7 +190,8 @@
 <tr><th scope="row">Turn start</th><td><code translate="no">running</code></td></tr>
 <tr><th scope="row">Turn ends</th><td><code translate="no">done</code>; <code translate="no">unread</code> unless on screen (a quiet turn leaves the dot)</td></tr>
 <tr><th scope="row">Turn fails</th><td><code translate="no">failed</code>; <code translate="no">unread</code> unless on screen</td></tr>
-<tr><th scope="row">Cancelled, nothing else running</th><td><code translate="no">idle</code></td></tr>
+<tr><th scope="row">Turn stopped</th><td><code translate="no">idle</code>; <code translate="no">unread</code> unless on screen. A reply that was complete before the stop counts as an ended turn</td></tr>
+<tr><th scope="row">Another turn of the conversation is queued or runs</th><td>Stays <code translate="no">running</code> unless the turn failed; the last turn to end writes it. Background work does not count. If a queued turn is stopped before it has a reply, the last reply decides</td></tr>
 <tr><th scope="row">Background turn</th><td>Not written</td></tr>
 </tbody>
 </table>

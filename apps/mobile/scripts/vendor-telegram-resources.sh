@@ -46,7 +46,8 @@ if [[ ! -s "$chinese" ]]; then
   mv "$chinese.part" "$chinese"
 fi
 python3 "$here/scripts/telegram_strings.py" "$chinese" \
-  "$here/ios/TelegramKit/Strings.zh-Hans.overrides" "$app/Localizable.zh-Hans.strings"
+  "$here/ios/TelegramKit/Strings.zh-Hans.overrides" "$app/Localizable.zh-Hans.strings" \
+  "$top/Telegram/Telegram-iOS/en.lproj/Localizable.strings"
 mkdir -p "$app/Base.lproj"
 cp "$top/Telegram/Telegram-iOS/Base.lproj/LaunchScreen.xib" "$app/Base.lproj/"
 resource Telegram/Telegram-iOS/Icons.xcassets

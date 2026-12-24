@@ -30,16 +30,29 @@ fallback for anything the Worker does not name:
   conversations and forward actions on them here
   (``remote_machines``); a Worker that does not name it is not connected.
 
-``host`` is the computer the Worker runs on: its ``name`` as its owner set
-it, and its ``system`` (``windows``, ``macos``, ``linux``). Another
-computer's Worker shows both.
+* ``read_up_to``: a read mark may carry the time it reads up to
+  (``state/store/session/read_marks.py``); a Worker that does not name it
+  takes every mark as reading everything;
+* ``machine_passage``: a computer paired with this one is reached through it
+  at ``/via/<machine>`` (``remote_machines/passage.py``).
+
+``host`` is the OpenProgram the Worker serves: its ``name`` (the computer's,
+as its owner set it, with the profile when it is not the usual one), its
+``system`` (``windows``, ``macos``, ``linux``), and two permanent ids. ``id``
+is this OpenProgram's: a client knows it again by this after a restart, an
+update, another address or a new pairing. ``machine`` is the computer's, the
+same for every profile on it. ``id`` holds both the profile's identity
+(``owner.json``) and the computer, so a data folder copied to another
+computer is another OpenProgram there.
 
 ``protocol`` is the highest history protocol the Worker serves (a client
 asks for one with ``history_version`` on ``load_session``).
 """
 from __future__ import annotations
 
+import hashlib
 from typing import Any
+
 from openprogram.host._platform.environment import package_version
 
 #: The name a Worker gives itself.
@@ -55,22 +68,43 @@ CHAT_CAPABILITIES = ("structured_output", "error_kind", "turn_overrides", "wire_
 #: What another computer's Worker relies on to list and forward here.
 REMOTE_CAPABILITY = "remote_machine"
 
+#: What a client that shows several computers relies on.
+COMPUTER_CAPABILITIES = ("read_up_to", "machine_passage")
+
 # The longest name or version a client may give; anything else is dropped.
 _FIELD_LIMIT = 64
+
+
+def host_identity() -> dict[str, str]:
+    """The ``host`` of this Worker: ``id``, ``machine``, ``name`` and ``system``."""
+    from openprogram.host.machines import here
+    from openprogram.runtime.permissions.authority import owner_principal_id
+    from openprogram.state.paths import get_active_profile
+
+    machine = here.hardware_id()
+    name, profile = here.own_name(), get_active_profile()
+    if name and profile:
+        name = f"{name} ({'Dev' if profile.lower() == 'dev' else profile})"
+    return {
+        "id": hashlib.sha256(f"openprogram/worker/{owner_principal_id()}/{machine}".encode()).hexdigest()[:32],
+        "machine": machine,
+        "name": name,
+        "system": here.own_system(),
+    }
 
 
 def server_identity() -> dict[str, Any]:
     """Who this Worker is: ``name``, ``version``, ``protocol``, the
     ``capabilities`` a client may rely on, sorted, and its ``host``."""
-    from openprogram.host.machines import here
     from openprogram.runtime.execution.control.submission import CONTROL_CAPABILITIES
 
     return {
         "name": SERVER_NAME,
         "version": package_version(),
         "protocol": HISTORY_PROTOCOL,
-        "capabilities": sorted({*CONTROL_CAPABILITIES, *CHAT_CAPABILITIES, REMOTE_CAPABILITY}),
-        "host": {"name": here.own_name(), "system": here.own_system()},
+        "capabilities": sorted({*CONTROL_CAPABILITIES, *CHAT_CAPABILITIES, *COMPUTER_CAPABILITIES,
+                                REMOTE_CAPABILITY}),
+        "host": host_identity(),
     }
 
 
@@ -85,5 +119,5 @@ def client_identity(cmd: Any) -> dict[str, str] | None:
     return identity if "name" in identity else None
 
 
-__all__ = ["CHAT_CAPABILITIES", "HISTORY_PROTOCOL", "REMOTE_CAPABILITY", "SERVER_NAME", "client_identity",
-           "server_identity"]
+__all__ = ["CHAT_CAPABILITIES", "COMPUTER_CAPABILITIES", "HISTORY_PROTOCOL", "REMOTE_CAPABILITY", "SERVER_NAME",
+           "client_identity", "host_identity", "server_identity"]

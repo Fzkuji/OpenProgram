@@ -18,6 +18,7 @@ from openprogram.models.providers.types import (
     AssistantMessage, EventDone, EventStart, Model, SimpleStreamOptions,
 )
 from openprogram.models.providers.failures.errors import LLMError
+from tests.support.provider_waits import no_provider_waits
 
 P = "testprov"
 
@@ -31,17 +32,13 @@ def store(tmp_path, monkeypatch):
     sessions = SessionStore(tmp_path / "sessions")
     monkeypatch.setattr("openprogram.state.store.session.session_store.shared._default_store",
                         sessions, raising=False)
-    monkeypatch.setattr(credential_failover.asyncio, "sleep", _no_sleep)
+    value.waited = no_provider_waits(monkeypatch)
     selection.forget_bindings()
     value.sessions = sessions
     yield value
     selection.forget_bindings()
     set_store_for_testing(None)
     set_credential_provider_for_testing(None)
-
-
-async def _no_sleep(_s):
-    return None
 
 
 def _key(store: AuthStore, label: str, *, value: str = "", provider: str = P) -> Credential:
@@ -249,7 +246,7 @@ def test_a_short_retry_after_is_waited_out_on_the_same_key(store):
     a, _b = _key(store, "a"), _key(store, "b")
     seen: list[str] = []
     _run(_attempt({"a": [_Http(429, retry_after=2)]}, seen))
-    assert seen == ["a", "a"]
+    assert seen == ["a", "a"] and store.waited == [2]
     assert _row(store, a).status == "ready"
 
 
@@ -367,6 +364,7 @@ def test_a_server_error_is_retried_on_the_same_key(store):
     seen: list[str] = []
     _run(_attempt({"a": [_Http(503, "overloaded"), _Http(502)]}, seen))
     assert seen == ["a", "a", "a"] and _row(store, a).status == "ready"
+    assert len(store.waited) == 2 and 0 < store.waited[0] < store.waited[1] <= 8
 
 
 def test_a_server_error_after_two_retries_is_the_callers(store):

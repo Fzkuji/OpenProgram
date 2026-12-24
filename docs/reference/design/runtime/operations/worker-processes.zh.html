@@ -7,6 +7,7 @@
 <p>这些部件都不新；缺的是原来的 Worker 把它们全放在一个 Python 进程里做。</p>
 
 <h2 id="why">取代了什么</h2>
+<p>表中数字测于对话还是一份日志和许多文件的时候，早于现在的<a href="../session/conversation-record.html">对话记录</a>。作为对照，用 <code translate="no">scripts/testing/worker_responsiveness.py</code> 在负载 6 到 19 的 Mac 上、3,000 个对话都是记录时测得：5.7 秒开始监听，再过 2.7 秒第一页完整；100 次 <code translate="no">/healthz</code> 请求中有 99 次不超过 4 毫秒，最长 93 毫秒。</p>
 <table>
 <thead><tr><th scope="col">原来</th><th scope="col">实测</th></tr></thead>
 <tbody>
@@ -37,7 +38,7 @@
 <tbody>
 <tr><th scope="row">前台</th><td>监听端口、登录、提供页面，通过只读连接从索引回答列表和分页，管每个窗口的订阅并把 Agent 主机的事件转给它们，转发命令</td><td>跑对话、写对话、导入功能包</td></tr>
 <tr><th scope="row">Agent 主机</th><td>对话、项目、设置和运行的唯一写入者；跑对话、工具和 MCP 客户端；每次变化都作为带序号的事件发布</td><td>直接回应窗口、跑后台任务</td></tr>
-<tr><th scope="row">辅助主机</th><td>低优先级进程，任务是一张固定的表。<code translate="no">follow</code> 跟进别家 App 的对话；<code translate="no">bulk</code> 做一次要读很多文件的事：搜索索引和对话摘要数据、用量扫描、导入列表、查找搬走的项目、补建、组件包校验；<code translate="no">docs</code> 只为源码检出的一次文档构建而存在，<code translate="no">backup</code> 只为一次<a href="#backup">备份</a>而存在。任务只返回读到的内容；搜索索引和摘要数据可以由记录重新生成，由它自己写入</td><td>写对话或项目（<a href="#conversations">处理对话记录</a>的任务除外）；持有另外两个进程要用的内存状态；做记忆整理</td></tr>
+<tr><th scope="row">辅助主机</th><td>低优先级进程，任务是一张固定的表。<code translate="no">follow</code> 跟进别家 App 的对话；<code translate="no">bulk</code> 做一次要读很多文件的事：搜索索引和对话摘要数据、用量扫描、导入列表、查找搬走的项目、补建、组件包校验；<code translate="no">convert</code> 把旧版本的对话转换为现在的格式；<code translate="no">docs</code> 只为源码检出的一次文档构建而存在，<code translate="no">backup</code> 只为一次<a href="#backup">备份</a>而存在。任务只返回读到的内容；搜索索引和摘要数据可以由记录重新生成，由它自己写入</td><td>写对话或项目（<a href="#conversations">处理对话记录</a>的任务除外）；持有另外两个进程要用的内存状态；做记忆整理</td></tr>
 <tr><th scope="row">已有的子进程</th><td>程序工具、应用、定时运行、MCP 服务、别家 App 的命令行、库预编译</td><td>比主人活得久：Windows 上它们放在 Job Object 里</td></tr>
 </tbody>
 </table>
@@ -51,15 +52,15 @@
 <tbody>
 <tr><th scope="row">任务</th><td><code translate="no">harness.report</code> 和 <code translate="no">harness.scan</code>（<a href="../../integrations/third-party-harnesses.html">用量页</a>）、<code translate="no">import.summaries</code>（<a href="../session/external-import.html">导入列表</a>）、<code translate="no">project.markers</code>（<a href="../../ui/workspace/project-location.html">查找搬走的项目</a>）、<code translate="no">index.refresh</code>（<a href="#index-refresh">搜索索引和对话摘要数据</a>）、<code translate="no">import.transcript</code>（手动导入的一个对话）、<code translate="no">docs.build</code>（源码检出的<a href="../../docs-site/overview.zh.html">文档站点</a>，约需 15 秒，因此用单独的进程）、<code translate="no">backup.make</code>（<a href="#backup">数据目录的备份</a>，同样用单独的进程）、<code translate="no">conversations.convert</code> 和 <code translate="no">conversations.keep</code>（<a href="#conversations">对话的记录</a>）。<code translate="no">follow.next</code> 是 <code translate="no">follow</code> 进程唯一的任务：<a href="../session/external-import.html#live">别家 App 新写内容</a>的下一批。<code translate="no">jobs.py</code> 写明每个任务的函数和时限</td></tr>
 <tr><th scope="row">消息</th><td>经子进程的标准输入和输出，每行一个 JSON 对象。子进程的第一行给出协议号和代码的哈希；长结果按 1 MiB 分段。任务打印的内容进 Worker 日志</td></tr>
-<tr><th scope="row">顺序</th><td>每个进程一次只跑一个任务。有人在等的先跑；定时任务在第一页之后开始，每步约 2 秒，两步之间休息和上一步一样久。相同的请求共用一次运行，但导入之后发出的请求不会并入导入之前开始的列表</td></tr>
-<tr><th scope="row">存续</th><td>第一个任务到来时启动，nice 为 10（Windows 上为低于正常）。60 秒没有任务就结束；任务结束后占用超过 300 MB 就结束；超过 2 GB 立即结束。<code translate="no">follow</code> 在对话同步打开期间一直运行；启动满一分钟后，占用超过 300 MB 就在两次回答之间换新进程，超过 800 MB 自行结束</td></tr>
+<tr><th scope="row">顺序</th><td>每个进程一次只跑一个任务。每种进程只有一个，<code translate="no">convert</code> 最多五个。有人在等的先跑；定时任务在第一页之后开始，每步约 2 秒，两步之间休息和上一步一样久。相同的请求共用一次运行，但导入之后发出的请求不会并入导入之前开始的列表</td></tr>
+<tr><th scope="row">存续</th><td>第一个任务到来时启动，nice 为 10（Windows 上为低于正常）。60 秒没有任务就结束（<code translate="no">convert</code> 为 600 秒，或没有对话等待时）；任务结束后占用超过 300 MB 就结束；超过 2 GB 立即结束。<code translate="no">follow</code> 在对话同步打开期间一直运行；启动满一分钟后，占用超过 300 MB 就在两次回答之间换新进程，超过 800 MB 自行结束</td></tr>
 <tr><th scope="row">Worker 结束时</th><td>正常停止时，先结束该进程和它启动的进程，再释放 profile 的锁。Worker 被强杀时子进程的输入随之关闭，子进程里的一个线程当即结束整个进程。Windows 上它还放在 Job Object 里；其他系统上子进程会检查父进程是否还在，单次 C 调用占住解释器锁满 10 秒处理器时间时由内核定时器结束它</td></tr>
 <tr><th scope="row">崩溃或超时</th><td>依次等 1、5、30、300 秒再启动。期间定时任务等待；要等 2 秒以上时，其他请求在 Worker 里运行，让进程结束的那个请求和文件除外。进程没来得及报出文件名就结束时，重试会逐个报出文件名。让它结束过两次的文件在改动之前不再读取，Worker 日志会写出文件名。<code translate="no">follow.next</code> 等下一次启动，从不在 Worker 里运行</td></tr>
-<tr><th scope="row">不能用时</th><td>版本不同，或连续五次启动失败，请求在 Worker 里运行直到 Worker 重启，定时任务不运行；别家 App 的对话由 Worker 的一个线程跟进。<code translate="no">OPENPROGRAM_UTILITY_HOST=off</code> 让所有任务用同样的函数在 Worker 里运行</td></tr>
+<tr><th scope="row">不能用时</th><td>版本不同，或连续五次启动失败，请求在 Worker 里运行直到 Worker 重启，定时任务不运行；别家 App 的对话由 Worker 的一个线程跟进，旧格式的对话只在有人打开时转换。<code translate="no">OPENPROGRAM_UTILITY_HOST=off</code> 让所有任务用同样的函数在 Worker 里运行，包括转换</td></tr>
 <tr><th scope="row">记录</th><td>每次运行在 <code translate="no">logs/performance.jsonl</code> 写一行 <code translate="no">job</code>：名称、结果、等待、用时、CPU 时间和内存峰值，不含内容。<code translate="no">follow.next</code> 只在用了超过 0.25 秒 CPU 时间或失败时才写</td></tr>
 </tbody>
 </table>
-<p>在一台有负载的 Mac 上，子进程启动后 0.08 秒应答，占 24 MB，载入一个任务的模块后占 40 MB。列出 350 个已导入的记录（141 MB）让 Worker 增加 23 MB，没有打开任何对话。</p>
+<p>在一台有负载的 Mac 上，子进程启动后 0.08 秒应答，占 24 MB，载入一个任务的模块后占 40 MB。列出 350 个已导入的记录（141 MB）让 Worker 增加 23 MB，没有打开任何对话。测于对话改为记录之前。</p>
 
 <h2 id="index-refresh">搜索索引和对话摘要数据</h2>
 <p>Worker 知道哪些对话变了，把它们的编号发过去；<code translate="no">bulk</code> 进程把每个对话读一遍，同时写好它在 <code translate="no">search.sqlite</code> 里的行和它的 <code translate="no">facts.json</code>。仍然有效的只需查一次目录。</p>
@@ -76,6 +77,7 @@
 </tbody>
 </table>
 <p>500 个对话，其中一个 56 MB 的正在回答，在负载为 17 的 Mac 上，100 次搜索中有 95 次不超过 49 毫秒。结束的消息 0.2 秒后可以搜到，正在生成的回复 8.5 秒后可以搜到。首次补全索引行和摘要数据用了 14 秒，Worker 增加 5 MB。</p>
+<p>这些数字测于对话改为记录之前，没有可以重测的脚本。</p>
 
 <h2 id="backup">备份</h2>
 <p>一次备份要读取并压缩整个数据目录，需要几分钟。Worker 决定何时该备份，<code translate="no">backup</code> 进程生成归档并重新读取校验，然后结束。</p>
@@ -108,12 +110,13 @@
 <p>如果调用到来时下一个进程还在加载，就等它加载完；除非这期间有文件变了，否则不会比启动新进程更久。在这段时间里被取消的调用不启动任何进程。</p>
 
 <h2 id="conversations">对话的记录</h2>
-<p>没有人等待时，两个任务以每步约 2 秒的方式运行。辅助主机的任务中，只有它们修改<a href="../session/conversation-record.zh.html">记录</a>。</p>
+<p>辅助主机的其他任务都不写入<a href="../session/conversation-record.zh.html">记录</a>。</p>
 <table>
 <thead><tr><th scope="col">任务</th><th scope="col">规则</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">conversations.convert</code></th><td>转换下一批<a href="../session/conversation-record.zh.html#conversion">旧格式</a>的对话。从不在 Worker 里运行。让进程结束过两次的对话在改动之前不再处理</td></tr>
-<tr><th scope="row"><code translate="no">conversations.keep</code>，每小时</th><td>完成因其他进程占用而推迟的清除和删除；消息删除满 24 小时后将其清除；写入进程在通知目录之前结束时，补上目录的更新</td></tr>
+<tr><th scope="row"><code translate="no">conversations.convert</code></th><td>在 <code translate="no">convert</code> 进程中转换<a href="../session/conversation-conversion.zh.html">旧格式</a>的对话。2.3 GB 的日志需要 1.2 GB 内存，因此后台转换只在 <code translate="no">OPENPROGRAM_UTILITY_HOST=off</code> 时在 Worker 里运行，此时一次一个。让进程结束过两次的对话在改动之前不再处理</td></tr>
+<tr><th scope="row">它的进程</th><td>一个进程只转换有人打开的对话，因此打开对话不排在后台任务之后；期间又有人打开其他对话时，启动第二和第三个。另外两个进程（处理器少于四个时为一个）同时转换其余对话，每步约 10 秒；每用 1 秒处理器时间停顿 0.25 秒，等待磁盘的时间计入停顿。没有可转换的对话时全部结束；失败之后，到该对话重试的时间再启动</td></tr>
+<tr><th scope="row"><code translate="no">conversations.keep</code>，每小时</th><td>在 <code translate="no">bulk</code> 中运行，没有人等待时以每步约 2 秒的方式进行。完成因其他进程占用而推迟或被中断的清除和删除，包括旧格式的文件夹；消息删除满 24 小时后将其清除；写入进程在通知目录之前结束时，补上目录的更新</td></tr>
 <tr><th scope="row">每 7 天</th><td>将目录与全部记录比较</td></tr>
 <tr><th scope="row">每 30 天，以及写入进程意外结束后</th><td>让 SQLite 读取整个记录；修复损坏的记录并保留损坏的文件；删除没有消息引用的文件</td></tr>
 </tbody>
@@ -177,7 +180,7 @@
 <thead><tr><th scope="col">步骤</th><th scope="col">状态</th></tr></thead>
 <tbody>
 <tr><th scope="row">慢不再被当成坏</th><td>已完成：Worker 进程活着，App 最多等十分钟，仍无应答才重启它，且只重启一次；20 秒没有应答时，等待页会给出重启按钮。正在恢复备份的 Worker（<code translate="no">.restore-running.json</code>）从最近一步算起最多等两小时，等待页会说明正在恢复，不显示按钮。App 自己启动、从未应答过的 Worker 不会自动重启，同样等满十分钟后打开恢复页。进程已不在时，12 秒后重启。连接没断，请求就等</td></tr>
-<tr><th scope="row">功能用到才加载</th><td>进行中：MCP 接口、实时连接的请求、应用服务、组网和加密库都改为第一次用到才加载；Mac 上 Worker 2.4 秒开始监听，原来 4.7 秒</td></tr>
+<tr><th scope="row">功能用到才加载</th><td>进行中：MCP 接口、实时连接的请求、应用服务、组网和加密库都改为第一次用到才加载；Mac 上 Worker 2.4 秒开始监听，原来 4.7 秒，测于对话改为记录之前</td></tr>
 <tr><th scope="row">存好的 token 数和未结束运行登记表</th><td>进行中</td></tr>
 <tr><th scope="row">列表、搜索索引和按查询读取</th><td>已完成：<a href="#data">由记录生成的内容</a></td></tr>
 <tr><th scope="row">辅助主机和它的任务</th><td>进行中：<a href="#utility-host">两个进程</a>。其余循环仍在 Worker 里运行</td></tr>

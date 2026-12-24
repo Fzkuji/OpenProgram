@@ -50,16 +50,16 @@ def collect(results_dir: Path, *, now: float | None = None) -> list[Path]:
     return removed
 
 
-def collect_profile(waiting: Callable[[Path], object]) -> list[Path]:
-    """Collect the shared ``tool_results/`` of this profile, unless a conversation is ``waiting`` in the state directory."""
+def collect_profile() -> list[Path]:
+    """Collect the shared ``tool_results/`` of this profile, unless a conversation is there in its old form."""
     from openprogram.state.paths import get_state_dir
+    from openprogram.state.store.record.old_form import any_left
 
     state = Path(get_state_dir())
-    return [] if waiting(state) else collect(state / TOOL_RESULTS_DIRNAME)
+    return [] if any_left(state / "conversations") else collect(state / TOOL_RESULTS_DIRNAME)
 
 
-def start_daily(waiting: Callable[[Path], object], *, first_delay: float = 600.0,
-                also: Callable[[], object] | None = None) -> threading.Thread:
+def start_daily(*, first_delay: float = 600.0, also: Callable[[], object] | None = None) -> threading.Thread:
     """Collect once a day in the background, the first time after
     ``first_delay`` seconds, and then call ``also``: what else of the
     profile is kept within its limits."""
@@ -67,7 +67,7 @@ def start_daily(waiting: Callable[[Path], object], *, first_delay: float = 600.0
         time.sleep(first_delay)
         while True:
             try:
-                removed = collect_profile(waiting)
+                removed = collect_profile()
                 if removed:
                     _log.info("tool output collection removed %d files", len(removed))
             except Exception:  # noqa: BLE001 - the next pass tries again

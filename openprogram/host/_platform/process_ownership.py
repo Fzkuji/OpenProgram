@@ -406,22 +406,33 @@ def run_with_deadline(args, *, timeout, input=None, check=False, terminal=False,
     Without ``terminal`` no credential manager opens a sign-in window either.
 
     A git command that only reads takes no lock, and one that is ended leaves
-    no lock file behind.
+    no lock file behind: on POSIX it gets a moment to delete its own.
     """
     import time
-    from openprogram.host._platform.git_locks import NO_SIGN_IN_WINDOW, READ_WITHOUT_LOCKS, remove_locks_left_by
+    from openprogram.host._platform.git_locks import (
+        NO_SIGN_IN_WINDOW, READ_WITHOUT_LOCKS, is_git, let_git_end, remove_locks_left_by)
 
     popen = {"stdout": _subprocess.PIPE, "stderr": _subprocess.PIPE, **popen}
     env = popen["env"] = {**(_os.environ if popen.get("env") is None else popen["env"]), **READ_WITHOUT_LOCKS}
     if not terminal:
         env.update(NO_SIGN_IN_WINDOW)
-    started = time.time()
     if _sys.platform != "win32":
-        try:
+        if not is_git(args):
             return _subprocess.run(args, input=input, timeout=timeout, check=check, **popen)
-        except _subprocess.TimeoutExpired:
-            remove_locks_left_by(args, since=started, cwd=popen.get("cwd"), env=env)
-            raise
+        if input is not None:
+            popen["stdin"] = _subprocess.PIPE
+        with _subprocess.Popen(args, **popen) as proc:
+            try:
+                stdout, stderr = proc.communicate(input, timeout=timeout)
+            except BaseException:
+                let_git_end(proc)
+                proc.kill()
+                raise
+        done = _subprocess.CompletedProcess(args, proc.returncode, stdout, stderr)
+        if check:
+            done.check_returncode()
+        return done
+    started = time.time()
     if not terminal:
         env.setdefault("GIT_TERMINAL_PROMPT", "0")
         # ssh then asks through this program, or fails where there is none.

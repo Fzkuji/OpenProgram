@@ -10,7 +10,7 @@ from collections.abc import Iterable
 from pathlib import Path
 import subprocess
 
-HOOKS = ("pre-commit", "pre-push", "post-merge")
+HOOKS = ("pre-commit", "commit-msg", "pre-push", "post-merge")
 
 
 def stale_hooks(root: Path) -> list[str]:

@@ -16,9 +16,15 @@ run by Node from this checkout.
 differences: new pages have to go in without the worker ending, changed code
 restarts it. For how long nothing answered is measured and printed.
 
-It needs a base (the product's Python) of this checkout's dependencies;
-``--base`` names one, else a managed installation's is copied. Nothing
-outside the temporary folder is written: it has its own home, profile and port.
+The checkout's base (the product's Python with its packages) and frontend are
+built first, from a copy of the newest version installed on this computer: what
+the commit leaves unchanged is cloned, as in an update. The older version gets
+the base it was released with, built the same way when no installation here has
+it, and never the checkout's: a new base has to come in with the update.
+``--runtime`` names the folder all this is built in, or was built in by an
+earlier drill.
+Nothing outside the temporary folder is written: it has its own home, profile
+and port.
 """
 from __future__ import annotations
 
@@ -48,7 +54,7 @@ from openprogram.host._platform import runtime_layout as paths  # noqa: E402
 from openprogram.operations.self_update.official import channel as channels  # noqa: E402
 from openprogram.operations.self_update.official import publish, signing  # noqa: E402
 from openprogram.operations.self_update.official import repository as release_repository  # noqa: E402
-from openprogram.operations.self_update.versions import build, pointer, store  # noqa: E402
+from openprogram.operations.self_update.versions import build, pointer, removal, store  # noqa: E402
 
 KEYS = "openprogram/operations/self_update/official/signing.py"
 FINISH_SECONDS = 420
@@ -62,6 +68,10 @@ CHANGES = {
 }
 # New pages may not stop the worker, not even for a moment.
 PAGES_OUTAGE_SECONDS = 2
+
+
+# In a folder of build_runtime: the id of the version, once it is built.
+BUILT = "built"
 
 
 class DrillFailed(RuntimeError):
@@ -179,7 +189,7 @@ def healthy(port: int) -> bool:
 
 
 class Drill:
-    def __init__(self, root: Path, *, base: Path, frontend: Path, old: str, node: str, change: str) -> None:
+    def __init__(self, root: Path, *, base: Path, frontend: Path, old: str, old_base: Path, node: str, change: str) -> None:
         self.root, self.base, self.frontend, self.node, self.change = root, base, frontend, node, change
         self.home = root / "live"
         # A profile names the worker's service of this whole computer, so each drill has its own.
@@ -195,7 +205,7 @@ class Drill:
             "HOME": str(self.home), "OPENPROGRAM_PROFILE": profile, "OPENPROGRAM_WEB_PORT": str(self.port),
             channels.POINTER_VARIABLE: "latest",
         }
-        self.old_name = old
+        self.old_name, self.old_base = old, old_base
 
     # What is installed and what is published ------------------------------
 
@@ -220,8 +230,10 @@ class Drill:
         # The fallback belongs to the installed App, including when its Python updater fails.
         self.installed_shell = self.root / "installed-shell"
         shutil.copytree(source / "apps/desktop/shell", self.installed_shell)
-        for name in {identity, build._base_id(source, self.old)}:
-            clone_tree(self.base, self.layout.base(name))
+        released = build._base_id(source, self.old)
+        clone_tree(self.old_base, self.layout.base(released))
+        if released != identity:
+            say(f"{self.old_name} has the base {released}; the update brings {identity}")
         git(self.root, "init", "--quiet", "--bare", "--initial-branch=local", str(self.layout.repo))
         git(self.layout.repo, "fetch", "--quiet", str(source), f"{self.old}:refs/heads/local")
         git(self.layout.repo, "update-ref", "refs/heads/release", self.old)
@@ -681,19 +693,77 @@ FAULTS = {
 BREAKS_UPDATER = frozenset({"updater", "python", "download"})
 
 
-def _installed_runtime(commit: str) -> tuple[Path | None, Path | None]:
-    """A managed installation's base of this checkout's dependencies, and its newest frontend."""
-    wanted = build._base_id(REPOSITORY, commit)
-    for state in (Path.home() / ".openprogram-dev", Path.home() / ".openprogram"):
-        layout = paths.for_state(state)
-        if not layout.base(wanted).is_dir():
-            continue
-        for manifest in store.list_versions(layout):
-            bundle = paths.frontend_bundle(paths.site_packages(layout.version(manifest["id"]), manifest["base"]))
-            if manifest["base"] == wanted and (bundle / "index.html").is_file():
-                return layout.base(wanted), bundle
-        return layout.base(wanted), None
-    return None, None
+def _built(place: Path) -> tuple[paths.Layout, dict] | None:
+    """The version whose build in ``place`` was finished."""
+    layout = paths.for_state(place)
+    try:
+        return layout, store.read_manifest(layout, (place / BUILT).read_text(encoding="ascii"))
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+
+
+def _parent(wanted: str, folder: Path) -> tuple[paths.Layout, dict]:
+    """The newest version installed on this computer or built in ``folder``, one on the base ``wanted`` before any other."""
+    found = [(layout, manifest) for profile in ("", "-dev")
+             for layout in [paths.for_state(Path.home() / f".openprogram{profile}")]
+             for manifest in store.list_versions(layout) if layout.base(manifest["base"]).is_dir()]
+    if not found:
+        raise SystemExit("no version is installed on this computer to build this checkout's from")
+    found += filter(None, map(_built, folder.iterdir()))
+    return max(found, key=lambda one: (one[1]["base"] == wanted, one[1]["id"]))
+
+
+def _pin_uv(source: Path, base: Path, folder: Path) -> None:
+    """Give a copied base the uv ``source`` pins: build-base.sh takes no other, and a build uses its parent's tools."""
+    pinned = json.loads((source / "scripts/release/product-runtime.json").read_text(encoding="utf-8"))["uv"]
+    uv = base / "bin/uv"
+    if subprocess.run([str(uv), "--version"], capture_output=True, text=True, check=True).stdout.split()[1] == pinned:
+        return
+    subprocess.run([str(uv), "pip", "install", "--quiet", "--no-deps", "--only-binary", ":all:", "--target", str(folder),
+                    "--python", str(paths.base_python(base)), f"uv=={pinned}"], check=True,
+                   env={**os.environ, "UV_CACHE_DIR": str(folder / "cache")})
+    uv.unlink()
+    shutil.copy2(folder / "bin/uv", uv)
+
+
+def build_runtime(folder: Path, commit: str, *, frontend: bool = True) -> tuple[Path, Path]:
+    """The base and the frontend of ``commit``, built in a place of its own in ``folder`` unless they are there.
+
+    No installation has the base of a commit that changed the dependencies. Without ``frontend``
+    only the base is the commit's own.
+    """
+    place = folder / commit[:12]
+    if _built(place) is None:
+        removal.remove_tree(place)  # What a build that did not end left behind.
+        place.mkdir(parents=True)
+        layout, source = paths.for_state(place), place / "source"
+        git(REPOSITORY, "clone", "--quiet", "--shared", "--no-checkout", str(REPOSITORY), str(source))
+        git(source, "checkout", "--quiet", "--detach", commit)
+        origin, parent = _parent(build._base_id(source, commit), folder)
+        say(f"building the base {'and the frontend ' if frontend else ''}of {commit[:12]}, from {parent['id']}")
+        for copied in (origin.version(parent["id"]), origin.base(parent["base"]), origin.toolchain):
+            if copied.is_dir():
+                clone_tree(copied, layout.root / copied.relative_to(origin.root))
+        _pin_uv(source, layout.base(parent["base"]), place / "uv")
+        made = build.build_version(layout, build.BuildRequest(
+            "drill-runtime", commit, worktree=source, parent=parent["id"], built_by="update drill",
+            frontend_dir=None if frontend else _frontend(layout, parent)))
+        say(f"  {'built' if made.new_base else 'kept'} the base {made.base}"
+            + (f", {'built' if made.frontend_rebuilt else 'kept'} the frontend" if frontend else ""))
+        (place / BUILT).write_text(made.version, encoding="ascii")
+    layout, manifest = _built(place)
+    return layout.base(manifest["base"]), _frontend(layout, manifest)
+
+
+def _frontend(layout: paths.Layout, manifest: dict) -> Path:
+    return paths.frontend_bundle(paths.site_packages(layout.version(manifest["id"]), manifest["base"]))
+
+
+def build_both(folder: Path, old: str) -> dict[str, Path]:
+    """What a drill updates to, and the base it updates from."""
+    new, released = (git(REPOSITORY, "rev-parse", f"{name}^{{commit}}") for name in ("HEAD", old))
+    base, frontend = build_runtime(folder, new)
+    return {"base": base, "frontend": frontend, "old_base": build_runtime(folder, released, frontend=False)[0]}
 
 
 def main() -> int:
@@ -701,25 +771,29 @@ def main() -> int:
     parser.add_argument("--from", dest="old", default="HEAD", help="the installed version: a tag or a commit")
     parser.add_argument("--fault", action="append", default=[], choices=["all", "none", *FAULTS])
     parser.add_argument("--change", default="core", choices=list(CHANGES), help="what the published version changes")
-    parser.add_argument("--base", type=Path, help="the product's Python and tools, as a base folder")
-    parser.add_argument("--frontend", type=Path, help="a built frontend bundle")
+    parser.add_argument("--runtime", type=Path, help="where the bases and this checkout's frontend are built, or have been")
+    parser.add_argument("--build-only", action="store_true", help="build them in --runtime, with the base of --from, and update nothing")
     parser.add_argument("--root", type=Path, help="the folder to work in; a temporary one by default")
     parser.add_argument("--node", default=shutil.which("node"))
     parser.add_argument("--keep", action="store_true")
     options = parser.parse_args()
-    base, frontend = _installed_runtime("HEAD")
-    base, frontend = options.base or base, options.frontend or frontend
-    if base is None or frontend is None or options.node is None:
-        parser.error("no base, frontend or Node found here; pass --base, --frontend and --node")
+    if options.build_only:
+        if options.runtime is None:
+            parser.error("--build-only needs --runtime")
+        build_both(options.runtime.resolve(), options.old)
+        return 0
+    if options.node is None:
+        parser.error("no Node found here; pass --node")
     faults: list[str | None] = [None] if not options.fault else []
     for name in options.fault:
         faults += [None, *FAULTS] if name == "all" else [None if name == "none" else name]
     if options.root is not None:
         options.root.mkdir(parents=True)
     root = Path(os.path.realpath(options.root or tempfile.mkdtemp(prefix="openprogram-drill-")))
-    drill = Drill(root, base=base, frontend=frontend, old=options.old, node=options.node, change=options.change)
-    failed = []
+    drill, failed = None, []
     try:
+        built = build_both((options.runtime or root / "built").resolve(), options.old)
+        drill = Drill(root, **built, old=options.old, node=options.node, change=options.change)
         drill.prepare()
         for fault in faults:
             name = fault or "nothing broken"
@@ -738,10 +812,10 @@ def main() -> int:
                         target.parent.mkdir(parents=True, exist_ok=True)
                         (shutil.copytree if source.is_dir() else shutil.copy2)(source, target)
     finally:
-        drill.stop_everything()
+        if drill is not None:
+            drill.stop_everything()
         if not options.keep and not failed:
-            subprocess.run(["chmod", "-R", "u+w", str(root)], capture_output=True)
-            shutil.rmtree(root, ignore_errors=True)
+            removal.remove_tree(root)
     say(f"{len(faults) - len(failed)} of {len(faults)} updates ended on the new version"
         + (f"; failed: {', '.join(failed)} (kept in {root})" if failed else ""))
     return 1 if failed else 0

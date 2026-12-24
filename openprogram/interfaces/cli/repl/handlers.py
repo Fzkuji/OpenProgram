@@ -180,6 +180,10 @@ def _handle_slash(cmd: str, console, rt,
         )
         return False
 
+    if res.kind == "untrusted":
+        console.print(res.error, style="yellow", markup=False)
+        return False
+
     console.print(f"[yellow]Unknown command: /{raw.split()[0]}[/]  (try /help)")
     return False
 

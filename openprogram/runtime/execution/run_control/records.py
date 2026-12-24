@@ -144,7 +144,7 @@ def _find_job(
         _log.debug("live job lookup failed for %s", execution_id, exc_info=True)
     try:
         store = _canonical_store()
-        for session in store.list_sessions(limit=10**9, include_archived=True):
+        for session in store.list_sessions(limit=10**9, include_archived=True, with_record=True):
             job = jobs.load(session["id"], execution_id)
             if job is not None:
                 return job
@@ -193,7 +193,7 @@ def _find_dag_execution(
         # ``store`` does not hold that session: it was deleted, or the run
         # index belongs to another store.
     try:
-        sessions = store.list_sessions(limit=10**9, include_archived=True)
+        sessions = store.list_sessions(limit=10**9, include_archived=True, with_record=True)
     except Exception:
         return None
     if not sessions:

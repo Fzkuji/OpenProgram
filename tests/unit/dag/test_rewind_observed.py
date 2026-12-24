@@ -325,6 +325,8 @@ def test_a_selected_file_keeps_its_bytes_mode_and_links(store, work):
 @pytest.mark.parametrize("attribute", [0x1000, 0x400000])
 def test_a_file_whose_content_is_online_only_is_not_read(work, monkeypatch, attribute):
     """Reading it before a command would have OneDrive download it, and the command wait."""
+    from openprogram.state.store.snapshot.checkpoint import workspace_scan
+
     path = work / "online.txt"
     path.write_text("content")
     here = workspace_scan.seen_now(str(path))
@@ -340,6 +342,7 @@ def test_a_file_whose_content_is_online_only_is_not_read(work, monkeypatch, attr
 @pytest.mark.skipif(os.name != "nt", reason="Windows file attributes")
 def test_the_scan_keeps_no_content_of_an_offline_file(work):
     import ctypes
+    from openprogram.state.store.snapshot.checkpoint import workspace_scan
 
     for name in ("offline.txt", "here.txt"):
         (work / name).write_text(name)

@@ -1,0 +1,42 @@
+The Stop icon only fades and is not scaled, as iOS 26 would leave it at the
+size of a point (ChatTextInputActionButtonsNode.patch). An agent has no Start
+button: its empty page is a new chat, begun with the first message. Nothing
+else differs from Telegram's files.
+
+--- a/Sources/ChatTextInputPanelNode.swift
++++ b/Sources/ChatTextInputPanelNode.swift
+@@ -5561,12 +5561,12 @@
+             alphaTransition.setAlpha(view: self.mediaActionButtons.micButtonTintMaskView, alpha: 0.0)
+             alphaTransition.setAlpha(view: self.mediaActionButtons.stopButtonIcon, alpha: 1.0)
+             
+-            ComponentTransition(transition).setScale(view: self.mediaActionButtons.stopButtonIcon, scale: 1.0)
++            // The icon only fades: iOS 26 draws a view with the monochromatic effect at the scale its view has, not at
++            // the one its layer is given, and it would stay at 0.001.
+             ComponentTransition(transition).setScale(view: self.mediaActionButtons.micButton, scale: 0.001)
+             ComponentTransition(transition).setScale(view: self.mediaActionButtons.micButtonTintMaskView, scale: 0.001)
+         } else if hideMicButton || (mediaInputIsActive && !hideExpandMediaInput) {
+             ComponentTransition(alphaTransition).setAlpha(view: self.mediaActionButtons.stopButtonIcon, alpha: 0.0)
+-            ComponentTransition(transition).setScale(view: self.mediaActionButtons.stopButtonIcon, scale: 0.001)
+             ComponentTransition(transition).setScale(view: self.mediaActionButtons.micButton, scale: 1.0)
+             ComponentTransition(transition).setScale(view: self.mediaActionButtons.micButtonTintMaskView, scale: 1.0)
+             
+@@ -5577,7 +5577,6 @@
+             }
+         } else {
+             ComponentTransition(alphaTransition).setAlpha(view: self.mediaActionButtons.stopButtonIcon, alpha: 0.0)
+-            ComponentTransition(transition).setScale(view: self.mediaActionButtons.stopButtonIcon, scale: 0.001)
+             ComponentTransition(transition).setScale(view: self.mediaActionButtons.micButton, scale: 1.0)
+             ComponentTransition(transition).setScale(view: self.mediaActionButtons.micButtonTintMaskView, scale: 1.0)
+             
+--- a/Sources/ChatBotStartButton.swift
++++ b/Sources/ChatBotStartButton.swift
+@@ -22,7 +22,8 @@
+         isScheduledMessages = true
+     }
+     var isBot = false
+-    if let user = interfaceState.renderedPeer?.peer as? TelegramUser, user.botInfo != nil {
++    // OpenProgram: an agent is not started; its empty page begins a chat with the first message.
++    if let user = interfaceState.renderedPeer?.peer as? TelegramUser, let botInfo = user.botInfo, !botInfo.flags.contains(.hasForum) {
+         isBot = true
+     }
+     var historyIsEmpty = false

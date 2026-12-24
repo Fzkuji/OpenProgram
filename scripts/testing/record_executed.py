@@ -107,8 +107,8 @@ class Recorder:
             if kind:
                 self.special[id(code)] = kind
                 wanted |= events.PY_RETURN | events.PY_YIELD
-                if kind == COMMON:
-                    wanted |= events.PY_RESUME
+                if kind == COMMON:  # its own lines are nobody's, and they run around every test
+                    wanted = wanted & ~events.LINE | events.PY_RESUME
             sys.monitoring.set_local_events(self.tool, code, wanted)
         kind = self.special.get(id(code))
         if kind is None:
@@ -477,6 +477,12 @@ class _Plugin:
                 code = getattr(getattr(one, "func", None), "__code__", None)
                 if code is not None and code.co_filename == os.path.join(ROOT, "tests", "conftest.py"):
                     self.recorder.common.add(id(code))
+
+    def pytest_collectstart(self, collector) -> None:
+        """Files can be imported between tests (``tests/support/files_on_demand.py``): that is no test's."""
+        if collector is self.session and self.test:
+            self._write()
+            self.test = ""
 
     def pytest_runtest_logstart(self, nodeid) -> None:
         test = nodeid.partition("::")[0]

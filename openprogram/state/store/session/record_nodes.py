@@ -175,8 +175,11 @@ def add_node(w: Write, node: Call) -> int:
         turn_facts = {key: value for key, value in _attrs(w, n).items() if key in TURN_FACTS}
         *held, called = w.sql("SELECT id, predecessor, caller, name FROM node WHERE n=?", (n,)).fetchone()
         if called and called != node.name and not form.get("seen_name"):
-            # The model called ``program``, and the node is of the Program that ran. A turn that goes on
-            # makes the call again as the model did, and its arguments fit this name alone.
+            # The model called one tool, which runs this one (``program``). What it sent goes with the name it gave, also
+            # when a turn that goes on makes the call again. A reply that does not name the tool says nothing else than
+            # the call itself.
+            if "seen_name" not in form:
+                form["seen"] = ["name", *(which for which in form.get("seen") or () if which != "name")]
             form["seen_name"] = called
         if turn_facts and held == [node.id, predecessor, caller]:
             # The call was made when its response said so, and no column with an index changes.

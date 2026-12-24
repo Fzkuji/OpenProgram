@@ -20,6 +20,7 @@ from openprogram.programs.tools.system.self_update import (
     _status_update,
 )
 from openprogram.programs.tools.system import self_update as self_update_module
+from tests.support.copies import copy_checkouts, prepared
 from tests.support.needs import macos_source_update
 
 
@@ -45,9 +46,9 @@ def _git(cwd: Path, *args: str) -> str:
     return result.stdout.strip()
 
 
-def _candidate(tmp_path: Path) -> tuple[Worktree, str, str]:
-    source = tmp_path / "source"
-    worktree = tmp_path / "candidate"
+def _build_candidate(folder: Path) -> tuple[str, str]:
+    source = folder / "source"
+    worktree = folder / "candidate"
     source.mkdir()
     _git(source, "init")
     # The verifier intentionally ignores user Git configuration. Keep fixture
@@ -67,12 +68,18 @@ def _candidate(tmp_path: Path) -> tuple[Worktree, str, str]:
     (worktree / "feature.txt").write_text("candidate\n", encoding="utf-8")
     _git(worktree, "add", "feature.txt")
     _git(worktree, "commit", "-m", "candidate")
-    candidate_sha = _git(worktree, "rev-parse", "HEAD")
+    return base_sha, _git(worktree, "rev-parse", "HEAD")
+
+
+def _candidate(tmp_path: Path) -> tuple[Worktree, str, str]:
+    """A repository and a linked worktree with one commit on top, as copies of the ones built first."""
+    built, (base_sha, candidate_sha) = prepared(_build_candidate)
+    copy_checkouts(built, tmp_path)
     return (
         Worktree(
             id="wt_candidate",
-            source_repo=str(source),
-            worktree_path=str(worktree),
+            source_repo=str(tmp_path / "source"),
+            worktree_path=str(tmp_path / "candidate"),
             branch_name="candidate",
             base_ref=base_sha,
             status=WorktreeStatus.ACTIVE,
@@ -361,7 +368,7 @@ def test_prepare_aborts_if_head_changes_during_persistence(
     def racing_git(cwd: Path, *args: str) -> str:
         nonlocal head_reads
         value = original_git(cwd, *args)
-        if cwd == candidate and args == ("rev-parse", "HEAD"):
+        if cwd == candidate and (args == ("rev-parse", "HEAD") or "--branch" in args):  # both read HEAD
             head_reads += 1
             if head_reads == 1:
                 (candidate / "later.txt").write_text("later\n", encoding="utf-8")

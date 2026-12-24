@@ -189,6 +189,7 @@ def test_the_work_of_a_comparison_for_each_conversation(root: Path, catalog: Cat
 
 
 @pytest.mark.slow
+@pytest.mark.much_disk
 @pytest.mark.timeout(1200)
 def test_a_comparison_of_ten_thousand_conversations(root: Path, catalog: Catalog) -> None:
     compare(root, catalog, 10_000)
@@ -213,8 +214,9 @@ def compare(root: Path, catalog: Catalog, count: int) -> None:
         used = time.process_time() - began
         assert (compared.looked, len(compared.changed)) == (count, changed)
         limit = 0.001 * count + 0.05
-        if used > limit and os.name == "nt":
-            # Windows charges the process for the filters every opened file passes, by several times more under load.
+        if used > limit:
+            # A second of a busy machine, or of a slow core, does less work: compared with opening the same files now.
+            # Windows also charges the process for the filters every opened file passes. The test above counts the work.
             limit = (10 if changed else 5) * opened_alone(root) + 0.05
         assert used <= limit, used
     assert beside(root) == {"record.lock", "record.sqlite"}

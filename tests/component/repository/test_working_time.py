@@ -400,6 +400,11 @@ def test_a_timer_of_a_test_is_put_off_and_can_be_cancelled(busy):
     assert fired.is_set() and isinstance(cancelled, threading.Timer)
 
 
+def test_a_timer_of_the_product_is_one_for_a_test_too():
+    of_the_product = patient_calls._TIMER(30, print)
+    assert isinstance(of_the_product, threading.Timer) and not isinstance(threading.Thread(), threading.Timer)
+
+
 # Readings ------------------------------------------------------------------
 
 

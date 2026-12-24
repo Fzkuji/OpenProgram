@@ -26,20 +26,14 @@
 <a id="models-and-integrations"></a>
 <a id="acknowledgements"></a>
 
-<p align="center"><b>Agents program anything.</b><br>Workflows, apps with AI inside, and the agents themselves. An open-source agent harness where agents are Python programs.</p>
+<p align="center"><b>Agents program anything.</b> Workflows, apps with AI inside, and the agents themselves.<br>An open-source agent harness where agents are Python programs.</p>
 
 <p align="center">
   <a href="https://github.com/Fzkuji/OpenProgram/releases/latest"><img alt="Version" src="https://img.shields.io/badge/dynamic/toml?url=https%3A%2F%2Fraw.githubusercontent.com%2FFzkuji%2FOpenProgram%2Fmain%2Fpyproject.toml&query=%24.project.version&label=version&color=blue&style=flat-square"></a>
   <a href="https://github.com/Fzkuji/OpenProgram/stargazers"><img alt="Stars" src="https://img.shields.io/github/stars/Fzkuji/OpenProgram?style=flat-square"></a>
   <a href="https://github.com/Fzkuji/OpenProgram/blob/main/LICENSE"><img alt="License" src="https://img.shields.io/badge/license-AGPL--3.0-green?style=flat-square"></a>
-  <a href="https://arxiv.org/abs/2606.15874"><img alt="Paper" src="https://img.shields.io/badge/arXiv-2606.15874-b31b1b?style=flat-square"></a>
-</p>
-
-<p align="center">
-  <a href="https://openprogram.io/"><b>Website</b></a> · <a href="https://openprogram.io/docs/"><b>Docs</b></a> · <a href="https://openprogram.io/docs/install/download.html"><b>Download the App</b></a> · <a href="https://arxiv.org/abs/2606.15874"><b>Paper</b></a>
-</p>
-
-<p align="center">
+  &nbsp;
+  <a href="https://openprogram.io/"><b>Website</b></a> · <a href="https://openprogram.io/docs/"><b>Docs</b></a> · <a href="https://openprogram.io/docs/install/download.html"><b>Download the App</b></a><br>
   <a href="README.md">English</a> · <a href="translations/README.zh.md">简体中文</a> · <a href="translations/README.zh-Hant.md">繁體中文</a> · <a href="translations/README.ja.md">日本語</a> · <a href="translations/README.ko.md">한국어</a> · <a href="translations/README.es.md">Español</a> · <a href="translations/README.fr.md">Français</a> · <a href="translations/README.de.md">Deutsch</a> · <a href="translations/README.pt-BR.md">Português</a> · <a href="translations/README.ru.md">Русский</a>
 </p>
 
@@ -131,6 +125,8 @@ See [writing workflows](https://openprogram.io/docs/capabilities/workflows/autho
 
 ## News
 
+- **2026-12-24 · [v1.16.1](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.16.1)** — Memory that no longer grows while OpenProgram runs, HEIC pictures, a cloned project that can grant itself no permission, and a rewind that keeps the last copy of a file in more cases.
+- **2026-12-23 · [v1.16.0](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.16.0)** — One record per conversation for less work when opening, sending and stopping, existing conversations converted in the background, OpenProgram on ordinary Windows, project skills with trust, and a rewind that keeps the last copy of every file.
 - **2026-12-16 · [v1.15.3](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.15.3)** — Full-platform self-update hardening (`C:\Program Files` write probes, Windows swap retries, CDN redirect recovery, and macOS/Linux symlink safety), channel/project/pairing binding fixes, and dark-mode inline code polish.
 - **2026-12-15 · [v1.15.2](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.15.2)** — Idle auto-update scheduling with in-place hot switching, faster Windows desktop cold start and tab rendering, iOS project/agent/mesh new-chat fixes, `computer_use` tab/title alignment, POSIX launcher fix, and `--full` installer patch releases.
 - **2026-12-15 · [v1.15.0](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.15.0)** — Workbenches, pinned resources and shared preview toolbar, unified Python SDK with Pydantic formats, faster compositor-driven UI and bytecode warm-up, safer Desktop full-update restarts, and iOS inline thinking translation.
@@ -168,6 +164,14 @@ See [writing workflows](https://openprogram.io/docs/capabilities/workflows/autho
   year      = {2026},
   url       = {https://arxiv.org/abs/2606.15874},
 }
+
+@inproceedings{fu2026selfevolving,
+  title     = {Self-Evolving Agentic Workflows via Semantic Decomposition of Complex Tasks},
+  author    = {Fu, Zichuan and Qi, Junjia and Wu, Xian and Zhang, Wenlin and Deng, Yimin and Guo, Kaifeng and Zhao, Xiangyu},
+  booktitle = {NeurIPS 2026 Workshop on Interpreting Agent Behavior (IAB)},
+  year      = {2026},
+  url       = {https://arxiv.org/abs/2611.01840},
+}
 ```
 
 ## Contributing
@@ -190,19 +194,4 @@ Reports, reproductions, tests, docs and code are all welcome: [issues](https://g
 
 ## Acknowledgements
 
-OpenProgram follows, and in places ports code from, these open-source projects. Thank you to their authors.
-
-- [magpie](https://github.com/yetone/magpie): outside-agent integrations, the model gateway and session readers
-- [T3 Code](https://github.com/pingdotgg/t3code): harness engines, provider marks and handoff
-- [Paseo](https://github.com/getpaseo/paseo): session import and harness sessions
-- [Codex](https://github.com/openai/codex): the app-server protocol and capabilities adopted from it
-- [Pi](https://github.com/earendil-works/pi): the coding-agent core and model layer
-- [Oh My Pi](https://github.com/can1357/oh-my-pi): quota limits, the agent hub and editor rules
-- [OpenClaw](https://github.com/openclaw/openclaw): context compaction rules
-- [Hermes Agent](https://github.com/NousResearch/hermes-agent): context handling, steering and how subtasks are drawn
-- [OpenCode](https://github.com/sst/opencode): context handling and config reading
-- [Claude Code UI](https://github.com/siteboon/claudecodeui): live session detection
-- [cua](https://github.com/trycua/cua): background computer use on macOS
-- [Telegram iOS](https://github.com/TelegramMessenger/Telegram-iOS): the iPhone app is built from its source (GNU GPL v2 or later), with OpenProgram's computer in a datacenter's place
-- [Snow Shot](https://github.com/mg-chao/snow-shot): screenshot and annotation
-- [dsh-mobile](https://github.com/saya-ch/dsh-mobile): phone layout and Web Push
+OpenProgram follows, and in places ports code from, these open-source projects: [magpie](https://github.com/yetone/magpie), [T3 Code](https://github.com/pingdotgg/t3code), [Paseo](https://github.com/getpaseo/paseo), [Codex](https://github.com/openai/codex), [Pi](https://github.com/earendil-works/pi), [Oh My Pi](https://github.com/can1357/oh-my-pi), [OpenClaw](https://github.com/openclaw/openclaw), [Hermes Agent](https://github.com/NousResearch/hermes-agent), [OpenCode](https://github.com/sst/opencode), [Claude Code UI](https://github.com/siteboon/claudecodeui), [cua](https://github.com/trycua/cua), [Telegram iOS](https://github.com/TelegramMessenger/Telegram-iOS), [Snow Shot](https://github.com/mg-chao/snow-shot) and [dsh-mobile](https://github.com/saya-ch/dsh-mobile). Thank you to their authors.

@@ -91,7 +91,7 @@ function switchTo(rest: string, name: string, now: boolean, set: (on: boolean) =
 const startFirst = () => refuse("Start a conversation first", "先开始一段对话再执行此命令");
 
 /** The prompt of `/task [--clean|--inherit] [--async|--sync] [label]: prompt`,
- *  read as the server reads it (interfaces/server/chat_input.py): flags first,
+ *  read as the server reads it (runtime/conversation/turn_admission/chat_input.py): flags first,
  *  then the text after the first `:`, or all of it when there is none. */
 export function taskPrompt(rest: string): string {
   let text = rest.trim();

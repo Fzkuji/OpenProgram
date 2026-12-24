@@ -45,7 +45,7 @@
 <tr><th scope="row">The list of skills</th><td>Every turn, context breakdown and skills request</td><td>A source is walked again only when one of its directories or <code translate="no">SKILL.md</code> files has changed since the last walk: 0.1 ms, against 12 ms for 370 directories holding two skills</td></tr>
 <tr><th scope="row">Which company a provider belongs to</th><td>Once per stored credential looked up, dozens of times in one model list</td><td>The normalised catalogue is kept until the catalogue changes, and the config file is parsed only when its bytes change: the enabled-model list takes 16 ms, against 62 ms</td></tr>
 <tr><th scope="row">The tokenizer's vocabulary</th><td>Once per Worker</td><td>Read in beside the start (0.3 s), not inside the first conversation opened</td></tr>
-<tr><th scope="row">Tool output collection</th><td>Ten minutes after a start, then daily</td><td>Only the shared <code translate="no">tool_results/</code> of runs without a conversation is listed, and files older than 30 days are removed. No conversation is read. While one waits for its <a href="../session/conversation-record.html#conversion">conversion</a>, nothing is removed</td></tr>
+<tr><th scope="row">Tool output collection</th><td>Ten minutes after a start, then daily</td><td>Only the shared <code translate="no">tool_results/</code> of runs without a conversation is listed, and files older than 30 days are removed. No conversation is read. While one waits for its <a href="../session/conversation-conversion.html">conversion</a>, nothing is removed</td></tr>
 </tbody>
 </table>
 

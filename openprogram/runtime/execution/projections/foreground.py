@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import logging
 
+from openprogram.state.store.session.read_marks import unread_fields
+
 from ..model import ExecutionRecord, ExecutionStatus, TERMINAL_EXECUTION_STATUSES
 from ..admission_input.turn_effects import owns_conversation_effects
 
@@ -148,7 +150,7 @@ def open_root_turns(store, session_id: str) -> list[dict]:
     return turns
 
 
-def _is_conversation_turn(store, execution) -> bool:
+def is_conversation_turn(store, execution) -> bool:
     """Whether this is a chat turn that carries the conversation's effects."""
     if execution.parent_execution_id:
         return False
@@ -162,7 +164,7 @@ def later_turn_ended(store, execution) -> bool:
     the conversation's status is then that turn's, whenever this one is settled."""
     return any(
         other.terminal_at is not None and other.terminal_at > (execution.terminal_at or 0)
-        and other.execution_id != execution.execution_id and _is_conversation_turn(store, other)
+        and other.execution_id != execution.execution_id and is_conversation_turn(store, other)
         for other in store.list_for_session(execution.session_id)
     )
 
@@ -176,7 +178,7 @@ def another_turn_runs(store, session_id: str, *, own_msg_id: str | None = None) 
     ``own_msg_id``, whether any such turn is queued or running."""
     live = {ExecutionStatus.QUEUED, ExecutionStatus.RUNNING}
     for execution in store.list_nonterminal(session_id=session_id):
-        if execution.status not in live or not _is_conversation_turn(store, execution):
+        if execution.status not in live or not is_conversation_turn(store, execution):
             continue
         source = store.get_execution_input(execution.execution_id)
         if own_msg_id and source is not None and source.user_message_id == own_msg_id:
@@ -199,8 +201,22 @@ def branch_has_open_execution(store, session_id: str, branch_id: str) -> bool:
     return False
 
 
+def _last_reply_was_stopped(db, store, session_id: str) -> bool:
+    """Whether the conversation's turn that ended last, of those with a reply, was stopped."""
+    ended = [execution for execution in store.list_for_session(session_id) if execution.terminal_at is not None]
+    for execution in sorted(ended, key=lambda execution: execution.terminal_at, reverse=True):
+        source = store.get_execution_input(execution.execution_id)
+        if source is None or not source.assistant_message_id or not is_conversation_turn(store, execution):
+            continue
+        reply = db.get_node(session_id, source.assistant_message_id)
+        if reply is not None:
+            return (reply.metadata or {}).get("status") == "cancelled"
+    return False
+
+
 def settle_session_status(db, store, session_id: str) -> bool:
-    """Write ``done`` on a conversation left ``running`` once none of its
+    """Write how the last reply ended, ``idle`` when it was stopped and
+    ``done`` otherwise, on a conversation left ``running`` once none of its
     turns that carry the conversation's effects is queued or running.
 
     A turn that ends while another one runs leaves the status ``running``
@@ -217,9 +233,10 @@ def settle_session_status(db, store, session_id: str) -> bool:
         return False
     if another_turn_runs(store, session_id):
         return False
-    db.update_session(session_id, status="done")
+    status = "idle" if _last_reply_was_stopped(db, store, session_id) else "done"
+    db.update_session(session_id, status=status)
     try:
-        interface_link.broadcast({"type": "session_updated", "data": {"id": session_id, "status": "done"}})
+        interface_link.broadcast({"type": "session_updated", "data": {"id": session_id, "status": status}})
     except Exception:
         _log.warning("failed to broadcast settled status for %s", session_id, exc_info=True)
     return True
@@ -246,11 +263,11 @@ def mark_failed_session(db, store, session_id: str, reply_id: str, *, closed_now
             status == "failed" or another_turn_runs(store, session_id)
             or (status != "running" and session.get("head_id") != reply_id)):
         return False
-    unread = not interface_link.session_on_screen(session_id)
-    db.update_session(session_id, status="failed", unread=unread)
+    mark = unread_fields(not interface_link.session_on_screen(session_id))
+    db.update_session(session_id, status="failed", **mark)
     try:
         interface_link.broadcast({"type": "session_updated",
-                                  "data": {"id": session_id, "status": "failed", "unread": unread}})
+                                  "data": {"id": session_id, "status": "failed", **mark}})
     except Exception:
         _log.warning("failed to broadcast failed status for %s", session_id, exc_info=True)
     return True

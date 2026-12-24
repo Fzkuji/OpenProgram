@@ -1,0 +1,65 @@
+Settings > Data and Storage > Transcription sets up speech models that
+Telegram's servers offer. This app's server has none (Backend/
+TelegramAbsent.swift), and the phone's own recognizer writes what is said
+(ChatInputDictation.patch). So while no model is offered the page leaves out
+what it says of the models, their languages, and where voice messages are
+transcribed, and keeps Transcribe While Recording. Nothing else differs from
+Telegram's file.
+
+--- a/Sources/SpeechToTextSettingsScreen.swift
++++ b/Sources/SpeechToTextSettingsScreen.swift
+@@ -596,7 +596,15 @@
+                 ))
+             }
+ 
+-            func place(_ view: ComponentView<Empty>, component sectionComponent: ListSectionComponent) {
++            // What the downloaded speech models do and which there are is left out as long as none is offered: the
++            // phone's own recognizer takes their place.
++            let hasModels = !self.packLanguages.isEmpty
++
++            func place(_ view: ComponentView<Empty>, isShown: Bool = true, component sectionComponent: ListSectionComponent) {
++                guard isShown else {
++                    view.view?.removeFromSuperview()
++                    return
++                }
+                 let size = view.update(
+                     transition: transition,
+                     component: AnyComponent(sectionComponent),
+@@ -645,7 +653,7 @@
+             }
+ 
+             // The first block: what on-device speech does and Learn More (the design of 2026-11-27).
+-            place(self.featuresSection, component: ListSectionComponent(
++            place(self.featuresSection, isShown: hasModels, component: ListSectionComponent(
+                 theme: theme,
+                 style: .glass,
+                 header: nil,
+@@ -668,7 +676,9 @@
+                     )))
+                 ]
+             ))
+-            contentHeight += sectionSpacing
++            if hasModels {
++                contentHeight += sectionSpacing
++            }
+ 
+             // Transcribe While Recording (Live Text While Recording until 2026-11-27).
+             place(self.liveTextSection, component: ListSectionComponent(
+@@ -720,7 +730,7 @@
+                     chevron: self.cachedVariantsChevron?.image
+                 )))
+             }
+-            place(self.languagesSection, component: ListSectionComponent(
++            place(self.languagesSection, isShown: hasModels, component: ListSectionComponent(
+                 theme: theme,
+                 style: .glass,
+                 header: header(strings.SpeechToText_LanguagesHeader),
+@@ -774,7 +784,7 @@
+             if let star = self.cachedPremiumGlyphs?.star {
+                 cloudTitle.append(AnyComponentWithIdentity(id: "star", component: AnyComponent(Image(image: star, size: star.size))))
+             }
+-            place(self.voiceMessagesSection, component: ListSectionComponent(
++            place(self.voiceMessagesSection, isShown: hasModels, component: ListSectionComponent(
+                 theme: theme,
+                 style: .glass,
+                 header: header(strings.SpeechToText_VoiceMessagesHeader),

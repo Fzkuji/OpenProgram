@@ -47,7 +47,7 @@ _COPIED_ENTRIES = (
     "agents", "agents.json", "programs", "programs_meta.json", "functions_meta.json",
     "program-sources.json", "skills", "skills.json", "session_aliases.json", "models",
 )
-_SKIPPED_SUFFIXES = (".pid", ".port", ".lock", "-wal", "-shm")
+_SKIPPED_SUFFIXES = (".pid", ".port", ".lock", "-wal", "-wal.old", "-shm")
 _SKIPPED_NAMES = frozenset({".git", "node_modules", "__pycache__", ".venv"})
 _SECRET_KEY = re.compile(
     r"(?:^|[_-])(?:api[_-]?key|apikey|secret|password|passwd|token|authorization|cookie|credentials?|"
@@ -298,6 +298,7 @@ def _copy_projects(source: Path, target: Path) -> None:
 def _copy_conversations(source: Path, target: Path) -> list[str]:
     """The most recent conversations, each as it is at one moment while the live worker goes on writing."""
     copied = []
+    source, target = deep_directory(source), deep_directory(target)
     for folder in recent_conversations(source):
         place = target / CONVERSATIONS / folder.name
         place.mkdir(parents=True)

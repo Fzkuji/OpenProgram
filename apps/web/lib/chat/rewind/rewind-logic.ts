@@ -25,7 +25,8 @@ export type RewindRow = {
 };
 
 /** A file that changed while a command ran: the command, the user or another
- *  program may have written it, so it is put back only when selected. */
+ *  program may have written it, so it is put back only when selected. So is
+ *  an edit tool's copy of a file that a command overwrote afterwards. */
 export type ObservedRow = RewindRow & { selected?: boolean };
 
 export type RewindPlan = SnapshotFacts & {

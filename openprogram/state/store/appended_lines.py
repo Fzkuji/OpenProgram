@@ -43,14 +43,9 @@ def _guard(fh, offset: int) -> str:
     return hashlib.blake2b(fh.read(offset - start), digest_size=8).hexdigest()
 
 
-def unchanged(path: str, prev: Optional[FileMark]) -> bool:
-    if prev is None:
-        return False
-    try:
-        st = os.stat(path)
-    except OSError:
-        return True
-    return st.st_size == prev.size and st.st_mtime_ns == prev.mtime_ns
+def changed(found: os.stat_result, prev: FileMark) -> bool:
+    """Whether the file is another than when ``prev`` was taken; ``found`` is its stat now."""
+    return found.st_size != prev.size or found.st_mtime_ns != prev.mtime_ns
 
 
 def read_new(path: str, prev: Optional[FileMark]) -> Optional[Read]:
@@ -61,7 +56,7 @@ def read_new(path: str, prev: Optional[FileMark]) -> Optional[Read]:
         st = os.stat(path)
     except OSError:
         return None
-    if prev is not None and st.st_size == prev.size and st.st_mtime_ns == prev.mtime_ns:
+    if prev is not None and not changed(st, prev):
         return None
     mark = FileMark(size=st.st_size, mtime_ns=st.st_mtime_ns, offset=0, guard="")
     if path.endswith(".zst"):

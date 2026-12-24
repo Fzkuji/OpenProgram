@@ -32,6 +32,7 @@ MAX_STALL = 0.25
 @pytest.fixture
 def held(tmp_path, monkeypatch):
     from openprogram.interfaces.server import server
+    from openprogram.state.store.session.files.session_lock import ConversationLock
     from openprogram.state.store.session.session_store import SessionStore, storage
 
     store = SessionStore(tmp_path / "sessions")
@@ -49,16 +50,33 @@ def held(tmp_path, monkeypatch):
     monkeypatch.setattr("openprogram.interfaces.server.rbac.authorize_session_tenant",
                         lambda *_a, **_k: (True, None))
     gate = threading.RLock()
-    opened = storage.open_record
+    opened, acquire = storage.open_record, ConversationLock.acquire
+    # Set while the conversation is held: a request has come to where it waits; it need not be held any longer.
+    reached, release = threading.Event(), threading.Event()
+    holders: list[int] = []
+
+    def comes(session_id):
+        if session_id == SID and holders and threading.get_ident() not in holders:
+            reached.set()
 
     def open_record(session_id, **options):
+        comes(session_id)
         with gate if session_id == SID else nullcontext():
             return opened(session_id, **options)
+
+    def acquires(lock, *args, **options):
+        comes(lock.session_id)
+        return acquire(lock, *args, **options)
 
     @contextmanager
     def holding():
         with store._session_lock(SID), gate:
-            yield
+            holders.append(threading.get_ident())
+            monkeypatch.setattr(ConversationLock, "acquire", acquires)
+            try:
+                yield
+            finally:
+                holders.clear()
 
     monkeypatch.setattr(storage, "open_record", open_record)
     store.create_session(SID, "main", title="held")
@@ -66,7 +84,7 @@ def held(tmp_path, monkeypatch):
     store.append_message(SID, {"id": "a1", "role": "assistant", "content": "r",
                                "predecessor": "u1"})
     store.set_head(SID, "a1")
-    yield SimpleNamespace(server=server, store=store, holding=holding)
+    yield SimpleNamespace(server=server, store=store, holding=holding, reached=reached, release=release)
     with server._running_tasks_lock:
         for key in [key for key in server._run_slots if key[0] == SID]:
             server._run_slots.pop(key, None)
@@ -74,17 +92,14 @@ def held(tmp_path, monkeypatch):
 
 def _hold(lock_factory, seconds: float,
           release: threading.Event | None = None) -> tuple[threading.Thread, threading.Event]:
-    """Hold a conversation lock on another thread for ``seconds``, or until
-    ``release`` is set."""
+    """Hold a conversation lock on another thread for ``seconds``, and no
+    longer than until ``release`` is set."""
     taken = threading.Event()
 
     def run():
         with lock_factory():
             taken.set()
-            if release is not None:
-                release.wait(30)
-            else:
-                time.sleep(seconds)
+            (release or threading.Event()).wait(seconds)
 
     thread = threading.Thread(target=run, daemon=True)
     thread.start()
@@ -92,15 +107,20 @@ def _hold(lock_factory, seconds: float,
     return thread, taken
 
 
-async def _stall_while(task: asyncio.Task, seconds: float) -> float:
-    """The longest gap between 10 ms heartbeats while ``task`` runs."""
-    longest, last = 0.0, time.monotonic()
-    deadline = last + seconds
-    while time.monotonic() < deadline and not task.done():
+async def _stall_while(task: asyncio.Task, held) -> tuple[float, bool]:
+    """The longest gap between 10 ms heartbeats while ``task`` runs with the
+    conversation held, and whether the request still waited at the end: 10
+    beats after it came to where it waits. One that waits on the loop stops
+    the beats until the hold is over."""
+    longest, last, after = 0.0, time.monotonic(), 0
+    deadline = last + HOLD_SECONDS * 0.7
+    while time.monotonic() < deadline and not task.done() and after < 10:
         await asyncio.sleep(0.01)
         now = time.monotonic()
-        longest, last = max(longest, now - last), now
-    return longest
+        longest, last, after = max(longest, now - last), now, after + held.reached.is_set()
+    waiting = not task.done()
+    held.release.set()
+    return longest, waiting
 
 
 class _Socket:
@@ -163,11 +183,9 @@ def test_a_held_conversation_delays_only_its_own_request(held, monkeypatch, acti
 
     async def scenario():
         ws = _Socket()
-        holder, _ = _hold(held.holding, HOLD_SECONDS)
+        holder, _ = _hold(held.holding, HOLD_SECONDS, held.release)
         task = asyncio.create_task(handler(ws, cmd))
-        stall = await _stall_while(task, HOLD_SECONDS * 0.7)
-        # Still waiting for the conversation, while the loop kept running.
-        waiting = not task.done()
+        stall, waiting = await _stall_while(task, held)
         holder.join()
         await asyncio.wait_for(task, 10)
         return stall, waiting, ws.frames
@@ -223,7 +241,7 @@ def test_a_lock_not_had_in_time_is_reported_as_locked(held, monkeypatch):
     server = held.server
     monkeypatch.setattr(session_lock, "DEFAULT_WAIT", 0.2)
     release = threading.Event()
-    holder, _ = _hold(lambda: session_interprocess_lock(SID, timeout=5), 0, release)
+    holder, _ = _hold(lambda: session_interprocess_lock(SID, timeout=5), 30, release)
     try:
         with pytest.raises(SessionLockTimeout):
             server._try_reserve_run(SID, "typed")
@@ -276,10 +294,9 @@ def test_a_function_run_waits_for_its_conversation_off_the_loop(held, monkeypatc
                   if getattr(route, "path", "") == "/api/function/{name}"]
 
     async def scenario():
-        holder, _ = _hold(held.holding, HOLD_SECONDS)
+        holder, _ = _hold(held.holding, HOLD_SECONDS, held.release)
         task = asyncio.create_task(endpoint("paper_agent", None, {"session_id": SID, "kwargs": {}}))
-        stall = await _stall_while(task, HOLD_SECONDS * 0.7)
-        waiting = not task.done()
+        stall, waiting = await _stall_while(task, held)
         holder.join()
         return stall, waiting, await asyncio.wait_for(task, 10)
 
@@ -311,10 +328,9 @@ def test_a_conversation_read_route_waits_off_the_loop(held, monkeypatch, path):
         kwargs = {"head_id": None, "model": None, "provider": None}
 
     async def scenario():
-        holder, _ = _hold(held.holding, HOLD_SECONDS)
+        holder, _ = _hold(held.holding, HOLD_SECONDS, held.release)
         task = asyncio.create_task(endpoint(SID, request=None, **kwargs))
-        stall = await _stall_while(task, HOLD_SECONDS * 0.7)
-        waiting = not task.done()
+        stall, waiting = await _stall_while(task, held)
         holder.join()
         return stall, waiting, await asyncio.wait_for(task, 10)
 
@@ -331,10 +347,9 @@ def test_marking_a_held_conversation_read_waits_off_the_loop(held):
     )
 
     async def scenario():
-        holder, _ = _hold(held.holding, HOLD_SECONDS)
+        holder, _ = _hold(held.holding, HOLD_SECONDS, held.release)
         task = asyncio.create_task(handle_mark_session_read(_Socket(), {"session_id": SID}))
-        stall = await _stall_while(task, HOLD_SECONDS * 0.7)
-        waiting = not task.done()
+        stall, waiting = await _stall_while(task, held)
         holder.join()
         await asyncio.wait_for(task, 10)
         return stall, waiting
@@ -369,11 +384,10 @@ def test_an_execution_replay_reads_its_job_off_the_loop(held, monkeypatch):
 
     async def scenario():
         ws = _Socket()
-        holder, _ = _hold(held.holding, HOLD_SECONDS)
+        holder, _ = _hold(held.holding, HOLD_SECONDS, held.release)
         task = asyncio.create_task(runtime_actions.handle_execution_replay(
             ws, {"execution_id": "exec-1", "after_sequence": 0}))
-        stall = await _stall_while(task, HOLD_SECONDS * 0.7)
-        waiting = not task.done()
+        stall, waiting = await _stall_while(task, held)
         holder.join()
         await asyncio.wait_for(task, 10)
         return stall, waiting, ws.frames
@@ -417,10 +431,9 @@ def _held_scenario(held, coroutine_factory):
     """Run ``coroutine_factory()`` while another thread holds ``SID``:
     ``(longest loop stall, still waiting during the hold, result)``."""
     async def scenario():
-        holder, _ = _hold(held.holding, HOLD_SECONDS)
+        holder, _ = _hold(held.holding, HOLD_SECONDS, held.release)
         task = asyncio.create_task(coroutine_factory())
-        stall = await _stall_while(task, HOLD_SECONDS * 0.7)
-        waiting = not task.done()
+        stall, waiting = await _stall_while(task, held)
         holder.join()
         return stall, waiting, await asyncio.wait_for(task, 10)
 
@@ -585,10 +598,11 @@ def test_noting_a_queued_message_never_waits_for_the_conversation(held):
     endpoint = _route(goal, "/api/sessions/{session_id}/goal/queue")
 
     async def scenario():
-        holder, _ = _hold(held.holding, HOLD_SECONDS)
+        holder, _ = _hold(held.holding, HOLD_SECONDS, held.release)
         start = time.monotonic()
         response = await endpoint(SID, {"waiting": True})
         took = time.monotonic() - start
+        held.release.set()
         holder.join()
         return took, response
 
@@ -610,7 +624,7 @@ def test_forty_waiters_on_one_conversation_leave_the_others_served(held, monkeyp
 
     async def scenario():
         release = threading.Event()
-        holder, _ = _hold(held.holding, 0, release)
+        holder, _ = _hold(held.holding, 30, release)
         waiters = [asyncio.create_task(handle_get_run_state(_Socket(), {"session_id": SID}))
                    for _ in range(40)]
         await asyncio.sleep(0.1)
@@ -752,7 +766,7 @@ def test_a_slot_taken_without_waiting_does_not_wait_for_the_lock(held):
     )
 
     release = threading.Event()
-    holder, _ = _hold(lambda: session_interprocess_lock(SID, timeout=5), 0, release)
+    holder, _ = _hold(lambda: session_interprocess_lock(SID, timeout=5), 5, release)
     try:
         start = time.monotonic()
         with pytest.raises(SessionLockTimeout):

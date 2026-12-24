@@ -6,7 +6,9 @@
 # when the run completes, publish-updates.py announce vX.Y.Z publishes it in
 # channel.json and every installed App shows NEW within the hour. A run that
 # completed without everything announce needs (a platform failed) is refused;
-# this keeps waiting and tries again once the same run was re-run. Checks the
+# this keeps waiting and tries again once the same run was re-run. When all it
+# lacked was the Apple silicon package this Mac makes, and that arrived since,
+# it runs the publish job again itself, once. Checks the
 # run every five minutes, for two days at most; a macOS notification says
 # how it ended, and the log is ~/.openprogram-release/announce-<tag>.log.
 #
@@ -68,6 +70,7 @@ if done.returncode != 0:
 printf '%s started announce watcher for %s (run %s, pid %s)\n' "$(date '+%F %T')" "$tag" "$run" "$$"
 refused_at=""
 failed_logged=""
+published_again=""
 while test "$(date +%s)" -lt "$deadline"; do
   state="$(_gh_run_state)" || {
     printf '%s gh run view failed; retrying\n' "$(date '+%F %T')"
@@ -82,6 +85,11 @@ while test "$(date +%s)" -lt "$deadline"; do
       printf '%s Release workflow run %s ended with conclusion=%s; waiting for rerun\n' \
         "$(date '+%F %T')" "$run" "$run_conclusion"
       failed_logged="$state"
+    fi
+    if test -z "$published_again" \
+      && late="$(cd "$root" && "$python" -B scripts/release/take-mac-package.py late "$tag" "$run" 2>&1)"; then
+      published_again=1
+      printf '%s %s\n' "$(date '+%F %T')" "$late"
     fi
   elif test "$run_status" = completed && test "$run_conclusion" = success && test "$state" != "$refused_at"; then
     status=0

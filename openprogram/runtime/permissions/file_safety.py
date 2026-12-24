@@ -187,8 +187,10 @@ def check_path_safety(path: str, working_dirs=None) -> dict:
 
     # 必须落在工作目录集内。
     dirs = _norm_dirs(working_dirs)
-    # A drive root already ends in the separator.
-    if not any(ap == d or ap.startswith(d.rstrip(os.sep) + os.sep) for d in dirs):
+    # The root of a file system or of a Windows drive holds nothing here: it
+    # ends in the separator, so no path begins with it and one more. As a
+    # working directory it would let every write on the disk go unasked.
+    if not any(ap == d or ap.startswith(d + os.sep) for d in dirs):
         return {"safe": False, "message": f"path is outside the working directory: {ap}"}
 
     return {"safe": True, "message": ""}

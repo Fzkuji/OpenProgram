@@ -90,6 +90,8 @@ class Snapshot(NamedTuple):
     tree: str
     notes: Notes
     taken: float
+    #: The files as they were listed (:attr:`Listing.files`), in the process that took it.
+    listed: dict[str, tuple[int, int, int, int]] | None = None
 
 
 class Change(NamedTuple):
@@ -113,6 +115,8 @@ class Changes(NamedTuple):
     empty_folders: list[str]
     #: Other conversations in which something ran in the folder at the same time.
     beside: tuple[str, ...] = ()
+    #: Those of ``files`` that are older than what ran and were not in the folder before it (:meth:`ProjectSnapshots.moved_in`).
+    moved_in: frozenset[str] = frozenset()
 
 
 def stores_folder() -> Path:
@@ -181,7 +185,9 @@ class ProjectSnapshots:
         self._index_state: tuple | None = None
         self._names: frozenset[str] = frozenset()
         #: The files as they were listed for the last snapshot.
-        self._seen: dict[str, tuple[int, int, int]] | None = None
+        self._seen: dict[str, tuple[int, int, int, int]] | None = None
+        #: On Windows, by path: when a file that went was made, and when that was noticed.
+        self._gone: dict[str, tuple[int, int]] = {}
         #: Whether each of them was last written long enough before for any later write to show in its times.
         self._settled = False
         self.used = time.monotonic()
@@ -447,11 +453,13 @@ class ProjectSnapshots:
         if self._thread_lock.acquire(blocking=False):
             try:
                 self._index_state, self._names, self._seen = None, frozenset(), None
+                if self._copied is not None:
+                    self._copied = self._copied[0]._replace(listed=None), *self._copied[1:]
                 self._digests.clear()
             finally:
                 self._thread_lock.release()
 
-    def _changed_unseen(self, files: dict[str, tuple[int, int, int]]) -> list[str]:
+    def _changed_unseen(self, files: dict[str, tuple[int, int, int, int]]) -> list[str]:
         """The files Git would take for unchanged although they are not.
 
         Most builds of Git compare the times of a file in whole seconds. One
@@ -471,7 +479,7 @@ class ProjectSnapshots:
                 found.append(path)
         return found
 
-    def _is_as_listed(self, files: dict[str, tuple[int, int, int]]) -> bool:
+    def _is_as_listed(self, files: dict[str, tuple[int, int, int, int]]) -> bool:
         """Whether each file has the size and time its folder lists.
 
         On Windows a folder does not list a write into a file that is still
@@ -482,7 +490,7 @@ class ProjectSnapshots:
         base = str(deep_directory(self.root))
 
         def same(some: tuple) -> bool:
-            for path, (size, moment, _made) in some:
+            for path, (size, moment, _made, _inode) in some:
                 info = os.lstat(f"{base}\\{path.replace('/', os.sep)}")
                 if (info.st_size, info.st_mtime_ns) != (size, moment):
                     return False
@@ -504,7 +512,7 @@ class ProjectSnapshots:
         last = self._last
         if (last is not None and self._settled and files == self._seen and (last.tree, last.notes) == (self._tree, notes)
                 and self._index_file() == self._index_state and last.id in self.taken() and self._is_as_listed(files)):
-            return last
+            return last._replace(listed=files)
         if not files and not os.path.isdir(filesystem_path(self.root)):
             # The whole folder is gone, and Git refuses to work without it.
             self._last = self._write(_EMPTY_TREE, notes)
@@ -541,14 +549,17 @@ class ProjectSnapshots:
         self._index_state = index   # Git also writes the times of the files into it.
         if self._seen is not None:
             self.grown += sum(now[0] for path, now in files.items() if self._seen.get(path) != now)
+        if os.name == "nt":
+            self._gone = {path: held for path, held in self._gone.items() if began - held[1] < workspace_scan.NAME_REMEMBERED_NS} | {
+                path: (then[2], began) for path, then in (self._seen or {}).items() if path not in files}
         self._seen = files
-        self._settled = began - max((max(times[1:]) for times in files.values()), default=0) > _TIMES_SETTLE_NS
+        self._settled = began - max((max(times[1:3]) for times in files.values()), default=0) > _TIMES_SETTLE_NS
         if unread:
             notes = notes._replace(unread=tuple(sorted(unread.union(notes.unread))))
         if last is None or (last.tree, last.notes) != (self._tree, notes) or last.id not in self.taken():
             last = self._write(self._tree, notes)
             self._last = last
-        return last
+        return last._replace(listed=files)
 
     def _add(self, new: frozenset[str], limit: dict) -> set[str]:
         """Store files the index does not have; returns those that cannot be read."""
@@ -762,11 +773,55 @@ class ProjectSnapshots:
         changed = lambda name: name not in rows and old_modes.get(name, old.mode) != new_modes.get(name, new.mode)
         if old.mode == new.mode and not any(map(changed, old_modes.keys() | new_modes.keys())):
             return {}
-        said = self.stored.run("ls-tree", "-r", "-z", after.tree).stdout
-        held = {os.fsdecode(name): row.split()[2].decode("ascii")
-                for row, _, name in (line.partition(b"\t") for line in said.split(b"\0") if line)}
+        held = self._held(after.tree)
         unread = {*old.unread, *new.unread}
         return {name: stored for name, stored in held.items() if changed(name) and name not in unread}
+
+    def _held(self, tree: str) -> dict[str, str]:
+        """The stored object of each file in a tree."""
+        said = self.stored.run("ls-tree", "-r", "-z", tree).stdout
+        return {os.fsdecode(name): row.split()[2].decode("ascii")
+                for row, _, name in (line.partition(b"\t") for line in said.split(b"\0") if line)}
+
+    def moved_in(self, before: Snapshot, after: Snapshot, changes: Changes, started_ns: int) -> frozenset[str]:
+        """The changed files that were made before ``started_ns`` and were not in the folder then.
+
+        ``checkpoint.helpers._moved_in`` says the same after a scan: a rewind
+        cannot know where such a file came from, and it may be the only copy.
+        On Windows a folder does not list which file has a name, so one that
+        took the place of another is known only by the time it was made.
+        """
+        listed, gone, inodes, found = before.listed or {}, self._gone, None, {}
+        for change in changes.files:
+            if change.after["kind"] != "regular" or not change.after.get("size") or change.moved_from:
+                continue
+            item = workspace_scan.seen_now(change.path)
+            if item is None:
+                continue
+            made, inode = item.signature[2:]
+            name = os.path.relpath(change.path, self.root).replace(os.sep, "/")
+            earlier = listed.get(name)
+            took_a_place = change.before["kind"] != "absent"
+            if took_a_place and (earlier is None or not earlier[3] and earlier[2] == made):
+                continue
+            if inodes is None:
+                inodes = {times[3] for times in listed.values()} - {0}
+            if inode in inodes:
+                continue  # It was here, and was written to.
+            if workspace_scan.older_than(change.path, item, started_ns, took_a_place=took_a_place,
+                                         names_made={gone[name][0]} if name in gone else ()):
+                found[change.path] = change.after
+        if not found:
+            return frozenset()
+        # A copy that kept the times of its original in this folder is not the only one.
+        try:
+            now = self._held(after.tree)
+            originals = {stored for name, stored in self._held(before.tree).items() if now.get(name) == stored}
+        except GitFailed:
+            _log.warning("the files moved into %s are not told from copies", self.root, exc_info=True)
+            originals = set()
+        return frozenset(path for path, state in found.items()
+                         if (state.get("snapshot") or {}).get("object") not in originals)
 
     def _differences(self, before: str, after: str) -> tuple[dict, dict]:
         """``({path: (object before, object after)}, {path: (lines added, lines removed)})``."""

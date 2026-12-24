@@ -188,6 +188,102 @@ def _cmd_settings(
     return 0
 
 
+def _file_of_a_project(file: str):
+    """The one ``file`` names, looked for from its folder upwards, to the
+    home folder at most."""
+    from pathlib import Path
+
+    from openprogram.interfaces.project_files import project_files
+
+    path = Path(file).expanduser().resolve()
+    for folder in path.parents:
+        if folder == Path.home().resolve():
+            break
+        if (found := next((f for f in project_files(folder) if Path(f.path).resolve() == path), None)) is not None:
+            return found
+    return None
+
+
+def _list_trust(folder: str) -> int:
+    """The files of the project of ``folder`` that give instructions, and which of them are trusted."""
+    import os
+
+    from openprogram.interfaces.project_files import project_files
+
+    def shown(path: str) -> str:
+        try:
+            return os.path.relpath(path)
+        except ValueError:  # another drive on Windows
+            return path
+
+    rows = [[f.kind, f.name, "not trusted" if f.refusal else "trusted", shown(f.path)] for f in project_files(folder)]
+    if not rows:
+        print("This folder has no skill, command, Agent or output style of a project.")
+        return 0
+    print(format_table(["kind", "name", "trust", "file"], rows))
+    if any(row[2] == "not trusted" for row in rows):
+        print("One that is not trusted gives no instructions until you read and trust it: "
+              "openprogram projects trust <file>")
+    return 0
+
+
+def _cmd_trust(file: str | None, *, withdraw: bool = False) -> int:
+    """List the files of this folder's project that give instructions, or
+    show one and trust it when the person at the terminal says so."""
+    import os
+
+    from openprogram.interfaces.cli.commands._trust import person_trusts
+    from openprogram.state.safeguards import project_files as trusted_files
+
+    if file is None:
+        if withdraw:
+            return emit_error("name the file whose trust to take back", code=2)
+        return _list_trust(os.getcwd())
+    found = _file_of_a_project(file)
+    if found is None:
+        return emit_error(f"{file!r} is no skill, command, Agent or output style of a project")
+    if withdraw:
+        taken = trusted_files.withdraw(found.kind, found.path, found.sha256)
+        if found.refusal is None:
+            print(f"Still trusted: {found.name}. You trust every file of this folder; "
+                  "to be asked again: openprogram projects trust --reset <folder>")
+            return 0
+        print(f"{'No longer trusted' if taken else 'Not trusted'}: {found.name}")
+        for other in taken:
+            if other != found.path:
+                print(f"Nor in the main checkout: {other}")
+        return 0
+    if found.refusal is None:
+        print(f"Already trusted: {found.name}")
+        return 0
+    if refused := person_trusts(found.name, found.path, found.text):
+        return refused
+    trusted_files.trust(found.kind, found.path, found.sha256)
+    print(f"Trusted: {found.name}")
+    return 0
+
+
+def _dispatch_trust(args) -> int:
+    """One file is shown and trusted by itself. For a folder the review of its
+    files is followed by the skills, commands, Agents and output styles of the
+    project, each trusted or not."""
+    import os
+
+    from openprogram.interfaces.cli.commands.conversations.project_folder import dispatch
+
+    on_machine = bool(args.machine)
+    if args.withdraw or (args.path and not on_machine and os.path.isfile(os.path.expanduser(args.path))):
+        if args.answer or args.only:
+            return emit_error("--yes, --always, --never, --reset and --only take a folder; "
+                              "one file is trusted after you read it", code=2)
+        return _cmd_trust(args.path, withdraw=args.withdraw)
+    ended = dispatch("trust", args)
+    if ended == 0 and not args.json and not on_machine:
+        print()
+        _list_trust(os.path.expanduser(args.path) if args.path else os.getcwd())
+    return ended
+
+
 def dispatch_projects(args, parser) -> int:
     """Run ``openprogram projects <verb>`` and return process exit code."""
     verb = getattr(args, "projects_verb", None)
@@ -212,6 +308,8 @@ def dispatch_projects(args, parser) -> int:
         return _cmd_hidden(args.id, hidden=False, as_json=as_json)
     if verb == "relocate":
         return _cmd_relocate(args.id, args.new_path, as_json=as_json)
+    if verb == "trust":
+        return _dispatch_trust(args)
     if verb == "settings":
         return _cmd_settings(
             args.id,
@@ -219,7 +317,7 @@ def dispatch_projects(args, parser) -> int:
             set_pairs=list(getattr(args, "set_pairs", None) or []),
             as_json=as_json,
         )
-    if verb in ("commands", "run", "prepare", "trust"):
+    if verb in ("commands", "run", "prepare"):
         from openprogram.interfaces.cli.commands.conversations.project_folder import dispatch
 
         return dispatch(verb, args)

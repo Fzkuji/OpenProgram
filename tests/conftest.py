@@ -1,6 +1,8 @@
 """Shared pytest configuration, fixtures, and markers for the test suite."""
 
+from _thread import allocate_lock as _allocate_lock
 from contextlib import contextmanager
+from functools import cache
 import os
 from pathlib import Path
 import sys
@@ -25,6 +27,10 @@ from tests.support import working_time as _working_time  # noqa: E402,F401
 
 _patient_tests.install()
 from tests.support.patient_tests import pytest_timeout_cancel_timer, pytest_timeout_set_timer  # noqa: E402,F401
+from tests.support import disk_space as _disk_space  # noqa: E402
+from tests.support.disk_space import (  # noqa: E402,F401
+    pytest_runtest_logfinish, pytest_runtest_setup, pytest_runtest_teardown, pytest_sessionfinish,
+)
 
 # Tests that write memory cite chats from an in-memory session store.
 pytest_plugins = ["tests.support.memory_chats"]
@@ -48,14 +54,37 @@ os.environ["OPENPROGRAM_WINDOWS_SANDBOX"] = "off"
 # No test starts Microsoft Office: Windows starts it outside the test, and it goes on with the user's licence and settings.
 os.environ["OPENPROGRAM_OFFICE_PROGRAMS"] = "off"
 
+# Git looks for work to tidy up after every commit and fetch, in processes of its own.
+os.environ.update(GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="maintenance.auto", GIT_CONFIG_VALUE_0="false")
+
+# shutdown() of a test's HTTP server waits until the server looks: every 0.5 s unless told otherwise.
+import socketserver as _socketserver  # noqa: E402
+
+_socketserver.BaseServer.serve_forever.__defaults__ = (0.02,)
+
+from tests.support import executables as _executables  # noqa: E402
+
+_executables.install()
+
 from tests.support import patched_imports as _patched_imports  # noqa: E402
 
 _patched_imports.install()
+
+from tests.support import around_tests as _around_tests  # noqa: E402
+
+_around_tests.install()
+
+# Each process of a run imports only the test files it runs.
+from tests.support.files_on_demand import pytest_configure  # noqa: E402,F401
 
 # The tests start commands the way the Worker and the CLI do.
 from openprogram.host._platform import process_launcher as _process_launcher  # noqa: E402
 
 _process_launcher.install()
+
+from tests.support import command_path as _command_path  # noqa: E402
+
+_command_path.install()
 
 
 @pytest.fixture(autouse=True)
@@ -93,6 +122,12 @@ def _real_repository_unchanged_by_this_run():
     problems += _HOST_GUARD.take()
     if problems:
         pytest.fail("test isolation broken during this run:\n  " + "\n  ".join(problems), pytrace=False)
+
+
+@pytest.fixture(autouse=True)
+def _scripts_of_ended_tests_are_used_again(request, tmp_path_factory):
+    """Early, so that it ends after what a test started has ended."""
+    yield from _executables.of_one_test(request, tmp_path_factory)
 
 
 @pytest.fixture(autouse=True)
@@ -202,6 +237,16 @@ def _no_browser_of_its_own(monkeypatch):
     yield real
 
 
+@cache
+def _provider_key_variables() -> frozenset[str]:
+    from openprogram.models.auth.login.login_method_registry import listed_providers, provider_auth
+    from openprogram.models.auth.services import SERVICES
+
+    names = {n for p in listed_providers() for n in (provider_auth(p).env_vars or ())}
+    names.update(name for service in SERVICES for name in service.env_vars)
+    return frozenset(names)
+
+
 @pytest.fixture(autouse=True)
 def _no_provider_keys_from_the_shell(monkeypatch):
     """Keep the first-run import from copying developer keys into test profiles."""
@@ -209,12 +254,7 @@ def _no_provider_keys_from_the_shell(monkeypatch):
     if _os.environ.get("OPENPROGRAM_TEST_LIVE") == "1":
         yield
         return
-    from openprogram.models.auth.login.login_method_registry import listed_providers, provider_auth
-
-    from openprogram.models.auth.services import SERVICES
-
-    names = {n for p in listed_providers() for n in (provider_auth(p).env_vars or ())}
-    names.update(name for service in SERVICES for name in service.env_vars)
+    names = _provider_key_variables()
     for name in list(_os.environ):
         if name in names or name.endswith("_API_KEY"):
             monkeypatch.delenv(name, raising=False)
@@ -340,6 +380,12 @@ if os.environ.get("OPENPROGRAM_TEST_LIVE") != "1":
     # the network. The socket's own tests turn it back on.
     os.environ["OPENPROGRAM_CODEX_WEBSOCKET"] = "0"
 
+    # models.dev is not asked for its catalogue of models, here and in every
+    # process a test starts: a new state folder has no copy of it, so the first
+    # turn of each process waited up to 3 s for the network, and what a test saw
+    # depended on the answer. The tests of the fetch turn it back on.
+    os.environ["OPENPROGRAM_NO_CATALOGUE_FETCH"] = "1"
+
     # What a request keeps of the one before it (message counts, wire items,
     # digests) is worked out again and compared: a message altered in place,
     # or a wire item that is not what a fresh conversion gives, fails the test
@@ -457,6 +503,9 @@ if os.environ.get("OPENPROGRAM_TEST_REAL_HOME") != "1":
         _owner = _stale.name[len(_TEST_HOME_PREFIX):].split("-", 1)[0]
         if _owner.isdigit() and int(_owner) != os.getpid() and not _process_alive(int(_owner)):
             shutil.rmtree(_stale, ignore_errors=True)
+    if sys.platform != "win32" and "PYTEST_XDIST_WORKER" not in os.environ:
+        _disk_space.remove_folders_of_ended_runs(
+            Path(os.environ.get("PYTEST_DEBUG_TEMPROOT") or tempfile.gettempdir()))
     _TEST_HOME_MANAGER = tempfile.TemporaryDirectory(
         prefix=f"{_TEST_HOME_PREFIX}{os.getpid()}-", ignore_cleanup_errors=True,
     )
@@ -464,6 +513,10 @@ if os.environ.get("OPENPROGRAM_TEST_REAL_HOME") != "1":
     os.environ["HOME"] = _TEST_HOME
     os.environ["USERPROFILE"] = _TEST_HOME
     Path(_TEST_HOME).mkdir(parents=True, exist_ok=True)
+    # A new repository gets the folders of Git's own template and not its fourteen sample hooks.
+    for _folder in ("hooks", "info"):
+        Path(_TEST_HOME, "git-template", _folder).mkdir(parents=True)
+    os.environ["GIT_TEMPLATE_DIR"] = os.path.join(_TEST_HOME, "git-template")
     # Claude Code's and Codex's homes follow HOME too, so a Worker started in
     # a test reads no real sessions (models/usage/harnesses).
     os.environ.pop("CLAUDE_CONFIG_DIR", None)
@@ -497,6 +550,9 @@ if os.environ.get("OPENPROGRAM_TEST_REAL_HOME") != "1":
             _folder = Path(_TEST_HOME, "AppData", _kind)
             _folder.mkdir(parents=True)
             os.environ[_name] = str(_folder)
+    else:
+        for _name in ("APPDATA", "LOCALAPPDATA"):
+            os.environ.pop(_name, None)
 
     if "PLAYWRIGHT_BROWSERS_PATH" not in os.environ:
         cache_root = None
@@ -526,7 +582,8 @@ else:
         allowed=[tempfile.gettempdir(), _TEST_HOME, ROOT, *_REPO_TOPS, sys.pycache_prefix,
                  *(os.environ.get(_name) for _name in (
                      "UV_CACHE_DIR", "UV_PYTHON_INSTALL_DIR", "PIP_CACHE_DIR", "npm_config_cache",
-                     "PLAYWRIGHT_BROWSERS_PATH"))]))
+                     "PLAYWRIGHT_BROWSERS_PATH",
+                     "OPENPROGRAM_TEST_RECORD"))]))  # the results the gate reads, beside its worktree
     _HOST_GUARD.hand_down(Path(_TEST_HOME, ".real-folders"))
 _host_guard.install(_HOST_GUARD)
 
@@ -626,30 +683,29 @@ def pytest_runtest_call(item):
 def _restore_shipped_tools():
     from openprogram.programs._host import runtime as _R
 
+    # A look at all tools in one step each; one by one only when something differs.
     snap = _SHIPPED_REGISTRY
+    shipped = snap["registry"]
     # Re-insert any shipped tool that's gone missing, and re-establish its
     # toolset membership / exposure. Leave everything else (ad-hoc tools a
     # test added, unrelated state) untouched so we don't fight intentional
     # per-test setups.
-    for name, tool in snap["registry"].items():
-        if name not in _R._registry:
-            _R._registry[name] = tool
-    for name, sets in snap["toolset_membership"].items():
-        _R._toolset_membership.setdefault(name, set()).update(sets)
+    for name in shipped.keys() - _R._registry.keys():
+        _R._registry[name] = shipped[name]
+    if not snap["toolset_membership"].items() <= _R._toolset_membership.items():
+        for name, sets in snap["toolset_membership"].items():
+            _R._toolset_membership.setdefault(name, set()).update(sets)
     # Exposure: a shipped tool must not be left flagged internal-only by a
     # leak. Clear the opt-out for shipped tools that shipped as exposed.
-    for name in snap["registry"]:
-        if name not in snap["unexposed"]:
-            _R._unexposed.discard(name)
+    _R._unexposed.difference_update(shipped.keys() - snap["unexposed"])
     # Channel blacklist: a leaked unsafe_in entry would hide a shipped tool
     # from a whole transport. Reset shipped tools' channel sets to what they
-    # shipped with (empty for all current shipped tools).
-    for name in snap["registry"]:
-        shipped = snap["unsafe_in_channel"].get(name)
-        if shipped is None:
-            _R._unsafe_in_channel.pop(name, None)
-        else:
-            _R._unsafe_in_channel[name] = set(shipped)
+    # shipped with.
+    shipped_channels, channels = snap["unsafe_in_channel"], _R._unsafe_in_channel
+    if not shipped_channels.items() <= channels.items():
+        channels.update((name, set(sets)) for name, sets in shipped_channels.items())
+    for name in (channels.keys() - shipped_channels.keys()) & shipped.keys():
+        del channels[name]
     yield
 
 
@@ -848,6 +904,16 @@ def _drop_tmp_rooted_session_store():
 
 
 @pytest.fixture(autouse=True)
+def _shared_conversations_end_with_their_test():
+    """Once asked for, the store of shared conversations is asked about every
+    conversation: in the tests after it too."""
+    yield
+    collab = sys.modules.get("openprogram.state.session_collab")
+    if collab is not None:
+        collab.reset_session_collab_store()
+
+
+@pytest.fixture(autouse=True)
 def _forget_worktree_binding():
     """A tool that switches the turn to a worktree leaves the binding set on
     purpose, for the rest of that turn. A test calling such a tool directly
@@ -876,7 +942,8 @@ def _own_execution_store(tmp_path_factory, monkeypatch):
     A test that already points the state directory at its own folder keeps
     its database there; only the shared home is replaced. The replacement
     sits outside ``tmp_path`` so tests that list their own temporary
-    directory do not see it.
+    directory do not see it. Most tests record nothing: the folder is made
+    when the path is first asked for.
 
     The thread of an Agent turn still releases its attempt after the
     execution is recorded as over. It finds the store by the state directory
@@ -885,12 +952,16 @@ def _own_execution_store(tmp_path_factory, monkeypatch):
     """
     from openprogram.state import paths
 
-    folder = tmp_path_factory.mktemp("executions")
+    folders: list[Path] = []
+    one_at_a_time = _allocate_lock()
 
     def execution_db_path() -> Path:
         state = paths.get_state_dir()
         if Path(state).resolve().is_relative_to(_SHARED_HOME):
-            return folder / "executions.db"
+            with one_at_a_time:
+                if not folders:
+                    folders.append(tmp_path_factory.mktemp("executions"))
+            return folders[0] / "executions.db"
         return Path(state) / "executions.db"
 
     monkeypatch.setattr(paths, "get_run_state_path", execution_db_path)
@@ -918,6 +989,7 @@ def _runs_beside_their_messages(monkeypatch):
     paths gets the same.
     """
     from openprogram.runtime.context import session_database
+    from openprogram.runtime.execution.store import run_tables
     from openprogram.runtime.execution.store.run_records import RunRecords
     from openprogram.state.store.session.session_store import SessionStore
 
@@ -926,7 +998,14 @@ def _runs_beside_their_messages(monkeypatch):
     def sessions(records):
         store = session_database.default_db()
         shared = isinstance(store, SessionStore) and store._explicit_root
-        return store if shared else own(records)
+        chosen = store if shared else own(records)
+        if chosen is not getattr(records, "_chosen_by_test", chosen):
+            # The test named its session store after the first run. What was read stays known: the other
+            # folder is no backup put back in the place of the first (run_tables._follow).
+            for held in run_tables.tables_for(records)._held.values():
+                held.file = None
+        records._chosen_by_test = chosen
+        return chosen
 
     monkeypatch.setattr(RunRecords, "sessions", property(sessions))
 

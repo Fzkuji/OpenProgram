@@ -7,7 +7,7 @@
 <table class="stack fixed">
 <thead><tr><th scope="col">Check</th><th scope="col">Paths</th><th scope="col">Counted</th></tr></thead>
 <tbody>
-<tr><th scope="row">Worker</th><td>Start until the port is open, first page, a conversation of 4 and of 1,000 turns opened cold and warm, the graph of the long one, the conversation list, the code loaded by itself after the first page, search, a first and a later message, one tool step, a reply in 40 pieces, a message in the long conversation, two idle seconds, and everything together</td><td>Files opened, bytes read and written, waits for the disk, log records folded, SQL statements, Git and other processes, modules imported and those imported on the event loop, connections to other computers, frames and bytes sent, Python calls</td></tr>
+<tr><th scope="row">Worker</th><td>Start until the port is open, first page, a conversation of 4 and of 1,000 turns opened cold and warm, the graph of the long one, the conversation list, the code loaded by itself after the first page, search, a first and a later message, one tool step, a reply in 40 pieces, a message in the long conversation, two idle seconds, and everything together</td><td>Files opened, bytes read and written, waits for the disk, messages and calls read from a conversation, SQL statements, Git and other processes, modules imported and those imported on the event loop, connections to other computers, frames and bytes sent, Python calls</td></tr>
 <tr><th scope="row">Page</th><td>Code at the start, of the shell and on demand; opening at N and 10N, a reply in 40 pieces, a tool step, typing, a conversation that moves up, a switch and the switch back, an idle minute</td><td>Script and style bytes by module, commits, components rendered, requests, socket messages, storage bytes, DOM nodes</td></tr>
 </tbody>
 </table>
@@ -38,10 +38,10 @@
 <table class="stack">
 <thead><tr><th scope="col">Path</th><th scope="col">Count</th><th scope="col">Falls when</th></tr></thead>
 <tbody>
-<tr><th scope="row">Long conversation, cold</th><td>2,349 records folded, 1.9 MB read</td><td>only its newest turns are read</td></tr>
-<tr><th scope="row">Message in the long one</th><td>4 million Python calls</td><td>the request takes the history it converted before</td></tr>
-<tr><th scope="row">Graph of the long one</th><td>1.7 MB sent, to every page whenever a branch is named</td><td>it is sent only where the History panel is open, and only what changed</td></tr>
-<tr><th scope="row">First page</th><td>5 MB read, 22 requests of the page</td><td>the project list is read once, and the page asks for each thing once</td></tr>
+<tr><th scope="row">Long conversation, cold</th><td>2,334 messages and calls read, 0.8 million Python calls</td><td>only its newest turns are read</td></tr>
+<tr><th scope="row">Message in the long one</th><td>2.1 million Python calls</td><td>the request takes the history it converted before</td></tr>
+<tr><th scope="row">Graph of the long one</th><td>0.16 MB sent, to every page whenever a branch is named</td><td>it is sent only where the History panel is open, and only what changed</td></tr>
+<tr><th scope="row">First page</th><td>1 to 5 MB read, 15 requests of the page</td><td>the project list is read once, and the page asks for each thing once</td></tr>
 <tr><th scope="row">Shell code</th><td>3.9 MB script before compression</td><td>the editor, the file tree and formulas load when they are first used</td></tr>
 </tbody>
 </table>

@@ -95,6 +95,7 @@
 <li>A left sidebar closed while scrolled has its links at the top from the click, over the list, and moves them there. The scroll is reset at the settle in the same frame.</li>
 <li>In columns the links go from the line to their places in the closed sidebar over the list, which keeps its place while it fades.</li>
 <li>The right panel's views work only while it is open: Activity, Resources' processes, page pictures and terminal reads pause while collapsed.</li>
+<li>A left sidebar stored wide is wide in the first frame: the rail tells the list its width before anything in it is rendered, and nothing moves before a first frame has been drawn (<code translate="no">use-wide-list.ts</code>, <code translate="no">moves.tsx</code>).</li>
 <li>A stored closed left sidebar paints collapsed in the first frame under <code translate="no">html[data-sidebar-closed]</code>, no transition, its open-only parts out of reach by <code translate="no">content-visibility: hidden</code> until the mounted rail hides them itself.</li>
 <li>A left sidebar mounted again, as the shell is once the owner sign-in finishes, starts in its settled state instead of open, so a phone never sees its drawer slide shut over the page while the page loads.</li>
 </ul>

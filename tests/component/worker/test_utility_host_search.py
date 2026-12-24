@@ -256,7 +256,7 @@ def test_without_the_child_the_worker_gives_the_same_answers(store, host, refres
     _say(store, "s", "m1", "zircon plan")
     _say(store, "t", "t1", "zircon in another", 2.0)
     with_child = store.search_sessions("zircon")
-    host.stop()
+    host.stop()     # First: Windows deletes no file the child has open.
     _without_index_file(store)
     monkeypatch.setattr(service, "bulk", UtilityHost())
     monkeypatch.setenv(service.SWITCH, "off")

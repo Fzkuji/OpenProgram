@@ -12,7 +12,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Table</th><th scope="col">Holds</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">conversation</code></th><td>What a list shows: title, preview, project, agent, times, archived, pinned, unread, status, number of messages, size. Also the stamp of the record the row was made from</td></tr>
+<tr><th scope="row"><code translate="no">conversation</code></th><td>What a list shows: title, preview, the last message, project, agent, times, archived, pinned, unread, status, number of messages, size. Also the stamp of the record the row was made from</td></tr>
 <tr><th scope="row"><code translate="no">open</code></th><td>Conversation and process that may be writing it</td></tr>
 <tr><th scope="row"><code translate="no">unfinished</code></th><td>Rows of runs that say something is not over: an execution, an ending owed to the conversation, an admission of a Job, a reserved budget, a restart without an answer. A start reads the runs of these conversations and of those another process has open</td></tr>
 <tr><th scope="row"><code translate="no">document</code></th><td>Conversation, one of <code translate="no">jobs.json</code>, <code translate="no">notices.json</code>, <code translate="no">inbox.json</code> and <code translate="no">always_on_reports.jsonl</code>, and whether something in it is left to do</td></tr>
@@ -33,6 +33,11 @@
 <tr><th scope="row">Followers</th><td><code translate="no">changes(stamp)</code> gives the rows any process changed since, and the ids that are gone. A gone id is kept for 30 days.</td></tr>
 </tbody>
 </table>
+
+<h3 id="old">Conversations of the old form</h3>
+<p>A conversation that waits for its <a href="conversation-conversion.html">conversion</a>, or was refused, has a row too. <code translate="no">note_old()</code> writes these rows from the index of the older version when a process first opens the catalog, at each step of the conversion and once an hour; no log is read for it. A row whose old folder is gone is removed then, or when somebody opens it, unless a folder could not be looked at.</p>
+<p>They have rule 0 and no stamp, any row made from a record replaces them, and the comparison leaves them alone. So every list, count, filter and project shows them without knowing of the old form.</p>
+<p><code translate="no">old_form</code> in the row is <code translate="no">waiting</code> or <code translate="no">refused</code>, <code translate="no">old_form_reason</code> says why. Code that opens each conversation of a list asks for <code translate="no">with_record=True</code>; otherwise a look at all of them would convert all of them.</p>
 
 <h3 id="open">Who has it open</h3>
 <p>After <code translate="no">attach()</code> the record tells the catalog before its first write and when it is closed at rest. The row in <code translate="no">open</code> is on the disk before the write. Each process has its own row, so a conversation stays there while one process rests and another still writes. A process is named by its number and its start time.</p>

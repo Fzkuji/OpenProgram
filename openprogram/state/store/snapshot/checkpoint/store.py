@@ -15,19 +15,22 @@ import time
 from collections import Counter
 from typing import Any
 import uuid
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Collection, Iterable
 from contextlib import contextmanager
 from pathlib import Path
 from openprogram.host._platform.filesystem import (
-    deep_directory, filesystem_path, is_link_metadata, plain_path, under,
+    PRIVATE_DIRECTORY_MODE, deep_directory, filesystem_path, is_link_metadata, plain_path, under,
 )
 
 from . import manifest
+from .manifest import content_key, contents_after_first_write
 from .operations import HALF_WAY, UNDECIDED, FileOperations
 from .paths import (
     first_spelling,
     is_elsewhere,
+    listed_key,
     names_one_file,
+    one_file_has_many_paths,
     one_row_per_file,
     path_basename,
     path_key,
@@ -216,6 +219,30 @@ def folder_root(row: dict) -> str | None:
     return os.path.dirname(root) if root and row.get("root_removed") else root
 
 
+def folder_modes(path: str, below: str | None, mode_of: Callable[[str], int | None]) -> dict[str, str]:
+    """The access rights of the folders of ``path`` under ``below``, for a restore that has to make them again.
+
+    Empty on Windows, where a new folder takes its rights from the one it is in.
+    """
+    found: dict[str, str] = {}
+    if os.name == "nt" or not below:
+        return found
+    folder = os.path.dirname(path)
+    while folder != below and under(folder, below):
+        if (mode := mode_of(folder)) is not None:
+            found[folder] = f"{mode & 0o777:04o}"
+        folder = os.path.dirname(folder)
+    return found
+
+
+def _mode_now(folder: str) -> int | None:
+    try:
+        info = os.lstat(folder)
+    except OSError:
+        return None
+    return info.st_mode if stat.S_ISDIR(info.st_mode) else None
+
+
 def pair_moves(created: dict[str, Any], gone: dict[str, Any]) -> dict[str, str]:
     """The file that is gone each new file continues, by equal keys; one of the same name first.
 
@@ -237,10 +264,41 @@ def pair_moves(created: dict[str, Any], gone: dict[str, Any]) -> dict[str, str]:
     return found
 
 
-def content_key(state: dict | None) -> str | None:
-    """The digest of a recorded state that has content; an empty file has none to lose."""
-    state = state or {}
-    return state.get("digest") if state.get("kind") == "regular" and state.get("size") != 0 else None
+def one_of(
+    wanted: Iterable[str | None], contents: dict[str, list[str | None]], returning: dict[str, dict],
+) -> dict[str, str | None]:
+    """For each file the last of its ``contents`` that is ``wanted``, unless it goes back to that one itself."""
+    wanted = set(wanted) - {None}
+    return {path: next((key for key in reversed(keys) if key in wanted and key != content_key(returning.get(path))), None)
+            for path, keys in contents.items()}
+
+
+def names_before(rows: list[dict]) -> Callable[[str], set[str]]:
+    """For a file in these records, every name its content had in them, its own included.
+
+    A command's record says which file it moved (``moved_from``). An edit tool's
+    move is two records, so a file also continues each one that let go of its content.
+    """
+    left: dict[str, set[str]] = {}
+    for row in rows:
+        for state in (row.get("before"), *contents_after_first_write(row)[:-1]) if row.get("path") else ():
+            if (key := content_key(state)) and key != content_key(row.get("after")):
+                left.setdefault(key, set()).add(row["path"])
+    earlier: dict[str, set[str]] = {}
+    for row in rows:
+        if row.get("path"):
+            earlier.setdefault(row["path"], set()).update(
+                *(left.get(content_key(state), ()) for state in contents_after_first_write(row)),
+                [row["moved_from"]] if row.get("moved_from") else ())
+
+    def names(path: str) -> set[str]:
+        found, ahead = set(), {path}
+        while ahead:
+            found |= ahead
+            ahead = {source for each in ahead for source in earlier.get(each, ())} - found
+        return found
+
+    return names
 
 
 def _only_observed(paths: list[str]) -> dict:
@@ -272,7 +330,7 @@ class CheckpointStore:
         row = with_provenance(entry)
         if self.unattributed and row.get("recoverability") == "exact":
             path = str(row.get("path") or "")
-            if (turn_id, path) in self.unattributed or os.name == "nt" and any(
+            if (turn_id, path) in self.unattributed or one_file_has_many_paths() and any(
                 turn == turn_id and names_one_file(listed, path) for turn, listed in self.unattributed
             ):
                 row = {**row, "recoverability": "observed"}
@@ -333,11 +391,11 @@ class CheckpointStore:
     def _backup_name(manifest_path: Path, path: str) -> str:
         """The name a turn's manifest lists ``path`` under, else its new name.
 
-        On Windows a turn can name one file by several paths, and an entry
-        keeps the path it was first recorded with.
+        On Windows and macOS a turn can name one file by several paths, and an
+        entry keeps the path it was first recorded with.
         """
         name = path_basename(path)
-        if os.name != "nt" or is_elsewhere(path):
+        if not one_file_has_many_paths() or is_elsewhere(path):
             return name
         files = manifest.load(manifest_path).get("files", {})
         if name in files:
@@ -378,13 +436,12 @@ class CheckpointStore:
         existing = manifest.load(manifest_path).get("files", {}).get(backup_name)
         if existing and existing.get("status") != "aborted":
             if existing.get("status") == "committed":
-                if not existing.get("pending") and not self._state_matches(
-                    self._inspect_state(abs_path), existing.get("after") or {},
-                ):
+                found = self._inspect_state(abs_path)
+                if not existing.get("pending") and not self._state_matches(found, existing.get("after") or {}):
                     # The entry keeps one before and one after state, so from
                     # here on it also covers a change this turn did not make.
                     manifest.mark_observed(manifest_path, backup_name)
-                manifest.mark_pending(manifest_path, backup_name)
+                manifest.mark_pending(manifest_path, backup_name, {**found, "sequence": started})
             return
         backup_dir = turn_backup_dir(self.session_dir, turn_id)
         backup_dir.mkdir(parents=True, exist_ok=True)
@@ -478,6 +535,7 @@ class CheckpointStore:
             stats=stats,
             diff_state=diff_state,
             mutation_sequence=mutation_sequence,
+            folder_modes=folder_modes(abs_path, folder_root(entry), _mode_now) if after["kind"] == "absent" else None,
         )
 
     @staticmethod
@@ -520,15 +578,20 @@ class CheckpointStore:
         observed: bool = False,
         workspace_root: str | None = None,
         moved_from: str | None = None,
+        moved_in: bool = False,
+        folder_modes: dict[str, str] | None = None,
     ) -> None:
         """Persist one pre/post-mutation pair caught from bash or from a file tool that wrote elsewhere.
 
         ``observed`` marks a difference found around a shell command: the
         command, the user or another program may have written it. ``workspace_root``
-        is the folder the command ran in; ``moved_from`` the path the file had before it.
+        is the folder the command ran in; ``moved_from`` the path the file had before it;
+        ``moved_in`` says that the file is older than the command and nobody knows its earlier path;
+        ``folder_modes`` are the access rights of the folders a deleted file was in.
         """
         if not turn_id or not target_path:
             return
+        found = None
         manifest_path = turn_manifest_path(self.session_dir, turn_id)
         backup_name = self._backup_name(manifest_path, target_path)
         backup_dir = turn_backup_dir(self.session_dir, turn_id)
@@ -556,6 +619,9 @@ class CheckpointStore:
             )
         else:
             before_state = existing.get("before") or {"kind": absent_kind}
+            if before_bytes is not None and not is_mesh:
+                found = {"kind": "regular", "size": len(before_bytes), "sequence": first_started,
+                         "digest": f"sha256:{hashlib.sha256(before_bytes).hexdigest()}"}
 
         after_state = (
             self._capture_bytes_blob(after_bytes, backup_dir / f"{backup_name}.after", mode=after_mode, kind=file_kind)
@@ -592,12 +658,15 @@ class CheckpointStore:
             recoverability="observed" if observed else None,
             workspace_root=workspace_root,
             moved_from=moved_from,
+            moved_in=moved_in,
+            folder_modes=folder_modes,
+            found=found,
         )
 
     def record_observed_changes(
         self, turn_id: str, changes: list, *, since: int, workspace_root: str,
         project_locator: dict | None = None, beside: tuple[str, ...] = (), empty_folders: list[str] | None = None,
-        root_removed: bool = False,
+        root_removed: bool = False, moved_in: Collection[str] = (), mode_of: Callable[[str], int | None] = lambda _folder: None,
     ) -> list[str]:
         """Record what a snapshot found around a command in one write, and return the recorded paths.
 
@@ -606,22 +675,35 @@ class CheckpointStore:
         ``since`` is the workspace sequence at which the snapshot before the
         command was taken; ``project_locator`` is that of the project's folder,
         without a ``path``. ``root_removed`` says that the project's folder went
-        with its files. What an edit of this turn accounts for is left to
-        that edit's record, as in :meth:`explains_change`.
+        with its files. ``moved_in`` and the access rights of a folder before the
+        command, which ``mode_of`` tells, are as in :meth:`record_external_mutation`.
+        What an edit of this turn accounts for is left to that edit's record,
+        as in :meth:`explains_change`.
         """
         if not turn_id or not changes:
             return []
         manifest_path = turn_manifest_path(self.session_dir, turn_id)
         value = manifest.load(manifest_path)
         files = value["files"]
-        named = {os.path.normcase(entry["path"]): name for name, entry in files.items()}
+        named = {listed_key(entry["path"]): name for name, entry in files.items()}
+        below = os.path.dirname(workspace_root) if root_removed else workspace_root
+        rights: dict[str, dict[str, str]] = {}
+
+        def folders_of(path: str) -> dict[str, str]:
+            folder = os.path.dirname(path)
+            if folder not in rights:
+                rights[folder] = folder_modes(path, below, mode_of)
+            return rights[folder]
+
         started, moment = self._next_mutation_sequence(), time.time()
         sequence = self._next_mutation_sequence()
         recorded: list[str] = []
         joined: list[dict] = []
         for change in changes:
             path = change.path
-            name = named.get(os.path.normcase(path)) or path_basename(path)
+            name = path_basename(path)
+            if name not in files and (other := named.get(listed_key(path))) and names_one_file(files[other]["path"], path):
+                name = other
             entry = files.get(name)
             if entry is not None and entry.get("status") != "aborted":
                 if entry.get("recoverability") == "exact" and entry.get("status") == "committed":
@@ -634,6 +716,7 @@ class CheckpointStore:
                         if change.after.get("mode"):
                             entry["after"] = {**entry["after"], "mode": change.after["mode"]}
                         continue
+                manifest.pass_through(entry, {**change.before, "sequence": started})
                 entry.pop("pending", None)
                 joined.append(entry)
             else:
@@ -645,6 +728,7 @@ class CheckpointStore:
                         os.path.relpath(path, project_locator["recorded_root"])).as_posix()}} if project_locator else {}),
                 }
             first = entry.get("before") or change.before
+            modes = {**folders_of(path), **(entry.get("folder_modes") or {})} if change.after["kind"] == "absent" else {}
             entry.update({
                 "status": "committed", "recoverability": "observed", "after": change.after,
                 "operation": "delete" if change.after["kind"] == "absent"
@@ -653,6 +737,8 @@ class CheckpointStore:
                 "diff_state": change.diff_state, "mutation_sequence": sequence, "committed_at": moment,
                 "workspace_root": workspace_root,
                 **({"moved_from": change.moved_from} if change.moved_from else {}),
+                **({"moved_in": True} if path in moved_in else {}),
+                **({"folder_modes": modes} if modes else {}),
                 **({"beside": list(beside)} if beside else {}),
                 **({"root_removed": True} if root_removed else {}),
             })
@@ -660,6 +746,9 @@ class CheckpointStore:
         self._count_joined(turn_id, joined)
         if empty_folders:
             value["empty_folders"] = sorted({*value.get("empty_folders", []), *empty_folders})
+            modes = {folder: mode for path in empty_folders for folder, mode in folders_of(os.path.join(path, "file")).items()}
+            if modes:
+                value["empty_folder_modes"] = {**modes, **value.get("empty_folder_modes", {})}
         value["version"] = 2
         value["backed_at"] = value.get("backed_at") or moment
         manifest.save(manifest_path, value)
@@ -670,6 +759,14 @@ class CheckpointStore:
         return sorted({
             folder for turn_id in self.with_history(turn_ids)
             for folder in manifest.load(turn_manifest_path(self.session_dir, turn_id)).get("empty_folders") or ()})
+
+    def empty_folder_modes(self, turn_ids: Iterable[str]) -> dict[str, str]:
+        """The access rights those folders, and the ones they were in, had first."""
+        modes: dict[str, str] = {}
+        for turn_id in self.with_history(turn_ids):
+            held = manifest.load(turn_manifest_path(self.session_dir, turn_id)).get("empty_folder_modes") or {}
+            modes = {**held, **modes}
+        return modes
 
     def _count(
         self, turn_id: str, before: dict, after: dict, before_blob: Path | None, after_blob: Path | None,
@@ -866,12 +963,15 @@ class CheckpointStore:
             os.close(descriptor)
 
     @staticmethod
-    def _capture_parent_chain(path: str, *, make_below: str | None = None) -> dict:
+    def _capture_parent_chain(
+        path: str, *, make_below: str | None = None, modes: dict[str, str] | None = None,
+    ) -> dict:
         """The folders that lead to ``path``, each by its identity; none of them is a link.
 
         Folders that are gone raise ``FileNotFoundError``, unless they are below
         ``make_below`` and that folder is there. The chain then names them under
         ``missing``, and the restore makes them (:meth:`_make_missing_folders`).
+        ``modes`` holds the access rights they had, as far as that was recorded.
         """
         target = Path(path)
         if not target.is_absolute() or not target.name:
@@ -897,13 +997,18 @@ class CheckpointStore:
             if not stat.S_ISDIR(info.st_mode) or is_link_metadata(info):
                 raise OSError(f"unsafe parent for history path: {current}")
             components.append({"name": name, "dev": info.st_dev, "ino": info.st_ino})
-        return {
+        chain = {
             "root": parts[0],
             "root_dev": root_info.st_dev,
             "root_ino": root_info.st_ino,
             "components": components,
-            **({"missing": missing} if missing else {}),
         }
+        if missing:
+            known = {path_key(folder): mode for folder, mode in (modes or {}).items()}
+            chain["missing"] = missing
+            chain["missing_modes"] = [
+                known.get(path_key(str(Path(*parts[:end])))) for end in range(len(parts) - len(missing) + 1, len(parts) + 1)]
+        return chain
 
     @staticmethod
     def _verify_parent_path(path: str, chain: dict) -> Path:
@@ -970,6 +1075,7 @@ class CheckpointStore:
         """Make one folder in the parent ``chain`` leads to, and return it as a component of a chain.
 
         Nothing that is there already is taken for it, a link least of all.
+        Only the user has access to it (:meth:`_give_folder_mode`).
         """
         name = Path(path).name
         if not _DIR_FD_APPLY_SUPPORTED:
@@ -982,12 +1088,29 @@ class CheckpointStore:
             return {"name": name, "dev": info.st_dev, "ino": info.st_ino}
         descriptor = CheckpointStore._open_verified_parent(path, chain)
         try:
-            os.mkdir(name, dir_fd=descriptor)
+            os.mkdir(name, PRIVATE_DIRECTORY_MODE, dir_fd=descriptor)
             info = os.stat(name, dir_fd=descriptor, follow_symlinks=False)
             if not stat.S_ISDIR(info.st_mode):
                 raise OSError(f"history folder changed while it was made: {path}")
             os.fsync(descriptor)
             return {"name": name, "dev": info.st_dev, "ino": info.st_ino}
+        finally:
+            os.close(descriptor)
+
+    @staticmethod
+    def _give_folder_mode(path: str, chain: dict, mode: str | None) -> None:
+        """Give the folder that ``chain`` leads to its earlier access rights; the user's own stay whole.
+
+        One whose rights are not known stays the user's alone: it may have been private.
+        """
+        if mode is None or not _DIR_FD_APPLY_SUPPORTED:
+            return
+        descriptor = CheckpointStore._open_verified_parent(path, chain)
+        try:
+            special = stat.S_IMODE(os.fstat(descriptor).st_mode) & 0o7000
+            os.fchmod(descriptor, special | 0o700 | int(mode, 8) & 0o777)
+        except PermissionError:
+            _log.warning("the folder %s stays private", path, exc_info=True)
         finally:
             os.close(descriptor)
 
@@ -999,26 +1122,37 @@ class CheckpointStore:
         """
         made: dict[Path, dict] = {}
 
-        def make(folder: Path, whole: dict) -> None:
+        def make(folder: Path, whole: dict, mode: str | None) -> dict:
+            """The folder as a component of a chain, made unless this operation did so, also under another spelling."""
+            if folder in made:
+                return made[folder]
+            try:
+                info = os.lstat(filesystem_path(folder))
+            except OSError:
+                info = None
+            if info is not None and any((info.st_dev, info.st_ino) == (each["dev"], each["ino"]) for each in made.values()):
+                made[folder] = {"name": folder.name, "dev": info.st_dev, "ino": info.st_ino}
+                return made[folder]
             above = {**whole, "components": list(whole["components"])}
-            made[folder] = self._make_folder(str(folder), above)
-            intent.setdefault("made_folders", []).append({"path": str(folder), "parent_chain": above, **made[folder]})
+            component = made[folder] = self._make_folder(str(folder), above)
+            intent.setdefault("made_folders", []).append({"path": str(folder), "parent_chain": above, **component})
+            self._give_folder_mode(str(folder), {**above, "components": [*above["components"], component]}, mode)
+            return component
 
         for action in intent["actions"]:
             chain = action["expected_current"].get("parent_chain")
             if not chain or not chain.get("missing"):
                 continue
-            whole = {key: value for key, value in chain.items() if key != "missing"}
+            whole = {key: value for key, value in chain.items() if key not in {"missing", "missing_modes"}}
             whole["components"] = list(chain["components"])
             folder = Path(chain["root"], *(component["name"] for component in whole["components"]))
-            for name in chain["missing"]:
+            for name, mode in zip(chain["missing"], chain.get("missing_modes") or [None] * len(chain["missing"])):
                 folder = folder / name
-                if folder not in made:
-                    make(folder, whole)
-                whole["components"].append(made[folder])
+                whole["components"].append(make(folder, whole, mode))
             for state in ("expected_current", "target", "rollback"):
                 action[state]["parent_chain"] = whole
         # A folder that comes back has the empty folders in it that it had.
+        modes = {path_key(folder): mode for folder, mode in (intent.get("empty_folder_modes") or {}).items()}
         for path in intent.get("empty_folders") or ():
             folder = Path(path)
             above = next((parent for parent in folder.parents if parent in made), None)
@@ -1027,7 +1161,7 @@ class CheckpointStore:
             for name in folder.relative_to(above).parts:
                 above = above / name
                 if above not in made:
-                    make(above, self._capture_parent_chain(str(above)))
+                    make(above, self._capture_parent_chain(str(above)), modes.get(path_key(str(above))))
         if made:
             save()
 
@@ -1086,10 +1220,10 @@ class CheckpointStore:
             return {"kind": _file_kind(info.st_mode)}
         if info.st_nlink != 1:
             return {"kind": "hardlink", "links": info.st_nlink}
-        file_descriptor = os.open(
-            name, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0),
-            dir_fd=descriptor,
-        )
+        try:
+            file_descriptor = os.open(name, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0), dir_fd=descriptor)
+        except PermissionError:
+            return {"kind": "unreadable"}
         try:
             return {
                 "kind": "regular",
@@ -1140,28 +1274,65 @@ class CheckpointStore:
         except OSError:
             return False
 
-    def _only_copies(self, mutations: list[dict], direction: str) -> list[str]:
-        """Files an Undo would delete or overwrite although they hold the content of a file a command removed.
+    def holding_lost_content(self, rows: list[dict], returning: dict[str, dict], began: int) -> set[str]:
+        """The files that had, since these turns wrote them, content a command took off the disk after ``began`` without its being saved.
 
-        An Undo leaves what a command did, so that content would be nowhere.
+        ``rows`` are the turns' records in order. Such a file may be the last copy, also when it
+        was changed since. It is not when that very content comes back at its path (``returning``)
+        or is again at the path that lost it. The digest tells the content. Where nobody could
+        read it, an edit tool's file of that very size is taken for it: a new one as it was first
+        written, and one written after the loss at the path that lost it.
+        """
+        lost = PromptCheckpoints(self.session_dir).lost_contents(began)
+        found: set[str] = set()
+        seen: set[str] = set()
+        observed = {row.get("path") for row in rows if row.get("recoverability") == "observed"}
+        for row in rows if lost else ():
+            path = row.get("path")
+            is_new = path not in seen and (row.get("before") or {}).get("kind") == "absent"
+            seen.add(path)
+            for at, state in enumerate(contents_after_first_write(row)):
+                key = content_key(state)
+                if not path or key is None or key == content_key(returning.get(path)):
+                    continue
+                for each in lost:
+                    digest = each.get("digest")
+                    if digest != key and (digest or each["size"] != state.get("size") or path in observed):
+                        continue
+                    if (int(state.get("sequence") or 0) > each["sequence"] if names_one_file(each["path"], path)
+                            else (digest or is_new and at == 0) and self._inspect_state(each["path"]).get("digest") != key):
+                        found.add(path)
+                        break
+        return found
+
+    def _only_copies(self, mutations: list[dict], direction: str, turn_ids: list[str]) -> list[str]:
+        """Files an Undo would delete or overwrite although they are what is left of a file a command removed or overwrote.
+
+        An Undo leaves what a command did, so that content would be nowhere. It counts
+        too when the turns changed the file or moved it on since it had that content.
         """
         if direction != "revert":
             return []
-        created: dict[str, str | None] = {}
+        rows = sorted((row for row in mutations if row.get("path")), key=lambda row: row.get("mutation_sequence") or 0)
+        first: dict[str, dict] = {}
+        held: dict[str, list[str | None]] = {}
         gone: dict[str, str | None] = {}
-        for row in sorted(mutations, key=lambda row: row.get("mutation_sequence") or 0):
-            path, before, after = row.get("path"), row.get("before") or {}, row.get("after") or {}
-            if not path:
-                continue
+        for row in rows:
+            path, before = row["path"], row.get("before") or {}
+            first.setdefault(path, before)
             if row.get("recoverability") == "observed":
-                created.pop(path, None)
-                gone[path] = content_key(before) if after.get("kind") == "absent" else None
+                held.pop(path, None)
+                if content_key(before) != content_key(row.get("after")):
+                    gone[path] = content_key(before)
             else:
-                created[path] = content_key(after)
-        return sorted(
-            path for path, source in pair_moves(created, gone).items()
+                held.setdefault(path, []).extend(map(content_key, contents_after_first_write(row)))
+        kept = {
+            path for path, source in pair_moves(one_of(gone.values(), held, first), gone).items()
             if self._inspect_state(source).get("digest") != gone[source]
-        )
+        } | self.holding_lost_content(rows, first, PromptCheckpoints(self.session_dir).began_at(turn_ids))
+        names = names_before(rows)
+        return sorted(path for path, keys in held.items()
+                      if keys[-1] is not None and keys[-1] != content_key(first[path]) and kept & names(path))
 
     def plan_history_operation(self, turn_id: str, direction: str) -> dict:
         if direction not in {"revert", "reapply"}:
@@ -1169,7 +1340,7 @@ class CheckpointStore:
         mutations = self.list_mutations(turn_id)
         if not mutations:
             return {"status": "error", "error": "no committed mutations"}
-        only_copies = self._only_copies(mutations, direction)
+        only_copies = self._only_copies(mutations, direction, [turn_id])
         backup_dir = turn_backup_dir(self.session_dir, turn_id)
         actions = []
         conflicts = []
@@ -1199,7 +1370,7 @@ class CheckpointStore:
                 parent_chain = []
             else:
                 try:
-                    parent_chain = self._capture_parent_chain(path, make_below=folder_root(mutation))
+                    parent_chain = self._capture_parent_chain(path, make_below=folder_root(mutation), modes=mutation.get("folder_modes"))
                 except OSError:
                     unavailable.append(path)
                     continue
@@ -1263,6 +1434,7 @@ class CheckpointStore:
         ordered_turn_ids = self.with_history(turn_ids)
         folded: dict[str, dict] = {}
         roots: dict[str, str] = {}
+        modes: dict[str, dict[str, str]] = {}
         discontinuous: list[str] = []
         records = [
             (turn_id, mutation)
@@ -1275,10 +1447,13 @@ class CheckpointStore:
             sorted(records, key=lambda item: item[1].get("mutation_sequence") or 0)
             if mutation.get("path")
         )
-        unavailable: list[str] = self._only_copies([mutation for _turn_id, mutation in records], direction)
+        unavailable: list[str] = self._only_copies([mutation for _turn_id, mutation in records], direction, ordered_turn_ids)
         for _turn_id, mutation in records:
             if root := folder_root(mutation):
                 roots[spelled(mutation["path"])] = root
+            if mutation.get("folder_modes"):
+                held = modes.setdefault(spelled(mutation["path"]), {})
+                held.update({**mutation["folder_modes"], **held})
         observed = {
             spelled(mutation["path"]) for _turn_id, mutation in records
             if mutation.get("recoverability") == "observed"
@@ -1312,7 +1487,7 @@ class CheckpointStore:
                 parent_chain = []
             else:
                 try:
-                    parent_chain = self._capture_parent_chain(path, make_below=roots.get(path))
+                    parent_chain = self._capture_parent_chain(path, make_below=roots.get(path), modes=modes.get(path))
                 except OSError:
                     unavailable.append(path)
                     continue

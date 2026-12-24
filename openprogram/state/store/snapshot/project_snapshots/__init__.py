@@ -208,6 +208,7 @@ def record(before: Point, *, tool: str | None = None, still_running: bool = Fals
         after = store.take(after=True)
         _own.setdefault(before.session_id, {}).setdefault(store.name, set()).add(after.id)
         changes = _without(store.changes(before.snapshot, after), before.unsure)
+        changes = changes._replace(moved_in=store.moved_in(before.snapshot, after, changes, int(before.started * 10**9)))
     finally:
         ended = time.time()
         try:

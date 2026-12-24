@@ -297,6 +297,9 @@ def test_a_rehearsal_builds_and_checks_everything_and_publishes_nothing() -> Non
     for name, step in steps.items():
         if name in public:
             assert step["if"] == "${{ !inputs.rehearse }}", name
+        elif name == "Take the Apple silicon package from the release":
+            # It is made for a tag; a rehearsal's plan has none and says so.
+            assert "owner-mac" in step["if"]
         elif name == "List what a release of this commit would carry":
             assert step["if"] == "${{ inputs.rehearse }}"
         else:
@@ -307,6 +310,35 @@ def test_a_rehearsal_builds_and_checks_everything_and_publishes_nothing() -> Non
     # Before publishing, a release is only read: the Office job downloads the
     # copy the owner put on the tag's draft.
     assert re.findall(r"gh release (\w+)", text[:text.index("  publish:\n")]) == ["download"]
+
+
+def test_a_rehearsal_without_the_package_made_on_the_mac_is_complete(tmp_path: Path) -> None:
+    version, notes = _latest_notes()
+    plan = _plan({**EVERYTHING, "OPENPROGRAM_RELEASE_REHEARSE": "true"})
+    assert "owner-mac" not in json.dumps(plan)
+    root = tmp_path / "release-artifacts"
+    _built_tree(root, plan, version)
+    release = _assemble(root, plan, version, tmp_path, notes)
+    assert release["incomplete"] == []
+    assert "macOS Apple Silicon command-line runtime: a rehearsal does not build it" in release["notes"]
+    # Given back to GitHub, a rehearsal builds it as every other package.
+    plan = _plan({**EVERYTHING, "OPENPROGRAM_RELEASE_REHEARSE": "true", "OPENPROGRAM_RELEASE_MAC_ARM64_ON_GITHUB": "true"})
+    assert ("macos", "arm64") in {(row["platform"], row["arch"]) for row in plan["runtime"]}
+
+
+def test_a_release_without_the_package_made_on_the_mac_ships_the_rest_and_names_it(tmp_path: Path) -> None:
+    version, notes = _latest_notes()
+    plan = _plan(EVERYTHING)
+    root = tmp_path / "release-artifacts"
+    _built_tree(root, plan, version)
+    for name in ("product-runtime-macos-arm64", "cli-verified-macos-arm64"):
+        for path in (root / name).iterdir():
+            path.unlink()
+        (root / name).rmdir()
+    release = _assemble(root, plan, version, tmp_path, notes)
+    assert release["incomplete"] == [
+        "macOS Apple Silicon command-line runtime: it was not ready when this release was published."]
+    assert f"OpenProgram-{version}-runtime-macos-x86_64.tar.gz" in release["published"]
 
 
 def test_the_windows_install_check_can_take_a_rehearsal_runs_files() -> None:

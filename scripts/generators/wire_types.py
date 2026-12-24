@@ -35,7 +35,7 @@ SENT = (
 )
 #: What the Worker sends, without the frame around it.
 RECEIVED = (
-    frames.ServerIdentity, frames.FirstRead, frames.ChatAck, frames.ChatRefusal, frames.AccessRefusal, frames.TurnUsage,
+    frames.ServerHost, frames.ServerIdentity, frames.FirstRead, frames.ChatAck, frames.ChatRefusal, frames.AccessRefusal, frames.TurnUsage,
     frames.TurnResult, frames.TurnError, frames.CommandState, frames.EventCursor, frames.CommandUpdate,
     frames.SecureFormField, frames.SecureForm, frames.QuestionAsked, frames.QuestionReplied, frames.QuestionRejected, frames.HistoryFragment,
 )

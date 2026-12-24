@@ -53,9 +53,13 @@ ON_BY_DEFAULT = {
 OFF_BY_DEFAULT = {
     "windows_arm64": "OPENPROGRAM_RELEASE_WINDOWS_ARM64",
     "cli_seeds": "OPENPROGRAM_RELEASE_CLI_SEEDS",
+    # The Apple silicon command-line package is made on the maintainer's Mac
+    # (build-mac-package.sh), because GitHub often has no such machine free.
+    "mac_arm64_on_github": "OPENPROGRAM_RELEASE_MAC_ARM64_ON_GITHUB",
 }
-# Computed by the workflow from secrets; only "true" or "false" reaches here.
+# Computed by the workflow from its secrets and inputs; only "true" or "false" reaches here.
 AVAILABLE = {
+    "rehearse": "OPENPROGRAM_RELEASE_REHEARSE",
     "mac_signing": "OPENPROGRAM_MAC_SIGNING_AVAILABLE",
     "windows_signing": "OPENPROGRAM_WINDOWS_SIGNING_AVAILABLE",
     "update_key": "OPENPROGRAM_UPDATE_KEY_TRUSTED",
@@ -105,9 +109,11 @@ class Switches:
     desktop_linux: bool = True
     mac_thin: bool = True
     cli_seeds: bool = False
+    mac_arm64_on_github: bool = False
     mac_signing: bool = False
     windows_signing: bool = False
     update_key: bool = False
+    rehearse: bool = False
 
 
 def switches_from_environment(environment: Mapping[str, str]) -> Switches:
@@ -173,6 +179,18 @@ def release_matrices(switches: Switches = Switches()) -> dict[str, list]:
         ]
     else:
         omitted.append("macOS App: switched off for this release.")
+    if not switches.mac_arm64_on_github:
+        # Planned for the release, but no job builds it, unless the full App,
+        # which embeds this runtime, is planned: then a job builds it as well,
+        # and the release carries that one when the Mac's own does not come.
+        full = any((row["platform"], row["arch"], row["layout"]) == ("mac", "arm64", "full") for row in desktop)
+        if not (full and switches.rehearse):
+            runtime[0]["made_on"] = "owner-mac"
+        if full:
+            runtime[0]["embedded_in"] = "full-app"
+        elif switches.rehearse:
+            omitted.append("macOS Apple Silicon command-line runtime: a rehearsal does not build it; "
+                           "it is made outside the workflow when the tag exists.")
 
     if not switches.desktop_windows:
         omitted.append("Windows App: switched off for this release.")
@@ -212,6 +230,8 @@ def release_matrices(switches: Switches = Switches()) -> dict[str, list]:
                 "runner": runner, "platform": row["platform"], "arch": row["arch"],
                 "signing": "none", "cli_asset": "false",
             })["cli_asset"] = "true"
+    if switches.rehearse:
+        runtime = [row for row in runtime if "made_on" not in row]
     return {
         "runtime": runtime, "seed": list(seeds.values()), "desktop": desktop,
         "omitted": omitted, "warnings": warnings,
@@ -247,8 +267,10 @@ def _select() -> int:
         plan = {"runtime": [], "seed": [], "desktop": [], "omitted": [], "warnings": []}
     plan["runtime_layers"] = runtime_layer_matrix(switches)
     for name in ("runtime", "seed", "desktop", "runtime_layers"):
-        print(f"{name}={json.dumps({'include': plan[name]}, separators=(',', ':'))}")
-        print(f"{name}_count={len(plan[name])}")
+        jobs = [{key: value for key, value in row.items() if key not in ("made_on", "embedded_in")}
+                for row in plan[name] if "made_on" not in row or "embedded_in" in row]
+        print(f"{name}={json.dumps({'include': jobs}, separators=(',', ':'))}")
+        print(f"{name}_count={len(jobs)}")
     print(f"plan={json.dumps(plan, separators=(',', ':'))}")
     for warning in plan["warnings"]:
         print(f"::warning::{warning}", file=sys.stderr)
@@ -281,7 +303,8 @@ def keep_publishable(root: Path, plan: Mapping[str, list]) -> list[str]:
         label = _label(row["platform"], row["arch"])
         directory = root / f"product-runtime-{key}"
         if not directory.is_dir():
-            missing.append(f"{label} command-line runtime: its build failed.")
+            why = "it was not ready when this release was published" if "made_on" in row else "its build failed"
+            missing.append(f"{label} command-line runtime: {why}.")
         elif not any(directory.glob(_RUNTIME_ARCHIVE[row["platform"]])):
             _remove(directory)
             missing.append(f"{label} command-line runtime: its build left no archive.")

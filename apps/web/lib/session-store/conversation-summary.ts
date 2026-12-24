@@ -36,6 +36,7 @@ export function conversationSummary(c: { id?: unknown; [field: string]: unknown 
     unread: !!c.unread,
     project: (c.project as string | null | undefined) ?? "",
     private: c.private ? true : undefined,
+    not_converted: (c.not_converted as string | null | undefined) || undefined,
     sort_at: (c.sort_at as number | undefined) || 0,
     sort_since: (c.sort_since as number | undefined) || 0,
     workspace_alignment: (

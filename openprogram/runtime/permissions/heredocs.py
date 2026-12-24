@@ -8,7 +8,8 @@ from __future__ import annotations
 
 import re
 
-_START = re.compile(r"(?<!<)<<(-?)[ \t]*(['\"]?)([A-Za-z_][\w.-]*)\2")
+# After an escaped ``<`` the second one only opens a file: ``\<<name``.
+_START = re.compile(r"(?<!<)(?<!(?<!\\)\\)<<(-?)[ \t]*(['\"]?)([A-Za-z_][\w.-]*)\2")
 _TEXT_ARGUMENT = re.compile(r"\"\$\([ \t]*cat[ \t]*$")
 
 

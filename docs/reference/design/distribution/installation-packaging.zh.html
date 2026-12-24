@@ -49,6 +49,7 @@
 <tr><th scope="row">Linux 系统库</th><td>Playwright 的 Chromium 依赖一些系统库，精简的 Linux 服务器可能没有。没装 Chrome 或 Edge 时，后台浏览器那一行、<code translate="no">openprogram features list</code> 和 <code translate="no">/api/system/features</code> 会列出还缺的包和补上它们的 apt 命令，按 <code translate="no">ldconfig -p</code> 对照安装脚本的同一份清单</td></tr>
 <tr><th scope="row">终端</th><td><code translate="no">openprogram features list | install &lt;id&gt; | uninstall &lt;id&gt; | update</code> 在终端自己的进程里用同一份清单，显示下载进度；<code translate="no">list</code> 标出旧版本装的功能，<code translate="no">update</code> 立即重新下载它们。没有窗口的服务器用它下载 Chromium</td></tr>
 <tr><th scope="row">卸载</th><td>显示为已安装的都能卸载，卸载会删掉它的文件：OpenProgram 自己的 Chromium、<code translate="no">cache/office</code> 下的 Office 包、<code translate="no">extras/embedding</code> 下的 Embedding 依赖和 Hugging Face 缓存里的编码器文件、<code translate="no">extras/code_search</code> 下的 semble 和它的代码模型、<code translate="no">voice/models</code> 下的 Whisper 模型和 <code translate="no">extras/whisper</code> 下的 pywhispercpp、<code translate="no">models/diarization</code> 下的说话人模型。别的工具放在 Playwright 缓存里的 Chromium 会被使用，但不算已安装</td></tr>
+<tr><th scope="row">Office 缓存</th><td>每个文档在自己的地址下打开，编辑器的 service worker 会向该地址的缓存写入最多 70 MB。这些文件本来就在本机，因此桌面 App 在启动时清空这些缓存，打开另一个文档时清空已关闭文档的缓存（<code translate="no">main/web-views/office-caches.js</code>）</td></tr>
 <tr><th scope="row">Hugging Face 模型</th><td>huggingface_hub 2 把 blob 放在所有模型共享的存储里，模型目录里只有链接。卸载时删掉模型目录和没有别的模型或数据集引用的 blob；占用大小也把它们算进去</td></tr>
 <tr><th scope="row">模型下载进度</th><td>huggingface_hub 不报告字节数，所以记忆语义检索和代码搜索那两行每半秒量一次 blob 新增的字节，对照固定版本文件的已知大小（<code translate="no">following_huggingface_download</code>）。这两个下载走普通 HTTP：hf-xet 会把 90 MB 的模型放在别处直到下完，HTTP 则边下边写进 blob，同样用时 24 秒</td></tr>
 <tr><th scope="row">模型版本</th><td>每个模型和 Whisper 文件都固定到仓库的某个提交，上游改了也不会影响任何人（记忆里存的向量仍可比较），直到某个版本改了固定的提交；那个版本会删掉旧提交和只有它用的 blob。Whisper 和说话人模型还要对上 SHA-256（sherpa-onnx 会原地替换发布文件），旧版本选用的说话人模型会被删掉</td></tr>
@@ -102,6 +103,7 @@
 <tr><th scope="row"><code translate="no">OPENPROGRAM_RELEASE_WINDOWS_RUNTIME</code>, <code translate="no">OPENPROGRAM_RELEASE_DESKTOP_MAC</code>, <code translate="no">_WINDOWS</code>, <code translate="no">_LINUX</code></th><td>默认开启，设为 <code translate="no">false</code> 才关闭</td></tr>
 <tr><th scope="row"><code translate="no">OPENPROGRAM_RELEASE_WINDOWS_ARM64</code>, <code translate="no">_CLI_SEEDS</code></th><td>默认关闭，设为 <code translate="no">true</code> 才开启</td></tr>
 <tr><th scope="row"><code translate="no">OPENPROGRAM_RELEASE_MAC_THIN</code></th><td>默认开启：有 Apple 密钥和可信更新密钥时 macOS App 就是薄壳。设为 <code translate="no">false</code> 强制构建完整 App</td></tr>
+<tr><th scope="row"><code translate="no">OPENPROGRAM_RELEASE_MAC_ARM64_ON_GITHUB</code></th><td>默认关闭，设为 <code translate="no">true</code> 才开启：Apple 芯片的命令行运行时<a href="github-publishing.zh.html#mac-package">在维护者的 Mac 上制作</a>，其他任务都在 GitHub 上</td></tr>
 </tbody>
 </table>
 <details>
@@ -323,7 +325,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">对象</th><th scope="col">验收条件</th></tr></thead>
 <tbody>
-<tr><th scope="row">Windows</th><td>与 CLI 相同的 ZIP；从解包的 App 校验清单、Python、worker 健康和 Web chat；ConPTY 预设；浏览器路径。更新器只选确切的 EXE。打包前运行 <code translate="no">scripts/release/windows-contracts.txt</code> 列出的测试；打包后 <code translate="no">smoke-windows-desktop.ps1</code> 安装、启动到 worker 健康、做一次工具调用，再卸载并保留数据。安装好的 CLI 也做一次工具调用（<code translate="no">smoke-tool-call.py</code>）</td></tr>
+<tr><th scope="row">Windows</th><td>与 CLI 相同的 ZIP；从解包的 App 校验清单、Python、worker 健康和 Web chat；ConPTY 预设；浏览器路径。更新器只选确切的 EXE。与打包同时运行 <code translate="no">scripts/release/windows-contracts.txt</code> 列出的测试；打包后 <code translate="no">smoke-windows-desktop.ps1</code> 安装、启动到 worker 健康、做一次工具调用，再卸载并保留数据。安装好的 CLI 也做一次工具调用（<code translate="no">smoke-tool-call.py</code>）</td></tr>
 <tr><th scope="row">CLI</th><td>两种引导脚本的最新版和固定版；不访问 PyPI 或克隆；哈希一致；升级失败后旧版本仍能启动</td></tr>
 <tr><th scope="row">Release</th><td>所有位置同一版本；每个发布资产都通过了各自的任务；没有发布者签名的构建在文件名中带 <code translate="no">-unsigned</code></td></tr>
 <tr><th scope="row">Linux 桌面</th><td>在干净的 Ubuntu 22.04 和 24.04 上、移除 Git 后，用 Xvfb 运行 <code translate="no">scripts/release/smoke-linux-desktop.sh</code>：deb 安装、桌面项、<code translate="no">node-pty</code>、首次运行 seed、解包后重启、worker 健康、<code translate="no">/chat</code>、启动器，以及 <code translate="no">APPIMAGE_EXTRACT_AND_RUN=1</code> 的 AppImage</td></tr>

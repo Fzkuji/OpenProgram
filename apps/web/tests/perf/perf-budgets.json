@@ -2938,7 +2938,7 @@
      "most": 36772,
      "reason": "fourth batch: records of the Worker's own work, the JSON codec and the keychain and idle-work modules at the start; the code of the first message is loaded ahead of it, so it counts as warmed up",
      "from": {
-      "openprogram/state/store/session/files/atomic_file.py atomic_write_text": 25168,
+      "openprogram/host/_platform/atomic_file.py atomic_write_text": 25168,
       "openprogram/host/_platform/filesystem.py write_json_atomic": 10904,
       "openprogram/interfaces/server/runtime_management.py _log": 426,
       "openprogram/state/memory/store.py _ensure_git_history": 274
@@ -2988,7 +2988,7 @@
      "from": {
       "openprogram/host/_platform/filesystem.py sync_directory": 3,
       "openprogram/host/_platform/filesystem.py write_json_atomic": 1,
-      "openprogram/state/store/session/files/atomic_file.py atomic_write_text": 1
+      "openprogram/host/_platform/atomic_file.py atomic_write_text": 1
      }
     },
     "git_processes": {
@@ -3014,9 +3014,9 @@
      }
     },
     "modules": {
-     "most": 630,
-     "least": 610,
-     "reason": "Conversations are read from their SQLite record when they are asked for, and no longer kept whole in memory: each question is a short read of the file, and the first after 30 s reads the texts again",
+     "most": 647,
+     "least": 302,
+     "reason": "The code that is loaded ahead of its first use goes on while the page asks for its first reads, so how much of it falls into this path depends on the threads: the same code counted 302 and 647. What the Worker loads in all is held by modules_total of warmed_up",
      "from": {
       "openprogram.programs.tools": 214,
       "libraries of openprogram/host/security/safe_http.py": 113,
@@ -3095,7 +3095,7 @@
      "most": 25168,
      "reason": "The first list of providers asks a local model server over the managed client, which loads here now that the start no longer does. A conversation opened cold reads its tree from the index and its texts in one pass for the context figures; both go with the record of conversations. The search checks its tables once per connection.",
      "from": {
-      "openprogram/state/store/session/files/atomic_file.py atomic_write_text": 25168
+      "openprogram/host/_platform/atomic_file.py atomic_write_text": 25168
      }
     },
     "files_opened": {
@@ -3106,7 +3106,7 @@
       "openprogram/state/store/record/database.py Database._flush_journal": 3,
       "openprogram/state/store/record/database.py Database._folds": 3,
       "openprogram/host/_platform/filesystem.py sync_directory": 2,
-      "openprogram/state/store/session/files/atomic_file.py atomic_write_text": 2,
+      "openprogram/host/_platform/atomic_file.py atomic_write_text": 2,
       "openprogram/state/store/session/files/session_lock.py ConversationLock._flock": 2
      }
     },
@@ -3131,7 +3131,7 @@
      "reason": "Conversations are read from their SQLite record when they are asked for, and no longer kept whole in memory: each question is a short read of the file, and the first after 30 s reads the texts again",
      "from": {
       "openprogram/host/_platform/filesystem.py sync_directory": 2,
-      "openprogram/state/store/session/files/atomic_file.py atomic_write_text": 1
+      "openprogram/host/_platform/atomic_file.py atomic_write_text": 1
      }
     },
     "nodes_read": {
@@ -3242,7 +3242,7 @@
      "most": 25474,
      "reason": "The first list of providers asks a local model server over the managed client, which loads here now that the start no longer does. A conversation opened cold reads its tree from the index and its texts in one pass for the context figures; both go with the record of conversations. The search checks its tables once per connection.",
      "from": {
-      "openprogram/state/store/session/files/atomic_file.py atomic_write_text": 25474
+      "openprogram/host/_platform/atomic_file.py atomic_write_text": 25474
      }
     },
     "files_opened": {
@@ -3253,7 +3253,7 @@
       "openprogram/state/store/record/database.py Database._flush_journal": 3,
       "openprogram/state/store/record/database.py Database._folds": 3,
       "openprogram/host/_platform/filesystem.py sync_directory": 2,
-      "openprogram/state/store/session/files/atomic_file.py atomic_write_text": 2,
+      "openprogram/host/_platform/atomic_file.py atomic_write_text": 2,
       "openprogram/state/store/session/files/session_lock.py ConversationLock._flock": 2
      }
     },
@@ -3278,7 +3278,7 @@
      "reason": "Conversations are read from their SQLite record when they are asked for, and no longer kept whole in memory: each question is a short read of the file, and the first after 30 s reads the texts again",
      "from": {
       "openprogram/host/_platform/filesystem.py sync_directory": 2,
-      "openprogram/state/store/session/files/atomic_file.py atomic_write_text": 1
+      "openprogram/host/_platform/atomic_file.py atomic_write_text": 1
      }
     },
     "nodes_read": {
@@ -3500,17 +3500,17 @@
      }
     },
     "modules_total": {
-     "most": 3730,
-     "reason": "Conversations are read from their SQLite record when they are asked for, and no longer kept whole in memory: each question is a short read of the file. The Programs load during the first page more often than before it; all modules together stay the same",
+     "most": 3738,
+     "reason": "Small modules of our own that every Worker uses: images a provider refuses are converted before a request, a project's files count only once they are trusted, the readings of the outside agents are kept for the next Worker, and an old conversation can have a new id. No library is loaded more",
      "from": {
       "openai": 1021,
       "openprogram.programs.tools": 232,
-      "openprogram.interfaces.server": 215,
+      "openprogram.interfaces.server": 217,
       "openprogram.models.gateway": 185,
-      "openprogram.state.store": 140,
-      "openprogram.models.providers": 133,
+      "openprogram.state.store": 142,
+      "openprogram.models.providers": 136,
+      "openprogram.runtime.conversation": 84,
       "mcp": 83,
-      "openprogram.runtime.conversation": 83,
       "openprogram.runtime.execution": 77,
       "pydantic": 73,
       "openprogram.runtime.agent": 62,
@@ -3525,13 +3525,13 @@
       "Quartz": 31,
       "anyio": 31,
       "httpcore": 31,
+      "openprogram.host._platform": 29,
       "openprogram.models.auth": 28,
       "uvicorn": 28,
-      "openprogram.host._platform": 27,
       "websockets": 26,
       "openprogram.programs._host": 25,
+      "openprogram.runtime.harnesses": 25,
       "starlette": 25,
-      "openprogram.runtime.harnesses": 23,
       "httpx": 22,
       "pydantic_settings": 22,
       "openprogram.models.usage": 21,
@@ -3543,15 +3543,14 @@
       "attr": 13,
       "openprogram.operations.mesh": 13,
       "click": 12,
+      "openprogram.host.security": 12,
       "openprogram.interfaces.channels": 12,
       "openprogram.runtime.evals": 12,
       "openprogram.runtime.events": 12,
       "h11": 11,
       "jsonschema": 11,
-      "openprogram.host.security": 11,
       "openprogram.runtime.commands": 11,
       "openprogram.extensions.mcp": 10,
-      "openprogram.operations.convert_records": 10,
       "openprogram.runtime.scheduler": 10,
       "Foundation": 9,
       "openprogram.extensions.plugins": 9,
@@ -3561,17 +3560,19 @@
       "openprogram.runtime.agent_registry": 9,
       "openprogram.runtime.tool_calls": 9,
       "openprogram.extensions.skills": 8,
+      "openprogram.state.facts": 8,
+      "openprogram.state.files": 8,
       "openprogram.state.worktree": 8,
       "ctypes": 7,
       "httptools": 7,
       "openprogram.operations.telemetry": 7,
       "openprogram.programs._authoring": 7,
-      "openprogram.state.facts": 7,
       "socksio": 7,
       "AppKit": 6,
       "attrs": 6,
       "multiprocessing": 6,
       "openprogram.operations.forge": 6,
+      "openprogram.state.safeguards": 6,
       "openprogram.state.user": 6,
       "referencing": 6,
       "watchfiles": 6,
@@ -3584,7 +3585,6 @@
       "openprogram.host.worker": 5,
       "openprogram.interfaces.a2a": 5,
       "openprogram.operations.utility_host": 5,
-      "openprogram.state.files": 5,
       "openprogram.state.messages": 5,
       "tiktoken": 5,
       "urllib": 5,
@@ -3595,7 +3595,6 @@
       "openprogram.operations.diagnostics": 4,
       "openprogram.runtime.ptc": 4,
       "openprogram.runtime.security": 4,
-      "openprogram.state.safeguards": 4,
       "openprogram.state.secrets": 4,
       "outcome": 4,
       "python_multipart": 4,
@@ -3676,7 +3675,6 @@
       "fractions": 1,
       "gc": 1,
       "gettext": 1,
-      "gzip": 1,
       "hashlib": 1,
       "hmac": 1,
       "httpx_aiohttp": 1,
@@ -3871,7 +3869,7 @@
      "least": 53645,
      "reason": "Conversations are read from their SQLite record when they are asked for, and no longer kept whole in memory: each question is a short read of the file. The Programs load during the first page more often than before it; all modules together stay the same",
      "from": {
-      "openprogram/state/store/session/files/atomic_file.py atomic_write_text": 53048,
+      "openprogram/host/_platform/atomic_file.py atomic_write_text": 53048,
       "openprogram/runtime/execution/store/run_records.py RunRecords.append_global": 363,
       "openprogram/state/store/snapshot/checkpoint/manifest.py save": 205,
       "openprogram/runtime/conversation/topics.py _write_book": 30
@@ -3919,7 +3917,7 @@
      "reason": "each record a person could lose waits for the disk, and each write of the index twice",
      "from": {
       "openprogram/host/_platform/filesystem.py sync_directory": 3,
-      "openprogram/state/store/session/files/atomic_file.py atomic_write_text": 2,
+      "openprogram/host/_platform/atomic_file.py atomic_write_text": 2,
       "openprogram/state/store/snapshot/checkpoint/manifest.py save": 2
      }
     },
@@ -4004,7 +4002,7 @@
      "least": 56000,
      "reason": "The first list of providers asks a local model server over the managed client, which loads here now that the start no longer does. A conversation opened cold reads its tree from the index and its texts in one pass for the context figures; both go with the record of conversations. The search checks its tables once per connection.",
      "from": {
-      "openprogram/state/store/session/files/atomic_file.py atomic_write_text": 55766,
+      "openprogram/host/_platform/atomic_file.py atomic_write_text": 55766,
       "openprogram/state/store/snapshot/checkpoint/manifest.py save": 205,
       "openprogram/runtime/conversation/topics.py _write_book": 30
      }
@@ -4017,7 +4015,7 @@
       "openprogram/state/store/record/database.py Database._flush_journal": 22,
       "openprogram/programs/tools/planning/goal/ownership.py goal_owner": 6,
       "openprogram/state/paths.py configured_workdir": 5,
-      "openprogram/state/store/session/files/atomic_file.py atomic_write_text": 4,
+      "openprogram/host/_platform/atomic_file.py atomic_write_text": 4,
       "openprogram/runtime/context/prompt_assembly/components.py _build_base": 3
      }
     },
@@ -4051,7 +4049,7 @@
      "reason": "each record a person could lose waits for the disk, and each write of the index twice",
      "from": {
       "openprogram/host/_platform/filesystem.py sync_directory": 2,
-      "openprogram/state/store/session/files/atomic_file.py atomic_write_text": 2,
+      "openprogram/host/_platform/atomic_file.py atomic_write_text": 2,
       "openprogram/state/store/snapshot/checkpoint/manifest.py save": 2
      }
     },
@@ -4114,7 +4112,7 @@
      "most": 56015,
      "reason": "The first list of providers asks a local model server over the managed client, which loads here now that the start no longer does. A conversation opened cold reads its tree from the index and its texts in one pass for the context figures; both go with the record of conversations. The search checks its tables once per connection.",
      "from": {
-      "openprogram/state/store/session/files/atomic_file.py atomic_write_text": 55780,
+      "openprogram/host/_platform/atomic_file.py atomic_write_text": 55780,
       "openprogram/state/store/snapshot/checkpoint/manifest.py save": 205,
       "openprogram/runtime/conversation/topics.py _write_book": 30
      },
@@ -4128,7 +4126,7 @@
       "openprogram/state/store/record/database.py Database._flush_journal": 26,
       "openprogram/programs/tools/planning/goal/ownership.py goal_owner": 5,
       "openprogram/state/store/snapshot/checkpoint/prompt_checkpoints.py PromptCheckpoints._read_cached": 5,
-      "openprogram/state/store/session/files/atomic_file.py atomic_write_text": 4,
+      "openprogram/host/_platform/atomic_file.py atomic_write_text": 4,
       "openprogram/state/paths.py configured_workdir": 3
      }
     },
@@ -4162,7 +4160,7 @@
      "reason": "the tool's call and its result are kept before the next request",
      "from": {
       "openprogram/host/_platform/filesystem.py sync_directory": 2,
-      "openprogram/state/store/session/files/atomic_file.py atomic_write_text": 2,
+      "openprogram/host/_platform/atomic_file.py atomic_write_text": 2,
       "openprogram/state/store/snapshot/checkpoint/manifest.py save": 2
      }
     },
@@ -4242,7 +4240,7 @@
      "most": 56134,
      "reason": "The first list of providers asks a local model server over the managed client, which loads here now that the start no longer does. A conversation opened cold reads its tree from the index and its texts in one pass for the context figures; both go with the record of conversations. The search checks its tables once per connection.",
      "from": {
-      "openprogram/state/store/session/files/atomic_file.py atomic_write_text": 55900,
+      "openprogram/host/_platform/atomic_file.py atomic_write_text": 55900,
       "openprogram/state/store/snapshot/checkpoint/manifest.py save": 204,
       "openprogram/runtime/conversation/topics.py _write_book": 30
      }
@@ -4255,7 +4253,7 @@
       "openprogram/state/store/record/database.py Database._flush_journal": 22,
       "openprogram/state/store/snapshot/checkpoint/prompt_checkpoints.py PromptCheckpoints._read_cached": 7,
       "openprogram/programs/tools/planning/goal/ownership.py goal_owner": 4,
-      "openprogram/state/store/session/files/atomic_file.py atomic_write_text": 4,
+      "openprogram/host/_platform/atomic_file.py atomic_write_text": 4,
       "openprogram/state/paths.py configured_workdir": 3
      }
     },
@@ -4289,7 +4287,7 @@
      "reason": "as for a message: pieces do not wait for the disk",
      "from": {
       "openprogram/host/_platform/filesystem.py sync_directory": 2,
-      "openprogram/state/store/session/files/atomic_file.py atomic_write_text": 2,
+      "openprogram/host/_platform/atomic_file.py atomic_write_text": 2,
       "openprogram/state/store/snapshot/checkpoint/manifest.py save": 2
      }
     },
@@ -4353,7 +4351,7 @@
      "least": 53702,
      "reason": "Conversations are read from their SQLite record when they are asked for, and no longer kept whole in memory: each question is a short read of the file. The Programs load during the first page more often than before it; all modules together stay the same",
      "from": {
-      "openprogram/state/store/session/files/atomic_file.py atomic_write_text": 53468,
+      "openprogram/host/_platform/atomic_file.py atomic_write_text": 53468,
       "openprogram/state/store/snapshot/checkpoint/manifest.py save": 205,
       "openprogram/runtime/conversation/topics.py _write_book": 30
      }
@@ -4400,7 +4398,7 @@
      "reason": "as for a message, with one more write of the index",
      "from": {
       "openprogram/host/_platform/filesystem.py sync_directory": 2,
-      "openprogram/state/store/session/files/atomic_file.py atomic_write_text": 2,
+      "openprogram/host/_platform/atomic_file.py atomic_write_text": 2,
       "openprogram/state/store/snapshot/checkpoint/manifest.py save": 2
      }
     },
@@ -4487,11 +4485,11 @@
      "reason": "The first list of providers asks a local model server over the managed client, which loads here now that the start no longer does. A conversation opened cold reads its tree from the index and its texts in one pass for the context figures; both go with the record of conversations. The search checks its tables once per connection.",
      "from": {
       "openprogram/host/_platform/filesystem.py write_json_atomic for start": 61362,
-      "openprogram/state/store/session/files/atomic_file.py atomic_write_text for streamed_reply": 55900,
-      "openprogram/state/store/session/files/atomic_file.py atomic_write_text for tool_step": 55780,
-      "openprogram/state/store/session/files/atomic_file.py atomic_write_text for send": 55766,
-      "openprogram/state/store/session/files/atomic_file.py atomic_write_text for send_long": 53468,
-      "openprogram/state/store/session/files/atomic_file.py atomic_write_text for first_send": 53048
+      "openprogram/host/_platform/atomic_file.py atomic_write_text for streamed_reply": 55900,
+      "openprogram/host/_platform/atomic_file.py atomic_write_text for tool_step": 55780,
+      "openprogram/host/_platform/atomic_file.py atomic_write_text for send": 55766,
+      "openprogram/host/_platform/atomic_file.py atomic_write_text for send_long": 53468,
+      "openprogram/host/_platform/atomic_file.py atomic_write_text for first_send": 53048
      }
     },
     "files_opened": {

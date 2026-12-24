@@ -57,9 +57,9 @@ export const kindName = (kind: TrustKind, text: Text): string => ({
 
 /** What was said about the folder, in a sentence. */
 export function reviewWords(review: FolderReview, text: Text): string {
-  if (review.by === "setting") return text("New folders are not reviewed; the files of every folder are used.", "未开启新文件夹的查看，所有文件夹中的文件都会使用。");
+  if (review.by === "setting") return text("New folders are not reviewed; the files of every folder are used. Skills, commands and agents are used once you trust them.", "未开启新文件夹的查看，所有文件夹中的文件都会使用。技能、命令和智能体在您信任之后才使用。");
   if (review.state === "all") {
-    return review.by === "update" ? text("This folder was in use before files were reviewed; its files are used.", "这个文件夹在此功能推出之前就在使用，其中的文件会使用。")
+    return review.by === "update" ? text("This folder was in use before files were reviewed; its files are used. Skills, commands and agents are used once you trust them.", "这个文件夹在此功能推出之前就在使用，其中的文件会使用。技能、命令和智能体在您信任之后才使用。")
       : text("Every file is used, later ones too.", "使用所有文件，包括以后新增的。");
   }
   if (review.state === "off") return text("None of these files is used, and nothing is asked.", "不使用其中任何文件，也不再询问。");

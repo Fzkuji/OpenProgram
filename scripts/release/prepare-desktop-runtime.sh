@@ -29,7 +29,7 @@ if test -n "$base"; then
   wheel="$(find "$wheel_dir" -maxdepth 1 -type f -name 'openprogram-*.whl' -print -quit)"
   test -n "$wheel"
   "$python_bin" -I "$repo_root/scripts/release/remove-stale-openprogram-packages.py" "$python_bin"
-  "$uv_bin" pip install --offline --python "$python_bin" --strict \
+  "$uv_bin" pip install --no-cache --offline --python "$python_bin" --strict \
     --break-system-packages --no-deps --force-reinstall "$wheel"
   package_version="$("$python_bin" -I -c 'from importlib.metadata import version; print(version("openprogram"))')"
   uv_version="$("$uv_bin" --version | awk '{print $2}')"

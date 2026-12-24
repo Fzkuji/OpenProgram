@@ -181,12 +181,15 @@ def _refuse_real_state_under_test(canonical: Path) -> None:
     and conversations there, or use the instance running from it. External
     SDK projects running ``pytest`` on their own tests are not blocked.
     """
-    if not _is_openprogram_repo_test() or os.environ.get(_ENV_TEST_REAL_HOME) == "1":
+    if not os.environ.get(_ENV_UNDER_TEST) or os.environ.get(_ENV_TEST_REAL_HOME) == "1":
         return
     home = _account_home()
     if home is None:
         return
     if os.path.realpath(str(canonical.parent)) != home:
+        return
+    # Last, because it looks at several files and nearly every test has a home of its own.
+    if not _is_openprogram_repo_test():
         return
     raise RealStateUnderTest(
         f"a test resolved the real state folder {canonical}: run it from the repository's "

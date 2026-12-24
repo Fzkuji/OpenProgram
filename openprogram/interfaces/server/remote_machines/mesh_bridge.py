@@ -199,10 +199,35 @@ def mesh_remote_projects(
             "description": "",
             "remote": True,
             "mesh": True,
+            "same_as": str(proj.get("repo_fingerprint") or ""),
             "linked_nodes": list(proj.get("linked_nodes") or [owner_nid]),
             "updated_at": float(proj.get("updated_at") or 0.0),
         })
     return out
+
+
+def with_repo_fingerprints(projects: list[Any]) -> list[Any]:
+    """Projects about to be published: each one registered here says its ``same_as``,
+    whatever was given; another keeps what was given."""
+    from openprogram.state.store.project.project_store import same_as_by_project
+
+    same_as = same_as_by_project()
+    return [
+        {**proj, "repo_fingerprint": same_as[pid]}
+        if isinstance(proj, dict) and (pid := str(proj.get("project_id") or proj.get("id") or "").strip()) in same_as
+        else proj
+        for proj in projects
+    ]
+
+
+def refresh_repo_fingerprints() -> None:
+    """A published project follows its ``same_as``; the mesh's next synchronisation carries it."""
+    st = active_mesh_store()
+    if st is None:
+        return
+    from openprogram.state.store.project.project_store import same_as_by_project
+
+    st.refresh_local_repo_fingerprints(same_as_by_project())
 
 
 def mesh_remote_session_rows(

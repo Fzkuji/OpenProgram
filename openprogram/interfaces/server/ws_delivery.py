@@ -107,6 +107,10 @@ def _record_terminal_send(frame: _Frame, started: float, elapsed: float, status:
         return  # Delivery must never depend on the local log.
 
 
+#: What the connection itself needs, whatever the client reads.
+_CONNECTION_FRAMES = frozenset({"worker_capabilities", "pong", "history_fragment"})
+
+
 @dataclass(frozen=True)
 class PreparedFrame:
     """Single-parse frame envelope shared across WebSocket fan-out subscribers."""
@@ -133,6 +137,17 @@ def _is_v3_dropped_envelope(envelope: Any) -> bool:
         and isinstance(event, dict)
         and event.get("type") in _V3_DROPPED_STREAM_EVENTS
     )
+
+
+def _names_of(envelope: dict[str, Any]) -> tuple[str, ...]:
+    """What a client may call this frame: its type, with that of what it carries, and of a stream event."""
+    names = [str(envelope.get("type") or "")]
+    data = envelope.get("data")
+    if names[0] == "chat_response" and isinstance(data, dict):
+        names.append(f"{names[0]}:{data.get('type')}")
+        if isinstance(event := data.get("event"), dict):
+            names.append(f"{names[1]}:{event.get('type')}")
+    return tuple(names)
 
 
 def _frame_metadata_from_envelope(envelope: Any) -> tuple[str, tuple[str, ...]]:
@@ -586,6 +601,7 @@ class QueuedWebSocket:
         "_transcript_gaps",
         "_text_sessions",
         "_withheld",
+        "_frames",
     )
 
     def __init__(
@@ -623,6 +639,25 @@ class QueuedWebSocket:
         object.__setattr__(self, "_text_sessions", None)
         #: Conversations that had text while the client did not name them.
         object.__setattr__(self, "_withheld", set())
+        #: The frames the client reads; ``None`` for all of them.
+        object.__setattr__(self, "_frames", None)
+
+    def take_frames(self, names: Iterable[str]) -> None:
+        """Send only the frames the client says it reads, by type.
+
+        A name goes as far as the client needs to tell frames apart:
+        ``chat_response``, ``chat_response:result`` or
+        ``chat_response:stream_event:text``. The answer to a request of the
+        client (it carries its ``request_id``) and the frames of the
+        connection itself always come.
+        """
+        object.__setattr__(self, "_frames", frozenset(names) | _CONNECTION_FRAMES)
+
+    def _leaves_out(self, prepared: PreparedFrame) -> bool:
+        """Whether the client does not read this frame."""
+        if self._frames is None or prepared.envelope is None or prepared.key[1:2] == ("reply",):
+            return False
+        return self._frames.isdisjoint(_names_of(prepared.envelope))
 
     @property
     def text_sessions(self) -> frozenset[str] | None:
@@ -782,6 +817,10 @@ class QueuedWebSocket:
         if self._closing:
             return False
         prepared = payload if isinstance(payload, PreparedFrame) else prepare_frame(payload)
+        if self._leaves_out(prepared):
+            if waiter is not None and not waiter.done():
+                waiter.set_result(None)
+            return True
         # Direct, parked and queue-generated gaps must all suppress the
         # same rows until the single sender takes the recovery notification.
         gap = prepared.key[1] if prepared.key[0] == "transcript_gap" else None

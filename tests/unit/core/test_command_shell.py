@@ -6,6 +6,7 @@ environment block, hooks and rule matching read its answer.
 from __future__ import annotations
 
 import ntpath
+import os
 import sys
 import types
 
@@ -350,6 +351,8 @@ def sandboxed_windows(monkeypatch, tmp_path):
     monkeypatch.setenv("OPENPROGRAM_WORKDIR", str(tmp_path))
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(command_shell.sys, "platform", "win32")
+    if os.name != "nt":     # the code page is asked of Windows itself
+        monkeypatch.setattr(command_shell, "_batch_file_rule", lambda: "")
     monkeypatch.setattr(
         platform_environment, "windows_wsl_sandbox_reason", lambda: None)
     monkeypatch.setattr(

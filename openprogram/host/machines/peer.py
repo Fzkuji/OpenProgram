@@ -156,7 +156,8 @@ def _trust_env(route: str) -> bool:
 
 
 def redeem(link: str, *, own_port: int | None = None) -> dict:
-    """Redeem a pairing link: ``{"url", "routes", "token", "device_id"}`` from the first address that answers."""
+    """Redeem a pairing link: ``{"url", "routes", "token", "device_id"}`` from the first address that answers,
+    and ``host_id``, the other OpenProgram's permanent id, when it says one."""
     import httpx
 
     parsed = parse_link(link)
@@ -188,7 +189,11 @@ def redeem(link: str, *, own_port: int | None = None) -> dict:
             continue
         body = response.json()
         rest = [item for item in parsed.routes if item != route]
-        return {"url": route, "routes": rest, "token": str(body["token"]), "device_id": str(body["device_id"])}
+        paired = {"url": route, "routes": rest, "token": str(body["token"]), "device_id": str(body["device_id"])}
+        host = body.get("host")
+        if isinstance(host, dict) and isinstance(host.get("id"), str) and host["id"]:
+            paired["host_id"] = host["id"][:64]
+        return paired
     raise PairingError("Could not pair with the other computer. " + ". ".join(failures) + ".")
 
 

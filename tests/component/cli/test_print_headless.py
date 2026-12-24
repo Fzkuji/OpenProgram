@@ -535,7 +535,7 @@ def test_compact_in_this_process_runs_without_a_model_turn(provider, monkeypatch
 def _builtin(monkeypatch, out):
     from openprogram.runtime.commands import dispatch
 
-    def invoke(text, *, session_id="", cwd=None):
+    def invoke(text, *, session_id="", cwd=None, project=None):
         if not text.startswith("/hello"):
             return dispatch.InvokeResult(ok=False, kind="error", error="unknown")
         return dispatch.InvokeResult(ok=True, kind="local", command_name="hello",

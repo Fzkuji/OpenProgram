@@ -14,6 +14,7 @@ import logging
 import os
 import sqlite3
 import threading
+import time
 import weakref
 from functools import partial
 from pathlib import Path
@@ -32,6 +33,8 @@ T = TypeVar("T")
 STATE = "CREATE TABLE state(key TEXT PRIMARY KEY, value) WITHOUT ROWID"
 #: Bytes overwritten in one hold of the lock, about 20 ms.
 _SCRUB = 8 << 20
+#: Between two pieces of the cleaning, in seconds. Who waits for the lock asks every 10 ms, and would never find it free.
+_LET_IN = 0.02
 
 _open: "weakref.WeakValueDictionary[tuple[type, str], Derived]" = weakref.WeakValueDictionary()
 _opening = threading.Lock()
@@ -157,11 +160,12 @@ class Derived(Database):
         """Note in the write that removes text that it may still stand in the file."""
         set_state(w, "unclean", 0)
 
-    def clean(self) -> bool:
+    def clean(self, end: float | None = None) -> bool | None:
         """``True`` when no file holds what was removed. For the bulk process: it reads the whole file.
 
         It works in pieces that let writers in between, and goes on where it
-        stopped. ``False`` while a reader keeps the journal, or the disk is full.
+        stopped. ``None`` when it stopped at ``end`` on the monotonic clock,
+        ``False`` while a reader keeps the journal, or the disk is full.
         """
         file = _inode(self.path)
         try:
@@ -169,6 +173,9 @@ class Derived(Database):
                 done = self._clean_piece()
                 if done is not None:
                     return done
+                if end is not None and time.monotonic() >= end:
+                    return None
+                time.sleep(_LET_IN)
         except (Damaged, Deleted):
             self.renew(file)
             return True

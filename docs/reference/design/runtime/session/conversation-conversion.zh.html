@@ -1,0 +1,67 @@
+<title>旧对话的转换</title>
+<meta name="covers" content="openprogram/operations/convert_records/ openprogram/operations/utility_host/conversations.py openprogram/state/store/record/old_form.py openprogram/state/store/record/old_ids.py openprogram/state/store/record/old_imports.py openprogram/state/store/project/former_list.py">
+<meta name="description" content="旧版本的对话如何出现在列表中、如何打开、如何转换为对话记录。">
+<h1 id="conversation-conversion">旧对话的转换</h1>
+<p>旧版本把对话保存为只追加的日志，位于 <code translate="no">projects/&lt;project&gt;/chats/&lt;id&gt;/</code>。现在的版本保存为<a href="conversation-record.zh.html">对话记录</a>。只有 <code translate="no">openprogram/operations/convert_records/</code> 读取这些日志。</p>
+
+<h2 id="waiting">转换之前</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">事项</th><th scope="col">规则</th></tr></thead>
+<tbody>
+<tr><th scope="row">列表</th><td>等待转换的对话和其他对话一样出现在所有列表中。它在<a href="conversation-catalog.zh.html#old">目录中的行</a>来自旧版本的索引，包含标题、项目、时间、置顶、归档和未读。索引中没有的对话是草稿，转换后才列出；没有索引或对话被拒绝时，行中显示它的 id 和日志的时间</td></tr>
+<tr><th scope="row">后台</th><td>Worker 启动后，<a href="../operations/worker-processes.zh.html#conversations">辅助主机</a>从最新的对话开始转换，直到没有等待的为止。启动过程不等待其中任何一步。在此之前不从其他应用导入对话。被拒绝或失败的对话只阻止它所跟进的来源，<code translate="no">list.json</code> 中列出这些来源；内容无法读取的对话在第三次失败之前阻止全部导入</td></tr>
+<tr><th scope="row">打开</th><td>重命名、移动、导出、删除和回复也会打开对话。<code translate="no">open_record()</code> 先转换它，而且只转换这一个。在 Worker 中由专用进程完成（<code translate="no">convert_now()</code>），最多同时打开三个；没有 Worker 或没有该进程时，程序自行转换</td></tr>
+<tr><th scope="row">被拒绝</th><td>对话仍在列表中。打开时给出原因（<code translate="no">conversation_not_converted</code>），也可以删除：在页面上、通过 HTTP，或用 <code translate="no">openprogram sessions delete</code>。删除时不转换任何对话</td></tr>
+<tr><th scope="row">暂时不可见</th><td>无法查看不等于不存在。所在项目的文件夹不在时，对话带着这个原因留在列表中，也可以删除。旧格式的某个文件夹无法列出时，可能在其中的对话既不能打开，也不能新建同名对话：即旧版本的索引中有而未找到的对话；没有该索引时则是任何对话。只由导入清单标为已删除的对话不算已删除。其他对话照常新建</td></tr>
+<tr><th scope="row">期间的导入</th><td><a href="external-import.zh.html">其他应用</a>的来源在两种情况下等待：导入清单把它归于暂时不可见的对话，或它开始于该索引最后一次写入之前（<code translate="no">out_of_sight()</code>）。已找到但日志无法列出的对话，在第三次失败之前同样如此。记录无法读取的对话只阻止导入清单归于它的来源。其余来源照常导入</td></tr>
+</tbody>
+</table>
+
+<h2 id="steps">步骤</h2>
+<ol>
+<li>在 <code translate="no">conversations/.converting/&lt;name&gt;/</code> 中生成记录，期间持有锁 <code translate="no">.converting/&lt;name&gt;.lock</code>。这时的内容不需要在断电后保留，因此写入都不等待磁盘。当时正在运行或在等人的轮次变为 <code translate="no">interrupted</code>（<code translate="no">settle.py</code>）。</li>
+<li>与日志比较两次。<strong>字段：</strong>节点、分支、已撤回的内容、每个摘要的范围、运行行、文档、轮次日志和文件。<strong>视图：</strong>每个分支的消息、最后一屏和下一次请求，两边都用产品自己的代码渲染。</li>
+<li>写入一条说明，记下它由哪些日志生成；然后关闭，用一次刷盘写到磁盘，并改名为 <code translate="no">conversations/&lt;name&gt;/</code>。</li>
+<li>更新分叉关系和目录。旧文件夹最后才移到 <code translate="no">conversations-before/&lt;name&gt;/</code>，内容不变。位于用户项目内的旧文件夹留在原处，改由说明标为 <code translate="no">done</code>。</li>
+<li>某个对话得到<a href="#new-id">新 id</a> 时，提到它的记录在这一步结束时改用该 id。</li>
+</ol>
+
+<h2 id="processes">多个进程</h2>
+<ul>
+<li>每个对话由持有其锁的进程转换。后台跳过其他进程正在转换的对话；打开对话的操作则等它完成。</li>
+<li>不属于单个对话的事（删除、项目、清理中断的工作）在每一步开始时做一次，持有 <code translate="no">.converting/lock</code>。</li>
+<li>写入分叉关系和新 id 时持有 <code translate="no">.forks.lock</code>。超过 100 MB 的日志在后台一次只转换一个（<code translate="no">.large.lock</code>）；发现该锁被占用的进程继续转换下一个对话，持有锁的进程随后转换其余的大日志。</li>
+</ul>
+
+<h2 id="new-id">id 已被其他对话使用时</h2>
+<p>旧对话以新 id 进入，另一个对话保持不变。如果占用 id 的是空记录，则由空记录让出位置。</p>
+<ul>
+<li><strong>只进入一次。</strong>新 id 由旧 id 推出（<code translate="no">old_ids.next_id()</code>；仍被占用时，再由它推出下一个），说明中写有所用的日志。转换在任何位置被强制结束后，重新执行时都会找到已生成的记录，不会再生成一个。新对话被删除后，旧文件夹不会使它重新出现。</li>
+<li><strong>自身的链接。</strong>对话中提到自身的地方都使用新 id：运行、文档、轮次日志和辅助代理的卡片。</li>
+<li><strong>指向它的链接。</strong><code translate="no">.converting/ids.json</code> 保存旧 id 与新 id。已转换的记录如果在这些地方提到旧 id，或由该对话复制而来，在这一步结束前或下一步中修改。之后转换的记录读取该清单。另一个对话也由旧格式转换而来时，链接仍指向它。</li>
+<li><strong>保持不变的内容。</strong>记录在转换后得到的内容指的是现在的对话。用户、模型和工具说过的内容从不修改。</li>
+<li><strong>来源。</strong>另一条记录已在跟进的其他应用对话仍归该记录。</li>
+<li><strong>不生成新对话的情况。</strong>对话已有记录，而旧版本又继续写入它的日志时，它保持被拒绝并给出该原因：再生成一份会使全部内容重复。</li>
+<li><strong>移动中断后留下的部分。</strong>移到其他项目的操作被强制结束时，可能在原位置留下对话的一部分。文件夹与已转换的对话 id 相同，并且与它有相同的消息或没有任何消息时，保持被拒绝。</li>
+</ul>
+
+<h2 id="cases">特殊情况</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">情况</th><th scope="col">处理</th></tr></thead>
+<tbody>
+<tr><th scope="row">有差异</th><td>丢弃记录，保留旧文件夹。<code translate="no">.converting/list.json</code> 只写每种差异出现的次数，不写任何文本。日志或转换规则改变后再试</td></tr>
+<tr><th scope="row">暂时的错误</th><td>文件被其他程序占用、内存不足或数据库出错，都不说明对话本身有问题。对话继续等待：第一次 5 分钟，以后每次加倍，最长一天，后台到时即重试。<code translate="no">list.json</code> 写明错误和文件。磁盘已满时结束这一步</td></tr>
+<tr><th scope="row">无法读取的日志或列表</th><td>日志、对话中的文件夹或列表存在但无法读取时是错误，绝不当作空的：稍后重试该对话；如果是 <code translate="no">projects.json</code>，则重试这一步</td></tr>
+<tr><th scope="row">损坏的行</th><td>前一条消息丢失时，消息接在主线上最近的较早消息之后，聊天界面在该处说明（<code translate="no">unreadable_before</code>）</td></tr>
+<tr><th scope="row">被强制结束</th><td>尚未改名的部分重新生成。两个文件夹都在时，说明表示比较已通过，只差收尾</td></tr>
+<tr><th scope="row">项目</th><td>旧的 <code translate="no">projects.json</code> 在第一步中拆成每个项目一个 <code translate="no">project.json</code>。在此之前项目从旧列表读取；修改项目时先完成拆分。列出某个对话的项目写进它的记录；列表优先于对话自己的说法</td></tr>
+<tr><th scope="row">日志旁的文件</th><td><code translate="no">file-undo/</code> 和不在记录中的文件，如工作文件夹、<code translate="no">events.jsonl</code>、<code translate="no">always_on_reports.jsonl</code> 和 <code translate="no">topics.json</code>，进入新文件夹。检查点和锁文件不复制。套接字、管道、设备以及没有读取权限的文件或文件夹不复制，并在说明中列出（<code translate="no">left_out</code>）；旧文件夹中仍有它们</td></tr>
+<tr><th scope="row">原位置上的空记录</th><td>相同 id 的记录如果没有消息、运行和文件，就让出位置。用过的记录保留，旧对话得到<a href="#new-id">新 id</a></td></tr>
+<tr><th scope="row">旧的搜索索引</th><td><code translate="no">projects/search_index.sqlite</code> 由旧日志生成，其中还有后来被删除的消息的文字。没有对话等待转换时，由每小时的维护删除；旧版本会重新生成它</td></tr>
+<tr><th scope="row">已删除</th><td><code translate="no">.deleted/</code> 中的 id 不转换，其旧文件夹被删除；标记说明被删除的对话并非来自旧格式（<code translate="no">converted</code>）时除外。对话中第一次清除消息或删除对话时，它在 <code translate="no">conversations-before/</code> 中的文件夹一并删除。因进程被强制结束或其他程序占用而留下的部分，由每小时的维护删除。只依据导入清单做的删除标记是 <code translate="no">presumed</code>：它不导致任何删除，找到对话后标记即去掉</td></tr>
+<tr><th scope="row">已删除且 id 被占用</th><td>旧版本删除的对话，在 id 已被其他对话使用时也保持已删除。标记写在它本应得到的<a href="#new-id">新 id</a> 下</td></tr>
+</tbody>
+</table>
+
+<h2 id="cost">开销</h2>
+<p>499 个对话共 176,500 个节点，单个进程用了 111 秒 CPU；内存最多 1.2 GB，出现在 2.3 GB 的日志上。在负载为 20 的 Mac 上，两个进程连同停顿用 143 秒转换 500 个对话，打开一个等待中的对话需要 0.1 到 0.6 秒。</p>

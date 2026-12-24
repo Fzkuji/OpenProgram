@@ -539,6 +539,7 @@ def test_models_dev_public_loader_real_managed_success(
     monkeypatch, server, real_managed_http, _isolated_models_dev_cache
 ):
     models_dev = _isolated_models_dev_cache
+    monkeypatch.delenv("OPENPROGRAM_NO_CATALOGUE_FETCH")  # it asks a server of this test
 
     origin = f"http://public.test:{server.port}"
     monkeypatch.setattr(models_dev, "_CATALOGUE_URL", origin + "/api.json")

@@ -21,11 +21,13 @@ from openprogram.host._platform import runtime_layout as paths
 from openprogram.operations.self_update.versions import pointer, retention, sharing, store
 from openprogram.host._platform.runtime_layout import Layout
 from scripts.docs_site import generate_reference
+from tests.support.copies import copy_checkouts, prepared
 from tests.support.sealed_versions import REPOSITORY
 
 pytestmark = pytest.mark.skipif(os.name == "nt", reason="build stubs are POSIX shell")
 MINOR = f"{sys.version_info.major}.{sys.version_info.minor}"
-ENV = {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", "PATH": os.environ["PATH"]}
+ENV = {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", "PATH": os.environ["PATH"],
+       **{name: value for name, value in os.environ.items() if re.match("GIT_CONFIG_(COUNT|KEY_|VALUE_)|GIT_TEMPLATE_DIR", name)}}
 
 
 def git(repo, *arguments):
@@ -35,23 +37,24 @@ def git(repo, *arguments):
     ).stdout.strip()
 
 
-FAKE_BASE = f"""#!/usr/bin/env bash
+FAKE_BASE = """#!/usr/bin/env bash
 set -eu
 echo "base $*" >> "$OPENPROGRAM_TEST_LOG"
-echo "secret=${{OPENPROGRAM_TEST_SECRET:-absent}}" >> "$OPENPROGRAM_TEST_LOG"
-[ -z "${{FAIL_BASE:-}}" ] || exit 3
+echo "secret=${OPENPROGRAM_TEST_SECRET:-absent}" >> "$OPENPROGRAM_TEST_LOG"
+[ -z "${FAIL_BASE:-}" ] || exit 3
 dest="$2"
-mkdir -p "$dest/bin"
-ln -s "{sys.base_prefix}" "$dest/python"
-ln -s ../python/bin/python3 "$dest/bin/python"
-printf '#!/bin/sh\\necho "npm $*" >> "$OPENPROGRAM_TEST_LOG"\\nmkdir -p node_modules apps/web/node_modules\\necho m > node_modules/m\\n' > "$dest/bin/npm"
-chmod +x "$dest/bin/npm"
-cat > "$dest/bin/verify-product-runtime.py" <<'PY'
+cp -R @prepared@/base "$dest"
+"""
+FAKE_NPM = """#!/bin/sh
+echo "npm $*" >> "$OPENPROGRAM_TEST_LOG"
+mkdir -p node_modules apps/web/node_modules
+echo m > node_modules/m
+"""
+FAKE_VERIFIER = """
 import os, pathlib, sys
 found = " sidecar" * pathlib.Path(sys.argv[1], "bin/openprogram-tailnet").exists()
 pathlib.Path(os.environ["OPENPROGRAM_TEST_LOG"]).open("a").write("verify " + " ".join(sys.argv[1:]) + " prefix=" + sys.prefix + found + "\\n")
 sys.exit(int(pathlib.Path(sys.argv[1], "fail-verify").exists() or os.environ.get("FAIL_VERIFY", "0")))
-PY
 """
 FAKE_STAGE = """#!/usr/bin/env bash
 set -eu
@@ -75,9 +78,19 @@ def log(tmp_path, monkeypatch):
     return path
 
 
-@pytest.fixture
-def repo(tmp_path):
-    root = tmp_path / "source"
+def _build_fake_base(folder):
+    """What the stand-in for build-base.sh copies. Its npm is a link: macOS checks every new program file."""
+    (folder / "base/bin").mkdir(parents=True)
+    (folder / "base/python").symlink_to(sys.base_prefix)
+    (folder / "base/bin/python").symlink_to("../python/bin/python3")
+    (folder / "npm").write_text(FAKE_NPM)
+    (folder / "npm").chmod(0o755)
+    (folder / "base/bin/npm").symlink_to(folder / "npm")
+    (folder / "base/bin/verify-product-runtime.py").write_text(FAKE_VERIFIER)
+
+
+def _build_repo(folder):
+    root = folder / "source"
     (root / "openprogram" / "interfaces" / "cli").mkdir(parents=True)
     (root / "scripts/release").mkdir(parents=True)
     (root / "apps/desktop/main").mkdir(parents=True)
@@ -95,7 +108,7 @@ def repo(tmp_path):
         "uv.lock": "lock one\n",
         "package-lock.json": "{}\n",
         "scripts/release/product-runtime.json": json.dumps({"python": f"{MINOR}.1", "uv": "0"}) + "\n",
-        "scripts/release/build-base.sh": FAKE_BASE,
+        "scripts/release/build-base.sh": FAKE_BASE.replace("@prepared@", str(prepared(_build_fake_base)[0])),
         "scripts/release/stage-release-assets.sh": FAKE_STAGE,
         "apps/desktop/main.js": "exports.start = () => {};\n",
         "apps/desktop/main/instance.js": "// main process\n",
@@ -110,7 +123,12 @@ def repo(tmp_path):
     git(root, "init", "-q", "--initial-branch=local")
     git(root, "add", "-A")
     git(root, "commit", "-qm", "first commit")
-    return root
+
+
+@pytest.fixture
+def repo(tmp_path):
+    copy_checkouts(prepared(_build_repo)[0], tmp_path)
+    return tmp_path / "source"
 
 
 @pytest.fixture
@@ -162,6 +180,23 @@ def test_a_first_build_seals_a_working_version(layout, repo, log):
     lines = done.stdout.splitlines()
     assert lines[1] == "one 1" and lines[2] == "9.9.9"
     assert Path(lines[4]).is_relative_to(result.path), "tracebacks must name the final path"
+
+
+def test_a_release_builds_a_version_with_a_python_that_has_no_package_installed(layout, repo, log):
+    root = Path(builder.__file__).resolve().parents[4]
+    program = f"""
+import sys
+from pathlib import Path
+sys.path.insert(0, {str(root)!r})
+from openprogram.host._platform.runtime_layout import Layout
+from openprogram.operations.self_update.versions import build
+build._PASSED_THROUGH = {builder._PASSED_THROUGH!r}  # the stubbed steps write to the log
+repo = Path({str(repo)!r})
+print(build.build_version(Layout(Path({str(layout.root)!r})), build.BuildRequest("release", {git(repo, "rev-parse", "HEAD")!r}, worktree=repo)).version)
+"""
+    done = subprocess.run([sys.executable, "-S", "-E", "-B", "-c", program], capture_output=True, text=True, timeout=120)
+    assert done.returncode == 0, done.stderr
+    assert store.changed_files(layout.version(done.stdout.split()[-1]), next(layout.bases.iterdir()).name) == []
 
 
 def test_venv_names_the_final_base_and_nothing_is_left_in_staging(layout, repo, log):
@@ -743,6 +778,29 @@ def test_recipe_builds_a_complete_base(recipe, tmp_path):
     assert (dest / "docs-requirements.txt").read_text().splitlines() == [
         "mdit-py-plugins==0.6 \\", "    --hash=sha256:bb \\", "    --hash=sha256:cc",
     ]
+
+
+def test_an_older_uv_fetches_the_pinned_one(recipe, tmp_path):
+    # The uv at hand is the running base's: after the pin moves it is always the old one.
+    root, log, environment = recipe
+    pinned = Path(environment["OPENPROGRAM_UV_BIN"])
+    older = tmp_path / "older-uv"
+    older.write_text(f"""#!/usr/bin/env bash
+echo "older $*" >> "{log}"
+if [ "$1" = --version ]; then echo "uv 0.11.16"; exit 0; fi
+while [ "$#" -gt 0 ]; do
+  if [ "$1" = --target ]; then mkdir -p "$2/bin"; cp "{pinned}" "$2/bin/uv"; fi
+  shift
+done
+""")
+    older.chmod(0o755)
+    dest = tmp_path / "base"
+    done = run_recipe(root, {**environment, "OPENPROGRAM_UV_BIN": str(older), "TMPDIR": str(tmp_path)}, "--dest", str(dest))
+    assert done.returncode == 0, done.stderr
+    assert (dest / "bin/uv").read_bytes() == pinned.read_bytes()
+    assert json.loads((dest / "base.json").read_text())["uv"] == "0.13.17"
+    used = [line for line in log.read_text().splitlines() if line.startswith("older ") and "--version" not in line]
+    assert len(used) == 1 and "uv==0.13.17" in used[0]
 
 
 def test_recipe_clones_unchanged_layers(recipe, tmp_path):

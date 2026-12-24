@@ -26,20 +26,14 @@
 <a id="models-and-integrations"></a>
 <a id="acknowledgements"></a>
 
-<p align="center"><b>Agent 可以编写任何程序。</b><br>工作流、内置 AI 的应用，以及 Agent 自己。开源 Agent Harness，Agent 本身就是 Python 程序。</p>
+<p align="center"><b>Agent 可以编写任何程序。</b> 工作流、内置 AI 的应用，以及 Agent 自己。<br>开源 Agent Harness，Agent 本身就是 Python 程序。</p>
 
 <p align="center">
   <a href="https://github.com/Fzkuji/OpenProgram/releases/latest"><img alt="版本" src="https://img.shields.io/badge/dynamic/toml?url=https%3A%2F%2Fraw.githubusercontent.com%2FFzkuji%2FOpenProgram%2Fmain%2Fpyproject.toml&query=%24.project.version&label=version&color=blue&style=flat-square"></a>
   <a href="https://github.com/Fzkuji/OpenProgram/stargazers"><img alt="Star" src="https://img.shields.io/github/stars/Fzkuji/OpenProgram?style=flat-square"></a>
   <a href="https://github.com/Fzkuji/OpenProgram/blob/main/LICENSE"><img alt="许可证" src="https://img.shields.io/badge/license-AGPL--3.0-green?style=flat-square"></a>
-  <a href="https://arxiv.org/abs/2606.15874"><img alt="论文" src="https://img.shields.io/badge/arXiv-2606.15874-b31b1b?style=flat-square"></a>
-</p>
-
-<p align="center">
-  <a href="https://openprogram.io/"><b>官网</b></a> · <a href="https://openprogram.io/docs/README.zh.html"><b>文档</b></a> · <a href="https://openprogram.io/docs/install/download.zh.html"><b>下载 App</b></a> · <a href="https://arxiv.org/abs/2606.15874"><b>论文</b></a>
-</p>
-
-<p align="center">
+  &nbsp;
+  <a href="https://openprogram.io/"><b>官网</b></a> · <a href="https://openprogram.io/docs/README.zh.html"><b>文档</b></a> · <a href="https://openprogram.io/docs/install/download.zh.html"><b>下载 App</b></a><br>
   <a href="../README.md">English</a> · <a href="README.zh.md">简体中文</a> · <a href="README.zh-Hant.md">繁體中文</a> · <a href="README.ja.md">日本語</a> · <a href="README.ko.md">한국어</a> · <a href="README.es.md">Español</a> · <a href="README.fr.md">Français</a> · <a href="README.de.md">Deutsch</a> · <a href="README.pt-BR.md">Português</a> · <a href="README.ru.md">Русский</a>
 </p>
 
@@ -165,6 +159,14 @@ def triage(ticket: str) -> str:
   booktitle = {KDD 2026 Workshop on Agentic Software Engineering (AgenticSE)},
   year      = {2026},
   url       = {https://arxiv.org/abs/2606.15874},
+}
+
+@inproceedings{fu2026selfevolving,
+  title     = {Self-Evolving Agentic Workflows via Semantic Decomposition of Complex Tasks},
+  author    = {Fu, Zichuan and Qi, Junjia and Wu, Xian and Zhang, Wenlin and Deng, Yimin and Guo, Kaifeng and Zhao, Xiangyu},
+  booktitle = {NeurIPS 2026 Workshop on Interpreting Agent Behavior (IAB)},
+  year      = {2026},
+  url       = {https://arxiv.org/abs/2611.01840},
 }
 ```
 

@@ -17,6 +17,7 @@ import sys
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
+from typing import Callable
 
 from openprogram.host._platform.filesystem import filesystem_path
 
@@ -456,13 +457,13 @@ def for_powershell(path: str | os.PathLike, text: str) -> str:
 _reported: set[tuple[str, str]] = set()
 
 
-def text_or_none(path: str | os.PathLike) -> str | None:
-    """:func:`read_text` for one file among several: ``None`` for a file to leave out.
+def text_or_none(path: str | os.PathLike, *, read: Callable[[str | os.PathLike], str] = read_text) -> str | None:
+    """:func:`read_text` (or ``read``) for one file among several: ``None`` for a file to leave out.
 
     The log names a file that is there but cannot be read, once.
     """
     try:
-        return read_text(path)
+        return read(path)
     except FileNotFoundError:
         return None
     except (OSError, UnicodeError) as exc:

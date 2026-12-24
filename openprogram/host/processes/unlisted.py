@@ -107,7 +107,8 @@ def unlisted_commands(store, table=None) -> list[UnlistedCommand]:
         else:
             continue
         below = [item for item in children.get(pid, ()) if not _CONSOLE_HOST.search(item[1])]
-        if match.re is _SUPERVISOR and any(match["id"] in text and _SUPERVISOR.search(text.rstrip()) for _, text in below):
+        if match.re is _SUPERVISOR and any(
+                match["id"] in text and _SUPERVISOR.search(text.rstrip()) for _, text in below):
             continue  # a virtual environment's python.exe; the supervisor is its child
         leader, shown = (below or [(pid, "")])[0]
         # The command's shell leads its group and stays there, ended but not

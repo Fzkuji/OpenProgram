@@ -72,6 +72,8 @@ WHOLE_TREE = [
     "# Don't keep the old files\nRemove-Item -Recurse -Force C:\\Users\\me\n# It's rebuilt below",
     "# it's old\nRemove-Item -Recurse -Force ~\nWrite-Host 'done'",
     "# Say \"hi\nRemove-Item -Recurse -Force ~\nWrite-Host \"x\"",
+    "echo a\\;#'\n'; Remove-Item -Recurse -Force C:\\ '",
+    "echo a`;#'\n'; Remove-Item -Recurse -Force C:\\ '",
     "<#\nDon't run twice\n#>\nRemove-Item -Recurse -Force ~\n# that's it",
     "@'\nDon't\n'@ | Set-Content a.txt\nRemove-Item -Recurse -Force ~\nWrite-Host 'done'",
     'Write-Host "say `"hi"; Remove-Item -Recurse -Force ~; Write-Host "x"',
@@ -209,9 +211,9 @@ def test_the_time_to_rate_a_command_grows_with_its_length(before, part):
     import time
 
     def seconds(count: int) -> float:
-        started = time.process_time()
+        started = time.thread_time()  # threads other tests left are not counted
         windows_commands.rate(before + part * count + "x; del y")
-        return time.process_time() - started
+        return time.thread_time() - started
 
     # Four times the length takes about four times as long, not sixteen.
     short, long = (min(seconds(count) for _ in range(3)) for count in (1500, 6000))

@@ -1219,6 +1219,9 @@ async function checkVersionStore(directory) {
   await packaged.check({ force: true });
   assert.equal(packaged.getState().installsInPlace, true);
   const held = await packaged.download();
+  const packages = path.join(directory, "updates");
+  await packaged.removeOldPackages();
+  assert.deepEqual(fs.readdirSync(packages), ["OpenProgram-1.1.0-linux-amd64.deb"], "the offered release's package stays");
   assert.deepEqual([held.status, held.readyVersion, held.restart], ["ready", "1.1.0", "app"]);
   const refused = await packaged.install();
   assert.deepEqual([refused.status, refused.error, restarts], ["error", answer, 0]);
@@ -1230,6 +1233,10 @@ async function checkVersionStore(directory) {
   fs.writeFileSync(path.join(directory, "updates", "OpenProgram-1.1.0-linux-amd64.deb"), "changed");
   assert.match((await packaged.install()).error, /changed on disk/);
   assert.equal(installs.length, 2, "a file that is not the release's is never installed");
+  // An App that no longer updates from such files starts with none.
+  fs.writeFileSync(path.join(packages, "OpenProgram-0.9.0-mac-arm64.zip"), "old");
+  await serviceIn(directory, { platform: "darwin", fetchImpl: standIn.fetchImpl }).removeOldPackages();
+  assert.deepEqual(fs.readdirSync(packages), []);
 
   const failing = serviceIn(directory, {
     platform: "linux", versionStore: true, fetchImpl: githubStandIn(noShellFile).fetchImpl, readCurrentVersion: () => "1.0.0",

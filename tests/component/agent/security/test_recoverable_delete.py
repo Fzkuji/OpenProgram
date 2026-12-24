@@ -790,6 +790,7 @@ def test_wheel_contains_both_runtime_shims(tmp_path):
         "openprogram/state/facts/host.py",
         "openprogram/state/facts/memory.py",
         "openprogram/state/facts/model.py",
+        "openprogram/state/facts/old_conversations.py",
         "openprogram/state/facts/setting_rules.py",
         "openprogram/state/sandbox/settings.py",
         "openprogram/programs/__init__.py",

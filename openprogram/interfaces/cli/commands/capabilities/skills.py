@@ -159,13 +159,13 @@ def _listed_here(name: str):
 
 def _cmd_skills_trust(name: str) -> int:
     """Show a project's skill and trust it when the person at the terminal
-    says so. There is no flag that answers for them: a skill is trusted by
-    a person who was shown its text."""
+    says so."""
     from dataclasses import replace
 
     from openprogram.extensions.skills.loader import all_skills, text_sha256
     from openprogram.extensions.skills.tool import _read_skill_text
     from openprogram.extensions.skills.trust import trust
+    from openprogram.interfaces.cli.commands._trust import person_trusts
 
     s = next((s for s in reversed(all_skills(os.getcwd())) if s.name == name and not s.trusted), None)
     if s is None:
@@ -175,20 +175,9 @@ def _cmd_skills_trust(name: str) -> int:
             return 1
         print(f"Already trusted: {name}")
         return 0
-    if not (sys.stdin.isatty() and sys.stdout.isatty()):
-        print("Error: trusting a skill needs a person at a terminal", file=sys.stderr)
-        return 2
     text = _read_skill_text(s)
-    # Raw control characters could hide or rewrite lines of what is shown.
-    print("".join(c if c.isprintable() or c in "\n\t" else "\ufffd" for c in text))
-    print(f"\n{s.path}\nEvery conversation of this project may then follow these instructions.")
-    try:
-        answer = input(f"Trust {name}? [y/N] ").strip().lower()
-    except (EOFError, KeyboardInterrupt):
-        answer = ""
-    if answer not in ("y", "yes"):
-        print("Not trusted.")
-        return 1
+    if refused := person_trusts(name, s.path, text):
+        return refused
     trust(replace(s, sha256=text_sha256(text)))
     print(f"Trusted: {name}")
     return 0
@@ -198,7 +187,7 @@ def _cmd_skills_remove(name: str) -> int:
     """Delete an installed skill — only allowed for project/user/remote-cache
     sources (plugin-provided skills are read-only)."""
     from openprogram.extensions.skills.loader import delete_files
-    from openprogram.extensions.skills.trust import withdraw
+    from openprogram.extensions.skills.trust import forget
 
     s = _listed_here(name)
     if s is None:
@@ -213,7 +202,7 @@ def _cmd_skills_remove(name: str) -> int:
 
         end_schedule(s.leaf)
     delete_files(s)
-    withdraw(s)
+    forget(s)
     print(f"Removed: {name}  ({skill_dir})")
     return 0
 

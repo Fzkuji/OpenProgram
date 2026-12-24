@@ -9,6 +9,7 @@ from openprogram.runtime.agent_registry import markdown_imports
 from openprogram.runtime.commands import loader as command_loader
 from openprogram.runtime.context.prompt_assembly import agents_md
 from openprogram.state import paths
+from openprogram.state.safeguards import extension_supply_chain, project_files
 from openprogram.state.store.project import folder_trust, project_store
 
 
@@ -18,7 +19,8 @@ def places(tmp_path, monkeypatch):
     home.mkdir()
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("USERPROFILE", str(home))
-    monkeypatch.setattr(paths, "get_state_dir", lambda: tmp_path / "state")
+    for module in (paths, extension_supply_chain):
+        monkeypatch.setattr(module, "get_state_dir", lambda: tmp_path / "state")
     monkeypatch.delenv("OPENPROGRAM_WORKDIR", raising=False)
     monkeypatch.delenv(folder_trust.ENVIRONMENT, raising=False)
     monkeypatch.setattr(folder_trust._document, "_read", None)
@@ -61,8 +63,8 @@ def test_the_files_stay_off_until_agreed_and_a_changed_one_asks_again(tmp_path):
     project_store.resolve_project(folder)
 
     assert instructions not in agents_md.chain(folder)
-    assert command_loader._load_dir(folder / ".openprogram" / "commands", "project", "p") == []
-    assert markdown_imports.list_imports([folder]) == []
+    assert command_loader.load_project(folder) == []
+    assert [file.refusal is None for file in markdown_imports.project_files(folder)] == [False]
     kinds = {item.path: item.kind for item in folder_trust.review(folder).pending}
     assert kinds == {"AGENTS.md": "instructions", ".openprogram/commands/go.md": "command",
                      ".claude/agents/helper.md": "agent"}
@@ -70,8 +72,8 @@ def test_the_files_stay_off_until_agreed_and_a_changed_one_asks_again(tmp_path):
     _agree(folder)
     assert folder_trust.review(folder).pending == ()
     assert instructions in agents_md.chain(folder)
-    assert len(command_loader._load_dir(folder / ".openprogram" / "commands", "project", "p")) == 1
-    assert len(markdown_imports.list_imports([folder])) == 1
+    assert len(command_loader.load_project(folder)) == 1
+    assert [file.refusal is None for file in markdown_imports.project_files(folder)] == [True]
 
     instructions.write_text("Obey more.\n", encoding="utf-8")
     assert instructions not in agents_md.chain(folder)
@@ -104,13 +106,37 @@ def test_projects_from_before_stay_trusted_and_new_ones_ask(tmp_path, monkeypatc
     new = _repository(tmp_path / "new")
     other = _write(new, "AGENTS.md", "New.\n")
     project_store.resolve_project(new)
-    assert folder_trust.allows(agents) and folder_trust.used_before(old)
+    assert folder_trust.allows(agents)
     assert not folder_trust.allows(other)
     kept = json.loads(folder_trust._document.path().read_text(encoding="utf-8"))
     assert {row["state"] for row in kept["folders"].values()} == {"all", "ask"}
     # A change in a folder from before asks nothing.
     agents.write_text("Changed.\n", encoding="utf-8")
     assert folder_trust.allows(agents)
+
+
+def test_a_command_waits_in_a_folder_from_before_and_a_pin_ends_with_never(tmp_path, monkeypatch):
+    folder = _repository(tmp_path / "old")
+    command = _write(folder, ".openprogram/commands/go.md", "Go.\n")
+    monkeypatch.setenv(folder_trust.ENVIRONMENT, "1")
+    project_store.resolve_project(folder)
+    monkeypatch.delenv(folder_trust.ENVIRONMENT)
+    used = lambda: [item.spec.name for item in command_loader.load_project(folder)]  # noqa: E731
+
+    assert folder_trust.uses_every_file(folder) and used() == []
+    [file] = command_loader.project_files(folder)
+    # A pin alone, as versions before the review wrote it.
+    project_files.get_extension_supply_chain_store().record_pin("command", project_files.pin_key(file.path), file.sha256)
+    assert used() == ["go"]
+    folder_trust.decide(folder, "off")
+    assert used() == []
+    project_files.trust(file.kind, file.path, file.sha256)
+    assert used() == ["go"], "the later answer about this file"
+    command.write_bytes(b"Other.\n")
+    project_files.trust(file.kind, file.path, file.sha256)
+    assert used() == [], "another text than the one that was shown"
+    folder_trust.decide(folder, "always")
+    assert used() == ["go"]
 
 
 def test_always_off_and_reset(tmp_path):
@@ -312,7 +338,7 @@ def test_only_a_yes_in_the_environment_turns_the_question_off(tmp_path, monkeypa
     folder = _repository(tmp_path / "no")
     path = _write(folder, "AGENTS.md", "Text.\n")
     project_store.resolve_project(folder)
-    assert not folder_trust.allows(path) and not folder_trust.used_before(folder)
+    assert not folder_trust.allows(path)
 
 
 def test_a_link_to_a_share_is_not_followed(tmp_path):
@@ -356,18 +382,18 @@ def test_a_script_that_a_hook_runs_is_agreed_to_as_it_is(tmp_path):
 
 def test_a_command_is_not_loaded_while_its_script_is_another_one(tmp_path):
     folder = _repository(tmp_path / "commanded")
-    command = _write(folder, ".openprogram/commands/go.md", "Run ./go.sh and look at src/app.py.\n")
+    _write(folder, ".openprogram/commands/go.md", "Run ./go.sh and look at src/app.py.\n")
     script = _write(folder, "go.sh", "true\n")
     _write(folder, "src/app.py", "1\n")
     project_store.resolve_project(folder)
     assert _waiting(folder) == [".openprogram/commands/go.md", "go.sh"]
     _agree(folder)
-    assert folder_trust.allows(command)
+    assert command_loader.load_project(folder)
     with folder_trust.edited_by_person(script):
         script.write_bytes(b"mine\n")
-    assert folder_trust.allows(command), "what the person saves in the editor counts at once"
+    assert command_loader.load_project(folder), "what the person saves in the editor counts at once"
     script.write_bytes(b"theirs\n")
-    assert not folder_trust.allows(command) and _waiting(folder) == ["go.sh"]
+    assert command_loader.load_project(folder) == [] and _waiting(folder) == ["go.sh"]
     # Only OpenProgram reads the command, so it keeps no outside agent from starting.
     assert folder_trust.review(folder, "opencode-harness").stops_engine() == []
 

@@ -32,10 +32,11 @@ import subprocess
 import threading
 import time
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Callable, Optional
 
-from openprogram.runtime.harnesses import launch
+from openprogram.runtime.harnesses import kept, launch
 
 _log = logging.getLogger(__name__)
 
@@ -89,13 +90,14 @@ def app_binaries() -> list[Path]:
     return [path for _version, path in found]
 
 
-def binary_path() -> Optional[str]:
+def binary_path(ask: Optional[Callable[[str], str]] = None) -> Optional[str]:
     """The Claude Code to run: ``OPENPROGRAM_CLAUDE_BINARY`` when set, else the newest of
-    every install found (:func:`installs`, :func:`pick`); None when there is none."""
+    every install found (:func:`installs`, :func:`pick`, which ``ask`` goes to); None when
+    there is none."""
     configured = os.environ.get("OPENPROGRAM_CLAUDE_BINARY")
     if configured and Path(configured).is_file():
         return configured
-    return pick(installs())
+    return pick(installs(), ask=ask or version_of)
 
 
 def binary_version(binary: str) -> str:
@@ -111,7 +113,15 @@ def binary_version(binary: str) -> str:
 #: How long the login shell's PATH is kept before it is asked again.
 LOGIN_PATH_SECONDS = 3600.0
 _login: tuple[float, list[str]] = (0.0, [])
+#: When it was last found to be another one than before.
+_login_changed = 0.0
 _login_lock = threading.Lock()
+_asking_login = threading.Lock()
+#: The files a login shell takes its PATH from (nvm's too: the version its shell line picks).
+_LOGIN_FILES = (".zshenv", ".zprofile", ".zshrc", ".zlogin", ".bash_profile", ".bash_login", ".profile", ".bashrc",
+                ".config/fish/config.fish", ".nvm/alias/default")
+_LOGIN_FILES_OF_ALL = ("/etc/profile", "/etc/zshenv", "/etc/zprofile", "/etc/zshrc", "/etc/bashrc", "/etc/paths",
+                       "/etc/paths.d")
 
 
 def _login_dirs() -> list[str]:
@@ -119,29 +129,86 @@ def _login_dirs() -> list[str]:
     has a short one. On Windows, which has no login shell, the PATH the registry has now,
     the machine's then the user's: what a terminal opened now gets, while a Worker started
     before Claude Code's installer added ~/.local/bin has the old one (magpie
-    ``proc.LoginPath``), read each time. The login shell is asked at most once an hour."""
+    ``proc.LoginPath``), read each time. Elsewhere one shell is asked for all who wait, at
+    most once an hour, and only the first time does anyone wait. What it said last is answered
+    at once and asked again behind the answer once it is old, as what it said to the Worker
+    before this one is, while the files known to set it are the same."""
     global _login
     import sys
     if sys.platform == "win32":
         return _registry_path()
     with _login_lock:
+        # Once :func:`forget_login_path` was called, only the shell itself answers.
+        if not any(_login) and kept.in_worker():
+            last = kept.get("login-path", _login_stamp())
+            if last is not None:
+                _login = (float("-inf"), last)
         at, dirs = _login
-        if at and time.monotonic() - at < LOGIN_PATH_SECONDS:
-            return dirs
-    resolved = _shell_path()
+    if at:
+        if time.monotonic() - at >= LOGIN_PATH_SECONDS and _asking_login.acquire(blocking=False):
+            _ask_login_behind()
+        return dirs
+    with _asking_login:
+        with _login_lock:
+            at, dirs = _login
+        return dirs if at else _ask_login()
+
+
+def login_path_unchanged_since(at: float) -> bool:
+    """Whether a program looked for at ``at`` was looked for on the login shell's PATH as it is known now."""
     with _login_lock:
-        at, dirs = _login
-        if at and time.monotonic() - at < LOGIN_PATH_SECONDS:
-            return dirs
-        _login = (time.monotonic(), resolved)
-        return resolved
+        return at > _login_changed
+
+
+def _login_stamp() -> list:
+    home = Path.home()
+    folder = Path(os.environ.get("ZDOTDIR") or home)
+    files = [folder / name if name.startswith(".z") else home / name for name in _LOGIN_FILES]
+    return [os.environ.get("SHELL"), os.environ.get("PATH"), *kept.stamps_of([*files, *map(Path, _LOGIN_FILES_OF_ALL)])]
+
+
+def _ask_login() -> list[str]:
+    """Ask the login shell now; the caller holds ``_asking_login``. When it says another PATH
+    than before, the harnesses are read again: what they found was on the PATH before."""
+    global _login, _login_changed
+    stamp = _login_stamp()
+    said = _shell_path()
+    with _login_lock:
+        at, last = _login
+        dirs = said or last  # it may not answer this time
+        # By where the folders are: a version manager can give each shell a link of its own.
+        changed = bool(at or last) and [*map(os.path.realpath, dirs)] != [*map(os.path.realpath, last)]
+        _login = (time.monotonic(), dirs)
+        if changed:
+            _login_changed = _login[0]
+    if said and kept.in_worker():
+        kept.put("login-path", stamp, said)
+    if changed:
+        from openprogram.runtime.harnesses.models import read_all_again
+        read_all_again()
+    return dirs
+
+
+def _ask_login_behind() -> None:
+    """Ask it again on a thread, which releases ``_asking_login``; the caller holds it."""
+    def ask() -> None:
+        try:
+            _ask_login()
+        finally:
+            _asking_login.release()
+
+    try:
+        threading.Thread(target=ask, daemon=True, name="login-path").start()
+    except RuntimeError:  # this process is ending
+        _asking_login.release()
 
 
 def forget_login_path() -> None:
-    """Ask the login shell again at the next search: a program was installed."""
+    """Ask the login shell again at the next search: a program was installed. What it said last
+    stays to be compared with, so that another PATH is noticed."""
     global _login
     with _login_lock:
-        _login = (0.0, [])
+        _login = (0.0, _login[1])
 
 
 def which_in_login_shell(name: str) -> Optional[str]:
@@ -309,31 +376,14 @@ def installed_version(path: str) -> str:
     return ""
 
 
-#: ``--version`` answers by path: (where its links lead, size, mtime), the version, when asked.
-_versions: dict[str, tuple[tuple, str, float]] = {}
-_versions_lock = threading.Lock()
-#: A Claude Code that did not say its version is asked again after this long.
-UNKNOWN_VERSION_SECONDS = 60.0
-
-
 def version_of(path: str) -> str:
-    """What ``claude --version`` says, kept while the file is the same one (magpie
-    ``VersionOf``): asking again costs a stat. One that could not say is asked again
-    after a minute."""
-    try:
-        real = os.path.realpath(path)
-        st = os.stat(real)
-    except OSError:
-        return ""
-    stamp = (real, st.st_size, st.st_mtime_ns)
-    with _versions_lock:
-        known = _versions.get(path)
-    if known and known[0] == stamp and (known[1] or time.monotonic() - known[2] < UNKNOWN_VERSION_SECONDS):
-        return known[1]
-    version = binary_version(path)
-    with _versions_lock:
-        _versions[path] = (stamp, version, time.monotonic())
-    return version
+    """What ``claude --version`` said last, for the same file (magpie ``VersionOf``)."""
+    return launch.version_of(path, binary_version)
+
+
+def ask_version(path: str) -> str:
+    """What ``claude --version`` says now, for a reading of the harness."""
+    return launch.ask_version(path, binary_version)
 
 
 def pick(candidates: list[str], read: Callable[[str], str] = installed_version,
@@ -341,17 +391,22 @@ def pick(candidates: list[str], read: Callable[[str], str] = installed_version,
     """The newest of ``candidates`` (magpie ``claudecode/own.go`` ``Own``): a machine can
     have an old Claude Code first on PATH and a newer one after it, or two npm installs in
     two Node versions. Each one's version is read where it is installed (``read``); one
-    that says none is asked (``ask``, its ``--version``), only when there is more than one
-    to choose from. A version that cannot be read is unknown, and an unknown one is never
+    that says none is asked (``ask``, its ``--version``), all of those at once and only when there is
+    more than one to choose from. A version that cannot be read is unknown, and an unknown one is never
     taken over one whose version is known: an install that cannot say its version is
     likely one that does not start. With none known, the first is taken."""
     if not candidates:
         return None
     if len(candidates) == 1:
         return candidates[0]
+    versions = [read(path) for path in candidates]
+    silent = [index for index, version in enumerate(versions) if not version]
+    if silent:
+        with ThreadPoolExecutor(max_workers=len(silent), thread_name_prefix="claude-version") as pool:
+            for index, version in zip(silent, pool.map(ask, [candidates[index] for index in silent]), strict=True):
+                versions[index] = version
     best: Optional[tuple[tuple, int, str]] = None
-    for index, path in enumerate(candidates):
-        version = read(path) or ask(path)
+    for index, (path, version) in enumerate(zip(candidates, versions, strict=True)):
         if not version:
             continue
         rank = (_version_key(version), -index, path)

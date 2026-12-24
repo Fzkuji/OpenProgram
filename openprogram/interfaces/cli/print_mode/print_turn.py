@@ -219,6 +219,13 @@ def _response_format_payload(response_format) -> Any:
     return payload(response_format)
 
 
+def folder_to_bind() -> Path | None:
+    """The folder :func:`_prepare_session` binds a new conversation to, looked
+    up without creating or registering anything; the home folder is no project."""
+    folder = Path.cwd()
+    return None if folder == Path.home().resolve() else folder
+
+
 def _prepare_session(session_id: str, agent_id: str, *, cwd: str | os.PathLike,
                      project_binding: bool = True, private: bool = False) -> None:
     """Create a new conversation, bound to ``cwd`` unless ``project_binding``
@@ -272,7 +279,7 @@ def slash_request_fields(text: str) -> dict[str, Any]:
     chat command reads them (``local_commands.slash_fields``)."""
     if not text.startswith("/"):
         return {}
-    from openprogram.interfaces.server.chat_input import parse_chat_input
+    from openprogram.runtime.conversation.turn_admission.chat_input import parse_chat_input
     from openprogram.runtime.conversation.turn_admission.local_commands import slash_fields
 
     fields = slash_fields(parse_chat_input(text))

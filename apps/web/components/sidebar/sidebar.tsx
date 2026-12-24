@@ -47,7 +47,7 @@ import { useModKeyHeld, useShortcut, useShortcutCaps } from "@/lib/keybindings/u
 import { NAV_LINKS, SidebarPrimaryNav } from "./sidebar-primary-nav";
 import { RailSummary } from "./rail-summary";
 import { MovesOn } from "./moves";
-import { useListColumns, useSearchField } from "./use-wide-list";
+import { startListAt, useListColumns, useSearchField } from "./use-wide-list";
 import styles from "./sidebar.module.css";
 import { Sidebar as SidebarShell } from "@/components/ui/sidebar";
 import { openNewChat } from "@/lib/tabs/navigation/open-session";
@@ -262,6 +262,7 @@ export const Sidebar = memo(function Sidebar() {
   }, []);
   const {
     style: railStyle,
+    openWidth,
     shellProps: railShellProps,
     resizeHandleProps,
     closedSettled,
@@ -281,6 +282,7 @@ export const Sidebar = memo(function Sidebar() {
     // Dragged well past its narrowest, it closes to its icons.
     onCollapse: () => changeOpen(() => false),
   });
+  useState(() => startListAt(openWidth));
   const columns = useListColumns();
   const pinnedCount = usePinnedEntries().entries.length;
   const hasSearchRoom = useSearchField(pinnedCount);

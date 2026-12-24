@@ -255,7 +255,10 @@ class ExecutionOperations:
             def persist_steer(command_id: str, message_id: str):
                 # Serialize delivery with terminal closure. The session write is
                 # idempotent; closure can recover it if this SQL commit fails.
-                with self.executions._transaction() as connection:
+                # The conversation first, as wherever both are locked: a pause that
+                # held it and waited for the run tables stopped both for a minute.
+                records = self.executions.tables.records
+                with records.conversation_lock(request.session_id, timeout=5.0), self.executions._transaction() as connection:
                     attempts = self._control_service().attempts
                     owner = attempts._require(connection, attempt.attempt_id)
                     execution = self.executions._require_execution(connection, attempt.execution_id)

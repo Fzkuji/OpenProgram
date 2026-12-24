@@ -10,7 +10,7 @@ import { contextBreakdownText, handleSlash, type SlashContext } from '../../src/
 import { SLASH_COMMANDS } from '../../src/commands/registry.js';
 import { eventStateText } from '../../src/commands/eventTasks.js';
 import { Picker } from '../../src/components/Picker.js';
-import { GROUPS_ZH, SettingsPanel, type SettingRow } from '../../src/components/SettingsPanel.js';
+import { SettingsPanel, type SettingRow } from '../../src/components/SettingsPanel.js';
 import { language, languageSetting, setLanguage, systemLanguage, tr, useLanguage } from '../../src/i18n.js';
 import { stringWidth } from '../../src/runtime/ink/stringWidth.js';
 import { Text } from '../../src/runtime/index';
@@ -195,10 +195,10 @@ describe('Chinese characters take two cells', () => {
   it('in the settings, which show and find the words of the Worker in Chinese', async () => {
     setLanguage('zh');
     const row = (change: Partial<SettingRow>): SettingRow => ({
-      key: 'a', group: 'Memory', label: 'Automatic writing', label_zh: '自动写入', help: 'Help.', help_zh: '说明。', widget: 'toggle', apply: 'live', value: true, ...change,
+      key: 'a', group: 'Memory', group_zh: '记忆', label: 'Automatic writing', label_zh: '自动写入', help: 'Help.', help_zh: '说明。', widget: 'toggle', apply: 'live', value: true, ...change,
     });
     const rows = [row({}), row({ key: 'b', label: 'Recall depth', label_zh: '检索条数', widget: 'number', value: 7 }),
-      row({ key: 'c', group: 'Elsewhere', label: 'Untranslated', label_zh: undefined, widget: 'text', value: 'x' })];
+      row({ key: 'c', group: 'Elsewhere', group_zh: undefined, label: 'Untranslated', label_zh: undefined, widget: 'text', value: 'x' })];
     const view = renderWithKeys(<ThemeProvider><SettingsPanel rows={rows} onSet={() => {}} onClose={() => {}} /></ThemeProvider>);
     const frame = await screen(view);
     for (const text of ['── 记忆', '自动写入', '说明。', 'Untranslated', 'Elsewhere']) expect(frame).toContain(text);
@@ -208,7 +208,6 @@ describe('Chinese characters take two cells', () => {
     view.unmount();
     expect(found).toContain('检索条数');
     expect(found).not.toContain('自动写入');
-    expect(Object.values(GROUPS_ZH).every(Boolean)).toBe(true);
   });
 });
 

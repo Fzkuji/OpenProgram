@@ -24,7 +24,7 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-HOOK_NAMES = ("pre-commit", "pre-push", "post-merge")
+HOOK_NAMES = ("pre-commit", "commit-msg", "pre-push", "post-merge")
 
 
 def _run(cmd: Sequence[str], *, cwd: Path = ROOT, timeout: int = 120) -> subprocess.CompletedProcess[str]:
@@ -348,9 +348,7 @@ def git_hygiene_summary(root: Path = ROOT) -> dict[str, Any]:
     }
 
 
-def structural_debt_snapshot(root: Path = ROOT) -> dict[str, Any]:
-    unit_violations = check_unit_test_layout(root)["count"]
-
+def structural_debt_snapshot(root: Path, unit_violations: int) -> dict[str, Any]:
     # 2. Flat .py counts in large directories
     def _flat_py_count(rel_dir: str) -> int:
         d = root / rel_dir
@@ -397,7 +395,7 @@ def run_full_report(root: Path = ROOT) -> dict[str, Any]:
         "async_blocking": check_async_blocking(root),
         "ephemeral_scratch": find_ephemeral_scratch(root),
         "git_hygiene": git_hygiene_summary(root),
-        "structural_debt": structural_debt_snapshot(root),
+        "structural_debt": structural_debt_snapshot(root, gate["checks"]["unit_test_layout"]["count"]),
     }
 
 

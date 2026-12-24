@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 from typing import Any
 
+from openprogram.host._platform.filesystem import plain_path
 from openprogram.state.store.record.files import Kept, stored_name
 from openprogram.state.store.record.packing import dumps, loads
 from openprogram.state.store.record.record import RECORD, Record, folder_name, id_of, open_record, record_at
@@ -31,6 +32,11 @@ def _record(folder: Path) -> Record:
     return open_record(record.session_id, root=folder.parent) if folder_name(record.session_id) == folder.name else record
 
 
+def _name_of(record: Record, stored: str) -> Path:
+    """The path of a file as a text says it. With the prefix Windows opens a long one by, the text would not name a file of here."""
+    return Path(plain_path(record.files.path(stored)))
+
+
 def hold(session_dir: str | os.PathLike[str], content: bytes | str | os.PathLike[str], *, name: str | None = None,
          type: str | None = None, attached: bool = False) -> Path:
     """Keep ``content``, bytes or the path of a file, in the conversation's folder; the path to name it by.
@@ -43,16 +49,16 @@ def hold(session_dir: str | os.PathLike[str], content: bytes | str | os.PathLike
     if attached and isinstance(content, bytes):
         stored = stored_name(hashlib.sha256(content).hexdigest(), name, type)
         if record.item(HELD, stored) is not None and record.files.path(stored).is_file():
-            return record.files.path(stored)
+            return _name_of(record, stored)
         if (writing := being_written(record.path)) is not None:
             # Inside a write no purge comes between: the node takes over a file another one names, or is that one itself.
             with writing.writing() as w:
                 named = w.sql("SELECT 1 FROM file WHERE stored=?", (stored,)).fetchone()
             if named is not None and record.files.path(stored).is_file():
-                return record.files.path(stored)
+                return _name_of(record, stored)
     kept: Kept = record.keep(content, name=name, type=type)
     with Conversation(record, record.session_id).writing(durable=False) as w:
-        return record.files.path(w.hold(kept))
+        return _name_of(record, w.hold(kept))
 
 
 def carry(source: str | os.PathLike[str], target: str | os.PathLike[str], value: Any) -> Any:

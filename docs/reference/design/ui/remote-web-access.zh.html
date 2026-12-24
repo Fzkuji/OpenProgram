@@ -161,7 +161,7 @@
   <li><strong>电脑</strong><small><code translate="no">openprogram web pair</code>：<code translate="no">POST /api/auth/pairings</code> 生成配对码；CLI 打印 <code translate="no">&lt;origin&gt;/#pair=&lt;code&gt;</code> 和它的二维码</small></li>
   <li><strong>其他设备</strong><small>打开链接；任何请求发出前，片段就从地址栏移除</small></li>
   <li><strong>其他设备</strong><small><code translate="no">POST /api/auth/pair {"code"}</code></small></li>
-  <li><strong>Web 服务器</strong><small>作废这个码；浏览器（会发 <code translate="no">Origin</code>）收到 <code translate="no">204</code> 和设备 cookie，原生客户端收到 <code translate="no">{"device_id","token","name"}</code>，name 是电脑的名字</small></li>
+  <li><strong>Web 服务器</strong><small>作废这个码；浏览器（会发 <code translate="no">Origin</code>）收到 <code translate="no">204</code> 和设备 cookie，原生客户端收到 <code translate="no">{"device_id","token","name","host"}</code>：电脑的名字，以及<a href="../integrations/remote-openprogram.zh.html#identity">它是哪个 OpenProgram</a></small></li>
   <li class="flow-end"><strong>其他设备</strong><small>之后每个请求都带它，跨重启有效，直到被吊销或闲置 30 天</small></li>
 </ol>
 <table class="stack">
@@ -172,6 +172,7 @@
 <tr><th scope="row">权限</th><td>与实例令牌是同一个所有者；设备 id 以 <code translate="no">device_id</code> 放在请求上</td><td>配对设备本来就能以所有者身份运行工具，缩小范围不构成真正的边界</td></tr>
 <tr><th scope="row">有效期</th><td>使用中一直有效；闲置 30 天后忘掉；<code translate="no">last_used</code> 最多每小时写一次</td><td>丢了且不再打开的手机会自己失效</td></tr>
 <tr><th scope="row">吊销</th><td><code translate="no">DELETE /api/auth/devices/{device_id}</code> 或 <code translate="no">openprogram web devices revoke &lt;id&gt;</code>；它打开的 WebSocket 以 <code translate="no">4401</code> 关闭</td><td>吊销对设备正连着的连接立即生效</td></tr>
+<tr id="device-challenge"><th scope="row">向设备证明自己</th><td><code translate="no">GET /api/auth/challenge?nonce=…&amp;device=&lt;id&gt;</code> 返回 <code translate="no">{&quot;device&quot;,&quot;proof&quot;}</code>：<code translate="no">paired</code> 或 <code translate="no">revoked</code>，以及以 <code translate="no">sha256(密钥)</code> 为键、对 nonce 和该状态计算的 HMAC-SHA256。为此保留最近 64 台被吊销或失效设备的哈希；未知的 id 得到 <code translate="no">401</code></td><td>iPhone App 得到这个证明后才发送凭据，并且只有得到证明的 <code translate="no">revoked</code> 才结束配对。在明文 HTTP 上，把一切转发给真实电脑的设备仍能读到凭据；HTTPS 可以防止这一点</td></tr>
 <tr><th scope="row">可达性</th><td>不变：链接指向一个有效 origin；只有回环 origin 时，CLI 说明怎么配置局域网、VPN 或代理</td><td>配对证明是谁，不会让连不到的服务器变得可达</td></tr>
 <tr><th scope="row">用过的链接</th><td>已配对的浏览器再打开旧链接，用 cookie 直接登录，不提示</td><td>重开收藏的链接不是错误</td></tr>
 </tbody>

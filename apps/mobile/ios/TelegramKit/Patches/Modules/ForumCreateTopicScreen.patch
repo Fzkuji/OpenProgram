@@ -1,0 +1,169 @@
+A conversation has a name and no icon, so the screen that names one offers no
+icon. Nothing else differs from Telegram's files.
+
+--- a/Sources/ForumCreateTopicScreen.swift
++++ b/Sources/ForumCreateTopicScreen.swift
+@@ -656,10 +656,6 @@
+         let hideSwitch = Child(SwitchComponent.self)
+         let hideInfo = Child(MultilineTextComponent.self)
+         
+-        let iconHeader = Child(MultilineTextComponent.self)
+-        let iconBackground = Child(RoundedRectangle.self)
+-        let iconSelector = Child(TopicIconSelectionComponent.self)
+-        
+         return { context in
+             let environment = context.environment[EnvironmentType.self].value
+             let state = context.state
+@@ -724,11 +720,6 @@
+                 .position(CGPoint(x: bandCenterX, y: contentHeight + titleBackground.size.height / 2.0))
+             )
+             
+-            var isEditing = false
+-            if case .edit = context.component.mode {
+-                isEditing = true
+-            }
+-            
+             let titleField = titleField.update(
+                 component: TitleFieldComponent(
+                     context: context.component.context,
+@@ -740,7 +731,8 @@
+                     iconColor: state.iconColor,
+                     text: state.title,
+                     placeholderText: environment.strings.CreateTopic_EnterTopicTitlePlaceholder,
+-                    isEditing: isEditing,
++                    // OpenProgram: a conversation has a name and no icon, so there is none to choose.
++                    isEditing: true,
+                     textUpdated: { [weak state] text in
+                         state?.updateTitle(text)
+                     },
+@@ -830,130 +822,6 @@
+                 context.add(hideInfo
+                     .position(CGPoint(x: environment.safeInsets.left + sideInset + 16.0 + hideInfo.size.width / 2.0, y: contentHeight + 7.0 + hideInfo.size.height / 2.0))
+                 )
+-            } else {
+-                let iconHeader = iconHeader.update(
+-                    component: MultilineTextComponent(
+-                        text: .plain(NSAttributedString(
+-                            string: environment.strings.CreateTopic_SelectTopicIcon,
+-                            font: Font.regular(13.0),
+-                            textColor: environment.theme.list.freeTextColor,
+-                            paragraphAlignment: .natural)
+-                        ),
+-                        horizontalAlignment: .natural,
+-                        maximumNumberOfLines: 1
+-                    ),
+-                    availableSize: CGSize(
+-                        width: context.availableSize.width - sideInset * 2.0 - environment.safeInsets.left - environment.safeInsets.right,
+-                        height: CGFloat.greatestFiniteMagnitude
+-                    ),
+-                    transition: .immediate
+-                )
+-                context.add(iconHeader
+-                    .position(CGPoint(x: environment.safeInsets.left + sideInset + 16.0 + iconHeader.size.width / 2.0, y: contentHeight + iconHeader.size.height / 2.0))
+-                )
+-                contentHeight += iconHeader.size.height + headerSpacing
+-                
+-                let bottomInset = max(environment.safeInsets.bottom, 12.0)
+-                
+-                let iconBackground = iconBackground.update(
+-                    component: RoundedRectangle(
+-                        color: environment.theme.list.itemBlocksBackgroundColor,
+-                        cornerRadius: sectionCornerRadius
+-                    ),
+-                    availableSize: CGSize(
+-                        width: context.availableSize.width - sideInset * 2.0 - environment.safeInsets.left - environment.safeInsets.right,
+-                        height: context.availableSize.height - contentHeight - bottomInset
+-                    ),
+-                    transition: context.transition
+-                )
+-                context.add(iconBackground
+-                    .position(CGPoint(x: bandCenterX, y: contentHeight + iconBackground.size.height / 2.0))
+-                )
+-                
+-                if let emojiContent = state.emojiContent {
+-                    let availableHeight = context.availableSize.height - contentHeight - max(bottomInset, environment.inputHeight)
+-                    
+-                    let iconSelector = iconSelector.update(
+-                        component: TopicIconSelectionComponent(
+-                            theme: environment.theme,
+-                            strings: environment.strings,
+-                            deviceMetrics: environment.deviceMetrics,
+-                            emojiContent: emojiContent,
+-                            backgroundColor: environment.theme.list.itemBlocksBackgroundColor,
+-                            separatorColor: environment.theme.list.blocksBackgroundColor
+-                        ),
+-                        environment: {},
+-                        availableSize: CGSize(width: context.availableSize.width - sideInset * 2.0 - environment.safeInsets.left - environment.safeInsets.right, height: availableHeight),
+-                        transition: context.transition
+-                    )
+-                    context.add(iconSelector
+-                        .position(CGPoint(x: bandCenterX, y: contentHeight + iconSelector.size.height / 2.0))
+-                        .cornerRadius(sectionCornerRadius)
+-                        .clipsToBounds(true)
+-                    )
+-                    
+-                    let accountContext = context.component.context
+-                    emojiContent.inputInteractionHolder.inputInteraction = EmojiPagerContentComponent.InputInteraction(
+-                        performItemAction: { [weak state] groupId, item, _, _, _, _ in
+-                            state?.applyItem(groupId: groupId, item: item)
+-                        },
+-                        deleteBackwards: {
+-                        },
+-                        openStickerSettings: {
+-                        },
+-                        openFeatured: {
+-                        },
+-                        openSearch: {
+-                        },
+-                        addGroupAction: { groupId, isPremiumLocked, _ in
+-                            guard let collectionId = groupId.base as? EngineItemCollectionId else {
+-                                return
+-                            }
+-
+-                            let _ = (accountContext.engine.data.subscribe(TelegramEngine.EngineData.Item.Collections.FeaturedEmojiPacks())
+-                                     |> take(1)
+-                                     |> deliverOnMainQueue).start(next: { items in
+-                                for featuredEmojiPack in items {
+-                                    if featuredEmojiPack.info.id == collectionId {
+-                                        let _ = accountContext.engine.stickers.addStickerPackInteractively(info: featuredEmojiPack.info._parse(), items: featuredEmojiPack.topItems).start()
+-
+-                                        break
+-                                    }
+-                                }
+-                            })
+-                        },
+-                        clearGroup: { _, _, _ in
+-                        },
+-                        editAction: { _ in
+-                        },
+-                        pushController: { c in
+-                        },
+-                        presentController: { c in
+-                        },
+-                        presentGlobalOverlayController: { c in
+-                        },
+-                        navigationController: {
+-                            return nil
+-                        },
+-                        requestUpdate: { _ in
+-                        },
+-                        updateSearchQuery: { _ in
+-                        },
+-                        updateScrollingToItemGroup: {
+-                        },
+-                        onScroll: {},
+-                        chatPeerId: nil,
+-                        peekBehavior: nil,
+-                        customLayout: nil,
+-                        externalBackground: nil,
+-                        externalExpansionView: nil,
+-                        customContentView: nil,
+-                        useOpaqueTheme: true,
+-                        hideBackground: false,
+-                        stateContext: nil,
+-                        addImage: nil
+-                    )
+-                }
+             }
+             
+             return context.availableSize

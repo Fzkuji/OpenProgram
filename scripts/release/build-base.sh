@@ -123,11 +123,20 @@ pin_of() { # base.json field of the base being cloned from
 }
 python_pin="$(read_pin python)"
 uv_pin="$(read_pin uv)"
-actual_uv="$("$uv_bin" --version | awk '{print $2}')"
-test "$actual_uv" = "$uv_pin" || {
-  printf 'uv version mismatch: expected %s, got %s\n' "$uv_pin" "$actual_uv" >&2
-  exit 1
-}
+uv_version() { "$1" --version | awk '{print $2}'; }
+# The uv at hand is the running base's, so a new pin is always another version:
+# that uv fetches the pinned one.
+if test "$(uv_version "$uv_bin")" != "$uv_pin"; then
+  uv_dir="$(mktemp -d)"
+  trap 'rm -rf "$uv_dir"' EXIT
+  "$uv_bin" pip install --quiet --python "${OPENPROGRAM_BUILD_PYTHON:-python3}" --target "$uv_dir" \
+    --no-deps --only-binary :all: "uv==$uv_pin"
+  uv_bin="$uv_dir/bin/uv"
+  test "$(uv_version "$uv_bin")" = "$uv_pin" || {
+    printf 'uv version mismatch: expected %s, got %s\n' "$uv_pin" "$(uv_version "$uv_bin")" >&2
+    exit 1
+  }
+fi
 # The base carries node as one file, so it must run with nothing beside it. A
 # node linked against a shared libnode (Homebrew's) does not, and is passed over.
 runs_alone() {

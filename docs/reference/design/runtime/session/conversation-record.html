@@ -13,7 +13,7 @@
 │   ├── files/&lt;sha256&gt;.&lt;ext&gt; attachments, pictures, texts over 1 MB packed
 │   └── file-undo/          earlier versions of files the conversation edited
 ├── .deleted/&lt;id&gt;           conversations that must not come back
-├── .converting/            the <a href="#conversion">conversion</a>: work, what waits, what was refused
+├── .converting/            the <a href="#conversion">conversion</a>: work, locks, what was refused, new ids
 └── .trash/                 folders that are being emptied</code></pre>
 <p>In a folder name everything but <code translate="no">a-z 0-9 . _ -</code> is written <code translate="no">%xx</code>, capital letters too: on macOS and Windows <code translate="no">a</code> and <code translate="no">A</code> are one name. A name over 100 characters is shortened with its SHA-256.</p>
 
@@ -174,23 +174,7 @@ changed = record.changes(stamp)                   # then keep changed.stamp</cod
 <p>An export is made to be passed on, so a message that was deleted or rewound is an empty row in it, with what it called, shortened results of it, and summaries that cover it, unless <code translate="no">--withdrawn</code> is given.</p>
 
 <h2 id="conversion">Conversion of the old form</h2>
-<p><code translate="no">openprogram/operations/convert_records/</code> is the only code that reads the append-only logs of older versions (<code translate="no">projects/&lt;project&gt;/chats/&lt;id&gt;/</code>). The <code translate="no">bulk</code> process of the <a href="../operations/worker-processes.html">utility host</a> runs it from the start of the Worker, newest conversation first, until none waits. A waiting conversation is in no list. <code translate="no">.converting/list.json</code> names what waits and what was refused.</p>
-<ol>
-<li>The record is made in <code translate="no">conversations/.converting/&lt;name&gt;/</code>. A turn that was running or waited for a person becomes <code translate="no">interrupted</code> (<code translate="no">settle.py</code>).</li>
-<li>It is compared with the logs, twice. <strong>Fields:</strong> nodes, branches, what was withdrawn, the range of each summary, run rows, documents, turn journals, files. <strong>Views:</strong> for each branch the messages, the last screen and the next request, rendered from both sides by the product's own code.</li>
-<li>It gets a note of the logs it was made from, is closed, brought to the disk and renamed to <code translate="no">conversations/&lt;name&gt;/</code>.</li>
-<li>Forks and the catalog are brought up to date. The old folder moves to <code translate="no">conversations-before/&lt;name&gt;/</code> last, unchanged. A folder inside the owner's project stays where it is.</li>
-</ol>
-<ul>
-<li><strong>Refused:</strong> on any difference the record is thrown away, the old folder stays, and the list says how often each kind of difference occurs, never a text. It is tried again when its logs or the rules of the conversion changed.</li>
-<li><strong>Tried again:</strong> a file another program holds, too little memory or a database error say nothing of the conversation. It keeps waiting, for 5 minutes the first time, then twice as long each time, at most a day. A full disk ends the step.</li>
-<li><strong>Damaged lines:</strong> a message whose predecessor was lost follows the nearest earlier one of the main line, and the chat says so there (<code translate="no">unreadable_before</code>).</li>
-<li><strong>Killed:</strong> work without a name is begun anew. With both folders present, the note says that the comparison passed and only the end is missing.</li>
-<li><strong>Projects:</strong> the old <code translate="no">projects.json</code> becomes one <code translate="no">project.json</code> for each project, before the Worker asks for one. The project that listed a conversation is written into its record; the list counts more than what the conversation said itself.</li>
-<li><strong>Files beside the logs:</strong> <code translate="no">file-undo/</code> and what is not in the record, such as <code translate="no">events.jsonl</code>, <code translate="no">always_on_reports.jsonl</code> and <code translate="no">topics.json</code>, go into the new folder. Checkpoints and lock files are not.</li>
-<li><strong>Deleted:</strong> an id in <code translate="no">.deleted/</code> is not converted, and its old folder is removed. The first purge in a conversation, or its deletion, removes its folder in <code translate="no">conversations-before/</code>.</li>
-<li><strong>Cost:</strong> 499 conversations with 176,500 nodes took 111 s CPU and at most 1.2 GB of memory, for a log of 2.3 GB.</li>
-</ul>
+<p>Conversations of older versions are listed from the first start on and converted in the background, or when somebody opens them: <a href="conversation-conversion.html">Conversion of old conversations</a>.</p>
 
 <h2 id="limits">Limits held by tests</h2>
 <p>SQLite counts the work. The numbers may grow by at most 5% from 50 MB to 2,000 MB of text.</p>
@@ -208,4 +192,4 @@ changed = record.changes(stamp)                   # then keep changed.stamp</cod
 <p>Also: 5 KB of journal for a delta of 100 characters, 40 KB for a call, a file of at most 0.65 of its text, 5 MB of memory for a screen.</p>
 
 <h2 id="status">Implementation status</h2>
-<p>Every listed conversation is stored in this form. A conversation that waits for its conversion is not in the list; the newest come first. Opening one or sending to it converts it first (<code translate="no">convert_now()</code> in <code translate="no">utility_host/conversations.py</code>). Until none waits, nothing is imported from other apps.</p>
+<p>Every conversation that can be opened is stored in this form.</p>

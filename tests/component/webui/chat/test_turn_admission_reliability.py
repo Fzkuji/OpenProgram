@@ -683,7 +683,7 @@ def test_local_command_keeps_its_original_chat_identity_when_dispatching_a_funct
 
     monkeypatch.setattr(form.server, "_get_or_create_session", lambda sid, **kwargs: {"id": sid})
     monkeypatch.setattr(turn_local_command, "_resolve_local_command", lambda text, sid: SimpleNamespace(
-        command_name="start", raw_args=text, local_handler=invoke))
+        kind="local", command_name="start", raw_args=text, local_handler=invoke))
     first = _ack(send("/start test"))
     try:
         assert form.reached.wait(5)

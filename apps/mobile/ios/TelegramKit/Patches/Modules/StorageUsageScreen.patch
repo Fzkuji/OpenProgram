@@ -1,0 +1,43 @@
+Automatic removal has a row for the agents and one for the projects: there are
+no channels and no stories. Nothing else differs from Telegram's file.
+
+--- a/Sources/StorageUsageScreen.swift
++++ b/Sources/StorageUsageScreen.swift
+@@ -1878,7 +1878,7 @@
+                 contentHeight += 8.0
+                 
+                 var keepContentHeight: CGFloat = 0.0
+-                for i in 0 ..< 4 {
++                for i in 0 ..< 2 {
+                     let item: ComponentView<Empty>
+                     if let current = self.keepDurationItems[i] {
+                         item = current
+@@ -1896,18 +1896,10 @@
+                         icon = PresentationResourcesSettings.privateChats
+                         title = environment.strings.Notifications_PrivateChats
+                         mappedCategory = .privateChats
+-                    case 1:
++                    default:
+                         icon = PresentationResourcesSettings.groups
+                         title = environment.strings.Notifications_GroupChats
+                         mappedCategory = .groups
+-                    case 3:
+-                        icon = PresentationResourcesSettings.stories
+-                        title = environment.strings.Notifications_Stories
+-                        mappedCategory = .stories
+-                    default:
+-                        icon = PresentationResourcesSettings.channels
+-                        title = environment.strings.Notifications_Channels
+-                        mappedCategory = .channels
+                     }
+                     
+                     let value = self.cacheSettings?.categoryStorageTimeout[mappedCategory] ?? Int32.max
+@@ -1933,7 +1925,7 @@
+                             title: title,
+                             subtitle: subtitle,
+                             value: optionText,
+-                            hasNext: i != 4 - 1,
++                            hasNext: i != 2 - 1,
+                             action: { [weak self] sourceView in
+                                 guard let self else {
+                                     return

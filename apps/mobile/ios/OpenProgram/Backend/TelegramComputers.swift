@@ -8,8 +8,50 @@ import TelegramApi
 /// session, a computer is a session whose device is the computer's name,
 /// ending one forgets the computer, and Link Desktop Device scans a
 /// computer's pairing code (Patches/Modules/QrCodeUI.patch hands the link
-/// over as the token). The computer paired last is the one in use.
+/// over as the token). All of them are in use at once: a session says whether
+/// its computer is connected, how it is reached and what it is too old for.
 extension TelegramServer {
+    /// What a computer's session says beside its name.
+    struct Standing {
+        /// As everywhere, with a number where two have the same one.
+        var name: String?
+        var state = ""
+        var way = ""
+        var note = ""
+    }
+
+    /// By computer.
+    private func standings() -> [String: Standing] {
+        let zh = AppLanguage.isChinese
+        let worlds = self.catalogue.worlds
+        let names = Dictionary(uniqueKeysWithValues: worlds.map { ($0.computer.id, self.catalogue.name(of: $0)) })
+        let hosts = Set(worlds.compactMap(\.computer.host))
+        return Dictionary(uniqueKeysWithValues: worlds.map { world in
+            var standing = Standing(name: names[world.computer.id], state: self.catalogue.state(of: world))
+            let through = world.connection.target?.through ?? (world.computer.addresses.isEmpty ? world.computer.passages.first?.computer : nil)
+            if let through {
+                let name = names[through] ?? through
+                standing.way = zh ? "经由 \(name)" : "through \(name)"
+            } else if world.isHere, let address = world.connection.target?.base {
+                standing.way = ComputerReach.isLocal(address) ? (zh ? "本地网络" : "Local network") : (zh ? "远程地址" : "Remote address")
+            }
+            var notes: [String] = []
+            if world.abilities != nil, world.computer.host == nil {
+                notes.append(zh ? "更新这台电脑上的 OpenProgram，才能合并它的项目。" : "Update OpenProgram on this computer to merge its projects.")
+            }
+            if world.hidesLinked {
+                notes.append(zh ? "更新这台电脑上的 OpenProgram，才能连接与它相连的电脑。" : "Update OpenProgram on this computer to reach the computers linked to it.")
+            }
+            let missing = world.found.filter { found in found.host.map { !hosts.contains($0) } ?? true }.map(\.name)
+            if !missing.isEmpty {
+                let list = AppLanguage.list(missing)
+                notes.append(zh ? "这台电脑还发现了 \(list)。在电脑上连接它，或用手机与它配对后，才会显示在这里。" : "This computer also found \(list). Link it there or pair this phone with it to see it here.")
+            }
+            standing.note = notes.joined(separator: "\n")
+            return (world.computer.id, standing)
+        })
+    }
+
     static func computerHash(_ id: String) -> Int64 {
         var value: UInt64 = 0xcbf29ce484222325
         for byte in id.utf8 {
@@ -25,11 +67,10 @@ extension TelegramServer {
         func hash(_ computer: Computer) -> Int64 {
             return TelegramServer.computerHash(computer.id)
         }
-        @MainActor func session(_ computer: Computer, now: Int32) -> Api.Authorization {
-            let store = ComputerStore.shared
-            let used = store.lastUsed(computer.id).map { Int32($0.timeIntervalSince1970) } ?? now
+        func session(_ computer: Computer, _ standing: Standing?, now: Int32) -> Api.Authorization {
+            let standing = standing ?? Standing()
             // Bits 3 and 4: it takes no secret chats and no calls.
-            return .authorization(.init(flags: bits(3, 4), hash: hash(computer), deviceModel: computer.displayName, platform: "", systemVersion: "", apiId: 0, appName: computer.appLabel, appVersion: "", dateCreated: used, dateActive: computer.id == store.currentID ? now : used, ip: "", country: "", region: ""))
+            return .authorization(.init(flags: bits(3, 4), hash: hash(computer), deviceModel: standing.name ?? computer.displayName, platform: computer.system ?? "", systemVersion: "", apiId: 0, appName: computer.appLabel, appVersion: computer.version ?? "", dateCreated: now, dateActive: now, ip: standing.note, country: standing.way, region: standing.state))
         }
         @MainActor func phone(now: Int32) -> Api.Authorization {
             // The device and system as Telegram's own client names them.
@@ -48,9 +89,10 @@ extension TelegramServer {
         }
         let yes = TelegramAnswer.value(TelegramResponse.data(Api.Bool.boolTrue))
 
-        self.on("account.getAuthorizations") { _, reply in
+        self.on("account.getAuthorizations") { [weak self] _, reply in
+            let standings = self?.standings() ?? [:]
             answer(reply) { store, now in
-                let sessions = [phone(now: now)] + store.computers.map { session($0, now: now) }
+                let sessions = [phone(now: now)] + store.computers.map { session($0, standings[$0.id], now: now) }
                 return .value(TelegramResponse.data(Api.account.Authorizations.authorizations(.init(authorizationTtlDays: 180, authorizations: sessions))))
             }
         }
@@ -76,16 +118,17 @@ extension TelegramServer {
             let link = (request["token"] as? Data).flatMap { String(data: $0, encoding: .utf8) } ?? ""
             answer(reply) { store, now in
                 do {
-                    try await store.pair(link: link)
+                    return .value(TelegramResponse.data(session(try await store.pair(link: link), nil, now: now)))
+                } catch PairingError.notALink {
+                    return .error(400, "AUTH_TOKEN_INVALID")
                 } catch PairingError.refused {
                     return .error(400, "AUTH_TOKEN_EXPIRED")
+                } catch PairingError.notStored {
+                    return .error(400, "AUTH_TOKEN_ALREADY_ACCEPTED")
                 } catch {
-                    return .error(400, "AUTH_TOKEN_INVALID")
+                    // One that Telegram has no name for: the code may do later.
+                    return .error(400, "AUTH_TOKEN_UNREACHABLE")
                 }
-                guard let computer = store.current else {
-                    return .error(400, "AUTH_TOKEN_INVALID")
-                }
-                return .value(TelegramResponse.data(session(computer, now: now)))
             }
         }
     }

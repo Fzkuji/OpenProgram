@@ -7,7 +7,7 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
-from openprogram.host._platform.filesystem import replace_file, sync_directory
+from openprogram.host._platform.filesystem import filesystem_path, remove_file, replace_file, sync_directory
 
 from . import reading
 from .database import Purged, flush_file
@@ -32,7 +32,7 @@ def copy(record: Record, target: str | os.PathLike[str], *, files: bool = False)
     purge meanwhile takes nothing from the copy. :func:`put_in_place` restores a copy.
     """
     beside, missing = Files(os.path.dirname(os.path.abspath(target))), set[str]()
-    made = Path(f"{os.fspath(target)}.new")
+    made = filesystem_path(f"{os.fspath(target)}.new")
 
     def back_up(db: sqlite3.Connection) -> None:
         if files:
@@ -44,7 +44,7 @@ def copy(record: Record, target: str | os.PathLike[str], *, files: bool = False)
             if gone:
                 missing.update(gone)    # what is missing once more was lost before
                 raise _Gone
-        made.unlink(missing_ok=True)
+        remove_file(made)
         with open(made, "xb"):
             pass
         os.chmod(made, 0o600)
@@ -65,7 +65,7 @@ def copy(record: Record, target: str | os.PathLike[str], *, files: bool = False)
             flush_file(handle.fileno())
         replace_file(made, target)
     except BaseException:
-        made.unlink(missing_ok=True)
+        remove_file(made)
         raise
     sync_directory(os.path.dirname(os.path.abspath(target)))
 

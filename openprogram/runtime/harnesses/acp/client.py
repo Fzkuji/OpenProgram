@@ -63,11 +63,14 @@ def binary_path(agent: AcpAgent) -> Optional[str]:
     if os.path.isabs(entered):
         import shutil
         return shutil.which(entered)
+    from openprogram.runtime.harnesses.claude_code.client import login_path_unchanged_since, which_in_login_shell
     path, at = _found.get(agent.id, (None, 0.0))
-    if path and Path(path).is_file():
-        return path
-    if agent.id in _found and path is None and time.monotonic() - at < _MISSING_SECONDS:
-        return None
+    if login_path_unchanged_since(at):
+        if path and Path(path).is_file():
+            return path
+        if agent.id in _found and path is None and time.monotonic() - at < _MISSING_SECONDS:
+            return None
+    looked = time.monotonic()
     refused = None
     if agent.id == "copilot":
         # VS Code puts a ``copilot`` launcher of its own on PATH, which only offers an install.
@@ -75,11 +78,10 @@ def binary_path(agent: AcpAgent) -> Optional[str]:
         refused = editor_launcher
     path = agents.on_path(agent.command, os.environ.get("PATH", "").split(os.pathsep), refused)
     if path is None:
-        from openprogram.runtime.harnesses.claude_code.client import which_in_login_shell
         path = which_in_login_shell(agent.command)
         if path and refused is not None and refused(path):
             path = None
-    _found[agent.id] = (path, time.monotonic())
+    _found[agent.id] = (path, looked)
     return path
 
 
@@ -95,7 +97,7 @@ def _path_env(binary: str) -> dict[str, str]:
 
 
 def binary_version(agent: AcpAgent, binary: str) -> str:
-    """What the program prints for ``--version``, kept until it changes; an agent the person
+    """What the program prints for ``--version``, asked at each reading of the agent; an agent the person
     added is not asked, as nothing says what its command does with that argument."""
     if not agent.has_version:
         return ""

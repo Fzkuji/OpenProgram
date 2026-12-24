@@ -234,6 +234,9 @@ def live_worker(root: Path) -> Iterator[LiveWorker]:
     # The store of the process stays at the folder where it was first asked for: this Worker opens its own.
     from openprogram.state.store.session import session_store
     patch.setattr(session_store.shared, "_default_store", None)
+    # So does the runner of its jobs, which a test before may have left with a folder of its own.
+    from openprogram.runtime.jobs.runner.shared import shutdown_runner
+    shutdown_runner()
 
     model = ScriptedModel()
     tools = ScriptedTools()

@@ -13,11 +13,13 @@
 <tr><th scope="row">L2 mcp</th><td><code translate="no">list_prompts()</code> of connected servers</td><td>MCP servers</td><td>Session reconnect, <code translate="no">/api/commands?refresh=mcp</code></td></tr>
 <tr><th scope="row">L3 skill</th><td><code translate="no">~/.openprogram/skills/&lt;name&gt;/SKILL.md</code>; those of the project once <a href="../integrations/extensions/skills-and-plugins.html#project-skills">trusted</a></td><td>Skill authors, users</td><td>Watcher</td></tr>
 <tr><th scope="row">L4 user</th><td><code translate="no">~/.openprogram/commands/**/*.md</code></td><td>Current user</td><td>Watcher</td></tr>
-<tr><th scope="row">L5 project</th><td><code translate="no">&lt;project&gt;/.openprogram/commands/**/*.md</code></td><td>Project maintainers</td><td>Watcher</td></tr>
+<tr><th scope="row">L5 project</th><td><code translate="no">&lt;project&gt;/.openprogram/commands/**/*.md</code>, each once <a href="../runtime/security/security-architecture.html#project-files">trusted</a></td><td>Project maintainers</td><td>Watcher</td></tr>
 </tbody>
 </table>
 <ul>
 <li>Project files and project skills belong to the conversations of that project: <code translate="no">/api/commands</code> takes <code translate="no">session_id</code> or <code translate="no">project_id</code>. The Worker's own folder is never read.</li>
+<li>A command file of a project that is not trusted is in no list and hides no command of the same name. Its name is refused with how to trust it, by <code translate="no">invoke</code> (<code translate="no">kind: untrusted</code>) and in a chat message (error <code translate="no">command_untrusted</code>), which then starts no turn.</li>
+<li><code translate="no">/task</code>, <code translate="no">/spawn</code>, <code translate="no">/merge</code> and <code translate="no">/compact</code> are read from the message itself, so no file takes them.</li>
 <li>Same name: the later layer wins. The overridden command stays reachable as <code translate="no">/(plugin)name</code>, <code translate="no">/(mcp:linear)name</code>, <code translate="no">/(skill)name</code>, <code translate="no">/(user)name</code>, <code translate="no">/(project)name</code>.</li>
 <li>Names a client or the worker runs itself are in <code translate="no">runtime/commands/own_names.py</code>; <code translate="no">test_own_command_names.py</code> compares it with the clients' lists. A plugin's command or skill under one of them is <code translate="no">/&lt;plugin&gt;:&lt;name&gt;</code>, and an <a href="../../session-import.html#setup">import</a> picks a free name.</li>
 <li>Within one source, the same realpath loads once.</li>
@@ -156,7 +158,7 @@ Source: .openprogram/commands/review.md</pre>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Input</th><th scope="col">Rule</th></tr></thead>
 <tbody>
-<tr><th scope="row">Command files</th><td>After <code translate="no">realpath</code>, must fall inside the trusted root being scanned (<code translate="no">~/.openprogram/</code>, <code translate="no">&lt;project&gt;/.openprogram/</code>)</td></tr>
+<tr><th scope="row">Command files</th><td>After <code translate="no">realpath</code>, must fall inside the trusted root being scanned (<code translate="no">~/.openprogram/</code>, <code translate="no">&lt;project&gt;/.openprogram/</code>); a project's counts only while the person trusts exactly its text</td></tr>
 <tr><th scope="row">YAML</th><td><code translate="no">yaml.safe_load</code></td></tr>
 <tr><th scope="row">Globs</th><td><code translate="no">fnmatch</code>; <code translate="no">..</code> and absolute paths disabled</td></tr>
 <tr><th scope="row"><code translate="no">!</code> blocks</th><td>Off unless <code translate="no">commands.allow_shell: true</code>; off in MCP context; 2 s timeout; fork bombs forbidden; stdout capped at 64 KB</td></tr>

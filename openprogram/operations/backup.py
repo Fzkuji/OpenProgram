@@ -32,8 +32,8 @@ import logging
 import os
 
 from openprogram.host._platform.filesystem import (
-    O_BINARY, PRIVATE_DIRECTORY_MODE, deep_directory, is_directory_link, make_staging_directory, remove_tree,
-    replace_file,
+    O_BINARY, PRIVATE_DIRECTORY_MODE, deep_directory, is_directory_link, make_staging_directory,
+    remove_file, remove_tree, replace_file,
 )
 import secrets
 import shutil
@@ -207,7 +207,7 @@ _MANIFEST_NAME = "backup-manifest.json"
 # ``topics.sqlite`` the words of the Topic files beside it, and
 # ``knowledge-index.sqlite`` the passages of a collection's sources.
 _SKIP_NAMES = frozenset({"node_modules", "__pycache__", ".DS_Store", ".trash", "topics.sqlite", "knowledge-index.sqlite"})
-_SKIP_SUFFIXES = (".lock", ".pid", ".port", ".log", ".sock", "-wal", "-shm", "-journal")
+_SKIP_SUFFIXES = (".lock", ".pid", ".port", ".log", ".sock", "-wal", "-wal.old", "-shm", "-journal")
 _SQLITE_SUFFIXES = (".db", ".sqlite", ".sqlite3")
 _RECORD_NAME = "record.sqlite"  # a conversation, see openprogram.state.store.record
 _HARNESS_USAGE = "harnesses.db"  # calls and sessions of outside agents, see openprogram.models.usage.harnesses
@@ -691,7 +691,7 @@ def create_backup(
         except FileNotFoundError:
             pass
         finally:
-            snapshot.unlink(missing_ok=True)
+            remove_file(snapshot)
 
     def _write_archive(handle) -> None:
         with tarfile.open(fileobj=handle, mode="w:gz", compresslevel=COMPRESS_LEVEL) as tar:
@@ -1238,7 +1238,7 @@ def _record_lock(state: Path, relative: str):
     target = state / relative
     with taking_place(target):
         for beside in ("-wal", "-shm"):
-            target.with_name(target.name + beside).unlink(missing_ok=True)
+            remove_file(target.with_name(target.name + beside))
         yield
 
 
@@ -1646,6 +1646,7 @@ def restore_archive(
     # characters on Windows, and the writers add to a name.
     state = deep_directory(state)
 
+    # A record and a conversation's files are moved from here to where they stay.
     staging = make_staging_directory(state.parent, ".restore-staging-")
     try:
         from openprogram.host._platform.filesystem import restrict_directory_to_user

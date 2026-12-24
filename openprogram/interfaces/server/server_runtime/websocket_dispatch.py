@@ -9,6 +9,7 @@ import threading
 import time
 import uuid
 from collections.abc import MutableMapping
+from urllib.parse import parse_qs
 
 from openprogram.host import runtime_facts
 from openprogram.host._platform.disk_space import is_disk_full
@@ -16,7 +17,7 @@ from openprogram.host.language import speaking
 
 from .. import client_language, server as state
 from ..websocket_actions import interface
-from . import first_page
+from . import first_page, old_conversations
 from .slow_replies import note_ws_action
 
 _log = logging.getLogger(__name__)
@@ -160,6 +161,7 @@ async def _send_operation_error(
     retryable: bool = False,
     scope: str | None = None,
     severity: str = "error",
+    message: str | None = None,
     exc=None,
 ) -> None:
     """Persist one safe command failure before enqueueing its wire frame.
@@ -179,6 +181,7 @@ async def _send_operation_error(
         retryable=retryable,
         scope=scope,
         severity=severity,
+        message=message,
     )
     metadata = frame["data"]
     import logging
@@ -245,6 +248,7 @@ async def _run_command(ws, cmd: dict) -> None:
     from openprogram.interfaces.server.rbac import authorize_ws_action
     from openprogram.interfaces.server.remote_machines.forward import refusal
     from openprogram.interfaces.server.ws_errors import OperationError
+    from openprogram.state.store.record.old_form import StillOld
 
     action = str(cmd.get("action") or "")
     allowed, reason = await asyncio.to_thread(
@@ -274,9 +278,12 @@ async def _run_command(ws, cmd: dict) -> None:
 
     try:
         with speaking(client_language.of_socket(ws)):
+            await old_conversations.before_command(cmd)
             await state._handle_ws_command(ws, cmd)
     except WebSocketDisconnect:
         raise
+    except StillOld as error:
+        await state._send_operation_error(ws, cmd, scope="session", **old_conversations.explanation(error))
     except OperationError as operation_error:
         await state._send_operation_error(
             ws,
@@ -407,6 +414,7 @@ async def _websocket_handler(ws):
     from openprogram.interfaces.server.ws_delivery import QueuedWebSocket
 
     ws = QueuedWebSocket(ws, state.asyncio.get_running_loop())
+    _note_frames(ws)
     ws.start()
 
     # Read-only actions in flight beside the ordered lane: the last task per
@@ -533,7 +541,11 @@ async def _websocket_handler(ws):
         for task in list(side_tasks):
             task.cancel()
         if side_tasks:
-            await state.asyncio.gather(*side_tasks, return_exceptions=True)
+            # Cancelled meanwhile, ``gather`` raises a stopped task's CancelledError in
+            # place of this handler's own, which the server cannot tell from a crash.
+            for task in (await state.asyncio.wait(set(side_tasks)))[0]:
+                if not task.cancelled():
+                    task.exception()  # read, so that asyncio does not report it as lost
         runtime_facts.load_programs()
         from openprogram.programs._host.framework.interface import release
         release(ws)
@@ -694,6 +706,17 @@ def _note_history_protocol(ws, cmd: dict) -> None:
     """The web and the terminal read turns (history protocol 3); every other client gets plain rows."""
     if cmd.get("action") in ("list_sessions", "load_session", "chat") and cmd.get("history_version") == 3:
         ws._history_protocol = 3
+
+
+def _note_frames(ws) -> None:
+    """``?frames=``: the frames this client reads, separated by commas; one that names none gets them all.
+
+    It stands in the address because some frames go out before the client can send any.
+    """
+    query = (getattr(ws, "scope", None) or {}).get("query_string", b"")
+    named = parse_qs(query.decode("latin-1")).get("frames")
+    if named:
+        ws.take_frames(named[-1].split(","))
 
 
 def _note_shown(ws, cmd: dict) -> None:

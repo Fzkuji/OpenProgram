@@ -1,6 +1,6 @@
 """Peer-branch syntax of the ``/merge`` command: ``[*]<sid>[:<head_id>] ... [-- | :] [message]``.
 
-The chat-input parser (interfaces/server/chat_input.py) and the slash-command
+The chat-input parser (turn_admission/chat_input.py) and the slash-command
 runtime (runtime/conversation/turn_runtime/slash_actions.py) both read it here.
 """
 from __future__ import annotations

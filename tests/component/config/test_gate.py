@@ -6,6 +6,7 @@ selector; its one contract test writes down what the gate checked out.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -18,10 +19,14 @@ import time
 
 import pytest
 
+from scripts.testing import gate
+from tests.support.copies import copy_folder, remove_folder
+
 if os.name == "nt":
     pytest.skip("the gate holds its lock with fcntl and does not run on Windows", allow_module_level=True)
 
 ROOT = Path(__file__).resolve().parents[3]
+needs_lsof = pytest.mark.skipif(shutil.which("lsof") is None, reason="nothing tells what processes use")
 
 # Runs in every gate. It writes down the tested tree, and does what a file in
 # the control folder asks for while the tests run.
@@ -64,6 +69,7 @@ FILES = {
     "scripts/testing/perf/__init__.py": "",
     "scripts/testing/perf/__main__.py": (
         "import os, pathlib, sys\n"
+        "open(pathlib.Path(os.environ['GATE_CONTROL'], 'counted'), 'a').write('counted ')\n"
         "over = pathlib.Path('openprogram/over.txt')\n"
         "if over.exists():\n"
         "    name, count = over.read_text().strip().rsplit(' ', 1)\n"
@@ -144,38 +150,106 @@ class Scratch:
             time.sleep(0.05)
 
 
-@pytest.fixture
-def scratch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Scratch:
-    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
-    monkeypatch.setenv("GIT_CONFIG_SYSTEM", os.devnull)
+@pytest.fixture(scope="session")
+def compiled_packages(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """What Python compiled of its library and of the installed packages, laid out as
+    ``PYTHONPYCACHEPREFIX`` lays it out: every scratch repository has a cache of its own,
+    and its first gate would compile pytest and the library again."""
+    folder = tmp_path_factory.mktemp("compiled-packages")
+    for module in list(sys.modules.values()):
+        source, compiled = getattr(module, "__file__", None), getattr(module, "__cached__", None)
+        if not isinstance(source, str) or not isinstance(compiled, str) or not Path(compiled).is_file():
+            continue
+        if Path(source).is_relative_to(sys.prefix) or Path(source).is_relative_to(sys.base_prefix):
+            target = folder / Path(source).parent.relative_to("/") / Path(compiled).name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(compiled, target)
+    return folder
+
+
+def _git_of_the_tests(patch: pytest.MonkeyPatch) -> None:
+    patch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    patch.setenv("GIT_CONFIG_SYSTEM", os.devnull)
     for role in ("AUTHOR", "COMMITTER"):
-        monkeypatch.setenv(f"GIT_{role}_NAME", "test")
-        monkeypatch.setenv(f"GIT_{role}_EMAIL", "test@example.invalid")
-    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
-    monkeypatch.setenv("PYTEST_XDIST_AUTO_NUM_WORKERS", "1")
-    monkeypatch.setenv("GATE_CONTROL", str(tmp_path / "control"))
-    monkeypatch.delenv("OPENPROGRAM_SKIP_GATE", raising=False)
+        patch.setenv(f"GIT_{role}_NAME", "test")
+        patch.setenv(f"GIT_{role}_EMAIL", "test@example.invalid")
+
+
+@pytest.fixture(scope="session")
+def first_commit(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """The repository every test starts from, with its hooks installed; each test gets a copy."""
+    scratch = Scratch(tmp_path_factory.mktemp("gate"))
+    with pytest.MonkeyPatch.context() as patch:
+        _git_of_the_tests(patch)
+        subprocess.run(["git", "init", "--quiet", "-b", "dev", str(scratch.path)], check=True)
+        for relative, text in FILES.items():
+            _write(scratch.path / relative, text)
+        # The gate and what it imports beside it; the gate would run the checks among the others.
+        others = {"always_on_weekly_report", "harness", "layer_check", "live_tests", "update_drill",
+                  "worker_responsiveness", "worker_responsiveness_seed"}
+        for relative in (*(path.relative_to(ROOT).as_posix() for path in sorted((ROOT / "scripts/testing").glob("*.py"))
+                           if path.stem not in others),
+                         "scripts/testing/in_child/sitecustomize.py", "scripts/git-hooks/pre-commit",
+                         "scripts/git-hooks/post-merge", "scripts/git-hooks/install.sh"):
+            (scratch.path / relative).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(ROOT / relative, scratch.path / relative)
+        assert scratch.git("add", ".").returncode == 0
+        assert scratch.git("commit", "--quiet", "-m", "First").returncode == 0
+        python = scratch.path / ".venv/bin/python"
+        _write(python, f'#!/bin/sh\nexec "{sys.executable}" "$@"\n')
+        python.chmod(0o755)
+        subprocess.run(["sh", str(scratch.path / "scripts/git-hooks/install.sh")], check=True)
+        # A gate gives way to everything else, also to the run this test is part of: at that
+        # priority most of a test's time on a busy machine would be waiting for a processor.
+        nice = scratch.path.parent / "bin/nice"
+        _write(nice, '#!/bin/sh\n[ "$1 $2" = "-n 10" ] || exit 9\nshift 2\nexec "$@"\n')
+        nice.chmod(0o755)
+    return scratch.path
+
+
+def _surroundings(patch: pytest.MonkeyPatch, folder: Path, first_commit: Path) -> None:
+    """The variables of a gate that works in ``folder`` and nowhere else."""
+    _git_of_the_tests(patch)
+    patch.setenv("PATH", f"{first_commit.parent / 'bin'}{os.pathsep}{os.environ['PATH']}")
+    patch.setenv("XDG_CACHE_HOME", str(folder / "cache"))
+    # pytest removes the folders of earlier runs when it ends, and in the machine's common
+    # place those are the thousands of files other runs left there.
+    (folder / "pytest").mkdir(exist_ok=True)
+    patch.setenv("PYTEST_DEBUG_TEMPROOT", str(folder / "pytest"))
+    # The gate uses these two; looking for others and loading them takes half of pytest's start.
+    patch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
+    patch.setenv("PYTEST_PLUGINS", "xdist.plugin,pytest_timeout")
+    patch.setenv("PYTEST_XDIST_AUTO_NUM_WORKERS", "1")
+    patch.setenv("GATE_CONTROL", str(folder / "control"))
+    patch.delenv("OPENPROGRAM_SKIP_GATE", raising=False)
     # They belong to the pytest run this test is part of.
     for name in ("PYTHONPATH", "OPENPROGRAM_TEST_PROCESSES", "PYTEST_ADDOPTS", "PYTEST_XDIST_WORKER", "PYTEST_XDIST_WORKER_COUNT"):
-        monkeypatch.delenv(name, raising=False)
-    scratch = Scratch(tmp_path)
-    subprocess.run(["git", "init", "--quiet", "-b", "dev", str(scratch.path)], check=True)
-    for relative, text in FILES.items():
-        _write(scratch.path / relative, text)
-    for relative in ("scripts/testing/gate.py", "scripts/testing/affected_tests.py",
-                     "scripts/testing/source_facts.py", "scripts/testing/record.py", "scripts/testing/source_units.py",
-                     "scripts/testing/executed_code.py", "scripts/testing/record_executed.py",
-                     "scripts/testing/in_child/sitecustomize.py", "scripts/git-hooks/pre-commit",
-                     "scripts/git-hooks/post-merge", "scripts/git-hooks/install.sh"):
-        (scratch.path / relative).parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(ROOT / relative, scratch.path / relative)
-    assert scratch.git("add", ".").returncode == 0
-    assert scratch.git("commit", "--quiet", "-m", "First").returncode == 0
-    python = scratch.path / ".venv/bin/python"
-    _write(python, f'#!/bin/sh\nexec "{sys.executable}" "$@"\n')
-    python.chmod(0o755)
-    subprocess.run(["sh", str(scratch.path / "scripts/git-hooks/install.sh")], check=True)
+        patch.delenv(name, raising=False)
+
+
+def _copy_of(first_commit: Path, folder: Path, compiled_packages: Path) -> Scratch:
+    scratch = Scratch(folder)
+    copy_folder(first_commit, scratch.path)
+    _give_compiled(scratch, compiled_packages)
     return scratch
+
+
+@pytest.fixture
+def scratch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, first_commit: Path, compiled_packages: Path) -> Scratch:
+    _surroundings(monkeypatch, tmp_path, first_commit)
+    return _copy_of(first_commit, tmp_path, compiled_packages)
+
+
+def _give_compiled(scratch: Scratch, compiled_packages: Path) -> None:
+    """Let the gate's cache of compiled files (scripts/testing/gate.py, CandidateTree) start with the packages'."""
+    common = (scratch.path / ".git").resolve()
+    folder = scratch.path.parent / "cache/openprogram-gate" / hashlib.sha256(str(common).encode()).hexdigest()[:16] / f"bytecode-{sys.implementation.cache_tag}"
+    for root in {sys.prefix, sys.base_prefix}:
+        inside = folder / root.lstrip("/")
+        shared = compiled_packages / root.lstrip("/")
+        shared.mkdir(parents=True, exist_ok=True)
+        inside.parent.mkdir(parents=True, exist_ok=True)
+        inside.symlink_to(shared)
 
 
 # ------------------------------------------------------------ what is tested
@@ -326,6 +400,107 @@ def test_a_merge_enters_beside_unrelated_changes(scratch: Scratch) -> None:
     assert "already in dev" in scratch.gate("--merge", "side")[1]
 
 
+@needs_lsof
+def test_a_merge_removes_the_worktree_of_the_branch(scratch: Scratch) -> None:
+    linked = scratch.branch("side", {"openprogram/value.py": "VALUE = 3\n"})
+    _write(linked / "openprogram/__pycache__/value.cpython-313.pyc", "")
+    _write(linked / ".venv/bin/python", "")
+    status, output = scratch.gate("--merge", "side")
+    assert status == 0 and f"removed the worktree {linked}" in output, output
+    assert not linked.exists() and str(linked) not in scratch.git("worktree", "list").stdout
+    assert scratch.git("rev-parse", "--verify", "side").returncode == 0, "the branch stays"
+
+
+@needs_lsof
+@pytest.mark.parametrize("name, why", [("notes.txt", "it holds what no commit has: notes.txt"), (None, "a process ")])
+def test_a_worktree_somebody_may_need_stays_after_the_merge(scratch: Scratch, name: str | None, why: str) -> None:
+    linked = scratch.branch("side", {"openprogram/value.py": "VALUE = 3\n", ".gitignore": FILES[".gitignore"] + "notes.txt\n"})
+    worker = None
+    if name:
+        _write(linked / name, "written by hand, and ignored")    # Git would remove it with the worktree
+    else:
+        worker = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(100)"], cwd=linked)
+    try:
+        status, output = scratch.gate("--merge", "side")
+    finally:
+        if worker is not None:
+            worker.kill()
+            worker.wait()
+    assert status == 0 and why in output and "git worktree remove" in output, output
+    assert (linked / (name or ".git")).exists()
+
+
+@pytest.fixture
+def in_use(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """Whether a worktree with a name outside ASCII is in use while a process started like this runs; in the C locale."""
+    checkout = tmp_path / "项目 副本"
+    for folder in (checkout, tmp_path / "项目 副本 2"):
+        _write(folder / "mod.py", "import sys, time\nprint(flush=True)\ntime.sleep(100)\n")
+    monkeypatch.setenv("LC_ALL", "C")
+
+    def ask(*command: str, cwd: Path = tmp_path, **environment: str) -> str | None:
+        if not command:
+            return gate._used_by_a_process(checkout)
+        process = subprocess.Popen([sys.executable, *command], cwd=cwd, env={**os.environ, **environment},
+                                   stdout=subprocess.PIPE)
+        try:
+            assert process.stdout is not None and process.stdout.readline()
+            # What this process started itself is over when it asks, so ask as another one.
+            told = subprocess.run([sys.executable, "-c", "import sys; from pathlib import Path; from scripts.testing import gate; "
+                                   "print(gate._used_by_a_process(Path(sys.argv[1])))", str(checkout)],
+                                  cwd=ROOT, env={**os.environ, "PYTHONPATH": str(ROOT), "PYTHONIOENCODING": "utf-8"},
+                                  capture_output=True, text=True)
+            assert told.returncode == 0, told.stderr
+            return None if told.stdout.strip() == "None" else told.stdout.strip()
+        finally:
+            process.kill()
+            process.communicate()
+
+    ask.checkout = checkout
+    return ask
+
+
+SLEEP = "print(flush=True); import time; time.sleep(100)"
+
+
+@needs_lsof
+def test_a_worktree_is_in_use_by_what_works_in_it_or_was_started_from_it(in_use, tmp_path: Path) -> None:
+    checkout = in_use.checkout
+    assert in_use("-c", SLEEP, cwd=checkout) == "a process works in it"
+    assert in_use("-c", "held = open('项目 副本/mod.py'); " + SLEEP) == "a process works in it"
+    assert in_use(str(checkout / "mod.py")) == "a process was started from it"
+    assert in_use("-c", SLEEP, PYTHONPATH=f"{tmp_path}{os.pathsep}{checkout}") == "a process was started from it"
+
+    beside = tmp_path / "项目 副本 2"
+    assert in_use("mod.py", cwd=beside, OLDPWD=str(checkout)) is None
+
+
+def test_a_worktree_stays_when_nothing_tells_who_uses_it(in_use, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    unknown = "nothing tells whether a process uses it"
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    monkeypatch.setenv("PATH", str(tools))
+    assert in_use() == unknown, "there is no lsof"
+    for name in ("lsof", "ps"):
+        _write(tools / name, "#!/bin/sh\nexit 1\n")
+        (tools / name).chmod(0o755)
+    assert in_use() == unknown, "lsof says nothing"
+
+
+def test_the_status_names_worktrees_whose_work_is_in_dev(scratch: Scratch) -> None:
+    made = {name: scratch.branch(name, {f"openprogram/{name}.py": "X = 1\n"}) for name in ("merged", "recent", "open", "dirty")}
+    for name in ("merged", "recent", "dirty"):
+        assert scratch.git("merge", "--quiet", "--no-edit", name).returncode == 0
+    _write(made["dirty"] / "openprogram/new.py", "X = 1\n")
+    for name in ("merged", "open", "dirty"):
+        log = scratch.git("rev-parse", "--path-format=absolute", "--git-path", "logs/HEAD", cwd=made[name]).stdout.strip()
+        os.utime(log, (time.time() - 3 * 86400,) * 2)
+    status, output = scratch.gate("--status")
+    assert status == 0
+    assert re.findall(r"git worktree remove (.+)", output) == [str(made["merged"])], output
+    assert all(path.exists() for path in made.values())
+
+
 def test_a_merge_names_the_changed_files_it_would_overwrite(scratch: Scratch) -> None:
     linked = scratch.branch("side", {"openprogram/value.py": "VALUE = 3\n", "openprogram/new.py": "NEW = 1\n"})
     base = scratch.head()
@@ -400,6 +575,42 @@ def test_a_merge_is_rebuilt_when_dev_moves_meanwhile(scratch: Scratch) -> None:
     assert len(scratch.runs()) == 1, "the commit was to another file, so the record still held"
 
 
+def test_a_merge_is_tested_again_when_dev_changed_a_test_that_judged_it(scratch: Scratch) -> None:
+    scratch.branch("side", {"openprogram/value.py": "VALUE = 13\n"})
+    small = FILES["tests/unit/test_value.py"]
+    scratch.commit("tests/unit/test_value.py", small.replace("< 10", "< 20"))
+    text = scratch.control / "text"
+    text.write_text(small)
+    (scratch.control / "move-dev").write_text(
+        f"cp '{text}' tests/unit/test_value.py && git commit --no-verify --quiet -m Meanwhile -- tests/unit/test_value.py")
+    base = scratch.head()
+
+    status, output = scratch.gate("--merge", "side")
+
+    assert status == 1, output
+    assert "dev has changed tests of it since: tests/unit/test_value.py" in output
+    assert "FAILED because of this change:\n  tests/unit/test_value.py::test_small" in output
+    assert scratch.git("rev-parse", "HEAD~1").stdout.strip() == base
+
+
+def test_a_merge_that_waited_is_tested_on_dev_as_it_is_then(scratch: Scratch) -> None:
+    (scratch.control / "hold").touch()
+    _write(scratch.path / "openprogram/value.py", "VALUE = 3\n")
+    first = scratch.start("--", "openprogram/value.py")
+    scratch.wait_for("started")
+    scratch.branch("side", {"openprogram/new.py": "NEW = 1\n"})
+    second = scratch.start("--merge", "side")
+    assert second.stdout is not None
+    assert "waiting, position 1" in second.stdout.readline()
+    scratch.commit("openprogram/other.py", "OTHER = 7\n", "Meanwhile")
+    (scratch.control / "hold").unlink()
+    for process in (first, second):
+        output, _ = process.communicate(timeout=100)
+        assert process.returncode == 0, output
+    assert scratch.runs()[-1]["files"]["openprogram/other.py"] == "OTHER = 7\n", "tested together with what came meanwhile"
+    assert "moved during the run" not in output
+
+
 # ------------------------------------------------------------------ failures
 
 
@@ -443,6 +654,19 @@ def test_work_over_its_budget_blocks_with_its_numbers_unless_the_parent_does_as_
     assert f"FAILED because of this change:\n  {over}" in output
 
 
+def test_the_work_is_counted_when_nothing_else_runs(scratch: Scratch) -> None:
+    scratch.branch("slower", {
+        "openprogram/over.txt": "send: files_opened is over its budget 20\n",
+        "tests/unit/test_long.py": "import os, pathlib, time\n\n\ndef test_long():\n"
+                                   "    counted = open(pathlib.Path(os.environ['GATE_CONTROL'], 'counted'), 'a', buffering=1)\n"
+                                   "    counted.write('begin\\n')\n    time.sleep(1)\n    counted.write('end\\n')\n"})
+    status, output = scratch.gate("--merge", "slower")
+    assert status == 1 and "FAILED because of this change:\n  send: files_opened is over its budget" in output, output
+    assert (scratch.control / "counted").read_text().split() == ["counted", "begin", "end", "counted", "counted"], (
+        "first, once more, and on the parent")
+    assert "tests/unit/test_long.py" in _kept(scratch)["passed"]["python"], "the tests ran to their end meanwhile"
+
+
 def test_a_new_test_file_that_fails_blocks(scratch: Scratch) -> None:
     _write(scratch.path / "tests/unit/test_new.py", "import nowhere\n")
 
@@ -481,6 +705,44 @@ def test_tests_of_a_file_that_loads_only_the_second_time_are_judged(scratch: Scr
 
     assert status == 1, output
     assert "FAILED because of this change:\n  tests/unit/test_loads_late.py::test_broken" in output
+
+
+def test_only_the_failed_tests_run_again_also_where_the_parent_lacks_one(scratch: Scratch) -> None:
+    """pytest-xdist runs nothing and says nothing when one of the tests it is given does not exist."""
+    noted = ("import os, pathlib\n\nfrom openprogram.value import VALUE\n\n\n"
+             "def note(name):\n    open(pathlib.Path(os.environ['GATE_CONTROL'], 'parts'), 'a').write(name + ' ')\n\n\n"
+             "def test_passes():\n    note('passes')\n\n\ndef test_old():\n    note('old')\n    assert VALUE < 0\n")
+    scratch.commit("tests/unit/test_mixed.py", noted)
+    _write(scratch.path / "tests/unit/test_mixed.py", noted + "\n\ndef test_added():\n    note('added')\n    assert VALUE < 0\n")
+
+    status, output = scratch.gate("--", "tests/unit/test_mixed.py")
+
+    assert status == 1, output
+    assert "already failing on the parent, not counted:\n  tests/unit/test_mixed.py::test_old\n" in output
+    assert "FAILED because of this change:\n  tests/unit/test_mixed.py::test_added\n" in output
+    assert sorted(_ran(scratch)) == ["added", "added", "old", "old", "old", "passes"]
+
+    status, output = scratch.gate("--", "tests/unit/test_mixed.py")
+    assert status == 1 and "FAILED because of this change:\n  tests/unit/test_mixed.py::test_added\n" in output, "nothing was corrected"
+
+
+def test_a_failed_test_that_cannot_be_found_again_is_not_excused(scratch: Scratch) -> None:
+    _write(scratch.path / "tests/unit/test_gone.py",
+           "import os, pathlib\n\nmark = pathlib.Path(os.environ['GATE_CONTROL'], 'mark')\n"
+           "if not mark.exists():\n    def test_gone():\n        mark.touch()\n        assert False\n")
+    status, output = scratch.gate("--", "tests/unit/test_gone.py")
+    assert status == 1 and "FAILED because of this change:\n  tests/unit/test_gone.py::test_gone" in output, output
+
+
+def test_what_an_earlier_test_leaves_in_the_process_is_found_although_the_test_passes_alone(scratch: Scratch) -> None:
+    _write(scratch.path / "openprogram/value.py", "VALUE = 3\nkept = []\n")
+    _write(scratch.path / "tests/unit/test_leaves.py",
+           "from openprogram import value\n\n\ndef test_fills():\n    value.kept.append(1)\n\n\n"
+           "def test_expects_nothing():\n    assert not value.kept\n")
+    status, output = scratch.gate("--", "openprogram/value.py", "tests/unit/test_leaves.py")
+    assert status == 1, output
+    assert "ran it after the tests that had run before it" in output
+    assert "FAILED because of this change:\n  tests/unit/test_leaves.py::test_expects_nothing" in output
 
 
 def test_a_pass_on_the_second_run_is_recorded_as_such(scratch: Scratch) -> None:
@@ -607,13 +869,15 @@ def test_what_reads_only_files_is_not_asked_twice_and_the_parent_only_about_what
     _write(scratch.path / "openprogram/value.py", "VALUE = 3\n")
     _write(scratch.path / "openprogram/other.py", "OTHER = 3\n")
 
-    status, output = scratch.gate("--", "openprogram/value.py", "openprogram/other.py")
+    # What took less than a second is not in the line of the times.
+    _write(scratch.path / "tests/unit/test_new.py", "import time\n\n\ndef test_takes_a_second():\n    time.sleep(1)\n")
+    status, output = scratch.gate("--", "openprogram/value.py", "openprogram/other.py", "tests/unit/test_new.py")
 
     assert status == 1, output
     assert "FAILED because of this change:\n  openprogram/value.py: time.sleep 1, the baseline allows 0\n" in output
     assert (scratch.control / "checks").read_text().splitlines() == [
         "openprogram/other.py openprogram/value.py", "openprogram/value.py"]
-    assert re.search(r"first part took \d+ s with 1 test processes, pytest \d+", output)
+    assert re.search(r"the tests took \d+ s with 1 test processes, what fails soonest was through after \d+ s, .*pytest \d+", output)
 
 
 # ------------------------------------------------------ after a failed run
@@ -629,19 +893,45 @@ PART_TESTS = {
     for name in ("one", "two", "three")}
 
 
+@pytest.fixture(scope="session")
+def failed_once(tmp_path_factory: pytest.TempPathFactory, first_commit: Path, compiled_packages: Path) -> Path:
+    """A branch that changes three parts and forgot one, after its first gate, which failed.
+
+    What a gate leaves names its folders, so the tests that go on from here do it in the
+    same place, one after the other; ``kept`` is how the gate left it."""
+    folder = tmp_path_factory.mktemp("failed-once")
+    (folder / "used").mkdir()
+    with pytest.MonkeyPatch.context() as patch:
+        _surroundings(patch, folder / "used", first_commit)
+        scratch = _copy_of(first_commit, folder / "used", compiled_packages)
+        for name, text in {**PARTS, **{path: text.replace("== 2", ">= 1") for path, text in PART_TESTS.items()},
+                           "tests/conftest.py": "", "uv.lock": "one\n"}.items():
+            scratch.commit(name, text)
+        scratch.branch("side", {
+            **{path: text.replace("= 1", "= 2") for path, text in PARTS.items() if "three" not in path},
+            "openprogram/three.py": "THREE = 0\n"})
+        status, output = scratch.gate("--merge", "side")
+        assert status == 1 and "tests/unit/test_three.py::test_part" in output.partition("FAILED because")[2], output
+        assert sorted(_ran(scratch)) == ["one", "three", "three", "three", "two"], "the failure again, and on the parent"
+    (folder / "used").rename(folder / "kept")
+    return folder
+
+
 @pytest.fixture
-def broken(scratch: Scratch) -> Path:
-    """A branch that changes three parts and forgot one; its gate has failed once."""
-    for name, text in {**PARTS, **{path: text.replace("== 2", ">= 1") for path, text in PART_TESTS.items()},
-                       "tests/conftest.py": "", "uv.lock": "one\n"}.items():
-        scratch.commit(name, text)
-    linked = scratch.branch("side", {
-        **{path: text.replace("= 1", "= 2") for path, text in PARTS.items() if "three" not in path},
-        "openprogram/three.py": "THREE = 0\n"})
-    status, output = scratch.gate("--merge", "side")
-    assert status == 1 and "tests/unit/test_three.py::test_part" in output.partition("FAILED because")[2], output
-    assert sorted(_ran(scratch)) == ["one", "three", "three", "three", "two"], "the failure again, and on the parent"
-    return linked
+def broken(scratch: Scratch, monkeypatch: pytest.MonkeyPatch, first_commit: Path, failed_once: Path) -> Path:
+    """``scratch`` is where the gate of a branch has failed once; the worktree of that branch."""
+    used = failed_once / "used"
+    remove_folder(used)
+    copy_folder(failed_once / "kept", used)
+    _surroundings(monkeypatch, used, first_commit)
+    scratch.path, scratch.control = used / scratch.path.name, used / "control"
+    return used / "side"
+
+
+def _ended(scratch: Scratch) -> list[str]:
+    """The test files of the last run, in the order they ended."""
+    (progress,) = (scratch.path.parent / "cache/openprogram-gate").glob("*/progress")
+    return [line["file"] for line in map(json.loads, progress.read_text().splitlines()) if "file" in line]
 
 
 def _ran(scratch: Scratch) -> list[str]:
@@ -668,8 +958,7 @@ def test_a_correction_runs_only_what_failed_and_what_it_reaches(scratch: Scratch
     assert _ran(scratch) == ["three"]
     assert len(scratch.runs()) == contracts + 1, "contracts judge the whole tree, every time"
     assert "proven by earlier runs and not reached since: 2 python" in output
-    first, _second = output.split("second part:")
-    assert "tests/unit/test_three.py" in first, "what failed runs first"
+    assert _ended(scratch) == ["tests/unit/test_three.py", "tests/contracts/repository/test_tree.py"], "what failed runs first"
 
 
 def test_a_correction_reaches_further_than_the_failure(scratch: Scratch, broken: Path) -> None:
@@ -703,45 +992,93 @@ def test_another_node_runs_everything_again(scratch: Scratch, broken: Path, monk
     assert sorted(_ran(scratch)) == ["one", "three", "two"]
 
 
-def test_a_file_the_first_part_leaves_is_no_change_in_the_second(scratch: Scratch) -> None:
-    scratch.branch("side", {
+def test_a_file_a_test_leaves_is_no_change(scratch: Scratch) -> None:
+    linked = scratch.branch("side", {
         "openprogram/value.py": "VALUE = 3\n",
         "tests/unit/test_new.py": "def test_new():\n    open('tests/unit/test_left.py', 'w').write('assert False')\n"})
     status, output = scratch.gate("--merge", "side")
     assert status == 0, output
-    assert output.count("changed files: 2\n") == 2 and "test_left" not in output
-
-
-def test_an_interrupted_run_proves_nothing(scratch: Scratch, monkeypatch: pytest.MonkeyPatch) -> None:
-    scratch.branch("side", {"openprogram/value.py": "VALUE = 3\n"})
-    (scratch.control / "hold").touch()
-    process = scratch.start("--merge", "side")
-    scratch.wait_for("started")
-    process.send_signal(signal.SIGTERM)
-    process.communicate(timeout=60)
-    assert not list((scratch.path / ".git/openprogram-gate").glob("runs/*"))
-    (scratch.control / "hold").unlink()
+    assert output.count("changed files: 2\n") == 1 and "test_left" not in output
+    assert scratch.git("worktree", "add", "--quiet", str(linked), "side").returncode == 0  # it went with the merge
+    _write(linked / "openprogram/value.py", "VALUE = 5\n")
+    assert scratch.git("commit", "--quiet", "-am", "Again", cwd=linked).returncode == 0
     status, output = scratch.gate("--merge", "side")
-    assert status == 0 and "proven by earlier runs" not in output
+    assert status == 0 and "changed files: 1\n" in output and "test_left" not in output, output
 
 
-def test_a_failure_in_the_first_part_ends_the_run(scratch: Scratch) -> None:
+#: Ends only when it is allowed to.
+HOLDS = """
+import os, pathlib, time
+
+from openprogram.value import VALUE
+
+
+def test_holds():
+    control = pathlib.Path(os.environ["GATE_CONTROL"])
+    (control / "holding").touch()
+    with open(control / "parts", "a") as ran:
+        ran.write("holds ")
+    while not (control / "go").exists():
+        time.sleep(0.05)
+    assert VALUE
+"""
+
+
+@pytest.mark.parametrize("number", [signal.SIGTERM, signal.SIGKILL])
+def test_an_interrupted_run_proves_what_had_passed_and_nothing_else(scratch: Scratch, number: signal.Signals) -> None:
+    scratch.commit("tests/unit/test_wait.py", HOLDS)
+    scratch.commit("tests/unit/test_one.py", PART_TESTS["tests/unit/test_one.py"].replace("== 2", ">= 1"))
+    scratch.commit("openprogram/one.py", PARTS["openprogram/one.py"])
+    scratch.branch("side", {"openprogram/value.py": "VALUE = 3\n", "openprogram/one.py": "ONE = 2\n"})
+    process = scratch.start("--merge", "side")
+    scratch.wait_for("holding")
+    # After SIGKILL nothing is written any more: what the gate wrote on the way counts.
+    place, written = ((scratch.path / ".git/openprogram-gate/runs", '"tests/unit/test_one.py": "') if number is signal.SIGKILL
+                      else (scratch.path.parent / "cache/openprogram-gate", '"file": "tests/unit/test_one.py"'))
+    deadline = time.monotonic() + 60
+    while not any(written in path.read_text() for path in (*place.glob("*.json"), *place.glob("*/progress"))):
+        assert time.monotonic() < deadline
+        time.sleep(0.05)
+    process.send_signal(number)
+    process.communicate(timeout=90)
+    assert sorted(_ran(scratch)) == ["holds", "one"]
+    (scratch.control / "go").touch()
+
+    status, output = scratch.gate("--merge", "side")
+
+    assert status == 0, output
+    assert re.search(r"proven by earlier runs and not reached since: \d python", output), output
+    assert _ran(scratch) == ["holds"], "the file that had not ended, and not the one that had passed"
+
+
+def test_a_failure_in_what_runs_first_ends_the_run_and_the_next_one_goes_on_from_there(scratch: Scratch) -> None:
+    scratch.commit("tests/unit/test_wait.py", HOLDS)
     base = scratch.head()
+    # More tests lead to the value than are counted among the first.
     linked = scratch.branch("side", {"openprogram/value.py": "VALUE = 3\n",
-                                     "tests/unit/test_new.py": "def test_new():\n    assert False\n"})
+                                     "tests/unit/test_new.py": "def test_new():\n    assert False\n",
+                                     "tests/unit/test_good.py": "import os, pathlib\n\n\ndef test_good():\n"
+                                     "    open(pathlib.Path(os.environ['GATE_CONTROL'], 'parts'), 'a').write('good ')\n"})
     status, output = scratch.gate("--merge", "side")
 
     assert status == 1 and scratch.head() == base
     assert output.index("failing now: tests/unit/test_new.py::test_new") < output.index("FAILED tests/unit/test_new.py"
                                                                                         ), "named when it happens"
-    assert "the rest of the selected tests has not run" in output and "tests/unit/test_value.py" not in output
+    assert "the rest of the selected tests has not run" in output
+    assert "tests/unit/test_wait.py" not in _kept(scratch)["passed"]["python"], "it was still running"
+    assert _kept(scratch)["failed"] == ["tests/unit/test_new.py"]
+    assert "tests/unit/test_new.py" not in _kept(scratch)["passed"]["python"]
+    assert sorted(_ran(scratch)) == ["good", "holds"]
+    (scratch.control / "go").touch()
 
-    # The rest was never proven, so it runs once the first part passes; now the test
-    # that uses the changed value is known and is among the first.
     _correct(scratch, linked, {"tests/unit/test_new.py": "def test_new():\n    assert True\n"})
     status, output = scratch.gate("--merge", "side")
     assert status == 0, output
-    assert "tests/unit/test_value.py" in output
+    assert _ran(scratch) == ["holds"], "what had passed and is not reached by the correction does not run"
+
+
+def _kept(scratch: Scratch) -> dict:
+    return json.loads(max((scratch.path / ".git/openprogram-gate/runs").glob("*.json")).read_text())
 
 
 def test_a_failure_of_the_parent_is_found_out_once(scratch: Scratch) -> None:
@@ -750,14 +1087,14 @@ def test_a_failure_of_the_parent_is_found_out_once(scratch: Scratch) -> None:
         scratch.branch(name, {f"openprogram/{name}.py": f"import openprogram.value  # {name}\n",
                               "tests/unit/test_value.py": (scratch.path / "tests/unit/test_value.py").read_text() + f"# {name}\n"})
     status, output = scratch.gate("--merge", "side")
-    assert status == 0 and output.count("running it on the parent") == 1, output
+    assert status == 0 and output.count("ran it on the parent") == 1, output
     assert "tests/unit/test_value.py::test_small" in scratch.gate("--status")[1].partition("open defects of dev")[2]
     assert scratch.git("reset", "--quiet", "--hard", "HEAD~1").returncode == 0
 
     status, output = scratch.gate("--merge", "other")
 
     assert status == 0, output
-    assert "running it on the parent" not in output and "running what failed once more" not in output
+    assert "ran it on the parent" not in output and "ran what failed once more" not in output
     assert "already failing on the parent, not counted:\n  tests/unit/test_value.py::test_small" in output
 
 
@@ -822,6 +1159,29 @@ def test_a_worktree_whose_creation_was_killed_is_made_again(scratch: Scratch) ->
     assert status == 0, output
 
 
+def test_the_tests_write_to_the_disk_in_memory_which_is_gone_afterwards(
+        scratch: Scratch, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("PYTEST_DEBUG_TEMPROOT")     # a gate started by a person has no place of its own for pytest
+    disk = scratch.path.parent / "disk"
+    module = scratch.path / "scripts/testing/memory_disk.py"
+    scratch.commit("scripts/testing/memory_disk.py", module.read_text(encoding="utf-8") + (
+        "\n\nclass Folder(SharedMemoryFolder):\n    def make(self, size):\n        self.folder.mkdir()\n\n\n"
+        f"disk_of_this_machine = lambda: Folder(Path({str(disk)!r}))\n"
+        "free_memory = lambda: LARGEST\nnearly_full = lambda folder: False\n"))
+    _write(scratch.path / "tests/unit/test_new.py",
+           "import os, pathlib, tempfile\n\n\ndef test_new(tmp_path):\n"
+           "    places = f'{tempfile.gettempdir()}\\n{tmp_path}'\n"
+           "    pathlib.Path(os.environ['GATE_CONTROL'], 'places').write_text(places)\n")
+
+    status, output = scratch.gate("--", "tests/unit/test_new.py")
+
+    assert status == 0, output
+    folder, tmp_path = (scratch.control / "places").read_text().splitlines()
+    assert Path(folder) == disk
+    assert Path(tmp_path).is_relative_to(disk.resolve())
+    assert not disk.exists()
+
+
 # ------------------------------------------------------------ one at a time
 
 
@@ -850,7 +1210,7 @@ def test_a_killed_gate_leaves_neither_the_lock_nor_its_tests(scratch: Scratch, n
     _write(scratch.path / "openprogram/value.py", "VALUE = 3\n")
     killed = scratch.start("--", "openprogram/value.py")
     scratch.wait_for("started")
-    group = json.loads((scratch.path.parent / "cache/openprogram-gate/running.json").read_text())["group"]
+    ((group, _started),) = json.loads((scratch.path.parent / "cache/openprogram-gate/running.json").read_text())["groups"]
     killed.send_signal(number)
     killed.communicate(timeout=30)
     if number is signal.SIGTERM:

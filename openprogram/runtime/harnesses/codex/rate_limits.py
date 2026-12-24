@@ -162,10 +162,12 @@ def read(server: Any) -> None:
         _record(home, _replace(home, snapshot))
 
 
-def watch(server: Any) -> None:
-    """Follow a started app-server's plan limits: one read, then its updates."""
+def watch(server: Any) -> threading.Thread:
+    """Follow a started app-server's plan limits: one read, on the thread returned, then its updates."""
     server.listen(listener(_home(server)))
-    threading.Thread(target=read, args=(server,), name="codex-rate-limits", daemon=True).start()
+    reading = threading.Thread(target=read, args=(server,), name="codex-rate-limits", daemon=True)
+    reading.start()
+    return reading
 
 
 __all__ = ["is_plan_family", "listener", "read", "spent_plan", "stored_form", "watch"]

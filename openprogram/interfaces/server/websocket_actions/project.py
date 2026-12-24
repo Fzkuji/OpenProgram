@@ -42,6 +42,7 @@ these handlers only marshal requests and shape JSON.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 import json
 import os
@@ -58,8 +59,9 @@ _log = logging.getLogger(__name__)
 
 
 def _project_dict(p, alive: set[str] | None = None, unarchived: set[str] | None = None,
-                  sids: list[str] | None = None) -> dict:
-    """``sids``: the project's conversations, when the caller has read those of every project."""
+                  sids: list[str] | None = None, same_as: dict[str, str] | None = None) -> dict:
+    """``sids`` and ``same_as``: the project's conversations and the values of all projects,
+    when the caller has read those of every project."""
     if sids is None:
         from openprogram.state.store.project.project_store import conversation_ids
         sids = conversation_ids(p.id)
@@ -72,6 +74,9 @@ def _project_dict(p, alive: set[str] | None = None, unarchived: set[str] | None 
     location_state = "available" if p.is_default else (
         getattr(p, "location_state", "") or "available")
     path_missing = location_state in {"missing", "replaced"}
+    if same_as is None:  # one project's row; a listing asks once for all
+        from openprogram.state.store.project import project_store as _projects
+        same_as = _projects.same_as_by_project()
     logo_file = getattr(p, "logo_file", "") or ""
     logo_version = getattr(p, "logo_version", "") or ""
     logo_url = (
@@ -103,7 +108,17 @@ def _project_dict(p, alive: set[str] | None = None, unarchived: set[str] | None 
         "logo_version": logo_version,
         "description": getattr(p, "description", ""),
         "source_folders": list(getattr(p, "source_folders", []) or []),
+        # Equal on two computers when both have this project; empty when only
+        # this one does. ``same_as_choice`` is what the person set, if anything.
+        "same_as": same_as.get(p.id, ""),
+        "same_as_choice": getattr(p, "same_as_choice", "") or "",
     }
+
+
+async def project_row(p) -> dict:
+    """One project's row for a reply, made off the loop: its ``same_as``
+    depends on the others, so the records of all projects are read."""
+    return await asyncio.to_thread(_project_dict, p)
 
 
 def _session_id_sets() -> tuple[set[str], set[str]]:
@@ -156,6 +171,7 @@ def _projects_snapshot(session_id: str | None, *, local_only: bool = False) -> d
     thread while it took milliseconds alone."""
     try:
         from openprogram.state.store.project import project_store as _projects
+        from openprogram.state.store.project.same_project import same_as_of
         _projects.get_default_project()  # ensure the default label exists
         if _alive_session_ids is _DEFAULT_ALIVE_SESSION_IDS:
             alive, unarchived = _session_id_sets()
@@ -168,7 +184,8 @@ def _projects_snapshot(session_id: str | None, *, local_only: bool = False) -> d
                 unarchived = alive
         registered = _projects.list_projects()
         owned = _projects.conversations_by_project(registered)
-        projects = [_project_dict(p, alive, unarchived, owned.get(p.id, [])) for p in registered]
+        same_as = same_as_of(registered)
+        projects = [_project_dict(p, alive, unarchived, owned.get(p.id, []), same_as) for p in registered]
         current_project_id = None
         if session_id:
             cur = _projects.project_for_session(session_id)
@@ -238,28 +255,51 @@ def _start_queued_reconcile(loop) -> None:
     loop.run_in_executor(None, _reconcile_projects)
 
 
-def _visible_locations() -> dict:
-    """What a listing shows of each project's location: the recorded one."""
+def _visible_records() -> dict:
+    """What a listing shows of each project that the check behind it can change."""
     from openprogram.state.store.project import project_store as _projects
-    return {p.id: (p.path, p.location_state) for p in _projects.list_projects()}
+    same_as = _projects.same_as_by_project()
+    return {p.id: (p.path, p.location_state, same_as[p.id]) for p in _projects.list_projects()}
 
 
 def _reconcile_projects() -> None:
-    """Refresh project locations; tell every client to list again when what
-    a listing shows changed: a folder found moved, deleted or back."""
+    """Refresh project locations and read the projects' Git origins again; tell
+    every client to list again when what a listing shows changed: a folder found
+    moved, deleted or back, or a project that is now the same as another
+    computer's, or no longer."""
     global _reconcile_running
     try:
         from openprogram.state.store.project import project_store as _projects
         from openprogram.state.store.project.location import reconcile_registered_projects
-        before = _visible_locations()
+        from openprogram.interfaces.server.remote_machines.mesh_bridge import refresh_repo_fingerprints
+        before = _visible_records()
         reconcile_registered_projects()
-        if _visible_locations() != before:
+        _projects.refresh_repositories()
+        if _visible_records() != before:
             _projects_changed()
+        refresh_repo_fingerprints()
     except Exception:
         _log.warning("project reconciliation after listing failed", exc_info=True)
     finally:
         with _reconcile_lock:
             _reconcile_running = False
+
+
+def _known_as(cmd: dict, snapshot: dict) -> dict:
+    """The snapshot for a client that names the fields of a project it reads (``fields``).
+
+    With them comes a ``digest`` of what it was sent. A client that sends it
+    back (``known``) is told ``unchanged`` in place of the same projects.
+    """
+    fields = cmd.get("fields")
+    if not isinstance(fields, list) or snapshot["projects"] is None:
+        return snapshot
+    wanted = {"id", *(field for field in fields if isinstance(field, str))}
+    projects = [{name: value for name, value in project.items() if name in wanted} for project in snapshot["projects"]]
+    digest = hashlib.sha256(json.dumps(projects, sort_keys=True, default=str).encode()).hexdigest()[:32]
+    if cmd.get("known") == digest:
+        return {**{name: value for name, value in snapshot.items() if name != "projects"}, "unchanged": True, "digest": digest}
+    return {**snapshot, "projects": projects, "digest": digest}
 
 
 async def handle_list_projects(ws, cmd: dict):
@@ -268,7 +308,7 @@ async def handle_list_projects(ws, cmd: dict):
                                        local_only=cmd.get("local_only") is True)
     await ws.send_text(json.dumps({
         "type": "projects_list",
-        "data": {**snapshot, "session_id": session_id, **request_reference(cmd, "list_projects")},
+        "data": {**_known_as(cmd, snapshot), "session_id": session_id, **request_reference(cmd, "list_projects")},
     }, default=str))
     if snapshot["status"] != "ready":
         return
@@ -305,7 +345,7 @@ async def handle_create_project(ws, cmd: dict):
         try:
             # A folder on another machine is checked there, over its shell: off the loop.
             proj = await asyncio.to_thread(_projects.resolve_project, path, name=name, machine_id=machine_id)
-            proj_dict = await asyncio.to_thread(_project_dict, proj)
+            proj_dict = await project_row(proj)
             ok = True
         except _projects.ProjectStoreError as e:
             error = str(e)
@@ -829,7 +869,7 @@ async def handle_update_project(ws, cmd: dict):
     try:
         project = await asyncio.to_thread(
             projects.update_project, cmd.get("project_id"), cmd.get("patch"))
-        result = {"ok": True, "project": await asyncio.to_thread(_project_dict, project)}
+        result = {"ok": True, "project": await project_row(project)}
     except (projects.ProjectStoreError, ValueError, OSError) as exc:
         result = {"ok": False, "error": str(exc)}
     if result["ok"] and project is not None:
@@ -878,7 +918,7 @@ async def handle_project_operation(ws, cmd: dict):
             raise ValueError(tr("unknown project", "没有这个项目"))
         if action in ("remove_project", "restore_project"):
             project = await asyncio.to_thread(projects.set_project_hidden, project_id, action == "remove_project")
-            result.update(ok=True, project=await asyncio.to_thread(_project_dict, project))
+            result.update(ok=True, project=await project_row(project))
         elif action == "create_project_worktree":
             import threading
             loop = asyncio.get_running_loop()
@@ -901,7 +941,7 @@ async def handle_project_operation(ws, cmd: dict):
                 raise
             finally:
                 _worktree_cancels.pop(project_id, None)
-            result.update(ok=True, project=await asyncio.to_thread(_project_dict, project))
+            result.update(ok=True, project=await project_row(project))
         elif action == "archive_project_chats":
             import time as _time
             from openprogram.interfaces.server.websocket_actions.session.batch import (

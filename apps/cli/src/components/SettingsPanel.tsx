@@ -14,6 +14,7 @@ export interface SettingRow {
   apply: 'live' | 'next_start';
   help?: string;
   /** The Worker's Chinese words for the row. */
+  group_zh?: string;
   label_zh?: string;
   help_zh?: string;
   value?: unknown;
@@ -28,43 +29,12 @@ export interface SettingRow {
   source?: string;
 }
 
-/** The names of the groups in Chinese. */
-export const GROUPS_ZH: Record<string, string> = {
-  Agent: 'Agent',
-  'Agent resources': 'Agent 资源',
-  Backup: '备份',
-  'Computer use': '操作电脑',
-  Documents: '文档',
-  Editor: '编辑器',
-  Execution: '执行',
-  'Harness Models': 'Harness 模型',
-  Harnesses: 'Harness',
-  Hooks: 'Hook',
-  Interface: '界面',
-  Knowledge: '知识库',
-  'MCP server': 'MCP 服务器',
-  Memory: '记忆',
-  Models: '模型',
-  Ports: '端口',
-  Projects: '项目',
-  Providers: '服务商',
-  Recordings: '录制',
-  Research: '深度研究',
-  Sandbox: '沙箱',
-  Search: '搜索',
-  Security: '安全',
-  Sessions: '会话',
-  Storage: '存储',
-  Telemetry: '遥测',
-  Updates: '更新',
-  Voice: '语音',
-};
 const labelOf = (row: SettingRow) => tr(row.label, row.label_zh || row.label);
 const choiceName = (row: SettingRow) => {
   const named = row.choice_labels?.[String(row.value)];
   return named ? tr(named.en, named.zh) : String(row.value);
 };
-const groupOf = (group: string) => tr(group, GROUPS_ZH[group] ?? group);
+const groupOf = (row: SettingRow) => tr(row.group, row.group_zh || row.group);
 
 export const resourceSettingSuffix = (row: SettingRow): string =>
   row.group === 'Agent resources' && row.source
@@ -116,7 +86,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
   const hit = (label: string, group?: string) =>
     !fl || label.toLowerCase().includes(fl) || (group ?? '').toLowerCase().includes(fl);
   // The English words find a row in either language.
-  const vSettings = rows.filter((r) => hit(r.label, r.group) || hit(labelOf(r), groupOf(r.group)));
+  const vSettings = rows.filter((r) => hit(r.label, r.group) || hit(labelOf(r), groupOf(r)));
   const vActions = actions.filter((a) => hit(a.label));
 
   const total = vSettings.length + vActions.length;
@@ -136,7 +106,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
   vSettings.forEach((row, i) => {
     if (row.group !== last) {
       if (lines.length > 0) lines.push({ kind: 'spacer' });
-      lines.push({ kind: 'header', label: groupOf(row.group) });
+      lines.push({ kind: 'header', label: groupOf(row) });
       last = row.group;
     }
     lines.push({ kind: 'setting', row, i });

@@ -32,11 +32,11 @@
 <table class="stack">
 <thead><tr><th scope="col">读取方</th><th scope="col">未同意时</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">agents_md</code>、<code translate="no">project_rules</code>、斜杠命令和智能体的加载器、项目插件</th><td>不使用该文件（<code translate="no">folder_trust.allows</code>）</td></tr>
-<tr><th scope="row">项目技能</th><td>不提供。在“技能”页面建立固定记录，或在查看文件时同意（<code translate="no">folder_trust.agreed_to</code>），技能才生效；建立固定记录也算作同意</td></tr>
+<tr><th scope="row"><code translate="no">agents_md</code>、<code translate="no">project_rules</code>、项目插件</th><td>不使用该文件（<code translate="no">folder_trust.allows</code>）</td></tr>
+<tr><th scope="row">项目的技能、斜杠命令、智能体和输出风格</th><td>不提供（<code translate="no">project_files.refusal</code>）。用户作出决定后才生效：为其文本建立<a href="../security/security-architecture.zh.html#project-files">固定记录</a>、在查看文件时同意，或信任整个文件夹（<code translate="no">folder_trust.agreed_to</code>）。建立固定记录也算作同意。文件夹在此功能推出之前已在使用，或关闭了查看，都不算决定。<code translate="no">--never</code> 和 <code translate="no">--reset</code> 使之前的固定记录失效。查看时不列出输出风格</td></tr>
 <tr><th scope="row">其他智能体的设置文件</th><td>不提供准备 worktree 的命令；它们不会阻止外部智能体启动</td></tr>
 <tr><th scope="row">OpenProgram 自己用 Git 进行的读取（<code translate="no">git_programs.reading</code>）</th><td>不启动 <code translate="no">.git/config</code> 中的监视程序、过滤器或外部差异程序，子模块自己的配置指定了这类程序时，也不检查该子模块内部</td></tr>
-<tr><th scope="row">早期版本的 <code translate="no">.openprogram/settings.json</code></th><td>只在此功能推出之前已使用的文件夹中读取：它可以允许命令</td></tr>
+<tr><th scope="row">早期版本的 <code translate="no">.openprogram/settings.json</code></th><td>只在由 0.9.0 之前的版本写入时才读取，因为它可以允许命令（<a href="../security/security-architecture.zh.html">如何判断</a>）</td></tr>
 <tr><th scope="row">Claude Code</th><td>以 <code translate="no">--setting-sources user --strict-mcp-config</code> 启动，同意后重新启动。已安装的包中的指令文件，以及未查找到的部分，写入它的设置 <code translate="no">claudeMdExcludes</code></td></tr>
 <tr><th scope="row">Codex</th><td>不带指令文件启动；设置或技能等待查看时拒绝该回合</td></tr>
 <tr><th scope="row">其他外部智能体</th><td>拒绝该回合并列出文件名（<code translate="no">harnesses.folder_files.require</code>）：<code translate="no">ExternalTurn</code> 针对会话的文件夹查询，引擎针对它恢复会话所在的文件夹查询</td></tr>

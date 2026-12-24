@@ -17,6 +17,7 @@ it does, asks the person its approvals and keeps the record.
 - **`folder_files.py`** — The files of a folder that an outside agent reads by itself, before it is started or continued there
 - **`handoff.py`** — Which harness thread a turn continues, and the turns that thread has not seen
 - **`host_tools.py`** — OpenProgram's tools for the conversation an outside agent runs, given to that agent
+- **`kept.py`** — What the last Worker read of the outside agents, for the Worker after it
 - **`launch.py`** — How an outside agent's program is started, its message among the arguments
 - **`machine.py`** — An outside agent that runs where the conversation's folder is: on an SSH host or in a WSL distribution
 - **`models.py`** — The outside agents installed on this computer, their sign-in and models (``GET /api/harnesses``)

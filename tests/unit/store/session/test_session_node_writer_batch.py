@@ -4,6 +4,8 @@ from __future__ import annotations
 import copy
 import json
 import random
+import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -185,8 +187,9 @@ def test_no_write_takes_more_than_the_limits_and_others_get_between(make_store, 
     writes.clear()
     between: list[bool] = []
     other = SessionStore(store.root_path)
-    monkeypatch.setattr(session_node_writer.time, "sleep",
-                        lambda _seconds: between.append(other.update_session(SID, title=f"t{len(between)}") or True))
+    # The writer's own ``time``: another thread of this process that sleeps writes nothing here.
+    monkeypatch.setattr(session_node_writer, "time", SimpleNamespace(
+        time=time.time, sleep=lambda _seconds: between.append(other.update_session(SID, title=f"t{len(between)}") or True)))
     # Text outside ASCII and quotes are longer in the record than in memory.
     texts = ["o"] * 450 + ["长" * 20_000] * 30 + ['"' * 30_000] * 30 + ["big" * 300_000]
     SessionNodeWriter(store, SID).append_many(

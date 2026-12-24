@@ -33,7 +33,7 @@ loop._load_agent_profile = lambda agent_id: {"id": agent_id, "system_prompt": ""
 '''
 
 _RUN_MODEL = r"""
-import asyncio, os, threading, time
+import asyncio, multiprocessing, os, threading, time
 from dataclasses import replace
 from pathlib import Path
 from openprogram.programs.applications.browser import tabs
@@ -74,7 +74,9 @@ def _close_now(execution_id):
 
 def _close_later(execution_id):
     def close():
-        time.sleep(2)
+        # In the run's own process, whose exit must not come first; the Worker stays.
+        if multiprocessing.parent_process() is not None:
+            time.sleep(2)
         _close_now("later:" + execution_id)
     threading.Thread(target=close, daemon=True).start()
 

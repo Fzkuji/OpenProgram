@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import stat
 import subprocess
 import sys
@@ -307,6 +308,38 @@ def test_a_moved_file_goes_back_and_a_new_one_goes_away_only_when_asked(store, p
     assert rows["new/b.txt"]["restores"] == str(project / "old/b.txt")
     _rewind("u1", restore_observed=[str(project / "new/a.txt")])
     assert _files(project) == {"old/a.txt": b"moved", "new/b.txt": text + b"and more\n", "made.txt": b"made"}
+
+
+def test_a_file_from_elsewhere_stays_and_one_made_again_does_not(store, project, tmp_path):  # noqa: F811
+    _put(project, {"keep": b"k", "again": b"first\n", "original": b"original\n"})
+    _put(tmp_path, {"outside": b"the only copy\n"})
+    for path in (tmp_path / "outside", project / "original"):
+        os.utime(path, (1_600_000_000, 1_600_000_000))
+    time.sleep(0.1)
+
+    def bring():
+        os.rename(tmp_path / "outside", project / "brought")
+        shutil.copy2(project / "original", project / "copy")
+        _put(project, {"again": b"second\n", "made": b"made\n"})
+    with _turn(store, "u1", "a1", "ROOT"):
+        _command(project, (project / "again").unlink)
+        _command(project, bring)
+    observed = {os.path.basename(row["path"]): (row["action"], row.get("reason")) for row in plan_rewind("s", "u1")["observed"]}
+    assert observed == {"brought": ("skip", "only_copy"), "copy": ("delete", None), "made": ("delete", None),
+                        "again": ("restore", None)}
+
+
+@pytest.mark.skipif(os.name == "nt", reason="a folder has access bits on POSIX only")
+def test_folders_come_back_with_their_access_rights(store, project):  # noqa: F811
+    _put(project, {"open/shared/a": b"a", "open/private/b": b"b"})
+    (project / "open/shared/empty").mkdir()
+    rights = {"open": 0o755, "open/shared": 0o775, "open/private": 0o700, "open/shared/empty": 0o750}
+    for name, mode in rights.items():
+        os.chmod(project / name, mode)
+    with _turn(store, "u1", "a1", "ROOT"):
+        _command(project, lambda: shutil.rmtree(project / "open"))
+    _rewind_all()
+    assert {name: stat.S_IMODE(os.stat(project / name).st_mode) for name in rights} == rights
 
 
 def test_a_name_changed_only_in_case_is_the_same_file(store, project, monkeypatch):  # noqa: F811

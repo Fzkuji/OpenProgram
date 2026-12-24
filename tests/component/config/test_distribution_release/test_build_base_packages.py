@@ -80,23 +80,14 @@ def project(tmp_path: Path) -> dict:
     page.write_text(f'<a href="{dependency.as_uri()}#sha256={digest}">{dependency.name}</a>\n', encoding="utf-8")
     repo = tmp_path / "repo"
     (repo / "scripts" / "release").mkdir(parents=True)
+    # Importing ``openprogram`` installs the layers' ports, so what it loads goes along.
+    loaded = subprocess.run(
+        [sys.executable, "-c", "import sys, openprogram.host._platform.architecture\n"
+         "print(*(m.__file__ for n, m in sys.modules.items() if n.split('.')[0] == 'openprogram' and m.__file__), sep='\\n')"],
+        cwd=ROOT, env={**os.environ, "PYTHONPATH": str(ROOT)}, check=True, capture_output=True, text=True).stdout
     for relative in ("scripts/release/runtime-wheels.py", "scripts/release/product-runtime.json",
                      "scripts/release/trim-runtime.py",
-                     "openprogram/__init__.py", "openprogram/host/__init__.py",
-                     "openprogram/host/_platform/__init__.py", "openprogram/host/_platform/architecture.py",
-                     "openprogram/host/_platform/host_facts.py",
-                     # Importing ``openprogram`` installs the layers' ports.
-                     "openprogram/host/runtime_facts.py",
-                     "openprogram/host/lower_layers.py",
-                     "openprogram/models/__init__.py",
-                     "openprogram/models/lower_layers.py",
-                     "openprogram/models/catalogue_read.py",
-                     "openprogram/models/part_ports.py",
-                     "openprogram/state/__init__.py",
-                     "openprogram/state/facts/host.py",
-                     "openprogram/state/facts/memory.py",
-                     "openprogram/state/facts/model.py",
-                     "openprogram/state/facts/setting_rules.py"):
+                     *(Path(line).relative_to(ROOT) for line in loaded.splitlines())):
         (repo / relative).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(ROOT / relative, repo / relative)
     (repo / "pyproject.toml").write_text(

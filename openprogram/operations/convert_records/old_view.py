@@ -13,6 +13,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from openprogram.state.store.record.old_form import names_in
+
 from .old_log import OldConversation
 
 Node = dict[str, Any]
@@ -248,18 +250,15 @@ def _as_record(value: Any) -> dict[str, Any]:
 def _commits(folder: Path) -> list[dict[str, Any]]:
     """What the context of a request was made of, one file for each turn that kept it. Oldest first."""
     found = []
-    for path in _files(folder / "context" / "commits"):
+    commits = folder / "context" / "commits"
+    for path in (commits / name for name in names_in(commits) if name.endswith(".json")):
         try:
             commit = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+        except ValueError:
             continue
         if isinstance(commit, dict) and commit.get("id"):
             found.append(commit)
     return sorted(found, key=lambda commit: commit.get("created_at") or 0)
-
-
-def _files(folder: Path) -> Iterable[Path]:
-    return sorted(folder.glob("*.json")) if folder.is_dir() else ()
 
 
 __all__ = ["OldView", "Tip", "branch_identity", "edge", "extra_of", "facts", "is_root"]

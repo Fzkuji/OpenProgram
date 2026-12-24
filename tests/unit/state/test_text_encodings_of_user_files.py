@@ -78,7 +78,7 @@ def test_one_unreadable_skill_leaves_the_others(tmp_path, monkeypatch, caplog):
     from openprogram.extensions.skills import loader, tool
 
     _files(tmp_path / "skills", "{}/SKILL.md")
-    monkeypatch.setattr(loader, "_source_dirs", lambda cwd=None: [("user", tmp_path / "skills")])
+    monkeypatch.setattr(loader, "_source_dirs", lambda project=None: [("user", tmp_path / "skills")])
     with caplog.at_level(logging.WARNING):
         found = {skill.name: skill for skill in loader.list_skills()}
     assert set(ENCODINGS) <= set(found) and "broken" not in found
@@ -108,7 +108,7 @@ def test_one_unreadable_agent_file_leaves_the_others(tmp_path):
     from openprogram.runtime.agent_registry import markdown_imports
 
     _files(tmp_path / ".claude" / "agents")
-    found = {spec.name: spec for spec in markdown_imports.list_imports([tmp_path])}
+    found = {spec.name: spec for _file, spec in markdown_imports._in_project(tmp_path)}
     assert set(found) == set(ENCODINGS)
     assert all(spec.description == RULE and spec.system_prompt == RULE for spec in found.values())
 
@@ -120,8 +120,8 @@ def test_plugin_commands_and_output_styles_are_read_the_same_way(tmp_path):
     _files(tmp_path)
     plugin = SimpleNamespace(name="p", manifest=SimpleNamespace(root=tmp_path))
     assert {row["name"]: row["prompt"] for row in loader._md_commands(plugin, ".")} == dict.fromkeys(ENCODINGS, RULE)
-    assert all(output_style._read_style_file(tmp_path / f"{name}.md") == RULE for name in ENCODINGS)
-    assert output_style._read_style_file(tmp_path / "broken.md") is None
+    assert {path.stem: output_style._body(text) for path, text in output_style._style_files(tmp_path)} \
+        == dict.fromkeys(ENCODINGS, RULE)
 
 
 @pytest.mark.parametrize("encoding", ENCODINGS)

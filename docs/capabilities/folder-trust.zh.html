@@ -19,7 +19,7 @@
 <tr><th scope="row">以后再说</th><td>提示在下次启动前不再出现；文件仍不使用</td></tr>
 </tbody>
 </table>
-<p>没有这类文件的文件夹不会询问。此功能推出之前已有的项目保持信任。worktree 按其主文件夹的决定处理。</p>
+<p>没有这类文件的文件夹不会询问。此功能推出之前已有的项目不会询问，其中的文件继续使用；但技能、命令和智能体要等您<a href="#change">逐个信任</a>或信任整个文件夹之后才使用。worktree 按其主文件夹的决定处理。</p>
 
 <h2 id="files">哪些文件</h2>
 <table class="stack fixed">
@@ -32,7 +32,7 @@
 </table>
 <ul>
 <li>在您同意之前，Claude Code 不使用这些文件，照常工作。Codex 不读取指令文件，但它的设置或技能等待您查看时不会启动；其他外部智能体在您决定之前不会启动。对话会说明涉及哪些文件。</li>
-<li>在“技能”页面信任的技能在这里也视为已同意，反之亦然。此功能推出之前已有的项目，其技能仍在“技能”页面等待信任。</li>
+<li>在“技能”页面信任的技能在这里也视为已同意，反之亦然。您逐个信任的命令和智能体也是如此。</li>
 <li>脚本会与引用它的文件一起列出。脚本有改动时会再次询问；在您同意之前，脚本和引用它的文件都不会使用。脚本自身再启动的程序、包自带的命令（例如 <code translate="no">npm run lint</code>）以及数据文件不在检查范围内。</li>
 <li>外部智能体会读取它打开的每个文件夹中的指令文件。OpenProgram 先查找普通文件夹，再查找 <code translate="no">vendor</code>、<code translate="no">build</code> 等文件夹；对于已安装的包（<code translate="no">node_modules</code>、<code translate="no">.venv</code>）中的指令文件，Claude Code 不读取，其他智能体则会在查看中列出。</li>
 <li>查找在约三秒或 3,000 个文件夹后结束。未查找到的部分，Claude Code 同样不读取；对于其他智能体，查看界面会说明文件夹过大，智能体可能会遇到未列出的文件。</li>
@@ -51,8 +51,8 @@
 <tbody>
 <tr><th scope="row">App、浏览器或手机</th><td><strong>项目</strong> → 该项目 → <strong>设置</strong> → <strong>向智能体下达指令或运行程序的文件</strong>；对话中的 <code translate="no">/trust</code>；手机上也可在对话详情的<strong>命令</strong>中更改。<strong>重新查看</strong>会清除之前的决定</td></tr>
 <tr><th scope="row"><a href="../interfaces/tui.zh.html">终端聊天</a></th><td><code translate="no">/trust</code></td></tr>
-<tr><th scope="row">命令行</th><td>在文件夹中运行 <code translate="no">openprogram projects trust</code>；加上 <code translate="no">--yes</code>、<code translate="no">--always</code>、<code translate="no">--never</code> 或 <code translate="no">--reset</code> 则不再提问。<code translate="no">--yes --only FILE</code> 只使用该文件及其脚本，不使用其余文件。<code translate="no">--agent claude-code</code> 会加入外部智能体的文件，<code translate="no">--machine ID /folder</code> 指定另一台机器上的文件夹</td></tr>
-<tr><th scope="row">所有文件夹</th><td><strong>设置</strong> → <strong>权限</strong> → <strong>查看新文件夹中的文件</strong>可以关闭此功能</td></tr>
+<tr><th scope="row">命令行</th><td>在文件夹中运行 <code translate="no">openprogram projects trust</code>；加上 <code translate="no">--yes</code>、<code translate="no">--always</code>、<code translate="no">--never</code> 或 <code translate="no">--reset</code> 则不再提问。<code translate="no">--yes --only FILE</code> 只使用该文件及其脚本，不使用其余文件。<code translate="no">--agent claude-code</code> 会加入外部智能体的文件，<code translate="no">--machine ID /folder</code> 指定另一台机器上的文件夹。查看结果下方列出项目的技能、命令、智能体和<a href="../reference/output-styles.zh.html">输出风格</a>，并注明是否已信任；<code translate="no">openprogram projects trust FILE</code> 显示其中一个文件并询问，<code translate="no">--withdraw</code> 撤回对它的信任</td></tr>
+<tr><th scope="row">所有文件夹</th><td><strong>设置</strong> → <strong>权限</strong> → <strong>查看新文件夹中的文件</strong>可以关闭此功能。技能、命令、智能体和输出风格仍等待您的信任</td></tr>
 </tbody>
 </table>
-<p><code translate="no">openprogram -p</code> 无法提问：它不使用这些文件，并在标准错误中列出它们。在每个文件夹都属于您的电脑上，例如构建服务器，请设置 <code translate="no">OPENPROGRAM_TRUST_FOLDERS=1</code>。聊天渠道和 iPhone 应用没有查看步骤；请先在 App 或浏览器中作出决定。</p>
+<p><code translate="no">openprogram -p</code> 无法提问：它不使用这些文件，并在标准错误中列出它们。在每个文件夹都属于您的电脑上，例如构建服务器，请设置 <code translate="no">OPENPROGRAM_TRUST_FOLDERS=1</code>；要使用某个文件夹中的技能、命令、智能体和输出风格，请在那里运行 <code translate="no">openprogram projects trust --always</code>。聊天渠道和 iPhone 应用没有查看步骤；请先在 App 或浏览器中作出决定。</p>

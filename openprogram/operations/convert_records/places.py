@@ -12,111 +12,46 @@
 """
 from __future__ import annotations
 
-import json
-import os
+import sqlite3
 import time
-from collections.abc import Collection, Iterator
+from collections.abc import Collection
 from pathlib import Path
 from typing import Any
 
-from openprogram.host._platform.filesystem import deep_directory, read_json_or_none, remove_tree, write_json_atomic
+from openprogram.host._platform.filesystem import remove_tree, sync_directory, write_json_atomic
+from openprogram.state.store.record import old_ids
+from openprogram.state.store.record.database import StoreError
+from openprogram.state.store.record.old_form import (
+    DELETED_MESSAGES, PROJECTS, RECOVERY, Look, folders, is_presumed, look, names_in, read_json, there, written)
+from openprogram.state.store.record.old_imports import sources
 from openprogram.state.store.record.record import folder_name
 from openprogram.state.store.session.external_import.model import PROVIDER_TO_AGENT
 
-from .old_log import log_files
-
-PROJECTS = "projects"
 CONVERSATIONS = "conversations"
-_CHATS = "chats"
-_RECOVERY = ".file-recovery"
-_DELETED_MESSAGES = ".deleted-nodes"
 _KEPT_FOR = 24 * 3600
-#: Where a conversation could stand inside the folder of its project.
-_IN_PROJECT = (".openprogram", "sessions")
 
 
-def old_conversations(state: Path) -> dict[str, Path]:
+def old_conversations(state: Path) -> Look:
     """Every conversation of the old form, by id, the one written last first."""
-    projects = state / PROJECTS
-    found: dict[str, Path] = {}
-    written: dict[str, float] = {}
-    recorded = read_json_or_none(projects / ".chats-locations.json")
-    recorded = recorded if isinstance(recorded, dict) else {}
-    for project in _folders(projects):
-        for folder in _folders(project / _CHATS):
-            # A move that was killed can leave a conversation in two projects: the recorded place is the one in use.
-            in_use = Path(str(recorded.get(folder.name) or "")).parts[-3:] == folder.parts[-3:]
-            if (in_use or folder.name not in found) and (logs := log_files(folder)):
-                found[folder.name], written[folder.name] = folder, _written(logs)
-    for id, location in recorded.items():
-        # A path outside this state directory that is no project's own folder is from before it was copied or moved.
-        folder = Path(str(location)).expanduser()
-        if id not in found and folder.parts[-3:-1] == _IN_PROJECT and (logs := log_files(deep_directory(folder))):
-            found[id], written[id] = deep_directory(folder), _written(logs)
-    return dict(sorted(found.items(), key=lambda pair: written[pair[0]], reverse=True))
-
-
-def _folders(folder: Path) -> list[Path]:
-    try:
-        with os.scandir(folder) as entries:
-            return sorted(Path(entry.path) for entry in entries if entry.name[0] != "." and entry.is_dir())
-    except OSError:
-        return []
-
-
-def _written(logs: list[Path]) -> float:
-    return max(path.stat().st_mtime for path in logs)
+    seen = look(state)
+    return seen._replace(found=dict(sorted(seen.found.items(), key=lambda pair: written(pair[1]), reverse=True)))
 
 
 def recovery_of(folder: Path) -> list[Path]:
     """The folders with what a turn's files were before it."""
-    return [path for path in (folder / "file_backups", folder.parent / _RECOVERY / folder.name) if path.is_dir()]
-
-
-def listed(state: Path, waiting: dict[str, Path]) -> list[dict[str, Any]]:
-    """What a list shows of conversations that wait, from what the old list knew."""
-    index = read_json_or_none(state / PROJECTS / ".chats-index.json")
-    index = index if isinstance(index, dict) else {}
-    return [{"id": id, "project_id": folder.parent.parent.name if folder.parent.name == _CHATS else None,
-             **{key: value for key, value in (index.get(id) or {}).items() if value is not None and key != "id"}}
-            for id, folder in waiting.items()]
+    return [path for path in (folder / "file_backups", folder.parent / RECOVERY / folder.name) if there(path) is not None]
 
 
 # -- what was brought in, and what was deleted ----------------------------------
 
 
-def sources(state: Path) -> dict[str, dict[str, Any]]:
-    """The conversations of other agents by ``<agent>:<id>``, as the last program knew them."""
-    folder = state / "imports"
-    ledger = read_json_or_none(folder / "external_sessions.json") or read_json_or_none(folder / "external_sessions.backup.json")
-    found = ledger.get("sources") if isinstance(ledger, dict) else None
-    found = {key: entry for key, entry in found.items() if isinstance(entry, dict)} if isinstance(found, dict) else {}
-    for change in _lines(folder / "external_sessions.journal.jsonl"):
-        key, entry = change.get("key"), change.get("entry")
-        if isinstance(key, str) and isinstance(entry, dict):
-            found[key] = entry
-        elif isinstance(key, str):
-            found.pop(key, None)
+def by_conversation(known: dict[str, dict[str, Any]]) -> dict[str, dict[str, dict[str, Any]]]:
+    """The items of the space ``source`` of each conversation: what it follows, and how far it has read there."""
+    found: dict[str, dict[str, dict[str, Any]]] = {}
+    for key, entry in known.items():
+        if entry.get("session_id"):
+            found.setdefault(entry["session_id"], {})[key] = _how_far(entry)
     return found
-
-
-def _lines(path: Path) -> Iterator[dict[str, Any]]:
-    try:
-        text = path.read_text(encoding="utf-8")
-    except (OSError, ValueError):
-        return
-    for line in text.splitlines():
-        try:
-            value = json.loads(line)
-        except ValueError:
-            continue    # cut off by a kill
-        if isinstance(value, dict):
-            yield value
-
-
-def of_conversation(known: dict[str, dict[str, Any]], id: str) -> dict[str, dict[str, Any]]:
-    """The items of the space ``source``: what a conversation follows, and how far it has read there."""
-    return {key: _how_far(entry) for key, entry in known.items() if entry.get("session_id") == id}
 
 
 #: What the entry of a source keeps (``external_import.followed``). The rest told what had been read; a source
@@ -142,48 +77,89 @@ def threads_of(fields: dict[str, Any]) -> dict[str, dict[str, Any]]:
             for record in records.values() if isinstance(record, dict) and record.get("thread_id")}
 
 
-def carry_deletions(state: Path, known: dict[str, dict[str, Any]], there: Collection[str] = ()) -> int:
-    """Mark in the new form what the owner deleted in the old one, so that nothing brings it back; how many marks are new.
+def carry_deletions(state: Path, known: dict[str, dict[str, Any]], seen: Look) -> dict[str, list[str]]:
+    """Mark in the new form what the owner deleted in the old one, so that nothing brings it back. The new marks: what each
+    conversation followed.
 
-    A deletion wrote its own mark first. One of ``there`` that only the list of imports calls deleted is still in use.
+    A deletion wrote its own mark first. One that only the list of imports calls deleted is gone when it is nowhere to be
+    found, and that is known only when everything could be looked at. When it is found after all, it is in use, and its mark
+    goes again: nothing is ever removed because of such a mark. One whose id another conversation has is marked under the id
+    it would have come in under.
     """
-    marks = state / CONVERSATIONS / ".deleted"
-    gone = {path.name: path for path in (state / PROJECTS / ".deleted").glob("*") if path.is_file()}
-    gone.update({entry["session_id"]: Path() for entry in known.values()
-                 if entry.get("deleted") and entry.get("session_id") and entry["session_id"] not in {*gone, *there}})
-    made = 0
+    root = state / CONVERSATIONS
+    marks = root / ".deleted"
+    for id in seen.found:
+        if is_presumed(root, folder_name(id)):
+            (marks / folder_name(id)).unlink()
+    followed = by_conversation(known)
+    gone = {name: path for name in names_in(state / PROJECTS / ".deleted") if (path := state / PROJECTS / ".deleted" / name).is_file()}
+    if not seen.unseen:
+        gone.update({entry["session_id"]: None for entry in known.values() if entry.get("deleted") and entry.get("session_id")
+                     and entry["session_id"] not in {*gone, *seen.found, *seen.away}})
+    made = {}
     for id, path in gone.items():
-        mark = marks / folder_name(id)
-        if mark.exists() or (state / CONVERSATIONS / mark.name).exists():
+        if path is None and (there(marks / folder_name(id)) is not None or there(root / folder_name(id)) is not None):
             continue
-        deleted = (read_json_or_none(path) or {}) if path.name else {}
+        own = id if path is None else _to_mark(root, id)
+        if own is None:
+            continue
+        deleted = read_json(path) if path else None
         when = deleted.get("deleted_at") if isinstance(deleted, dict) else None
-        marks.mkdir(parents=True, exist_ok=True)
-        write_json_atomic(mark, {
-            "id": id, "deleted": round((when if isinstance(when, (int, float)) else time.time()) * 1000),
-            "sources": of_conversation(known, id), "forked_from": None, "forks": []}, durable=True)
-        made += 1
+        _mark(state, own, followed.get(id, {}), when=when if isinstance(when, (int, float)) else None, **({} if path else {"presumed": True}))
+        made[own] = list(followed.get(id, {}))
     return made
+
+
+def _to_mark(root: Path, id: str) -> str | None:
+    """Under which id a conversation the former program deleted is still to be marked: the one it would come in under.
+    ``None`` when it is marked, when it was converted before it was deleted, or while that cannot be read."""
+    own = id
+    while True:
+        name = folder_name(own)
+        if there(root / ".deleted" / name) is not None and not is_presumed(root, name):
+            if own != id or not old_ids.was_another(root, name):
+                return None
+        elif there(root / name) is None:
+            return own
+        else:
+            try:
+                if not old_ids.has_record(root, own) or old_ids.note_of(root, own) is not None:
+                    return None
+            except (OSError, StoreError, sqlite3.Error):
+                return None
+        own = old_ids.next_id(own)
+
+
+def mark_deleted(state: Path, id: str, sources: dict[str, Any], forks: Collection[str]) -> None:
+    """The mark of a conversation the owner deletes before it was converted. It goes with its old folder."""
+    _mark(state, id, sources, forks)
+    sync_directory(state / CONVERSATIONS / ".deleted")
+
+
+def _mark(state: Path, id: str, sources: dict[str, Any], forks: Collection[str] = (), *, when: float | None = None, **more: Any) -> None:
+    write_json_atomic(state / CONVERSATIONS / ".deleted" / folder_name(id), {
+        "id": id, "deleted": round((time.time() if when is None else when) * 1000), "sources": sources, "forked_from": None,
+        "forks": sorted(forks), **more}, durable=True)
 
 
 def finish_deletion(state: Path, folder: Path) -> None:
     """Remove the old folder of a conversation the owner deleted: the deletion was killed, or came before the conversion."""
     if folder.is_relative_to(state):
-        for path in (folder.parent / _RECOVERY / folder.name, folder):
-            remove_tree(path, ignore_errors=True)       # what is left is tried again at the next step
+        for path in (folder.parent / RECOVERY / folder.name, folder):
+            remove_tree(path, ignore_errors=True)       # what is left goes with the upkeep (`removal.finish_deletions`)
 
 
 def forget_deleted_messages(state: Path) -> int:
     """Remove messages the owner deleted more than 24 hours ago: the old form kept them that long for an undo."""
     before = time.time() - _KEPT_FOR
     removed = 0
-    for conversation in _folders(state / PROJECTS / _DELETED_MESSAGES):
-        for operation in _folders(conversation):
+    for conversation in folders(state / PROJECTS / DELETED_MESSAGES):
+        for operation in folders(conversation):
             if operation.stat().st_mtime < before:
                 remove_tree(operation)
                 removed += 1
     return removed
 
 
-__all__ = ["CONVERSATIONS", "PROJECTS", "carry_deletions", "finish_deletion", "forget_deleted_messages", "listed", "of_conversation",
-           "old_conversations", "recovery_of", "sources", "threads_of"]
+__all__ = ["CONVERSATIONS", "PROJECTS", "by_conversation", "carry_deletions", "finish_deletion", "forget_deleted_messages",
+           "mark_deleted", "old_conversations", "recovery_of", "sources", "threads_of"]

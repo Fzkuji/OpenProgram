@@ -114,7 +114,7 @@
 </tbody>
 </table>
 <p class="note">只计数、不列出：使用 OpenProgram 没有的事件的 hook，例如 Claude Code 的 <code translate="no">SessionEnd</code> 或 Cursor 中关于输入建议的事件，以及类型为 <code translate="no">agent</code> 或 <code translate="no">mcp_tool</code> 的 hook；在这里会放行更多操作的权限规则。</p>
-<p class="note">不读取：快捷键，两边的操作不同；项目的 <code translate="no">.claude/settings.json</code> 中的 hook，它们会对打开该仓库的任何人运行；应用保存在云端的记忆。项目的 <code translate="no">AGENTS.md</code> 或 <code translate="no">CLAUDE.md</code> 和 <code translate="no">.claude/agents</code> 里的子 agent 会在原位置直接读取；与内置 Agent 同名的用它的 id 调用，例如 <code translate="no">md:explorer</code>。</p>
+<p class="note">不读取：快捷键，两边的操作不同；项目的 <code translate="no">.claude/settings.json</code> 中的 hook，它们会对打开该仓库的任何人运行；应用保存在云端的记忆。项目的 <code translate="no">AGENTS.md</code> 或 <code translate="no">CLAUDE.md</code> 和 <code translate="no">.claude/agents</code> 里的子 agent 在<a href="../capabilities/folder-trust.zh.html">你信任它们</a>之后，会在原位置直接读取；与内置 Agent 同名的用它的 id 调用，例如 <code translate="no">md:explorer</code>。</p>
 
 <h2>其他 App 里的对话</h2>
 <p>Codex App 和 Codex CLI、Claude App 的 Code 标签页、DeepSeek Harness、Antigravity（App 和 <code translate="no">agy</code>）、Cursor（编辑器里的智能体对话和 <code translate="no">cursor-agent</code>）、Hermes Agent 里的对话不用导入。</p>

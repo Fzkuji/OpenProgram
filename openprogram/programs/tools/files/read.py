@@ -52,7 +52,7 @@ _DESCRIPTION = (
     "- Word, OpenDocument text and RTF files are read as Markdown lines, presentations (.pptx, .ppt, .odp) as one "
     "block per slide with speaker notes (`offset` and `limit` are SLIDES), workbooks (.xlsx, .xls, .ods) as rows "
     "with each cell's value and formula, then merged ranges, comments and charts (`cells` picks a sheet and range).\n"
-    "- Images (PNG, JPEG, GIF, WebP, BMP, TIFF, AVIF) are shown to you. A large one is scaled down, and the "
+    "- Images (PNG, JPEG, GIF, WebP, BMP, TIFF, AVIF, on macOS HEIC) are shown to you. A large one is scaled down, and the "
     "result says its original size; `region` then shows one part in full size.\n"
     "- Other binary files return type/size metadata and establish the read baseline. Use document tools to inspect their contents."
 )
@@ -427,6 +427,7 @@ def execute(file_path: str,
             def data() -> bytes:
                 with open(native, "rb") as stream:
                     return stream.read()
+
             try:
                 return _read_image(file_path, info.st_size, data, region, warning=outside_warning)
             except OSError as exc:

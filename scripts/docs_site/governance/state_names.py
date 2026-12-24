@@ -56,7 +56,29 @@ class _Scan:
             and isinstance(node.value, ast.Constant) and isinstance(node.value.value, str)}
         self.locals: set[str] = set()
         self.helpers: set[str] = set()
+        self._assignments: list[ast.Assign] = []
+        self._joins: list[ast.BinOp | ast.Call] = []
+        self._returned: dict[ast.AST, list[ast.expr]] = {}  # by function, those of the functions inside it too
+        self._collect(tree, ())
         self._settle()
+
+    def _collect(self, node: ast.AST, functions: tuple[ast.AST, ...]) -> None:
+        """Sort out, in one pass over the tree, the few nodes that the rules below look at."""
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            functions = (*functions, node)
+            self._returned[node] = []
+        elif isinstance(node, ast.Assign):
+            self._assignments.append(node)
+        elif isinstance(node, ast.Call) or isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
+            self._joins.append(node)
+        elif isinstance(node, ast.Return) and node.value is not None:
+            for function in functions:
+                self._returned[function].append(node.value)
+        for name in node._fields:
+            value = getattr(node, name, None)
+            for child in value if isinstance(value, list) else (value,):
+                if isinstance(child, ast.AST) and not isinstance(child, (ast.expr_context, ast.Constant)):
+                    self._collect(child, functions)
 
     def is_state(self, node: ast.AST) -> bool:
         if isinstance(node, ast.Name):
@@ -75,13 +97,12 @@ class _Scan:
     def _settle(self) -> None:
         while True:
             before = len(self.locals) + len(self.helpers)
-            for node in ast.walk(self.tree):
-                if isinstance(node, ast.Assign) and self.is_state(node.value):
+            for node in self._assignments:
+                if self.is_state(node.value):
                     self.locals.update(t.id for t in node.targets if isinstance(t, ast.Name))
-                elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                    returned = [part.value for part in ast.walk(node) if isinstance(part, ast.Return) and part.value is not None]
-                    if len(returned) == 1 and self.is_state(returned[0]):
-                        self.helpers.add(node.name)
+            for function, returned in self._returned.items():
+                if len(returned) == 1 and self.is_state(returned[0]):
+                    self.helpers.add(function.name)
             if len(self.locals) + len(self.helpers) == before:
                 return
 
@@ -91,10 +112,11 @@ class _Scan:
         return self.strings.get(node.id) if isinstance(node, ast.Name) else None
 
     def names(self) -> Iterable[str]:
-        for node in ast.walk(self.tree):
+        for node in self._joins:
             pieces: list[ast.AST] = []
-            if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div) and self.is_state(node.left):
-                pieces = [node.right]
+            if isinstance(node, ast.BinOp):
+                if self.is_state(node.left):
+                    pieces = [node.right]
             elif isinstance(node, ast.Call):
                 if _called_name(node) == "joinpath" and isinstance(node.func, ast.Attribute) and self.is_state(node.func.value):
                     pieces = node.args[:1]

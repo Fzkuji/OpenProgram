@@ -5,6 +5,7 @@ import asyncio
 import io
 import json
 import os
+import sys
 import zipfile
 from pathlib import Path
 from types import SimpleNamespace
@@ -246,7 +247,7 @@ def test_mcp_client_force_sandbox_and_strips_ambient_secrets(tmp_path, monkeypat
     params = MCPClient(cfg)._local_parameters()
     assert params.env["EXPLICIT_VAR"] == "ok"
     assert params.env["HTTP_PROXY"] == "http://127.0.0.1:8888"
-    assert params.env["SYSTEMROOT"] == r"C:\Windows"
+    assert params.env.get("SYSTEMROOT") == (r"C:\Windows" if sys.platform == "win32" else None)
     assert "OPENAI_API_KEY" not in params.env
     assert "ANTHROPIC_API_KEY" not in params.env
 

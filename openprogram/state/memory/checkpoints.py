@@ -19,7 +19,7 @@ TOPIC = "memory.checkpoint"
 
 def mark_pending(root: Path) -> None:
     """Called under the workspace lock before installing the first edit."""
-    from openprogram.state.store.session.files.atomic_file import atomic_write_text
+    from openprogram.host._platform.atomic_file import atomic_write_text
     path = runtime_dir(root) / "manual-checkpoint.json"
     if path.exists():
         return

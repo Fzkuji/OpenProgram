@@ -84,7 +84,7 @@ def dates(memory_dir: Path, units: Iterable[Any]) -> dict[str, str]:
             day = _added_on(memory_dir, topic_path) or today
             for memory_id in ids:
                 known[memory_id] = day
-        from openprogram.state.store.session.files.atomic_file import atomic_write_text
+        from openprogram.host._platform.atomic_file import atomic_write_text
 
         atomic_write_text(
             _path(memory_dir),
@@ -113,7 +113,7 @@ def carry(memory_dir: Path, renamed: dict[str, str]) -> None:
         if not added:
             return
         known.update(added)
-        from openprogram.state.store.session.files.atomic_file import atomic_write_text
+        from openprogram.host._platform.atomic_file import atomic_write_text
 
         atomic_write_text(
             _path(memory_dir),

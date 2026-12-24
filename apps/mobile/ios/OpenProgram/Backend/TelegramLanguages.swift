@@ -35,15 +35,6 @@ enum TelegramLanguages {
         }
         return Int32(hash & 0x3fffffff) + 1
     }()
-
-    /// Whether the phone itself is read in Simplified Chinese.
-    static var phoneReadsChinese: Bool {
-        guard let first = Locale.preferredLanguages.first else {
-            return false
-        }
-        let language = Locale(identifier: first).language
-        return language.languageCode?.identifier == "zh" && language.script?.identifier != "Hant"
-    }
 }
 
 extension TelegramServer {

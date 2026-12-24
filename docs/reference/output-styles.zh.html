@@ -43,7 +43,7 @@ openprogram config set agent.output_style lab-notes</code></pre>
 <tbody>
 <tr><th scope="row">1，最低</th><td>内置</td><td>上表</td></tr>
 <tr><th scope="row">2</th><td>用户</td><td><code translate="no">~/.openprogram/output-styles/&lt;name&gt;.md</code></td></tr>
-<tr><th scope="row">3，优先</th><td>项目</td><td><code translate="no">&lt;cwd&gt;/output-styles/&lt;name&gt;.md</code></td></tr>
+<tr><th scope="row">3，优先</th><td>项目</td><td><code translate="no">&lt;project&gt;/output-styles/&lt;name&gt;.md</code>，用于该项目的对话，并且你已信任这个文件：<code translate="no">openprogram projects trust &lt;file&gt;</code></td></tr>
 </tbody>
 </table>
 <p class="note">YAML frontmatter 会被去掉，所以 <code translate="no">description:</code> 不会到达模型。正文为空的文件被忽略。</p>

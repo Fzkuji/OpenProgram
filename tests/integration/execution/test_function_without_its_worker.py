@@ -17,6 +17,7 @@ from openprogram.runtime.agent import core  # registers the Agent base
 from openprogram.runtime.agent.durable_steps import (
     FunctionSuspended, invoke, step, subprocess_function_execution,
 )
+from openprogram.runtime.execution.function_steps import place_of
 
 
 def first(folder):
@@ -42,7 +43,7 @@ def call(folder):
     seen = [parent_ended(parent)]
     try:
         with subprocess_function_execution(
-            Path(folder, "function.log"), execution_id="run", attempt_id="attempt", generation=0,
+            place_of(folder, "talk", "run"), attempt_id="attempt", generation=0,
             call_key="call", policy="keep_original",
         ):
             ended = invoke(both, "both", (folder,), {})

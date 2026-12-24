@@ -397,6 +397,8 @@ def _watch_session_files(session_id: str) -> Optional[list]:
     # Reading makes the journal and takes it away again, so only another content counts.
     files = [root / RECORD, root / f"{RECORD}-wal"]
     # Two runs of one conversation hold the same watch; it ends with the second.
+    # On Windows a watch keeps the folders above it in their place, and this one is the
+    # conversation's own, so the conversation can still be deleted.
     return [changes.watch(root, RECORDS_TOPIC, names={each.name for each in files}, contents=files,
                           key=lambda _p: session_id)]
 

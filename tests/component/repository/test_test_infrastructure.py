@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import time
 
 import pytest
 
@@ -47,6 +48,64 @@ def test_child_pytest_configuration_drops_an_inherited_git_location() -> None:
         cwd=ROOT, env=env, check=True, capture_output=True, text=True,
     )
     assert result.stdout.strip().splitlines()[-1] == "None None"
+
+
+def test_the_folder_of_a_killed_run_goes_when_its_process_is_gone(tmp_path: Path) -> None:
+    from tests.support.disk_space import remove_folders_of_ended_runs
+
+    runs = tmp_path / "pytest-of-somebody"
+    ended = subprocess.Popen([sys.executable, "-c", ""])
+    ended.wait()
+
+    def run(name: str, process: str | None, age: float = 0) -> Path:
+        (runs / name / "test_x0").mkdir(parents=True)
+        if process is not None:
+            lock = runs / name / ".lock"
+            lock.write_text(process)
+            os.utime(lock, (lock.stat().st_mtime - age,) * 2)
+        return runs / name
+
+    killed = run("pytest-1", str(ended.pid))
+    (killed / "test_x0/sealed").mkdir()
+    (killed / "test_x0/sealed/file").touch()
+    (killed / "test_x0/sealed").chmod(0o555)
+    number_given_out_again = run("pytest-2", str(os.getpid()), age=40 * 86400)
+    cut_off = run("ended-before", None)
+    kept = [run("pytest-3", str(os.getpid())), run("pytest-4", None), run("pytest-5", ""),
+            run("somebody-elses", str(ended.pid))]
+    remove_folders_of_ended_runs(tmp_path)
+    assert not killed.exists() and not number_given_out_again.exists()
+    deadline = time.monotonic() + 20
+    while list(runs.glob("ended-*")) and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert not cut_off.exists()
+    assert sorted(runs.iterdir()) == sorted(kept)
+
+
+def test_what_a_passed_test_wrote_is_removed_and_what_a_failed_one_wrote_stays(tmp_path: Path) -> None:
+    (tmp_path / "conftest.py").write_text(
+        "from tests.support.disk_space import (\n"
+        "    pytest_runtest_logfinish, pytest_runtest_setup, pytest_runtest_teardown, pytest_sessionfinish)\n")
+    (tmp_path / "test_inside.py").write_text(
+        "import pytest\n"
+        "@pytest.mark.parametrize('number', range(30))\n"
+        "def test_writes(tmp_path, number):\n"
+        "    (tmp_path / 'written').write_text(str(number))\n"
+        "    (tmp_path / 'sealed').mkdir()\n"
+        "    (tmp_path / 'sealed/file').touch()\n"
+        "    (tmp_path / 'sealed').chmod(0o555)\n"
+        "    there = {int(path.read_text()) for path in tmp_path.parent.glob('*/written')}\n"
+        "    assert there == {3, *range(max(0, number - 20), number + 1)} - ({3} if number < 3 else set())\n"
+        "    assert number != 3\n")
+    environment = {name: value for name, value in os.environ.items()
+                   if not name.startswith("PYTEST_") and name != "OPENPROGRAM_TEST_ORDINARY_TMPDIR"}
+    done = subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-c", os.devnull, "--rootdir", str(tmp_path),
+         "--confcutdir", str(tmp_path), f"--basetemp={tmp_path / 'base'}", str(tmp_path)],
+        cwd=tmp_path, capture_output=True, text=True, timeout=60, env={**environment, "PYTHONPATH": str(ROOT)})
+    assert "1 failed, 29 passed" in done.stdout, done.stdout + done.stderr
+    # pytest also keeps a link to the newest folder of each name.
+    assert {path.parent.resolve().name for path in (tmp_path / "base").glob("*/sealed")} == {"test_writes_3_0"}
 
 
 def _guard(tmp_path: Path):

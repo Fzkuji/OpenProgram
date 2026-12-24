@@ -1,13 +1,16 @@
 Settings lists the rows this app has something behind: Devices (the paired
 computers), OpenProgram Settings (OpenProgramPeerHooks), and Telegram's own
 settings. Telegram's rows for a profile photo, a username, My Profile, Saved
-Messages, Recent Calls, Chat Folders and its support pages are left out;
-nothing here stands behind them. An agent's profile leaves out Report: the
+Messages, Recent Calls, Chat Folders, Notifications and Sounds and its support
+pages are left out; nothing here stands behind them, and nothing sends this
+phone a notification. Its tab has no menu of accounts, as there is one, and no
+key opens Saved Messages. An agent's profile leaves out Report: the
 agents are the person's own. A project's or topic's info adds Turn Settings,
 Changes and Files via OpenProgramPeerHooks, and leaves out Group Settings
 unless the account may change the group's info: the account runs a project's
-topics, and its members, rights and name are the computer's. Nothing else
-differs from Telegram's files.
+topics, and its members, rights and name are the computer's. With several
+computers paired, a project's info lists those it is on. A chat has no address on the web, so its info
+shows no link and no QR code of one. Nothing else differs from Telegram's files.
 
 --- a/Sources/PeerInfoSettingsItems.swift
 +++ b/Sources/PeerInfoSettingsItems.swift
@@ -52,7 +55,7 @@ differs from Telegram's files.
      // Premium from the settings data's own account peer, which rebuilds these rows: `context.isPremium` follows it later,
      // so a purchase made here would leave Contacts' row out while the tab bar already swapped Contacts for News.
      var isAccountPremium = context.isPremium
-@@ -257,8 +238,9 @@
+@@ -257,19 +238,11 @@
      items[.shortcuts]!.append(PeerInfoScreenDisclosureItem(id: 3, label: .text(devicesLabel), text: presentationData.strings.Settings_Devices, icon: PresentationResourcesSettings.devices, action: {
          interaction.openSettings(.devices)
      }))
@@ -63,8 +66,19 @@ differs from Telegram's files.
 +        interaction.openSettings(.openProgramSettings)
      }))
      
-     let notificationsWarning: Bool
-@@ -356,15 +338,6 @@
+-    let notificationsWarning: Bool
+-    if let settings = data.globalSettings {
+-        notificationsWarning = shouldDisplayNotificationsPermissionWarning(status: settings.notificationAuthorizationStatus, suppressed:  settings.notificationWarningSuppressed)
+-    } else {
+-        notificationsWarning = false
+-    }
+-    items[.advanced]!.append(PeerInfoScreenDisclosureItem(id: 0, label: notificationsWarning ? .badge("!", presentationData.theme.list.itemDestructiveColor) : .none, text: presentationData.strings.Settings_NotificationsAndSounds, icon: PresentationResourcesSettings.notifications, labelAccessibilityText: notificationsWarning ? presentationData.strings.VoiceOver_TabBar_AttentionRequired : nil, action: {
+-        interaction.openSettings(.notificationsAndSounds)
+-    }))
+     items[.advanced]!.append(PeerInfoScreenDisclosureItem(id: 1, text: presentationData.strings.Settings_PrivacySettings, icon: PresentationResourcesSettings.security, action: {
+         interaction.openSettings(.privacyAndSecurity)
+     }))
+@@ -356,15 +329,6 @@
          }
      }
      
@@ -82,7 +96,15 @@ differs from Telegram's files.
      for section in SettingsSection.allCases {
 --- a/Sources/PeerInfoProfileItems.swift
 +++ b/Sources/PeerInfoProfileItems.swift
-@@ -612,11 +612,7 @@
+@@ -49,6 +49,7 @@
+     case balances
+     case permissions
+     case peerInfoTrailing
++    case computers
+     case peerSettings
+     case peerMembers
+     case channelMonoforum
+@@ -612,11 +613,7 @@
                      }))
                  }
                  
@@ -95,7 +117,66 @@ differs from Telegram's files.
                                  
                  if let verification = (data.cachedData as? CachedUserData)?.verification {
                      let attributedPrefix = NSMutableAttributedString(string: "  ")
-@@ -876,9 +872,11 @@
+@@ -644,7 +641,6 @@
+         }
+     } else if case let .channel(channel) = data.peer {
+         let ItemUsername = 1
+-        let ItemUsernameInfo = 2
+         let ItemAbout = 3
+         let ItemAdmins = 6
+         let ItemMembers = 7
+@@ -655,49 +651,7 @@
+         let ItemCommunity = 12
+         
+         if let _ = data.threadData {
+-            let mainUsername: String
+-            if let addressName = channel.addressName {
+-                mainUsername = addressName
+-            } else {
+-                mainUsername = "c/\(channel.id.id._internalGetInt64Value())"
+-            }
+-            
+-            var threadId: Int64 = 0
+-            if case let .replyThread(message) = chatLocation {
+-                threadId = message.threadId
+-            }
+-            
+-            let linkText = "https://t.me/\(mainUsername)/\(threadId)"
+-            
+-            items[currentPeerInfoSection]!.append(
+-                PeerInfoScreenLabeledValueItem(
+-                    id: ItemUsername,
+-                    label: presentationData.strings.Channel_LinkItem,
+-                    text: linkText,
+-                    textColor: .accent,
+-                    icon: .qrCode,
+-                    action: { _, progress in
+-                        interaction.openUsername(linkText, true, progress)
+-                    }, longTapAction: { sourceNode in
+-                        interaction.openPeerInfoContextMenu(.link(customLink: linkText), sourceNode, nil)
+-                    }, linkItemAction: { type, item, _, _, progress in
+-                        if case .tap = type {
+-                            if case let .mention(username) = item {
+-                                interaction.openUsername(String(username.suffix(from: username.index(username.startIndex, offsetBy: 1))), false, progress)
+-                            }
+-                        }
+-                    }, iconAction: {
+-                        interaction.openQrCode()
+-                    }, requestLayout: { animated in
+-                        interaction.requestLayout(animated)
+-                    }
+-                )
+-            )
+-            if let _ = channel.addressName {
+-                
+-            } else {
+-                items[currentPeerInfoSection]!.append(PeerInfoScreenCommentItem(id: ItemUsernameInfo, text: presentationData.strings.PeerInfo_PrivateShareLinkInfo))
+-            }
++            // A chat has no address on the web, so no link and no QR code of it stand here.
+         } else {
+             if let mainUsername = channel.addressName {
+                 var additionalUsernames: String?
+@@ -876,9 +830,11 @@
                      case .group:
                          settingsTitle = presentationData.strings.Group_Info_Settings
                      }
@@ -107,7 +188,7 @@ differs from Telegram's files.
                  }
                  
                  if channel.hasPermission(.manageDirect), let personalChannel = data.personalChannel {
-@@ -971,6 +969,28 @@
+@@ -971,7 +927,50 @@
                  interaction.openMemberContextMenu(member, node, gesture)
              }, openStories: { sourceView in
                  interaction.performMemberAction(member, .openStories(sourceView: sourceView))
@@ -120,6 +201,27 @@ differs from Telegram's files.
 +        if case let .replyThread(message) = chatLocation {
 +            threadId = message.threadId
 +        }
++        if threadId == nil, let computers = OpenProgramPeerHooks.projectComputers?(peer.id), !computers.isEmpty {
++            let zh = OpenProgramPeerHooks.isChinese?() == true
++            items[.computers]!.append(PeerInfoScreenHeaderItem(id: 95010, text: zh ? "电脑" : "COMPUTERS"))
++            for (index, computer) in computers.enumerated() {
++                items[.computers]!.append(PeerInfoScreenLabeledValueItem(
++                    id: 95011 + index,
++                    context: context,
++                    label: "\(computer.name) · \(computer.state)",
++                    text: computer.folder,
++                    textBehavior: .multiLine(maxLines: 3, enabledEntities: []),
++                    action: !computer.hasChoice ? nil : { _, _ in
++                        if let navigationController = interaction.getController()?.navigationController as? NavigationController {
++                            OpenProgramPeerHooks.openProjectComputer?(context, navigationController, peer.id, computer.id)
++                        }
++                    },
++                    requestLayout: { animated in
++                        interaction.requestLayout(animated)
++                    }
++                ))
++            }
++        }
 +        if let summary = OpenProgramPeerHooks.chatSummary?(peer.id, threadId) {
 +            let zh = OpenProgramPeerHooks.isChinese?() == true
 +            if summary.isTopic {
@@ -128,14 +230,15 @@ differs from Telegram's files.
 +                    interaction.openSettings(.chatTurnSettings)
 +                }))
 +            }
-+            items[.peerSettings]!.append(PeerInfoScreenDisclosureItem(id: 95002, label: summary.changes.isEmpty ? .none : .text(summary.changes), text: zh ? "改动" : "Changes", icon: PresentationResourcesSettings.dataAndStorage, action: {
++            items[.peerSettings]!.append(PeerInfoScreenDisclosureItem(id: 95002, label: summary.changes.isEmpty ? .none : .text(summary.changes), text: zh ? "改动" : "Changes", icon: PresentationResourcesSettings.recentActions, action: {
 +                interaction.openSettings(.chatChanges)
-+            }))
-+            items[.peerSettings]!.append(PeerInfoScreenDisclosureItem(id: 95003, label: .none, text: zh ? "文件" : "Files", icon: PresentationResourcesSettings.chatFolders, action: {
-+                interaction.openSettings(.chatFiles)
              }))
++            items[.peerSettings]!.append(PeerInfoScreenDisclosureItem(id: 95003, label: .none, text: zh ? "文件" : "Files", icon: PresentationResourcesSettings.files, action: {
++                interaction.openSettings(.chatFiles)
++            }))
          }
      }
+     
 --- a/Sources/PeerInfoScreen.swift
 +++ b/Sources/PeerInfoScreen.swift
 @@ -202,6 +202,10 @@
@@ -149,6 +252,161 @@ differs from Telegram's files.
  }
  
  enum PeerInfoReportType {
+@@ -283,6 +287,7 @@
+     var customStatusData: (PeerInfoStatusData?, PeerInfoStatusData?, CGFloat?)
+     let customStatusPromise = Promise<(PeerInfoStatusData?, PeerInfoStatusData?, CGFloat?)>((nil, nil, nil))
+     var customStatusDisposable: Disposable?
++    private var computersDisposable: Disposable?
+ 
+     var refreshMessageTagStatsDisposable: Disposable?
+     
+@@ -2631,7 +2636,16 @@
+             strongSelf.customStatusData = value
+             if let (layout, navigationHeight) = strongSelf.validLayout {
+                 strongSelf.containerLayoutUpdated(layout: layout, navigationHeight: navigationHeight, transition: .immediate)
++            }
++        })
++
++        // The computers of a project, as they connect and as projects are put together.
++        self.computersDisposable = (OpenProgramComputers.changed
++        |> deliverOnMainQueue).startStrict(next: { [weak self] _ in
++            guard let self, let (layout, navigationHeight) = self.validLayout else {
++                return
+             }
++            self.containerLayoutUpdated(layout: layout, navigationHeight: navigationHeight, transition: .immediate)
+         })
+ 
+         self.refreshMessageTagStatsDisposable = context.engine.messages.refreshMessageTagStats(peerId: peerId, threadId: chatLocation.threadId, tags: [.video, .photo, .gif, .music, .voiceOrInstantVideo, .webPage, .file, .polls]).startStrict()
+@@ -2786,6 +2800,7 @@
+         self.refreshMessageTagStatsDisposable?.dispose()
+         self.forumTopicNotificationExceptionsDisposable?.dispose()
+         self.translationStateDisposable?.dispose()
++        self.computersDisposable?.dispose()
+         self.copyProtectionTooltipController?.dismiss()
+         self.expiringStoryListDisposable?.dispose()
+         self.postingAvailabilityDisposable?.dispose()
+@@ -5200,7 +5215,7 @@
+                             let link = "tg://settings/\(item.id)"
+                             let items: [ContextMenuItem] = [
+                                 .action( ContextMenuActionItem(
+-                                    text: "Copy Link",
++                                    text: self.presentationData.strings.Conversation_ContextMenuCopyLink,
+                                     icon: { theme in
+                                         return generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Link"), color: theme.contextMenu.primaryColor)
+                                     },
+@@ -6819,8 +6834,6 @@
+             |> deliverOnMainQueue).startStrict(next: { [weak self] value in
+                 self?.accountsAndPeersValue = value
+             })
+-            
+-            self.tabBarItemContextActionType = .always
+             
+             let notificationsFromAllAccounts = self.context.sharedContext.accountManager.sharedData(keys: [ApplicationSpecificSharedDataKeys.inAppNotificationSettings])
+             |> map { sharedData -> Bool in
+@@ -7378,75 +7391,12 @@
+         for account in other {
+             self.controllerNode.switchToAccount(id: account.0.account.id)
+             break
+-        }
+-    }
+-    
+-    override public func tabBarItemContextAction(sourceView: ContextExtractedContentContainingView, gesture: ContextGesture) {
+-        guard let (maybePrimary, other) = self.accountsAndPeersValue, let primary = maybePrimary else {
+-            return
+-        }
+-        
+-        let strings = self.presentationData.strings
+-        
+-        var items: [ContextMenuItem] = []
+-        items.append(.action(ContextMenuActionItem(text: strings.Settings_AddAccount, icon: { theme in
+-            return generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Add"), color: theme.contextMenu.primaryColor)
+-        }, action: { [weak self] _, f in
+-            guard let strongSelf = self else {
+-                return
+-            }
+-            strongSelf.controllerNode.openSettings(section: .addAccount)
+-            f(.dismissWithoutContent)
+-        })))
+-        
+-        
+-        //let avatarSize = CGSize(width: 28.0, height: 28.0)
+-        
+-        items.append(.custom(AccountPeerContextItem(context: self.context, account: self.context.account, peer: primary.1, action: { _, f in
+-            f(.default)
+-        }), true))
+-        
+-        /*items.append(.action(ContextMenuActionItem(text: primary.1.displayTitle(strings: strings, displayOrder: presentationData.nameDisplayOrder), icon: { _ in nil }, iconSource: ContextMenuActionItemIconSource(size: avatarSize, signal: peerAvatarCompleteImage(account: primary.0.account, peer: primary.1, size: avatarSize)), action: { _, f in
+-            f(.default)
+-        })))*/
+-        
+-        if !other.isEmpty {
+-            items.append(.separator)
+         }
+-        
+-        for account in other {
+-            let id = account.0.account.id
+-            items.append(.custom(AccountPeerContextItem(context: self.context, account: account.0.account, peer: account.1, action: { [weak self] _, f in
+-                guard let strongSelf = self else {
+-                    return
+-                }
+-                strongSelf.controllerNode.switchToAccount(id: id)
+-                f(.dismissWithoutContent)
+-            }), true))
+-            /*items.append(.action(ContextMenuActionItem(text: account.1.displayTitle(strings: strings, displayOrder: presentationData.nameDisplayOrder), badge: account.2 != 0 ? ContextMenuActionBadge(value: "\(account.2)", color: .accent) : nil, icon: { _ in nil }, iconSource: ContextMenuActionItemIconSource(size: avatarSize, signal: peerAvatarCompleteImage(account: account.0.account, peer: account.1, size: avatarSize)), action: { [weak self] _, f in
+-                guard let strongSelf = self else {
+-                    return
+-                }
+-                strongSelf.controllerNode.switchToAccount(id: id)
+-                f(.dismissWithoutContent)
+-            })))*/
+-        }
+-        
+-        let controller = makeContextController(presentationData: self.presentationData, source: .reference(SettingsTabBarContextReferenceContentSource(controller: self, sourceView: sourceView)), items: .single(ContextController.Items(content: .list(items))), recognizer: nil, gesture: gesture)
+-        self.context.sharedContext.mainWindow?.presentInGlobalOverlay(controller)
+     }
+     
+     public var keyShortcuts: [KeyShortcut] {
+         if self.isSettings {
+-            return [
+-                KeyShortcut(
+-                    input: "0",
+-                    modifiers: [.command],
+-                    action: { [weak self] in
+-                        self?.controllerNode.openSettings(section: .savedMessages)
+-                    }
+-                )
+-            ]
++            return []
+         } else {
+             return [
+                 KeyShortcut(
+@@ -7509,26 +7459,6 @@
+     }
+ }
+ 
+-final class SettingsTabBarContextReferenceContentSource: ContextReferenceContentSource {
+-    let keepInPlace: Bool = true
+-    
+-    private let controller: ViewController
+-    private let sourceView: ContextExtractedContentContainingView
+-    
+-    init(controller: ViewController, sourceView: ContextExtractedContentContainingView) {
+-        self.controller = controller
+-        self.sourceView = sourceView
+-    }
+-    
+-    func transitionInfo() -> ContextControllerReferenceViewInfo? {
+-        return ContextControllerReferenceViewInfo(
+-            referenceView: self.sourceView.contentView,
+-            contentAreaInScreenSpace: mainWindowScreenBounds,
+-            actionsPosition: .top
+-        )
+-    }
+-}
+-
+ func getUserPeer(engine: TelegramEngine, peerId: EnginePeer.Id) -> Signal<EnginePeer?, NoError> {
+     return engine.data.get(TelegramEngine.EngineData.Item.Peer.Peer(id: peerId))
+     |> mapToSignal { peer -> Signal<EnginePeer?, NoError> in
 --- a/Sources/PeerInfoScreenSettingsActions.swift
 +++ b/Sources/PeerInfoScreenSettingsActions.swift
 @@ -307,6 +307,37 @@

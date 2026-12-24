@@ -10,7 +10,7 @@ Sources merged into one registry (low → high priority; later wins):
   L5 project   — <project>/.openprogram/commands/**/*.md
 
 ``<project>`` is the folder of the conversation's project, which every read
-takes as ``project=``: its command files and its trusted skills are added for
+takes as ``project=``: its trusted command files and its trusted skills are added for
 that call. The Worker's own folder is never read.
 
 Every front-end reads this one table — there is no second command

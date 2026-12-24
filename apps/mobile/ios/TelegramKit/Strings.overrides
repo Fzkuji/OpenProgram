@@ -4,20 +4,93 @@
 "DialogList.Title" = "Projects";
 "Contacts.TabTitle" = "Agents";
 "Contacts.Title" = "Agents";
+"DialogList.SearchSectionDialogs" = "Projects and Agents";
+"Bot.GroupStatusReadsHistory" = "agent";
 "Bot.GenericBotStatus" = "agent";
+/* A chat folder is a computer, a tab over the projects. */
+"ChatList.EmptyChatListFilterTitle" = "No projects yet";
+"ChatList.EmptyChatListFilterText" = "This computer has sent no project.";
+"ChatList.FolderAllChats" = "All Projects";
 /* Devices lists the computers this phone is paired with, and links another
    by the code the computer shows (Backend/TelegramComputers.swift). */
 "AuthSessions.HeaderInfo" = "Link a computer running OpenProgram by scanning a QR code.";
-"AuthSessions.AddDevice.ScanInstallInfo" = "In OpenProgram on the computer, open Settings → Devices → Add device to get the QR code";
-/* Uploads larger than TelegramFiles.limit (32 MB) are refused. */
-"Conversation.UploadFileTooLarge" = "File could not be sent, because it is larger than 32 MB.\n\nYou can send as many files as you like, but each must be smaller than 32 MB.";
+"AuthSessions.AddDevice.ScanInstallInfo" = "In OpenProgram on the computer, open Settings → Devices → Add device → Phone or tablet to get the QR code";
+"AuthSessions.LinkDesktopDevice" = "Add Computer";
+"AuthSessions.CurrentSession" = "THIS PHONE";
+"AuthSessions.OtherSessions" = "COMPUTERS";
+"AuthSessions.TerminateSession" = "Remove Computer";
+"AuthSessions.View.TerminateSession" = "Remove Computer";
+"AuthSessions.TerminateOtherSessions" = "Remove All Computers";
+"AuthSessions.TerminateOtherSessionsHelp" = "Their conversations leave this phone and stay on the computers.";
+"AuthSessions.AddedDeviceTitle" = "Computer Added";
+/* What TelegramUploads takes: 32 MB a file, 20 files and 64 MB a message. */
+"Conversation.UploadFileTooLarge" = "File could not be sent, because it is larger than 32 MB.\n\nOne message carries up to 20 files of 32 MB each, 64 MB together.";
+"Chat.AttachmentLimitReached" = "One message carries up to 20 files.";
 "Attachment.FilesIntro" = "Send and receive files of any type, up to 32 MB\nin size each, access them instantly\non your paired computer.";
 "Attachment.MediaAccessText" = "Share photos and videos of up to 32 MB each.";
 "Attachment.MediaAccessStoryText" = "Share photos and videos of up to 32 MB each.";
-/* A project's header counts its sessions instead of Telegram's group members. */
-"Conversation.StatusMembers_0" = "%@ sessions";
-"Conversation.StatusMembers_1" = "1 session";
-"Conversation.StatusMembers_2" = "2 sessions";
-"Conversation.StatusMembers_3_10" = "%@ sessions";
-"Conversation.StatusMembers_many" = "%@ sessions";
-"Conversation.StatusMembers_any" = "%@ sessions";
+/* A project's header counts its chats instead of Telegram's group members. */
+"Conversation.StatusMembers_0" = "%@ chats";
+"Conversation.StatusMembers_1" = "1 chat";
+"Conversation.StatusMembers_2" = "2 chats";
+"Conversation.StatusMembers_3_10" = "%@ chats";
+"Conversation.StatusMembers_many" = "%@ chats";
+"Conversation.StatusMembers_any" = "%@ chats";
+/* A topic is a chat. */
+"Chat.MessageHeaderBotNewThread" = "New Chat";
+"Chat.MessageContinueLastThread" = "Continue Last Chat";
+"Chat.NewThreadInfo.Title" = "New Chat";
+"Chat.NewThreadInfo.Text" = "Type any message to start a new chat.";
+"Chat.NavigationNoTopics" = "You have no unread chats";
+"ChatList.MaxThreadPinsFinalText_1" = "Sorry, you can't pin more than %@ chats to the top. Unpin some that are currently pinned.";
+"ChatList.MaxThreadPinsFinalText_any" = "Sorry, you can't pin more than %@ chats to the top. Unpin some that are currently pinned.";
+"Chat.ContextViewAsTopics" = "View as Chats";
+"Chat.CreateTopic" = "New Chat";
+"GroupInfo.Title" = "Project Info";
+"ChatList.Search.FilterTopics" = "Chats";
+"DialogList.SearchSectionTopics" = "Chats";
+"ChatList.SelectedTopics_1" = "%@ Chat Selected";
+"ChatList.SelectedTopics_any" = "%@ Chats Selected";
+"CreateTopic.CreateTitle" = "New Chat";
+"CreateTopic.EditTitle" = "Edit Chat";
+"CreateTopic.EnterTopicTitle" = "ENTER CHAT TITLE";
+"CreateTopic.SelectTopicIcon" = "SELECT CHAT ICON";
+"ChatList.DeleteTopicConfirmationText" = "This will delete the chat with all its messages";
+"ChatList.DeleteTopicConfirmationAction" = "Delete Chat";
+"ChatList.DeleteTopicsAlert.Title_1" = "Delete Chat?";
+"ChatList.DeleteTopicsAlert.Title_any" = "Delete %@ Chats?";
+"ChatList.DeleteTopicsAlert.Text_1" = "This will delete the chat and all its messages.";
+"ChatList.DeleteTopicsAlert.Text_any" = "This will delete the chats and all their messages.";
+"ChatList.DeleteThreadsConfirmation_any" = "Delete %@ Chats";
+"ChatList.DeletedThreads_1" = "Deleted 1 chat";
+"ChatList.DeletedThreads_any" = "Deleted %@ chats";
+"Undo.DeletedTopic" = "Chat Deleted";
+"Chat.EmptyTopicPlaceholder.Text" = "Send the first message to\nstart this chat.";
+"ChatList.EmptyTopicsTitle" = "No chats here yet";
+"ChatList.EmptyTopicsCreate" = "New Chat";
+"ChatList.EmptyTopicsDescription" = "Tap New Chat to start one.";
+"Group.Status" = "project";
+"PeerInfo.TopicNotificationExceptions_1" = "There is [1 chat]() that is listed as exception.";
+"PeerInfo.TopicNotificationExceptions_any" = "There are [%d chats]() that are listed as exceptions.";
+"EmojiSearch.SearchTopicIconsPlaceholder" = "Search Chat Icons";
+"Chat.GenericForuThreadStatus" = "chat";
+"Notification.ForumTopicCreated" = "Chat created";
+"Notification.ForumTopicRenamed" = "Chat renamed to \"%1$@\"";
+"Notification.ForumTopicRenamedAuthor" = "%1$@ renamed the chat to \"%2$@\"";
+"Chat.NextUnreadTopicSwipeProgress" = "Pull up to go to the next chat";
+"Chat.NextUnreadTopicSwipeAction" = "Release to go to the next chat";
+"ShareMenu.SelectTopic" = "Select chat";
+/* Files an agent gives stay on its computer. An agent is a private chat, a project a group. */
+"Notifications.PrivateChats" = "Agents";
+"Notifications.GroupChats" = "Projects";
+"AutoDownloadSettings.Contacts" = "Agents";
+"AutoDownloadSettings.GroupChats" = "Projects";
+"AutoDownloadSettings.TypeContacts" = "Agents";
+"AutoDownloadSettings.TypeGroupChats" = "Projects";
+"ClearCache.ClearDescription" = "All media stays on your computers and can be downloaded again if you need it.";
+"StorageManagement.DescriptionCleared" = "All media can be downloaded again from your computers if you need it.";
+"StorageManagement.SectionsDescription" = "All media stays on your computers and can be downloaded again if you need it.";
+"StorageManagement.AutoremoveDescription" = "Photos, videos and other files that you have **not accessed** during this period will be removed from this device to save disk space.";
+/* Misspelled in Telegram's own. */
+"Settings.SaveToCameraRollInfo" = "Automatically save all new photos and videos from these chats to your Camera Roll.";
+"Settings.PauseMusicOnRecording" = "Pause Music While Recording";

@@ -174,7 +174,7 @@ def register(app) -> None:
         fields.update({key: None for key in reset})
         if "sandbox_enabled" in fields:
             from openprogram.interfaces.server.rbac import authorize_ws_action
-            if not authorize_ws_action(request.scope, "set_sandbox")[0]:
+            if not (await asyncio.to_thread(authorize_ws_action, request.scope, "set_sandbox"))[0]:
                 return JSONResponse(content={"error": "forbidden"}, status_code=403)
         def save():
             db = default_db()

@@ -3,10 +3,12 @@ from __future__ import annotations
 import asyncio
 import datetime as dt
 import ipaddress
+import shutil
 import socket
 import ssl
 import threading
 
+import certifi
 import httpx
 import pytest
 from cryptography import x509
@@ -14,7 +16,9 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import NameOID
 
+from openprogram.host.security import safe_http
 from openprogram.host.security.safe_http import (
+    ManagedHTTPTransport,
     OutboundSecurityConfig,
     SafeAsyncClient,
     SafeClient,
@@ -322,3 +326,20 @@ def test_safe_async_client_rejects_unmanaged_direct_transports():
 def test_security_config_rejects_caller_owned_ssl_context(context):
     with pytest.raises(TypeError, match="CA bundle path"):
         OutboundSecurityConfig(ca_bundle=context)
+
+
+def test_transports_that_trust_the_same_certificates_share_a_context(tmp_path):
+    def contexts(**security):
+        with ManagedHTTPTransport(next(iter(safe_http.CONSUMER_REGISTRY)), security=OutboundSecurityConfig(**security)) as transport:
+            return transport._ssl_context, transport._direct_ssl_context
+
+    first = contexts()
+    assert contexts() == first
+    assert (first[0] is first[1]) is not safe_http._HTTP2_AVAILABLE, "HTTP/2 is offered by a context of its own"
+    bundle = tmp_path / "bundle.pem"
+    shutil.copyfile(certifi.where(), bundle)
+    own = contexts(ca_bundle=str(bundle))
+    assert contexts(ca_bundle=str(bundle)) == own and own[0] is not first[0]
+    with open(bundle, "a") as stream:
+        stream.write("\n")
+    assert contexts(ca_bundle=str(bundle))[0] is not own[0], "a changed bundle is read again"

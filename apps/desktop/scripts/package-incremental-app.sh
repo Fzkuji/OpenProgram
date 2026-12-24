@@ -72,7 +72,8 @@ if has python; then
   mv "$frontend" "$work_dir/frontend"
   [[ ! -d "$cli_dist" ]] || mv "$cli_dist" "$work_dir/cli-dist"
   "$python_bin" -I "$repo_root/scripts/release/remove-stale-openprogram-packages.py" "$python_bin"
-  "$uv_bin" pip install --offline --python "$python_bin" --strict \
+  # Without the cache, where uv would keep every built wheel, unpacked, for good.
+  "$uv_bin" pip install --offline --no-cache --python "$python_bin" --strict \
     --break-system-packages --no-deps --force-reinstall "$wheel"
   rm -rf "$frontend"
   mv "$work_dir/frontend" "$frontend"

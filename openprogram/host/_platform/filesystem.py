@@ -846,6 +846,37 @@ def open_append(path):
     return open(msvcrt.open_osfhandle(handle, os.O_APPEND | O_BINARY), "ab", buffering=0)
 
 
+def made_ns(path, info: os.stat_result) -> int | None:
+    """When the file at ``path``, whose stat is ``info``, was made, or None where nothing says so.
+
+    Python's stat has that time on macOS and Windows. On Linux only the call
+    ``statx`` has it, and a file system may not record it.
+    """
+    made = getattr(info, "st_birthtime_ns", None)
+    if made is None and (seconds := getattr(info, "st_birthtime", None)) is not None:
+        made = int(seconds * 1e9)
+    return _statx_made_ns(path, info.st_ino) if made is None and _sys.platform == "linux" else made
+
+
+def _statx_made_ns(path, inode: int) -> int | None:
+    import ctypes
+    import struct
+
+    try:
+        statx = ctypes.CDLL(None).statx
+    except (OSError, AttributeError):
+        return None  # A C library from before 2018.
+    at_fdcwd, no_follow, made = -100, 0x100, 0x800
+    answer = ctypes.create_string_buffer(256)
+    if statx(at_fdcwd, os.fsencode(path), no_follow, ctypes.c_uint(made), answer) != 0:
+        return None
+    # struct statx: the fields that were filled in, the inode, and the time as seconds and nanoseconds.
+    filled, = struct.unpack_from("=I", answer, 0)
+    found, = struct.unpack_from("=Q", answer, 32)
+    seconds, nanoseconds = struct.unpack_from("=qI", answer, 80)
+    return seconds * 10**9 + nanoseconds if filled & made and found == inode else None
+
+
 def is_link_metadata(info) -> bool:
     """Recognize POSIX links and Windows directory junction/reparse entries."""
     import stat
@@ -871,9 +902,12 @@ def is_directory_link(path) -> bool:
     return getattr(info, "st_reparse_tag", 0) == stat.IO_REPARSE_TAG_MOUNT_POINT
 
 
-def walk(folder):
-    """``os.walk`` from the top that enters no link; Python's own enters every Windows junction."""
-    for current, folders, files in os.walk(folder, followlinks=False):
+def walk(folder, *, onerror=None):
+    """``os.walk`` from the top that enters no link; Python's own enters every Windows junction.
+
+    ``onerror`` gets the ``OSError`` of a folder that cannot be listed; without it that folder is passed over.
+    """
+    for current, folders, files in os.walk(folder, onerror=onerror, followlinks=False):
         folders[:] = [name for name in folders if not is_directory_link(os.path.join(current, name))]
         yield current, folders, files
 
@@ -910,7 +944,7 @@ def link_directory(target, link) -> None:
         raise
 
 
-def copy_tree(source, target, *, moved_to=None, independent: bool = False) -> None:
+def copy_tree(source, target, *, moved_to=None, independent: bool = False, ignore=None, copy_function=None) -> None:
     """Copy a folder to ``target``, which does not exist yet; a link in it is copied as a link.
 
     ``shutil.copytree`` with ``symlinks=True`` copies what a Windows junction
@@ -923,7 +957,8 @@ def copy_tree(source, target, *, moved_to=None, independent: bool = False) -> No
     With ``independent`` no write below the copy reaches a folder outside it on
     Windows: a link that leaves ``source`` becomes a copy of what it names,
     made once however many links name it, and a dangling one is left out.
-    POSIX keeps every link as it is written.
+    POSIX keeps every link as it is written. ``ignore`` and ``copy_function``
+    are those of ``shutil.copytree``.
     """
     import shutil
     from pathlib import Path
@@ -931,7 +966,7 @@ def copy_tree(source, target, *, moved_to=None, independent: bool = False) -> No
     # Unchanged on POSIX; on Windows files at any depth open.
     source, target = deep_directory(source), deep_directory(target)
     if _sys.platform != "win32":
-        shutil.copytree(source, target, symlinks=True)
+        shutil.copytree(source, target, symlinks=True, ignore=ignore, copy_function=copy_function or shutil.copy2)
         return
     links: list[tuple[str, str]] = []  # A link, and the place of its copy below ``target``.
 
@@ -942,8 +977,10 @@ def copy_tree(source, target, *, moved_to=None, independent: bool = False) -> No
 
     def copy_folder(folder: str, place: str) -> None:
         def leave_out(current, names):
-            left = set()
+            left = set() if ignore is None else set(ignore(current, names))
             for name in names:
+                if name in left:
+                    continue
                 path = os.path.join(current, name)
                 if is_directory_link(path):
                     if os.path.islink(path) and (not independent or stays_inside(path, folder)):
@@ -954,7 +991,8 @@ def copy_tree(source, target, *, moved_to=None, independent: bool = False) -> No
                     left.add(name)  # A link leads to a folder that holds the copy itself.
             return left
 
-        shutil.copytree(folder, os.path.join(target, place), symlinks=True, ignore=leave_out)
+        shutil.copytree(folder, os.path.join(target, place), symlinks=True, ignore=leave_out,
+                        copy_function=copy_function or shutil.copy2)
 
     copy_folder(os.fspath(source), "")
     # Path compares names without regard to case, as Windows does.
@@ -1033,9 +1071,11 @@ def _make_junction(folder: str, link) -> None:
 
 
 def remove_tree(path, *, ignore_errors: bool = False) -> None:
-    """Remove owned directories, retrying read-only Windows Git objects."""
+    """Remove owned directories, also with read-only Windows Git objects and with folders nobody may write to."""
     import shutil
     import stat
+
+    refused = []
 
     def onexc(operation, filename, error):
         try:
@@ -1050,12 +1090,44 @@ def remove_tree(path, *, ignore_errors: bool = False) -> None:
             if not ignore_errors:
                 raise
             return
+        if os.name == "posix" and not refused and isinstance(error, PermissionError):
+            raise _Refused from error
         if not ignore_errors:
             raise error
 
     # Passing ignore_errors to shutil would bypass the read-only recovery callback.
     # Files past MAX_PATH below ``path`` go too (:func:`deep_directory`).
-    shutil.rmtree(deep_directory(path) if os.name == "nt" else path, onexc=onexc)
+    path = deep_directory(path) if os.name == "nt" else path
+    try:
+        shutil.rmtree(path, onexc=onexc)
+    except _Refused:
+        # A file goes when its folder may be written to: caches of modules and results of builds take that away.
+        refused.append(path)
+        _open_folders(path)
+        shutil.rmtree(path, onexc=onexc)
+
+
+class _Refused(Exception):
+    """A folder that is removed does not let its content go."""
+
+
+def _open_folders(folder) -> None:
+    """Let the owner list and change ``folder`` and every folder in it. No link is followed."""
+    import stat
+
+    todo = [os.fspath(folder)]
+    while todo:
+        current = todo.pop()
+        try:
+            mode = os.lstat(current).st_mode
+            if not stat.S_ISDIR(mode):
+                continue
+            if mode & 0o700 != 0o700:
+                os.chmod(current, stat.S_IMODE(mode) | 0o700)
+            with os.scandir(current) as entries:
+                todo += [entry.path for entry in entries if entry.is_dir(follow_symlinks=False)]
+        except OSError:
+            continue    # removing it says what is wrong
 
 
 def discard_folder(folder, removed) -> None:

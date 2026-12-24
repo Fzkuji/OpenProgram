@@ -14,7 +14,9 @@ from pathlib import Path
 from fastapi import Request
 from fastapi.responses import JSONResponse
 
-from openprogram.host._platform.filesystem import deep_directory, filesystem_path, name_kept_by_windows
+from openprogram.host._platform.filesystem import (
+    deep_directory, filesystem_path, name_kept_by_windows,
+)
 from openprogram.state.files.text_encoding import read_text
 
 from .project_scope import refuse_limited, requested_project
@@ -156,22 +158,22 @@ def _create(body: dict) -> JSONResponse:
     # Allow hierarchical names like "research/literature/survey".
     segments = [seg for seg in raw.split("/") if seg]
     if not segments or any(
-        seg.startswith(".") or "\\" in seg or name_kept_by_windows(seg) != seg for seg in segments
-    ):
+            seg.startswith(".") or "\\" in seg or name_kept_by_windows(seg) != seg for seg in segments):
         return JSONResponse(content={"error": "invalid name"}, status_code=400)
     name = "/".join(segments)
     # A skill made in the UI belongs to this instance, not to whatever
     # folder the server process happens to run in.
     skill_md = user_dir() / Path(*segments) / "SKILL.md"
-    written = deep_directory(user_dir()) / Path(*segments) / "SKILL.md"  # past MAX_PATH too
-    if written.exists() or _named(name, None) is not None:
+    folder = deep_directory(skill_md.parent)
+    if (folder / "SKILL.md").exists() or _named(name, None) is not None:
         return JSONResponse(content={"error": "skill already exists"}, status_code=409)
-    written.parent.mkdir(parents=True, exist_ok=True)
+    folder.mkdir(parents=True, exist_ok=True)
     fm_lines = ["---", f"name: {name}", f'description: "{body.get("description", "")}"']
     if category := body.get("category", ""):
         fm_lines.append(f"category: {category}")
     fm_lines.append("---")
-    written.write_text("\n".join(fm_lines) + "\n\n" + (body.get("body") or ""), encoding="utf-8")
+    text = "\n".join(fm_lines) + "\n\n" + (body.get("body") or "")
+    (folder / "SKILL.md").write_text(text, encoding="utf-8", newline="")
     _emit("skills:changed", {"name": name})
     return JSONResponse(content={"ok": True, "path": str(skill_md)})
 
@@ -227,7 +229,7 @@ def _trust(request: Request, name: str, body: dict) -> JSONResponse:
     whose text differs from the version installed. ``sha256`` is of the
     text they were shown: when the file has changed since, nothing is
     trusted (409). ``{"trusted": false}`` takes the trust back."""
-    from openprogram.extensions.skills.trust import pinned, trust, withdraw
+    from openprogram.extensions.skills.trust import may_open, pinned, trust, withdraw
 
     project, error = requested_project(request, str(body.get("project_id") or ""), scope="projects:write")
     if error is not None:
@@ -248,7 +250,7 @@ def _trust(request: Request, name: str, body: dict) -> JSONResponse:
         )
     (trust if want else withdraw)(s)
     _emit("skills:changed", {"name": name})
-    return JSONResponse(content={"name": name, "trusted": want})
+    return JSONResponse(content={"name": name, "trusted": may_open(s)})
 
 
 def register(app):
@@ -405,11 +407,10 @@ def register(app):
         _emit("skills:changed", {"installed": installed})
         return JSONResponse(content={"installed": installed})
 
-    # Before the route of the skill itself, whose ``{name:path}`` takes the rest.
+    # Before the route of the skill itself, whose name takes slashes and would match this path too.
     @app.get("/api/skills/{name:path}/file")
-    def get_skill_file(
-        name: str, request: Request, path: str | None = None, project_id: str = "", source: str = "",
-    ):
+    def get_skill_file(name: str, request: Request, path: str | None = None,
+                       project_id: str = "", source: str = ""):
         """Read a single companion file under a skill's directory (e.g.
         ``references/foo.md``). Path is sandboxed to the skill dir. Without
         ``path`` the address is that of a skill whose last folder is ``file``."""
@@ -493,7 +494,7 @@ def register(app):
     @app.delete("/api/skills/{name:path}")
     def delete_skill_endpoint(name: str, request: Request, project_id: str = "", source: str = ""):
         from openprogram.extensions.skills.loader import delete_files
-        from openprogram.extensions.skills.trust import withdraw
+        from openprogram.extensions.skills.trust import forget
         if (refused := refuse_limited(request)) is not None:
             return refused
         project, error = requested_project(request, project_id, scope="projects:write")
@@ -513,7 +514,7 @@ def register(app):
 
             end_schedule(s.leaf)
         delete_files(s)
-        withdraw(s)
+        forget(s)
         _emit("skills:changed", {"name": name})
         return JSONResponse(content={"ok": True})
 

@@ -56,7 +56,7 @@ def test_a_command_that_fails_says_so_in_that_language() -> None:
         raise ValueError("no such thing")
 
     class Resolved:
-        command_name, raw_args, local_handler = "broken", "", staticmethod(fails)
+        kind, command_name, raw_args, local_handler = "local", "broken", "", staticmethod(fails)
 
     with language.speaking("zh"):
         assert local_commands.run(Resolved, "s1").text == "/broken 失败：ValueError: no such thing"

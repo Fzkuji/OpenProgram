@@ -447,7 +447,7 @@ def _all_sessions(db: Any) -> list[dict[str, Any]]:
     offset = 0
     while True:
         page = db.list_sessions(limit=SESSION_PAGE, offset=offset,
-                               include_archived=True)
+                               include_archived=True, with_record=True)
         if not page:
             return rows
         for row in page:

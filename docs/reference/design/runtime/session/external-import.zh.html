@@ -102,6 +102,7 @@
 <tr><th scope="row">在这里彻底清除</th><td>用户彻底清除的消息不会回来，整体比较来源的每一轮时也一样。清除时连同它带来的 id 一起删掉，所以改按提问时间或所在位置识别，而且不算作来源丢掉的轮次</td></tr>
 <tr><th scope="row">原地更正</th><td>id 相同或消息相同（应用不给 id 时，提问时间相同也算）、但内容变了的轮次（结果来晚了、去掉了凭据、换了工具名），逐个部分更正。从中去掉的文字，之后不在对话的任何文件里。轮次的显示规则变了时，每个对话在下次读取来源时整体比较一次</td></tr>
 <tr><th scope="row">只有走了另一条路才分支</th><td>来源改写最后一轮，或者丢掉最后几轮，都不产生分支。回退后又继续的来源产生一条分支，从两边都有的最后一轮开始</td></tr>
+<tr><th scope="row">可能属于旧对话</th><td>某个尚无记录的对话可能在跟进该来源时，来源等待（<a href="conversation-conversion.zh.html#waiting">旧对话的转换</a>）。从 id 或最后写入时间即可判断时，期间不读取它；之后的检查把它导入</td></tr>
 <tr><th scope="row">在这里删除</th><td>在这里删掉的对话，App 里还有也不会回来：它在 <code translate="no">.deleted</code> 里的标记列出它的来源，包括它自己的引擎跑过的会话，之后的同步跳过它们。<code translate="no">openprogram sessions import</code> 可以按要求把它带回来</td></tr>
 <tr><th scope="row">这里归档或取消归档</th><td>由 <code translate="no">harnesses.sync_archive</code> 控制，<code translate="no">runtime/harnesses/archive_sync.py</code> 将归档状态反向同步给 Codex（<code translate="no">thread/archive</code> / <code translate="no">thread/unarchive</code>）、Antigravity App（运行中走 <code translate="no">UpdateConversation</code>）、Claude Desktop（空闲时改 <code translate="no">local_*.json</code>）和 DeepSeek Harness（空闲时改 <code translate="no">workspace.json</code>）；CLI、Cursor 与 Hermes 仅保留本地归档。延后的同步在全量检查时重试</td></tr>
 <tr><th scope="row">在 OpenProgram 回收站里</th><td>在第三方 Harness 里移到回收站的会话由这次移动归档，恢复之前同步不再导入、也不跟随它（<a href="../../integrations/third-party-harnesses.zh.html#manage">管理会话</a>）。</td></tr>

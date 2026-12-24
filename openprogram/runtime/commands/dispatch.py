@@ -16,6 +16,7 @@ from typing import Any, Optional
 
 from openprogram.host.language import tr
 
+from . import loader as _loader
 from . import registry as _reg
 from . import template as _tpl
 
@@ -23,7 +24,7 @@ from . import template as _tpl
 @dataclass
 class InvokeResult:
     ok: bool
-    kind: str = ""                       # "prompt" | "local" | "error"
+    kind: str = ""                       # "prompt" | "local" | "mcp_prompt" | "untrusted" | "error"
     rendered: str = ""                   # populated when kind == "prompt"
     context: str = "inline"              # "inline" | "fork"
     agent: str = "general-purpose"
@@ -71,6 +72,8 @@ def invoke(
         project = current_folder(session_id)
     spec = _reg.resolve(head, project=project)
     if spec is None:
+        if project is not None and (why := _loader.refusal(head, Path(project))) is not None:
+            return InvokeResult(ok=False, kind="untrusted", error=why, source="project", command_name=head)
         return InvokeResult(
             ok=False, kind="error",
             error=tr(f"unknown command: /{head}", f"没有命令 /{head}"),

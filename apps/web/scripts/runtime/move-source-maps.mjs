@@ -8,8 +8,9 @@
  * `.map`, with a copy of the file. A character position a long frame reports
  * can then be mapped (`openprogram performance report`). Release packages
  * copy only `out/`, so they carry no maps. Chunks are named by their
- * content, so maps of earlier builds stay until they are
- * {@link KEEP_DAYS} days old: a week's log still finds its maps.
+ * content, so maps of earlier builds stay for {@link KEEP_DAYS} days after a
+ * build replaced them: a week's log still finds its maps. The time of a file is
+ * the last moment its chunk belonged to the newest build.
  *
  * On Windows, Turbopack leaves the absolute path of a module the React Compiler
  * changed as it is. Such a source gets the name it has on other systems:
@@ -19,7 +20,7 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameS
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 
-export const KEEP_DAYS = 30;
+export const KEEP_DAYS = 8;
 
 /** The last line of a script or a style that has a map. */
 const MAP_COMMENT = /\n(?:\/\/# sourceMappingURL=([^\s*]+)|\/\*# sourceMappingURL=([^\s*]+)\s*\*\/)\s*$/;
@@ -53,6 +54,8 @@ export function moveSourceMaps(out, maps, { now = Date.now(), keepDays = KEEP_DA
   const absolute = absoluteSources(repository);
   let moved = 0;
   const seconds = now / 1000;
+  const kept = walk(maps).map((path) => ({ path, at: statSync(path).mtimeMs }));
+  const newest = kept.reduce((latest, { at }) => Math.max(latest, at), 0);
   const move = (map, file) => {
     const copy = join(maps, relative(out, file));
     const target = `${copy}.map`;
@@ -70,6 +73,12 @@ export function moveSourceMaps(out, maps, { now = Date.now(), keepDays = KEEP_DA
   }
   // A script that names no map (Next's polyfills for old browsers).
   for (const map of walk(out)) if (map.endsWith(".map")) move(map, map.slice(0, -".map".length));
+  // What the build before this one made was served until now. A second less keeps the two builds apart.
+  if (moved) {
+    for (const { path, at } of kept) {
+      if (at === newest && statSync(path).mtimeMs < now - 1000) utimesSync(path, seconds - 1, seconds - 1);
+    }
+  }
   let removed = 0;
   const oldest = now - keepDays * 86_400_000;
   for (const path of walk(maps)) {

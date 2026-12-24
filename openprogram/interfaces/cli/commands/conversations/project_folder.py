@@ -173,12 +173,16 @@ _KINDS = {"instructions": "instructions to the agent", "command": "slash command
 _PARTIAL = "The folder is too large to be looked through completely: the agent may come upon a file that is not listed here."
 
 
+#: Whatever holds for the others: ``state.safeguards.project_files``.
+_EXCEPT = " Skills, commands, agents and output styles are used once you trust them."
+
+
 def _standing(review) -> str:
     if review.by == "setting":
-        return "New folders are not reviewed (setting tools.review_new_folders); the files of every folder are used."
+        return "New folders are not reviewed (setting tools.review_new_folders); the files of every folder are used." + _EXCEPT
     if review.state == "all":
         return "The files of this folder are used" + (
-            "; it was in use before files were reviewed." if review.by == "update" else ", later ones too.")
+            "; it was in use before files were reviewed." + _EXCEPT if review.by == "update" else ", later ones too.")
     if review.state == "off":
         return "None of the files this folder brings is used."
     if review.agreed or review.declined:

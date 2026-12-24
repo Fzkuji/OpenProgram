@@ -11,6 +11,7 @@ from scripts.docs_site import check as entry
 from scripts.docs_site import nav
 from scripts.docs_site.governance import format_checks, policy
 from scripts.docs_site.governance.model import ERROR, Finding, Scope
+from tests.support.copies import copy_checkouts, prepared
 
 GOOD = '<title>T</title>\n<meta name="description" content="d">\n<h1>T</h1>\n<p>x</p>\n'
 ZH = '<title>甲</title>\n<meta name="description" content="乙">\n<h1>甲</h1>\n<p>丙</p>\n'
@@ -26,9 +27,8 @@ def write(root: Path, rel: str, text: str) -> None:
     (root / rel).write_text(text, encoding='utf-8')
 
 
-@pytest.fixture
-def repo(tmp_path, monkeypatch):
-    root = tmp_path / 'repo'
+def _build_repo(folder: Path) -> None:
+    root = folder / 'repo'
     root.mkdir()
     git(root, 'init', '-q', '-b', 'dev')
     git(root, 'config', 'user.email', 't@t')
@@ -40,6 +40,12 @@ def repo(tmp_path, monkeypatch):
     write(root, 'code.py', '')
     git(root, 'add', '-A')
     git(root, 'commit', '-qm', 'x')
+
+
+@pytest.fixture
+def repo(tmp_path, monkeypatch):
+    copy_checkouts(prepared(_build_repo)[0], tmp_path)
+    root = tmp_path / 'repo'
     monkeypatch.setattr(nav, 'TAB_SECTIONS', {'start': [('S', '甲', ['start/a.html', 'start/b.html'])]})
     monkeypatch.setattr(policy, 'PROTOTYPE_PAGES', frozenset())
     monkeypatch.setattr(entry, 'default_checks',

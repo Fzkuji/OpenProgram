@@ -95,12 +95,20 @@ class ChatCommand(TypedDict):
     peer: NotRequired[str]
 
 
+class ServerHost(TypedDict):
+    # Permanent: of this OpenProgram, and of the computer it and other profiles run on ("" unknown).
+    id: str
+    machine: str
+    name: str
+    system: str
+
+
 class ServerIdentity(TypedDict):
     name: str
     version: str
     protocol: int
     capabilities: list[str]
-    host: dict[str, Any]
+    host: ServerHost
 
 
 class FirstRead(TypedDict):

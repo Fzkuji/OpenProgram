@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "openprogram"
-version = "1.15.15"
+version = "1.16.1"
 description = "OpenProgram: Self-Programming AI Agent Framework"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -361,6 +361,7 @@ markers = [
     "sandbox: tests that require the host sandbox implementation",
     "live: tests that require external services, network access, or credentials",
     "macos: tests that require macOS system tools",
+    "much_disk: tests that write more than about 300 MB, which a disk in memory has no room for",
 ]
 addopts = "-m 'not live and not browser' --strict-markers --strict-config"
 xfail_strict = true

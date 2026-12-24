@@ -13,6 +13,7 @@ from scripts.docs_site import build, check as entry, checklang, hook_status, nav
 from scripts.docs_site.governance import acknowledgements, content_checks, corpus, format_checks, policy
 from scripts.docs_site.governance.model import ERROR, WARNING, Finding, Scope
 from scripts.testing import affected_tests
+from tests.support.copies import copy_checkouts, prepared
 
 ROOT = Path(__file__).resolve().parents[4]
 HEAD = '<title>T</title>\n<meta name="description" content="d">\n<meta name="covers" content="none">\n<h1>T</h1>\n'
@@ -45,9 +46,8 @@ def page(body: str = '<p>x</p>\n') -> str:
     return HEAD + body
 
 
-@pytest.fixture
-def repo(tmp_path, monkeypatch):
-    root = tmp_path / 'repo'
+def _build_repo(folder: Path) -> None:
+    root = folder / 'repo'
     root.mkdir()
     git(root, 'init', '-q', '-b', 'dev')
     git(root, 'config', 'user.email', 't@t')
@@ -55,6 +55,12 @@ def repo(tmp_path, monkeypatch):
     write(root, {'docs/start/a.html': page(), 'docs/start/a.zh.html': ZH, 'docs/start/b.html': page(),
                  'docs/start/b.zh.html': ZH, 'code.py': 'x = 1\n'})
     commit(root)
+
+
+@pytest.fixture
+def repo(tmp_path, monkeypatch):
+    copy_checkouts(prepared(_build_repo)[0], tmp_path)
+    root = tmp_path / 'repo'
     monkeypatch.setattr(nav, 'TAB_SECTIONS', {'start': [('S', '甲', [
         'start/a.html', 'start/b.html', 'start/c.html', 'start/n.html'])]})
     monkeypatch.setattr(policy, 'PROTOTYPE_PAGES', frozenset())
@@ -641,7 +647,7 @@ def test_docs_tool_failure_is_labelled_and_need_not_block(tmp_path, monkeypatch,
 
 
 def _hooks_repo(repo: Path) -> Path:
-    for name in ('pre-commit', 'pre-push', 'post-merge', 'install.sh'):
+    for name in ('pre-commit', 'commit-msg', 'pre-push', 'post-merge', 'install.sh'):
         (repo / 'scripts/git-hooks').mkdir(parents=True, exist_ok=True)
         shutil.copy2(ROOT / 'scripts/git-hooks' / name, repo / 'scripts/git-hooks' / name)
     commit(repo)

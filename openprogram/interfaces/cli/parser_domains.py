@@ -76,13 +76,16 @@ def add_core_domain_commands(sub) -> tuple[argparse.ArgumentParser, ...]:
     p_proj_prepare.add_argument("path", nargs="?", default=None, help="The folder (default: this one)")
 
     p_proj_trust = proj_sub.add_parser(
-        "trust", help="Review the files of a folder that instruct the agent or run programs, and say whether they are used")
-    p_proj_trust.add_argument("path", nargs="?", default=None, help="The folder (default: this one)")
+        "trust", help="Review the files of a folder that instruct the agent or run programs, and say whether they are used; "
+                      "or show one file (skill, command, Agent, output style) and trust it")
+    p_proj_trust.add_argument("path", nargs="?", default=None,
+                              help="The folder, or one file of a project (default: this folder)")
     p_trust_answer = p_proj_trust.add_mutually_exclusive_group()
     p_trust_answer.add_argument("--yes", dest="answer", action="store_const", const="files", default="", help="Use the files as they are now")
     p_trust_answer.add_argument("--always", dest="answer", action="store_const", const="always", help="Use every file, later ones too")
     p_trust_answer.add_argument("--never", dest="answer", action="store_const", const="off", help="Use none and do not ask")
     p_trust_answer.add_argument("--reset", dest="answer", action="store_const", const="reset", help="Forget the answer and ask again")
+    p_trust_answer.add_argument("--withdraw", action="store_true", help="Take the trust in the file back")
     p_proj_trust.add_argument("--only", action="append", default=None, metavar="FILE",
                               help="With --yes: use this file (repeatable) and leave the others out")
     p_proj_trust.add_argument("--agent", default="", metavar="HARNESS", help="Also the files an outside agent reads there, such as claude-code or codex")

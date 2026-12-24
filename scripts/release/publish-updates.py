@@ -35,7 +35,8 @@ about 5 calls. See docs/reference/design/distribution/automatic-updates.html.
 from __future__ import annotations
 
 import argparse
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager, nullcontext, suppress
 import json
 import os
 from pathlib import Path
@@ -50,6 +51,7 @@ import time
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
+from openprogram.host._platform import locking  # noqa: E402
 from openprogram.host._platform.runtime_layout import Layout  # noqa: E402
 from openprogram.host.security import http_proxy  # noqa: E402
 from openprogram.operations.self_update.official import channel as channels  # noqa: E402
@@ -70,6 +72,8 @@ RELEASE_BODY = (
 )
 EXIT_REFUSED = 3
 _RELEASE_HOME = Path.home() / ".openprogram-release"
+#: Without a write for this long, a folder in ``out/`` belongs to no running publisher.
+CUT_OFF_SECONDS = 86400
 
 
 class Failed(RuntimeError):
@@ -80,6 +84,59 @@ def _state() -> Path:
     path = Path(os.environ.get("OPENPROGRAM_UPDATES_HOME") or _RELEASE_HOME / "updates").expanduser().resolve()
     path.mkdir(parents=True, exist_ok=True)
     return path
+
+
+@contextmanager
+def _publishing() -> Iterator[None]:
+    """Hold the publisher's folder: one publisher works at a time, the next one waits.
+
+    Both would write the same store, and publish the same sequence number.
+    """
+    state = _state()
+    with open(state / "publishing.lock", "a+b") as lock:
+        try:
+            locking.flock(lock.fileno(), locking.LOCK_EX | locking.LOCK_NB)
+        except BlockingIOError:
+            print("updates: another publisher is at work; waiting until it ends", file=sys.stderr, flush=True)
+            locking.flock(lock.fileno(), locking.LOCK_EX)
+        _clear(state)
+        yield
+
+
+def _clear(state: Path) -> None:
+    """Remove what publishers that were cut off left in ``out/``, up to 3 GB each, and idle toolchains.
+
+    A publisher from an older checkout takes no lock, so a folder goes only when
+    nothing was written in it for longer than any upload lasts.
+    """
+    layout = Layout(state / "store" / "runtime")
+    left = [path for path in (state / "out").glob("*") if time.time() - _last_written(path) > CUT_OFF_SECONDS]
+    for path in (*left, *(layout.toolchain / name for name in retention.idle_toolchain(layout))):
+        _remove(path)
+
+
+def _last_written(path: Path) -> float:
+    times = [0.0]
+    for entry in (path, *path.rglob("*")):
+        with suppress(OSError):  # its publisher just removed it
+            times.append(entry.lstat().st_mtime)
+    return max(times)
+
+
+def _remove(path: Path) -> None:
+    for left in remove_tree(path):
+        print(f"updates: {left} could not be removed; a later run tries it again", file=sys.stderr)
+
+
+@contextmanager
+def _out(name: str) -> Iterator[Path]:
+    """The folder of one publication under ``out/``: it begins without one, and leaves none behind."""
+    path = _state() / "out" / name
+    _remove(path)
+    try:
+        yield path
+    finally:
+        _remove(path)
 
 
 def _signing_key(path: str | None = None) -> bytes:
@@ -160,8 +217,6 @@ def _frontend(commit: str) -> Path:
         for entry in layout.frontends.iterdir():
             if entry.name != f"{found['frontend_sha']}.zip":
                 entry.unlink(missing_ok=True)
-        for name in retention.idle_toolchain(layout):
-            remove_tree(layout.toolchain / name)
     site = paths.site_packages(layout.version(str(found["id"])), str(found["base"]))
     return paths.frontend_bundle(site)
 
@@ -222,6 +277,8 @@ class GitHub:
         return {"id": found["id"], "assets": {asset["name"]: asset["id"] for asset in assets}}  # type: ignore[index]
 
     def upload(self, release: dict, path: Path) -> None:
+        if not path.is_file():  # Said before the one online is deleted for it.
+            raise Failed(f"{path} is gone; {path.name} was not uploaded")
         if path.name in release["assets"]:
             self.delete(release, path.name)
         url = f"https://uploads.github.com/repos/{OWNER}/{REPO}/releases/{release['id']}/assets?name={path.name}"
@@ -651,13 +708,12 @@ def _run(options: argparse.Namespace) -> int:
         print(f"updates: {commit[:12]} is already published")
         return 0
     notes = app_notes(_notes(options.release)) if options.release else ""
-    out = _state() / "out" / commit[:12]
-    shutil.rmtree(out, ignore_errors=True)
-    publication = publish.compose(
-        ROOT, commit, _frontend(commit), live, decision, out, key_pem=_signing_key(),
-        release=options.release, notes=notes, summary=_summary(commit),
-    )
-    upload(publication, github, release, live, transport)
+    with _out(commit[:12]) as out:
+        publication = publish.compose(
+            ROOT, commit, _frontend(commit), live, decision, out, key_pem=_signing_key(),
+            release=options.release, notes=notes, summary=_summary(commit),
+        )
+        upload(publication, github, release, live, transport)
     for layer in [*decision.runtime.values(), *decision.shell.values()]:
         if isinstance(layer, publish.LayerRecord):
             (_state() / "runtime" / f"{layer.name}.json").unlink(missing_ok=True)
@@ -666,7 +722,6 @@ def _run(options: argparse.Namespace) -> int:
                     github.delete(release, layer.record)
                 except Exception as exc:  # noqa: BLE001 - the pointer upload already succeeded.
                     print(f"updates: warning: could not delete {layer.record}: {exc}", file=sys.stderr)
-    shutil.rmtree(out, ignore_errors=True)
     print(f"updates: published {commit[:12]} as sequence {publication.sequence} "
           f"({', '.join(publication.pointers)}; {len(publication.new_packs)} new pack) with {github.calls} GitHub calls")
     return 0
@@ -767,11 +822,9 @@ def _gc(options: argparse.Namespace) -> int:
     _repair(github, release, live)
     dead = publish.dead_fraction(live)
     if dead > options.dead:
-        out = state / "out" / "repack"
-        shutil.rmtree(out, ignore_errors=True)
-        publication = publish.repack(transport, live, out, key_pem=_signing_key(), local=state / "packs")
-        upload(publication, github, release, live, transport, keep=options.keep)
-        shutil.rmtree(out, ignore_errors=True)
+        with _out("repack") as out:
+            publication = publish.repack(transport, live, out, key_pem=_signing_key(), local=state / "packs")
+            upload(publication, github, release, live, transport, keep=options.keep)
         print(f"updates: {dead:.0%} of the live packs was dead; repacked as sequence {publication.sequence}")
     else:
         _drop_dead_packs(github, release, [live.latest, live.announced], transport, options.keep)
@@ -855,7 +908,9 @@ def main() -> int:
     sign.set_defaults(run=_sign_file)
     options = parser.parse_args()
     try:
-        return options.run(options)
+        # These write to the publisher's folder, or upload from it.
+        with _publishing() if options.command in ("run", "announce", "gc") else nullcontext():
+            return options.run(options)
     except publish.Refused as exc:
         print(f"refused: {exc}", file=sys.stderr)
         return EXIT_REFUSED

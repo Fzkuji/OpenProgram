@@ -1,6 +1,8 @@
 --- a/UpdatePeers.swift
 +++ b/UpdatePeers.swift
-@@ -26,9 +26,13 @@
+@@ -24,6 +24,10 @@
+     }
+ }
  
 +func isAgentBotPeer(_ peer: Peer?) -> Bool {
 +    return (peer as? TelegramUser)?.botInfo != nil
@@ -9,12 +11,7 @@
  func shouldExcludePeerFromChatList(transaction: Transaction, peerId: PeerId, peer: Peer? = nil) -> Bool {
      guard let peer = peer ?? transaction.getPeer(peerId) else {
          return false
-     }
- 
-     if let group = peer as? TelegramGroup {
-         if group.flags.contains(.deactivated) {
-             return true
-@@ -85,7 +89,9 @@
+@@ -82,7 +86,9 @@
  }
  
  func minTimestampForPeerInclusion(_ peer: Peer) -> Int32? {
@@ -25,7 +22,7 @@
          return group.creationDate
      } else if let channel = peer as? TelegramChannel {
          return channel.creationDate
-@@ -385,6 +391,14 @@
+@@ -386,6 +392,14 @@
                          }
                      }
                  }
@@ -42,7 +39,8 @@
                      if group.flags.contains(.deactivated) {
 --- a/PendingMessages/EnqueueMessage.swift
 +++ b/PendingMessages/EnqueueMessage.swift
-@@ -1568,7 +1568,15 @@
+@@ -1567,7 +1567,15 @@
+             }
              
              if peerId.namespace == Namespaces.Peer.CloudUser {
 -                if case .notIncluded = transaction.getPeerChatListInclusion(peerId) {
@@ -58,10 +56,9 @@
                      transaction.updatePeerChatListInclusion(peerId, inclusion: .ifHasMessagesOrOneOf(groupId: .root, pinningIndex: nil, minTimestamp: nil))
                  }
              }
-         }
 --- a/State/Holes.swift
 +++ b/State/Holes.swift
-@@ -1793,17 +1793,39 @@
+@@ -1793,7 +1793,18 @@
      
      for peerId in fetchedChats.chatPeerIds where !keptFolders.contains(peerId) {
          if let peer = transaction.getPeer(peerId) {
@@ -81,7 +78,7 @@
          } else {
              assertionFailure()
          }
-     }
+@@ -1801,7 +1812,18 @@
      
      for (peerId, peerGroupId) in fetchedChats.peerGroupIds where !keptFolders.contains(peerId) {
          if let peer = transaction.getPeer(peerId) {
@@ -101,11 +98,9 @@
          } else {
              assertionFailure()
          }
-     }
-     
 --- a/State/ResetState.swift
 +++ b/State/ResetState.swift
-@@ -478,18 +478,30 @@
+@@ -478,8 +478,14 @@
              // entries were removed above (core flip seed 108, M7b; owner: "Fix on both paths (Recommended)").
              for peerId in fetchedChats.chatPeerIds {
                  if let peer = transaction.getPeer(peerId) {
@@ -122,7 +117,7 @@
                  } else {
                      assertionFailure()
                  }
-             }
+@@ -487,7 +493,13 @@
              
              for (peerId, peerGroupId) in fetchedChats.peerGroupIds {
                  if let peer = transaction.getPeer(peerId) {
@@ -137,11 +132,10 @@
                  } else {
                      assertionFailure()
                  }
-             }
-             
 --- a/State/Sync/StateReplay+ChatList.swift
 +++ b/State/Sync/StateReplay+ChatList.swift
-@@ -24,20 +24,23 @@
+@@ -23,7 +23,9 @@
+     }
  
      func applyUpdatePeerChatInclusion(_ peerId: PeerId, _ groupId: PeerGroupId, _ changedGroup: Bool) {
 -        if shouldExcludePeerFromChatList(transaction: transaction, peerId: peerId) {
@@ -151,7 +145,7 @@
              transaction.updatePeerChatListInclusion(peerId, inclusion: .notIncluded)
          } else {
              let currentInclusion = transaction.getPeerChatListInclusion(peerId)
-             var currentPinningIndex: UInt16?
+@@ -31,14 +33,15 @@
              var currentMinTimestamp: Int32?
              switch currentInclusion {
                  case let .ifHasMessagesOrOneOf(currentGroupId, pinningIndex, minTimestamp):
@@ -168,3 +162,103 @@
 +            transaction.updatePeerChatListInclusion(peerId, inclusion: .ifHasMessagesOrOneOf(groupId: effectiveGroupId, pinningIndex: currentPinningIndex, minTimestamp: effectiveMinTimestamp))
          }
          if changedGroup {
+             // The server's folder update: a chat-list page requested before it writes no folder for the chat.
+--- a/State/Sync/StateReplay+Threads.swift
++++ b/State/Sync/StateReplay+Threads.swift
+@@ -18,7 +18,15 @@
+             } else {
+                 updatedIncomingThreadReadStates[peerAndThreadId] = readMaxId
+             }
+-            if let channel = transaction.getPeer(peerAndThreadId.peerId) as? TelegramChannel, case .group = channel.info, (channel.flags.contains(.isForum) || channel.flags.contains(.isMonoforum)) {
++            // The conversations with an agent are topics as well, as below for the outgoing mark.
++            let threadPeer = transaction.getPeer(peerAndThreadId.peerId)
++            var hasThreads = false
++            if let channel = threadPeer as? TelegramChannel, case .group = channel.info {
++                hasThreads = channel.flags.contains(.isForum) || channel.flags.contains(.isMonoforum)
++            } else if let botInfo = (threadPeer as? TelegramUser)?.botInfo {
++                hasThreads = botInfo.flags.contains(.hasForum)
++            }
++            if hasThreads {
+                 let threadId = peerAndThreadId.threadId
+                 if var data = transaction.getMessageHistoryThreadInfo(peerId: peerAndThreadId.peerId, threadId: threadId)?.data.get(MessageHistoryThreadData.self) {
+                     if readMaxId > data.maxIncomingReadId {
+--- a/TelegramEngine/Messages/ApplyMaxReadIndexInteractively.swift
++++ b/TelegramEngine/Messages/ApplyMaxReadIndexInteractively.swift
+@@ -300,6 +300,12 @@
+         displayAsRegularChat = true
+     } else if let cachedData = transaction.getPeerCachedData(peerId: peerId) as? CachedChannelData {
+         displayAsRegularChat = cachedData.viewForumAsMessages.knownValue ?? false
++    }
++    
++    // OpenProgram: a row is read when its conversations are. The computers read them all, also those not stored here,
++    // and the topics' marks follow from that.
++    if peer.isForum, setToValue != true, let inputPeer = apiInputPeer(peer) {
++        let _ = network.request(Api.functions.messages.markDialogUnread(flags: 0, parentPeer: nil, peer: .inputDialogPeer(.init(peer: inputPeer)))).startStandalone()
+     }
+     
+     if peer.isForumOrMonoForum, !displayAsRegularChat {
+--- a/Utils/Log.swift
++++ b/Utils/Log.swift
+@@ -397,6 +397,10 @@
+     }
+     
+     public func shortLog(_ tag: String, _ what: @autoclosure () -> String) {
++        // OpenProgram: each call and each step of the database was written to a file, whatever the settings say.
++        if !self.logToFile {
++            return
++        }
+         let string = what()
+         
+         var rawTime = time_t()
+--- a/SyncCore/SyncCore_StandaloneAccountTransaction.swift
++++ b/SyncCore/SyncCore_StandaloneAccountTransaction.swift
+@@ -98,9 +98,9 @@
+                 } else {
+                     return (false, false)
+                 }
+-            } else if let user = peer as? TelegramUser, let botInfo = user.botInfo, botInfo.flags.contains(.hasForum) {
+-                return (true, false)
+             } else {
++                // The number of an agent's row is the server's, as that of a project
++                // is: the topics stored here are only those of the lists seen.
+                 return (false, false)
+             }
+         },
+--- a/ApiUtils/RichText.swift
++++ b/ApiUtils/RichText.swift
+@@ -97,7 +97,8 @@
+     func apiRichText() -> Api.RichText {
+         switch self {
+         case .empty:
+-            return .textPlain(Api.RichText.Cons_textPlain(text: ""))
++            // This app's server answers with what the converter makes: an empty plain text is a title of a table to it.
++            return .textEmpty
+         case let .plain(value):
+             return .textPlain(Api.RichText.Cons_textPlain(text: value))
+         case let .bold(value):
+--- a/TelegramEngine/Messages/ChatList.swift
++++ b/TelegramEngine/Messages/ChatList.swift
+@@ -598,6 +598,10 @@
+                     forumTopicDataValue = nil
+                     topForumTopicItems = []
+                 }
++            } else if let user = renderedPeer.peer as? TelegramUser, let botInfo = user.botInfo, botInfo.flags.contains(.hasForum), let message = messages.first, let threadId = message.threadId, let threadInfo = message.associatedThreadInfo {
++                // The number of an agent's row is the server's (`peerSummaryIsThreadBased`), and the database gives the
++                // topic of such a row with its last message only.
++                forumTopicDataValue = EngineChatList.ForumTopicData(id: threadId, title: threadInfo.title, iconFileId: threadInfo.icon, iconColor: threadInfo.iconColor, maxOutgoingReadMessageId: message.id, isUnread: (readCounters?.count ?? 0) > 0, threadPeer: nil)
+             }
+ 
+             self.init(
+--- a/State/Sync/StateReplay+ReadStates.swift
++++ b/State/Sync/StateReplay+ReadStates.swift
+@@ -14,6 +14,10 @@
+     
+     func applyReadOutbox(_ messageId: MessageId, _ timestamp: Int32?) {
+         transaction.applyOutgoingReadMaxId(messageId)
++        // A chat with an agent opens as a thread, whose ticks are the thread's: the message is of one chat of the agent.
++        if let user = transaction.getPeer(messageId.peerId) as? TelegramUser, let botInfo = user.botInfo, botInfo.flags.contains(.hasForum), let threadId = transaction.getMessage(messageId)?.threadId {
++            applyUpdateReadThread(messageId.peerId, threadId, messageId.id, false, nil)
++        }
+         if messageId.peerId != accountPeerId, messageId.peerId.namespace == Namespaces.Peer.CloudUser, let timestamp = timestamp {
+             recordPeerActivityTimestamp(peerId: messageId.peerId, timestamp: timestamp, into: &peerActivityTimestamps)
+         }

@@ -1,7 +1,7 @@
 """The long forms: every place, more runs, and conversations of 2,000 MB. For a nightly run."""
 from __future__ import annotations
 
-import os
+import shutil
 from pathlib import Path
 
 import pytest
@@ -39,8 +39,9 @@ def test_a_fold_torn_in_many_ways_loses_nothing(journal: Journal, root: Path) ->
 @pytest.mark.parametrize("damaged", [1, 5, 20])
 def test_what_damaged_pages_cost(whole: Path, root: Path, damaged: int) -> None:
     lost = salvage_runs(whole, root, damaged, 40)
-    # There are about as many nodes as pages, so a page costs one node on average; which ones are hit is chance.
-    assert lost["body"] <= 5 * damaged and lost["node"] <= (1 if damaged == 1 else 1.5 * damaged), lost
+    # There are about as many nodes as pages, so a page costs one node on average; which ones are hit is chance, and
+    # changes with every line of the source, which the texts of the record are cut from: 40 single pages cost 0.5 to 1.5.
+    assert lost["body"] <= 5 * damaged and lost["node"] <= (2 if damaged == 1 else 1.5 * damaged), lost
 
 
 @pytest.mark.slow
@@ -49,11 +50,13 @@ def test_the_work_at_50_300_and_2000_megabytes(tmp_path: Path) -> None:
     found = []
     for megabytes in (50, 300, 2000):
         folder = tmp_path / str(megabytes)
-        record = Record(folder, create=True)
-        build(record, megabytes)
-        record.rest()
-        found.append(costs_of(folder))
-        os.unlink(folder / "record.sqlite")
+        try:
+            record = Record(folder, create=True)
+            build(record, megabytes)
+            record.rest()
+            found.append(costs_of(folder))
+        finally:
+            shutil.rmtree(folder, ignore_errors=True)  # 5.9 GB when a stopped run leaves them
     for operation, (steps, statements) in LIMITS.items():
         first, *others = (costs[operation] for costs in found)
         assert first[0] <= steps and first[1] <= statements, (operation, first)

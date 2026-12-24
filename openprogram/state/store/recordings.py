@@ -9,7 +9,8 @@ card. The record of the conversation notes that in the space ``x.recording``
 fork has it too, and the catalog says without opening a record who shows it.
 
 A demonstration goes with the last conversation that shows it. One that no
-conversation shows stays until the owner deletes it.
+conversation shows stays until the owner deletes it, and so does every one while a
+conversation of the old form is left: nobody knows what that one shows.
 """
 from __future__ import annotations
 

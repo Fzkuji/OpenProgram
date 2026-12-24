@@ -1,110 +1,83 @@
+import AccountContext
 import Combine
-import SwiftUI
+import Display
+import TelegramPresentationData
+import TelegramUI
 import UIKit
 
 /// While no computer is paired, the pairing screen covers Telegram's screens:
-/// they have nothing to show yet. It is its own window, above Telegram's, so
-/// none of Telegram's controllers has to know about it.
+/// they have nothing to show yet. It lies over them in Telegram's own window,
+/// where Telegram puts its sign-in, so none of Telegram's controllers has to
+/// know about it, and its scanner and alerts open as they do elsewhere.
 @MainActor
 final class PairingCover {
     static let shared = PairingCover()
 
-    private var window: UIWindow?
-    private var confirmation: UIWindow?
-    private var pendingLink: URL?
-    private var observers = Set<AnyCancellable>()
+    private var cover: NavigationController?
+    private var observer: AnyCancellable?
+    private var waits = false
+    /// The first one is there when the app opens; a later one slides in.
+    private var isFirst = true
 
     func start() {
-        NotificationCenter.default.publisher(for: Notification.Name("OpenProgramPairingURL"))
-            .compactMap { $0.object as? URL }
+        self.observer = ComputerStore.shared.$list
             .receive(on: DispatchQueue.main)
-            .sink { [weak self] url in
-                guard let self, self.confirmation == nil else { return }
-                self.pendingLink = url
-                self.update()
-            }
-            .store(in: &observers)
-        let activations = NotificationCenter.default.publisher(for: UIScene.didActivateNotification).map { _ in () }
-        ComputerStore.shared.$currentID.map { _ in () }
-            .merge(with: activations)
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] in
+            .sink { [weak self] _ in
                 self?.update()
             }
-            .store(in: &self.observers)
     }
 
     private func update() {
-        // A cold launch can deliver the activity before the scene becomes active.
-        if let url = pendingLink, confirmation == nil,
-           let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene })
-               .first(where: { $0.activationState == .foregroundActive }) {
-            pendingLink = nil
-            let prompt = UIWindow(windowScene: scene)
-            prompt.windowLevel = .alert
-            prompt.rootViewController = UIHostingController(rootView: PairingConfirmation(link: url.absoluteString) { [weak self] in
-                self?.confirmation?.isHidden = true
-                self?.confirmation = nil
-                self?.update()
-            })
-            confirmation = prompt
-            prompt.isHidden = false
-        }
-        if ComputerStore.shared.current != nil {
-            self.window?.isHidden = true
-            self.window = nil
+        guard ComputerStore.shared.computers.isEmpty else {
+            self.isFirst = false
+            self.uncover()
             return
         }
-        guard self.window == nil, let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first else {
+        guard self.cover == nil else {
             return
         }
-        let window = UIWindow(windowScene: scene)
-        window.windowLevel = .statusBar - 1
-        window.rootViewController = UIHostingController(rootView: PairView().environmentObject(ComputerStore.shared))
-        window.isHidden = false
-        self.window = window
+        // Telegram's own screens are made first.
+        guard let context = currentAccountContext(), let window = context.sharedContext.mainWindow else {
+            self.updateSoon()
+            return
+        }
+        let theme = context.sharedContext.currentPresentationData.with { $0 }.theme
+        let cover = NavigationController(mode: .single, theme: NavigationControllerTheme(presentationTheme: theme))
+        cover.setViewControllers([PairingController(context: context)], animated: false)
+        self.cover = cover
+        window.present(cover, on: .root)
+        if !self.isFirst {
+            let layer = cover.view.layer
+            layer.animatePosition(from: CGPoint(x: layer.position.x, y: layer.position.y + layer.bounds.size.height), to: layer.position, duration: 0.5, timingFunction: kCAMediaTimingFunctionSpring)
+        }
+        self.isFirst = false
     }
-}
 
-/// A link from another app must not silently add or select a computer.
-private struct PairingConfirmation: View {
-    let link: String
-    let close: () -> Void
-    @State private var busy = false
-    @State private var failure: String?
-
-    var body: some View {
-        let zh = Locale.preferredLanguages.first?.hasPrefix("zh") == true
-        VStack(spacing: 20) {
-            Image("Logo").resizable().frame(width: 72, height: 72)
-            Text(zh ? "连接到这台电脑？" : "Connect to this computer?").font(.title2.bold())
-            if let error = failure {
-                Text(error).foregroundStyle(.red)
-            } else if let target = try? ComputerStore.parse(link: link) {
-                Text(target.addresses.joined(separator: "\n")).font(.callout.monospaced())
-                if busy {
-                    ProgressView()
-                } else {
-                    Button(zh ? "连接" : "Connect") {
-                        busy = true
-                        Task { @MainActor in
-                            do {
-                                try await ComputerStore.shared.pair(link: link)
-                                close()
-                            } catch {
-                                failure = error.localizedDescription
-                                busy = false
-                            }
-                        }
-                    }
-                    .buttonStyle(.borderedProminent)
-                }
-            } else {
-                Text(PairingError.notALink.localizedDescription)
-            }
-            if !busy { Button(zh ? "关闭" : "Close", action: close) }
+    /// Goes as Telegram's sign-in does.
+    private func uncover() {
+        guard let cover = self.cover else {
+            return
         }
-        .multilineTextAlignment(.center)
-        .padding(24)
+        // The window takes a controller in a moment after it was asked to.
+        guard cover.presentingViewController != nil else {
+            self.updateSoon()
+            return
+        }
+        self.cover = nil
+        let layer = cover.view.layer
+        layer.animatePosition(from: layer.position, to: CGPoint(x: layer.position.x, y: layer.position.y + layer.bounds.size.height), duration: 0.2, timingFunction: CAMediaTimingFunctionName.easeInEaseOut.rawValue, removeOnCompletion: false, completion: { _ in
+            cover.presentingViewController?.dismiss(animated: false, completion: nil)
+        })
+    }
+
+    private func updateSoon() {
+        guard !self.waits else {
+            return
+        }
+        self.waits = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0 / 60.0) {
+            self.waits = false
+            self.update()
+        }
     }
 }

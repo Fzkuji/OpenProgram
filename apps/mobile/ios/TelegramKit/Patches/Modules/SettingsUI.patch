@@ -1,10 +1,18 @@
 Devices lists this phone and the computers it is paired with
-(Backend/TelegramComputers.swift), marks the active computer and lets the user
-switch between paired computers or exit Demo mode (OpenProgramDeviceHooks).
+(Backend/TelegramComputers.swift). A computer's row says whether it is
+connected and how it is reached, its own screen opens its OpenProgram
+settings, and a removal names what is lost with it (OpenProgramDeviceHooks).
 What Telegram's screen has that a paired computer has not is left out: the time
 after which an idle session ends, whether a session takes secret chats and
-calls, and a place guessed from an address. Nothing else differs from
-Telegram's files.
+calls, and a place guessed from an address. The list is read again as a
+computer changes. The search in Settings finds the pages Settings has here and
+no others: no account to add, sign out of or delete, and nothing of a phone
+number, calls, stickers, stories, proxies, notifications or chat folders.
+Privacy and Security holds Passcode & Face ID and Open Links In, and Data and
+Storage no proxy: the phone talks to the paired computers and to nobody else.
+What is downloaded and saved by itself is chosen for agents and for projects;
+there are no other chats, channels or stories.
+Nothing else differs from Telegram's files.
 
 --- a/Sources/Privacy and Security/Recent Sessions/RecentSessionsController.swift	
 +++ b/Sources/Privacy and Security/Recent Sessions/RecentSessionsController.swift	
@@ -18,14 +26,52 @@ Telegram's files.
      }
      
      return entries
+@@ -652,6 +649,19 @@
+     var currentAuthorizationTTLDays: Int32?
+     
+     let actionsDisposable = DisposableSet()
++    
++    // The computers change by themselves: one connects or is gone, or is linked to another. One that changes while
++    // the list is read is read after it.
++    actionsDisposable.add((OpenProgramDeviceHooks.changed.signal()
++    |> deliverOnMainQueue
++    |> mapToSignal { _ in
++        return activeSessionsContext.state
++        |> filter { !$0.isLoadingMore }
++        |> take(1)
++    }
++    |> deliverOnMainQueue).start(next: { _ in
++        activeSessionsContext.loadMore()
++    }))
+     
+     let removeSessionDisposable = MetaDisposable()
+     actionsDisposable.add(removeSessionDisposable)
+@@ -683,7 +693,7 @@
+         let controller = textAlertController(
+             context: context,
+             title: nil,
+-            text: presentationData.strings.AuthSessions_TerminateSessionText,
++            text: OpenProgramDeviceHooks.removalText?(sessionId) ?? presentationData.strings.AuthSessions_TerminateSessionText,
+             actions: [
+                 TextAlertAction(type: .defaultDestructiveAction, title: presentationData.strings.AuthSessions_TerminateSession, action: {
+                     completion()
+@@ -836,7 +846,7 @@
+             let controller = textAlertController(
+                 context: context,
+                 title: nil,
+-                text: presentationData.strings.AuthSessions_TerminateOtherSessionsText,
++                text: OpenProgramDeviceHooks.removalText?(nil) ?? presentationData.strings.AuthSessions_TerminateOtherSessionsText,
+                 actions: [
+                     TextAlertAction(type: .defaultDestructiveAction, title: presentationData.strings.AuthSessions_TerminateOtherSessions, action: {
+                         performTerminate(false)
 --- a/Sources/Privacy and Security/Recent Sessions/ItemListRecentSessionItem.swift	
 +++ b/Sources/Privacy and Security/Recent Sessions/ItemListRecentSessionItem.swift	
 @@ -313,12 +313,15 @@
              let label: String
              if item.session.isCurrent {
                  label = item.presentationData.strings.Presence_online
-+            } else if OpenProgramDeviceHooks.activeComputerHash?() == item.session.hash {
-+                label = Locale.preferredLanguages.first?.hasPrefix("zh") == true ? "当前使用" : "Active"
++            } else if !item.session.region.isEmpty {
++                label = item.session.region
              } else {
                  let timestamp = Int32(CFAbsoluteTimeGetCurrent() + NSTimeIntervalSince1970)
                  label = stringForRelativeActivityTimestamp(strings: item.presentationData.strings, dateTimeFormat: item.dateTimeFormat, relativeTimestamp: item.session.activityDate, relativeTo: timestamp)
@@ -56,24 +102,61 @@ Telegram's files.
              case .website:
                  break
              case let .connectedBot(connectedBot):
-@@ -530,7 +524,7 @@
+@@ -514,6 +508,8 @@
+                 titleString = session.deviceModel
+                 if session.isCurrent {
+                     subtitleText = .plain(NSAttributedString(string: strings.Presence_online, font: Font.regular(15.0), textColor: theme.actionSheet.controlAccentColor))
++                } else if !session.region.isEmpty {
++                    subtitleText = .plain(NSAttributedString(string: session.region, font: Font.regular(15.0), textColor: theme.actionSheet.secondaryTextColor))
+                 } else {
+                     let timestamp = Int32(CFAbsoluteTimeGetCurrent() + NSTimeIntervalSince1970)
+                     subtitleText = .plain(NSAttributedString(string: stringForRelativeActivityTimestamp(strings: strings, dateTimeFormat: presentationData.dateTimeFormat, relativeTimestamp: session.activityDate, relativeTo: timestamp), font: Font.regular(15.0), textColor: theme.actionSheet.secondaryTextColor))
+@@ -528,9 +524,14 @@
+                 dateString = nil
+                 locationString = session.country
                  
-                 buttonString = !session.isCurrent ? strings.AuthSessions_View_TerminateSession : nil
+-                buttonString = !session.isCurrent ? strings.AuthSessions_View_TerminateSession : nil
++                if session.isCurrent, OpenProgramDeviceHooks.isDemoMode?() == true {
++                    buttonString = strings.baseLanguageCode.hasPrefix("zh") ? "退出演示模式" : "Exit Demo Mode"
++                } else {
++                    buttonString = !session.isCurrent ? strings.AuthSessions_View_TerminateSession : nil
++                }
                  clientSectionHeader = nil
 -                clientSectionFooter = strings.AuthSessions_View_LocationInfo
-+                clientSectionFooter = locationString.isEmpty ? nil : strings.AuthSessions_View_LocationInfo
++                // What the computer's OpenProgram is too old for.
++                clientSectionFooter = session.ip.isEmpty ? nil : session.ip
                  connectedBot = nil
              case let .website(website, peer):
                  titleString = peer?.compactDisplayTitle ?? ""
-@@ -724,6 +718,7 @@
+@@ -724,6 +725,13 @@
                  )
              }
              
 +            if !locationString.isEmpty {
++            let locationTitle: String
++            if case .session = component.subject {
++                locationTitle = strings.baseLanguageCode.hasPrefix("zh") ? "连接方式" : "Connection"
++            } else {
++                locationTitle = strings.AuthSessions_View_Location
++            }
              clientSectionItems.append(
                  AnyComponentWithIdentity(id: "region", component: AnyComponent(
                      ListActionItemComponent(
-@@ -758,6 +753,7 @@
+@@ -731,7 +739,7 @@
+                         style: .glass,
+                         title: AnyComponent(MultilineTextComponent(
+                             text: .plain(NSAttributedString(
+-                                string: strings.AuthSessions_View_Location,
++                                string: locationTitle,
+                                 font: Font.regular(17.0),
+                                 textColor: theme.list.itemPrimaryTextColor
+                             )),
+@@ -754,10 +762,11 @@
+                         )),
+                         action: nil,
+                         // The row reads as "title, value" (the value text stays selectable for sighted users).
+-                        accessibility: ComponentAccessibility(label: strings.AuthSessions_View_Location, value: locationString)
++                        accessibility: ComponentAccessibility(label: locationTitle, value: locationString)
                      )
                  ))
              )
@@ -81,54 +164,31 @@ Telegram's files.
              
              if let dateString {
                  clientSectionItems.append(
-@@ -796,6 +792,57 @@
+@@ -796,6 +805,34 @@
                  )
              }
              
 +            if case let .session(session) = component.subject {
-+                let isZh = Locale.preferredLanguages.first?.hasPrefix("zh") == true
-+                if !session.isCurrent && OpenProgramDeviceHooks.activeComputerHash?() != session.hash {
-+                    let switchTitle = isZh ? "切换到此电脑" : "Switch to This Computer"
++                let isZh = strings.baseLanguageCode.hasPrefix("zh")
++                if !session.isCurrent {
 +                    clientSectionItems.append(
-+                        AnyComponentWithIdentity(id: "switchComputer", component: AnyComponent(
++                        AnyComponentWithIdentity(id: "settings", component: AnyComponent(
 +                            ListActionItemComponent(
 +                                theme: theme,
 +                                style: .glass,
 +                                title: AnyComponent(MultilineTextComponent(
 +                                    text: .plain(NSAttributedString(
-+                                        string: switchTitle,
++                                        string: isZh ? "OpenProgram 设置" : "OpenProgram Settings",
 +                                        font: Font.regular(17.0),
-+                                        textColor: theme.list.itemAccentColor
++                                        textColor: theme.list.itemPrimaryTextColor
 +                                    )),
 +                                    maximumNumberOfLines: 1
 +                                )),
-+                                accessory: nil,
++                                accessory: .arrow,
 +                                action: { _ in
-+                                    OpenProgramDeviceHooks.switchComputer?(session.hash)
-+                                    component.cancel(true)
-+                                }
-+                            )
-+                        ))
-+                    )
-+                } else if session.isCurrent && OpenProgramDeviceHooks.isDemoMode?() == true {
-+                    let exitTitle = isZh ? "退出演示模式" : "Exit Demo Mode"
-+                    clientSectionItems.append(
-+                        AnyComponentWithIdentity(id: "exitDemo", component: AnyComponent(
-+                            ListActionItemComponent(
-+                                theme: theme,
-+                                style: .glass,
-+                                title: AnyComponent(MultilineTextComponent(
-+                                    text: .plain(NSAttributedString(
-+                                        string: exitTitle,
-+                                        font: Font.regular(17.0),
-+                                        textColor: theme.list.itemDestructiveColor
-+                                    )),
-+                                    maximumNumberOfLines: 1
-+                                )),
-+                                accessory: nil,
-+                                action: { _ in
-+                                    OpenProgramDeviceHooks.exitDemoMode?()
-+                                    component.cancel(true)
++                                    if let navigationController = environment.controller()?.navigationController as? NavigationController {
++                                        OpenProgramDeviceHooks.openSettings?(component.context, navigationController, session.hash)
++                                    }
 +                                }
 +                            )
 +                        ))
@@ -139,3 +199,382 @@ Telegram's files.
              let clientSection = clientSection.update(
                  component: ListSectionComponent(
                      theme: theme,
+@@ -1325,6 +1362,11 @@
+     }
+     
+     fileprivate func terminate() {
++        if case let .session(session) = self.subject, session.isCurrent {
++            OpenProgramDeviceHooks.exitDemoMode?()
++            self.dismissAnimated()
++            return
++        }
+         switch self.subject {
+         case .session, .website:
+             self.remove({ [weak self] in
+--- a/Sources/Search/SettingsSearchableItems.swift
++++ b/Sources/Search/SettingsSearchableItems.swift
+@@ -4384,54 +4384,26 @@
+         
+         var allItems: [SettingsSearchableItem] = []
+ 
+-        allItems.append(SettingsSearchableItem(
+-            id: "debug/crash_reports",
+-            title: "Crash Logs",
+-            icon: .support,
+-            breadcrumbs: ["Debug Settings"],
+-            present: { context, _, present in
+-                present(.push, crashReportsController(sharedContext: context.sharedContext, context: context))
+-            }
+-        ))
+-        
+-        let profileItems = profileSearchableItems(context: context, canAddAccount: canAddAccount)
+-        allItems.append(contentsOf: profileItems)
+-        
+-        let savedMessages = SettingsSearchableItem(
+-            id: "saved-messages",
+-            title: strings.Settings_SavedMessages,
+-            alternate: synonyms(strings.SettingsSearch_Synonyms_SavedMessages),
+-            icon: .savedMessages,
+-            breadcrumbs: [],
+-            present: { context, _, present in
+-                present(.push, context.sharedContext.makeChatController(context: context, chatLocation: .peer(id: context.account.peerId), subject: nil, botStart: nil, mode: .standard(.default), params: nil))
+-            }
+-        )
+-        allItems.append(savedMessages)
+-        
+         let devicesItems = devicesSearchableItems(context: context, activeSessionsContext: activeSessionsContext, webSessionsContext: activeWebSessionsContext)
+         allItems.append(contentsOf: devicesItems)
+         
+-        let callItems = callSearchableItems(context: context)
+-        allItems.append(contentsOf: callItems)
+-        
+-        let chatFolders = chatFoldersSearchableItems(context: context)
+-        allItems.append(contentsOf: chatFolders)
+-        
+-        let stickerItems = stickerSearchableItems(context: context, archivedStickerPacks: archivedStickerPacks)
+-        allItems.append(contentsOf: stickerItems)
+-        
+-        let notificationItems = notificationSearchableItems(context: context, settings: notificationSettings, exceptionsList: notificationExceptionsList)
+-        allItems.append(contentsOf: notificationItems)
+-        
+         let privacyItems = privacySearchableItems(context: context, privacySettings: privacySettings, activeSessionsContext: activeSessionsContext, webSessionsContext: activeWebSessionsContext)
+-        allItems.append(contentsOf: privacyItems)
++        // The rows of Privacy and Security that this phone keeps itself.
++        allItems.append(contentsOf: privacyItems.filter { item in
++            guard let id = item.id.base as? String else {
++                return false
++            }
++            return id == "privacy" || id == "privacy/open-links" || id.hasPrefix("privacy/passcode")
++        })
+         
+         let dataItems = dataSearchableItems(context: context)
+-        allItems.append(contentsOf: dataItems)
+-        
+-        let proxyItems = proxySearchableItems(context: context, servers: proxyServers)
+-        allItems.append(contentsOf: proxyItems)
++        // The page has no row for these: there are no stories, channels, calls or limited chats here, and no proxy.
++        allItems.append(contentsOf: dataItems.filter { item in
++            guard let id = item.id.base as? String else {
++                return false
++            }
++            return !["data/less-data-calls", "data/show-18-content"].contains(id) && !id.hasPrefix("data/proxy") && !id.hasPrefix("data/save-to-photos/channels") && !id.hasSuffix("/stories")
++        })
+         
+         let appearanceItems = appearanceSearchableItems(context: context)
+         allItems.append(contentsOf: appearanceItems)
+@@ -4442,45 +4414,6 @@
+         let languageItems = languageSearchableItems(context: context, localizations: localizations)
+         allItems.append(contentsOf: languageItems)
+         
+-        let premiumItems = premiumSearchableItems(context: context)
+-        allItems.append(contentsOf: premiumItems)
+-        
+-        let storiesItems = myProfileSearchableItems(context: context)
+-        allItems.append(contentsOf: storiesItems)
+-        
+-        if let hasTwoStepAuth = hasTwoStepAuth,
+-           hasTwoStepAuth {
+-            let passport = SettingsSearchableItem(
+-                id: "passport",
+-                title: strings.Settings_Passport,
+-                alternate: synonyms(strings.SettingsSearch_Synonyms_Passport),
+-                icon: .passport,
+-                breadcrumbs: [],
+-                present: { context, _, present in
+-                    present(.modal, SecureIdAuthController(context: context, mode: .list))
+-                }
+-            )
+-            allItems.append(passport)
+-        }
+-        
+-        let helpItems = helpSearchableItems(context: context)
+-        allItems.append(contentsOf: helpItems)
+-                
+-        let deleteAccount = SettingsSearchableItem(
+-            id: "delete-account",
+-            title: strings.DeleteAccount_DeleteMyAccount,
+-            alternate: synonyms(strings.SettingsSearch_DeleteAccount_DeleteMyAccount),
+-            icon: .deleteAccount,
+-            breadcrumbs: [],
+-            present: { context, navigationController, present in
+-                if let navigationController = navigationController {
+-                    let controller = deleteAccountOptionsController(context: context, navigationController: navigationController, hasTwoStepAuth: hasTwoStepAuth ?? false, twoStepAuthData: twoStepAuthData)
+-                    present(.push, controller)
+-                }
+-            }
+-        )
+-        allItems.append(deleteAccount)
+-    
+         return allItems
+     }
+ }
+--- a/Sources/Data and Storage/DataAndStorageSettingsController.swift	
++++ b/Sources/Data and Storage/DataAndStorageSettingsController.swift	
+@@ -599,11 +599,9 @@
+     
+     let privateLabelAndValue = autosaveLabelAndValue(presentationData: presentationData, settings: mediaAutoSaveSettings, peerType: .privateChats, exceptionPeers: autosaveExceptionPeers)
+     let groupsLabelAndValue = autosaveLabelAndValue(presentationData: presentationData, settings: mediaAutoSaveSettings, peerType: .groups, exceptionPeers: autosaveExceptionPeers)
+-    let channelsLabelAndValue = autosaveLabelAndValue(presentationData: presentationData, settings: mediaAutoSaveSettings, peerType: .channels, exceptionPeers: autosaveExceptionPeers)
+     
+     entries.append(.autoSaveItem(index: 0, type: .privateChats, title: presentationData.strings.Notifications_PrivateChats, label: privateLabelAndValue.label, value: privateLabelAndValue.value))
+     entries.append(.autoSaveItem(index: 1, type: .groups, title: presentationData.strings.Notifications_GroupChats, label: groupsLabelAndValue.label, value: groupsLabelAndValue.value))
+-    entries.append(.autoSaveItem(index: 2, type: .channels, title: presentationData.strings.Notifications_Channels, label: channelsLabelAndValue.label, value: channelsLabelAndValue.value))
+     entries.append(.autoSaveInfo(presentationData.strings.Settings_SaveToCameraRollInfo))
+ 
+     entries.append(.otherHeader(presentationData.theme, presentationData.strings.ChatSettings_Other))
+@@ -624,22 +622,6 @@
+         entries.append(.sensitiveContentInfo(presentationData.strings.Settings_SensitiveContentInfo))
+     }
+     
+-    let proxyValue: String
+-    if let proxySettings = data.proxySettings, let activeServer = proxySettings.activeServer, proxySettings.enabled {
+-        switch activeServer.connection {
+-            case .socks5:
+-                proxyValue = presentationData.strings.ChatSettings_ConnectionType_UseSocks5
+-            case .mtp:
+-                proxyValue = presentationData.strings.SocksProxySetup_ProxyTelegram
+-            case .web:
+-                proxyValue = presentationData.strings.SocksProxySetup_ProxyWeb
+-        }
+-    } else {
+-        proxyValue = presentationData.strings.GroupInfo_SharedMediaNone
+-    }
+-    entries.append(.connectionHeader(presentationData.theme, presentationData.strings.ChatSettings_ConnectionType_Title.uppercased()))
+-    entries.append(.connectionProxy(presentationData.theme, presentationData.strings.SocksProxySetup_Title, proxyValue))
+-        
+     return entries
+ }
+ 
+--- a/Sources/Privacy and Security/PrivacyAndSecurityController.swift	
++++ b/Sources/Privacy and Security/PrivacyAndSecurityController.swift	
+@@ -663,11 +663,6 @@
+     appConfiguration: AppConfiguration
+ ) -> [PrivacyAndSecurityEntry] {
+     var entries: [PrivacyAndSecurityEntry] = []
+-    
+-    entries.append(.blockedPeers(presentationData.theme, presentationData.strings.Settings_BlockedUsers, blockedPeerCount == nil ? "" : (blockedPeerCount == 0 ? presentationData.strings.PrivacySettings_BlockedPeersEmpty : "\(blockedPeerCount!)")))
+-    if activeWebsitesCount != 0 {
+-        entries.append(.activeSessions(presentationData.theme, presentationData.strings.PrivacySettings_WebSessions, activeWebsitesCount == 0 ? "" : "\(activeWebsitesCount)"))
+-    }
+     
+     let passcodeValue: String
+     switch accessChallengeData {
+@@ -686,142 +681,8 @@
+         }
+     } else {
+         entries.append(.passcode(presentationData.theme, presentationData.strings.PrivacySettings_Passcode, false, passcodeValue))
+-    }
+-    var twoStepAuthString = ""
+-    if let hasTwoStepAuth = hasTwoStepAuth {
+-        twoStepAuthString = hasTwoStepAuth ? presentationData.strings.PrivacySettings_PasscodeOn : presentationData.strings.PrivacySettings_PasscodeOff
+-    }
+-    entries.append(.twoStepVerification(presentationData.theme, presentationData.strings.PrivacySettings_TwoStepAuth, twoStepAuthString, twoStepAuthData))
+-    
+-    if displayPasskeys {
+-        var passkeysString = ""
+-        if let hasPasskeys = hasPasskeys {
+-            passkeysString = hasPasskeys ? presentationData.strings.PrivacySettings_PasscodeOn : presentationData.strings.PrivacySettings_PasscodeOff
+-        }
+-        entries.append(.passkeys(presentationData.theme, presentationData.strings.PrivacySettings_Passkey, passkeysString))
+     }
+     
+-    if let privacySettings = privacySettings {
+-        let value: Int32?
+-        if let updatingMessageAutoremoveTimeoutValue = state.updatingMessageAutoremoveTimeoutValue {
+-            value = updatingMessageAutoremoveTimeoutValue
+-        } else {
+-            value = privacySettings.messageAutoremoveTimeout
+-        }
+-        let valueText: String
+-        if let value {
+-            valueText = timeIntervalString(strings: presentationData.strings, value: value)
+-        } else {
+-            valueText = presentationData.strings.Autoremove_OptionOff
+-        }
+-        entries.append(.messageAutoremoveTimeout(presentationData.theme, presentationData.strings.Settings_AutoDeleteTitle, valueText))
+-    } else {
+-        entries.append(.messageAutoremoveTimeout(presentationData.theme, presentationData.strings.Settings_AutoDeleteTitle, presentationData.strings.Channel_NotificationLoading))
+-    }
+-    entries.append(.messageAutoremoveInfo(presentationData.theme, presentationData.strings.Settings_AutoDeleteInfo))
+-    
+-    var showLoginEmail = false
+-    if let _ = loginEmail {
+-        showLoginEmail = true
+-    } else if case let .user(user) = accountPeer, let phone = user.phone, phone.hasPrefix("7") {
+-        showLoginEmail = true
+-    } else if presentationData.strings.baseLanguageCode == "ru" {
+-        showLoginEmail = true
+-    }
+-    if showLoginEmail {
+-        var hasLoginEmail = false
+-        if let loginEmail {
+-            hasLoginEmail = !loginEmail.contains(" ")
+-        }
+-        entries.append(.loginEmail(presentationData.theme, presentationData.strings.PrivacySettings_LoginEmail, loginEmail))
+-        entries.append(.loginEmailInfo(presentationData.theme, !hasLoginEmail ? presentationData.strings.PrivacySettings_LoginEmailSetupInfo : presentationData.strings.PrivacySettings_LoginEmailInfo))
+-    }
+-    
+-    entries.append(.privacyHeader(presentationData.theme, presentationData.strings.PrivacySettings_PrivacyTitle))
+-    if let privacySettings = privacySettings {
+-        entries.append(.phoneNumberPrivacy(presentationData.theme, presentationData.strings.PrivacySettings_PhoneNumber, stringForSelectiveSettings(strings: presentationData.strings, settings: privacySettings.phoneNumber)))
+-        entries.append(.lastSeenPrivacy(presentationData.theme, presentationData.strings.PrivacySettings_LastSeen, stringForSelectiveSettings(strings: presentationData.strings, settings: privacySettings.presence)))
+-        entries.append(.profilePhotoPrivacy(presentationData.theme, presentationData.strings.Privacy_ProfilePhoto, stringForSelectiveSettings(strings: presentationData.strings, settings: privacySettings.profilePhoto)))
+-        entries.append(.bioPrivacy(presentationData.theme, presentationData.strings.Privacy_Bio, stringForSelectiveSettings(strings: presentationData.strings, settings: privacySettings.bio)))
+-        entries.append(.giftsAutoSavePrivacy(presentationData.theme, presentationData.strings.Privacy_Gifts, stringForSelectiveSettings(strings: presentationData.strings, settings: privacySettings.giftsAutoSave)))
+-        entries.append(.birthdayPrivacy(presentationData.theme, presentationData.strings.Privacy_Birthday, stringForSelectiveSettings(strings: presentationData.strings, settings: privacySettings.birthday)))
+-        entries.append(.savedMusicPrivacy(presentationData.theme, presentationData.strings.Privacy_SavedMusic, stringForSelectiveSettings(strings: presentationData.strings, settings: privacySettings.savedMusic)))
+-        entries.append(.forwardPrivacy(presentationData.theme, presentationData.strings.Privacy_Forwards, stringForSelectiveSettings(strings: presentationData.strings, settings: privacySettings.forwards)))
+-        entries.append(.voiceCallPrivacy(presentationData.theme, presentationData.strings.Privacy_Calls, stringForSelectiveSettings(strings: presentationData.strings, settings: privacySettings.voiceCalls)))
+-        if !isPremiumDisabled || isPremium {
+-            entries.append(.voiceMessagePrivacy(presentationData.theme, presentationData.strings.Privacy_VoiceMessages, stringForSelectiveSettings(strings: presentationData.strings, settings: isPremium ? privacySettings.voiceMessages : .enableEveryone(disableFor: [:])), isPremium))
+-            var effectiveValue = privacySettings.globalSettings.nonContactChatsPrivacy
+-            if let data = appConfiguration.data, let setting = data["new_noncontact_peers_require_premium_without_ownpremium"] as? Bool, setting {
+-            } else if !isPremium {
+-                effectiveValue = .everybody
+-            }
+-            let label: String
+-            switch effectiveValue {
+-            case .everybody:
+-                label = presentationData.strings.Settings_Privacy_Messages_ValueEveryone
+-            case .requirePremium:
+-                label = presentationData.strings.Settings_Privacy_Messages_ValueContactsAndPremium
+-            case .paidMessages:
+-                label = presentationData.strings.Settings_Privacy_Messages_ValuePaid
+-            }
+-            entries.append(.messagePrivacy(presentationData.theme, label, isPremium))
+-        }
+-        entries.append(.groupPrivacy(presentationData.theme, presentationData.strings.PrivacySettings_InviteItem, stringForSelectiveSettings(strings: presentationData.strings, settings: privacySettings.groupInvitations)))
+-        entries.append(.groupPrivacyFooter)
+-    } else {
+-        entries.append(.phoneNumberPrivacy(presentationData.theme, presentationData.strings.PrivacySettings_PhoneNumber, presentationData.strings.Channel_NotificationLoading))
+-        entries.append(.lastSeenPrivacy(presentationData.theme, presentationData.strings.PrivacySettings_LastSeen, presentationData.strings.Channel_NotificationLoading))
+-        entries.append(.profilePhotoPrivacy(presentationData.theme, presentationData.strings.Privacy_ProfilePhoto, presentationData.strings.Channel_NotificationLoading))
+-        entries.append(.bioPrivacy(presentationData.theme, presentationData.strings.Privacy_GroupsAndChannels, presentationData.strings.Channel_NotificationLoading))
+-        entries.append(.giftsAutoSavePrivacy(presentationData.theme, presentationData.strings.Privacy_Gifts, presentationData.strings.Channel_NotificationLoading))
+-        entries.append(.birthdayPrivacy(presentationData.theme, presentationData.strings.Privacy_Birthday, presentationData.strings.Channel_NotificationLoading))
+-        entries.append(.savedMusicPrivacy(presentationData.theme, presentationData.strings.Privacy_SavedMusic, presentationData.strings.Channel_NotificationLoading))
+-        entries.append(.forwardPrivacy(presentationData.theme, presentationData.strings.Privacy_Forwards, presentationData.strings.Channel_NotificationLoading))
+-        entries.append(.voiceCallPrivacy(presentationData.theme, presentationData.strings.Privacy_Calls, presentationData.strings.Channel_NotificationLoading))
+-        if !isPremiumDisabled || isPremium {
+-            entries.append(.voiceMessagePrivacy(presentationData.theme, presentationData.strings.Privacy_VoiceMessages, presentationData.strings.Channel_NotificationLoading, isPremium))
+-            entries.append(.messagePrivacy(presentationData.theme, presentationData.strings.Channel_NotificationLoading, isPremium))
+-        }
+-        entries.append(.groupPrivacy(presentationData.theme, presentationData.strings.Privacy_GroupsAndChannels, presentationData.strings.Channel_NotificationLoading))
+-        entries.append(.groupPrivacyFooter)
+-        //entries.append(.selectivePrivacyInfo(presentationData.theme, presentationData.strings.PrivacyLastSeenSettings_GroupsAndChannelsHelp))
+-    }
+-    
+-    if canAutoarchive {
+-        entries.append(.autoArchiveHeader(presentationData.strings.PrivacySettings_AutoArchiveTitle.uppercased()))
+-        if let privacySettings = privacySettings {
+-            let automaticallyArchiveAndMuteNonContactsValue: Bool
+-            if let automaticallyArchiveAndMuteNonContacts = state.updatingAutomaticallyArchiveAndMuteNonContacts {
+-                automaticallyArchiveAndMuteNonContactsValue = automaticallyArchiveAndMuteNonContacts
+-            } else {
+-                automaticallyArchiveAndMuteNonContactsValue = privacySettings.globalSettings.automaticallyArchiveAndMuteNonContacts
+-            }
+-            
+-            entries.append(.autoArchive(presentationData.strings.PrivacySettings_AutoArchive, automaticallyArchiveAndMuteNonContactsValue))
+-        } else {
+-            entries.append(.autoArchive(presentationData.strings.PrivacySettings_AutoArchive, false))
+-        }
+-        entries.append(.autoArchiveInfo(presentationData.strings.PrivacySettings_AutoArchiveInfo))
+-    }
+-    
+-    entries.append(.accountHeader(presentationData.theme, presentationData.strings.PrivacySettings_DeleteAccountTitle.uppercased()))
+-    if let privacySettings = privacySettings {
+-        let value: Int32
+-        if let updatingAccountTimeoutValue = state.updatingAccountTimeoutValue {
+-            value = updatingAccountTimeoutValue
+-        } else {
+-            value = privacySettings.accountRemovalTimeout
+-        }
+-        
+-        entries.append(.accountTimeout(presentationData.theme, presentationData.strings.PrivacySettings_DeleteAccountIfAwayFor,  presentationData.strings.MessageTimer_Months(max(1, value / (60 * 60 * 24 * 30)))))
+-    } else {
+-        entries.append(.accountTimeout(presentationData.theme, presentationData.strings.PrivacySettings_DeleteAccountIfAwayFor, presentationData.strings.Channel_NotificationLoading))
+-    }
+-    entries.append(.accountInfo(presentationData.theme, presentationData.strings.PrivacySettings_DeleteAccountHelp))
+-    
+-    entries.append(.dataSettings(presentationData.theme, presentationData.strings.PrivacySettings_DataSettings))
+-    entries.append(.dataSettingsInfo(presentationData.theme, presentationData.strings.PrivacySettings_DataSettingsHelp))
+-    
+     entries.append(.openLinksIn(presentationData.theme, presentationData.strings.ChatSettings_OpenLinksIn, defaultWebBrowser))
+ 
+     return entries
+--- a/Sources/Data and Storage/AutodownloadConnectionTypeController.swift	
++++ b/Sources/Data and Storage/AutodownloadConnectionTypeController.swift	
+@@ -238,7 +238,8 @@
+         size = autodownloadDataSizeString(Int64(peersSize), decimalSeparator: decimalSeparator)
+     }
+     
+-    if peers.contacts && peers.otherPrivate && peers.groups && peers.channels {
++    // An agent is a contact and a project a group; nothing else sends files here.
++    if peers.contacts && peers.groups {
+         if let size = size {
+             return strings.AutoDownloadSettings_UpToForAll(size).string
+         } else {
+@@ -249,15 +250,9 @@
+         if peers.contacts {
+             types.append(strings.AutoDownloadSettings_TypeContacts)
+         }
+-        if peers.otherPrivate {
+-            types.append(strings.AutoDownloadSettings_TypePrivateChats)
+-        }
+         if peers.groups {
+             types.append(strings.AutoDownloadSettings_TypeGroupChats)
+         }
+-        if peers.channels {
+-            types.append(strings.AutoDownloadSettings_TypeChannels)
+-        }
+     
+         if types.isEmpty {
+             return strings.AutoDownloadSettings_OffForAll
+@@ -293,7 +288,6 @@
+     let photo = AutomaticDownloadPeers(category: categories.photo)
+     let video = AutomaticDownloadPeers(category: categories.video)
+     let file = AutomaticDownloadPeers(category: categories.file)
+-    let stories = AutomaticDownloadPeers(category: categories.stories)
+     
+     entries.append(.master(presentationData.theme, presentationData.strings.AutoDownloadSettings_AutoDownload, master))
+     
+@@ -309,7 +303,6 @@
+     
+     entries.append(.typesHeader(presentationData.theme, presentationData.strings.AutoDownloadSettings_MediaTypes))
+     entries.append(.photos(presentationData.theme, presentationData.strings.AutoDownloadSettings_Photos, stringForAutomaticDownloadPeers(strings: presentationData.strings, decimalSeparator: presentationData.dateTimeFormat.decimalSeparator, peers: photo, category: .photo), master))
+-    entries.append(.stories(presentationData.theme, presentationData.strings.AutoDownloadSettings_Stories, stringForAutomaticDownloadPeers(strings: presentationData.strings, decimalSeparator: presentationData.dateTimeFormat.decimalSeparator, peers: stories, category: .story), master))
+     entries.append(.videos(presentationData.theme, presentationData.strings.AutoDownloadSettings_Videos, stringForAutomaticDownloadPeers(strings: presentationData.strings, decimalSeparator: presentationData.dateTimeFormat.decimalSeparator, peers: video, category: .video), master))
+     entries.append(.files(presentationData.theme, presentationData.strings.AutoDownloadSettings_Files, stringForAutomaticDownloadPeers(strings: presentationData.strings, decimalSeparator: presentationData.dateTimeFormat.decimalSeparator, peers: file, category: .file), master))
+     entries.append(.voiceMessagesInfo(presentationData.theme, presentationData.strings.AutoDownloadSettings_VoiceMessagesInfo))
+--- a/Sources/Data and Storage/AutodownloadMediaCategoryController.swift	
++++ b/Sources/Data and Storage/AutodownloadMediaCategoryController.swift	
+@@ -286,9 +286,7 @@
+     } else {
+         entries.append(.peerHeader(presentationData.theme, downloadTitle))
+         entries.append(.peerContacts(presentationData.theme, presentationData.strings.AutoDownloadSettings_Contacts, peers.contacts))
+-        entries.append(.peerOtherPrivate(presentationData.theme, presentationData.strings.AutoDownloadSettings_PrivateChats, peers.otherPrivate))
+         entries.append(.peerGroups(presentationData.theme, presentationData.strings.AutoDownloadSettings_GroupChats, peers.groups))
+-        entries.append(.peerChannels(presentationData.theme, presentationData.strings.AutoDownloadSettings_Channels, peers.channels))
+     }
+     
+     switch category {

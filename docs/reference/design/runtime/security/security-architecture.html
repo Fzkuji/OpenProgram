@@ -74,6 +74,30 @@
 </ul>
 </details>
 
+<h2 id="project-files">Files of a project</h2>
+<p>A project's folder often comes with a repository, so its files are written by somebody else. One that instructs a conversation counts only while a pin in <code translate="no">extension-pins.json</code> names exactly its text, or while the person agreed to it in the <a href="../execution/project-folder.html#trust">review of the folder</a>. Both follow after they were shown the text; trusting a whole folder covers every file in it.</p>
+<p>A changed file waits again, and a file that waits is in no prompt and no list and hides nothing of the same name.</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Part</th><th scope="col">Behavior</th></tr></thead>
+<tbody>
+<tr><th scope="row">Which files</th><td><code translate="no">skills/**/SKILL.md</code>, <code translate="no">.openprogram/commands/**/*.md</code>, <code translate="no">.claude/agents/*.md</code>, <code translate="no">.agents/agents/*.md</code>, <code translate="no">output-styles/*.md</code>. A link that leads out of the project is left out</td></tr>
+<tr><th scope="row">The question</th><td><code translate="no">openprogram projects trust &lt;file&gt;</code> prints the text and asks a person at a terminal; without a file it lists the files of this folder's project, and <code translate="no">--withdraw</code> takes the trust back. The home folder is no project: its files are the person's own. Skills also have it on their page and as <code translate="no">openprogram skills trust</code></td></tr>
+<tr><th scope="row">API</th><td><code translate="no">GET /api/project-files</code> (<code translate="no">project_id</code> or <code translate="no">session_id</code>) lists the files, with the text of those not trusted. <code translate="no">POST /api/project-files/trust</code> takes <code translate="no">{project_id, path, sha256}</code>; 409 when the file changed since it was read, and <code translate="no">trusted: false</code> withdraws. API keys and signed-in users with limited rights cannot give trust</td></tr>
+<tr><th scope="row">Pins</th><td>Kind and path of the file, SHA-256 of its text. The scripts of the folder that the text names are recorded with it, and a changed one takes the trust away. In a linked Git worktree the text trusted in the main checkout counts too, and withdrawing it there withdraws it in the main checkout as well. A folder is a linked worktree when the main repository names it (<code translate="no">.git/worktrees/&lt;id&gt;/gitdir</code>); its own <code translate="no">.git</code> file proves nothing</td></tr>
+<tr><th scope="row">Permission rules</th><td>A project's settings are kept in the state directory. <code translate="no">.openprogram/settings.json</code> in the folder is read only when a version before 0.9.0 wrote it: the file and the project are both older than 14 September 2026, and Git does not track the file. Any other is left out, with one line in the log. What stays: a file unpacked from an archive before that date, in a project opened before that date, looks the same as OpenProgram's own</td></tr>
+</tbody>
+</table>
+<p>These have other rules:</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Part</th><th scope="col">What applies instead</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">AGENTS.md</code>, <code translate="no">CLAUDE.md</code></th><td>In a folder opened for the first time, once agreed to in the <a href="../execution/project-folder.html#trust">review of the folder</a>. Read into the prompt as every coding agent does (<a href="../../context/composition.html">context composition</a>). They give no permission: each tool call is still decided by the layers above</td></tr>
+<tr><th scope="row"><code translate="no">.openprogram/plugins.json</code></th><td>Part of the same review. Names plugins by path. A plugin runs only when it is enabled and trusted by its name, and an installed one also only with the files that were pinned (<a href="../../integrations/extensions/skills-and-plugins.html">plugins</a>)</td></tr>
+<tr><th scope="row">Language servers</th><td>Read the project's own build configuration, inside the sandbox when it is on</td></tr>
+<tr><th scope="row">Codex, Claude Code and other external harnesses</th><td>Read their own project files under their own rules, after the same review</td></tr>
+</tbody>
+</table>
+
 <h2 id="guarantees-and-limits">Guarantees, non-goals, and operating profiles</h2>
 <table class="stack">
 <thead><tr><th scope="col">Guarantee or limit</th><th scope="col">Scope and condition</th></tr></thead>

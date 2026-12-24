@@ -1,0 +1,39 @@
+The menu of the Send button over chosen photos has no "Schedule Message" and
+no "Send When Online": see ChatSendMessageActionUI.patch.
+
+--- a/Sources/LegacyPaintStickersContext.swift
++++ b/Sources/LegacyPaintStickersContext.swift
+@@ -616,7 +616,7 @@
+     presentationData: PresentationData? = nil,
+     presentInGlobalOverlay: ((ViewController) -> Void)? = nil
+ ) -> LegacyMediaPickerSendActionMenuPresenter {
+-    return { sourceView, canSendSilently, canSendWhenOnline, canSchedule, reminder, hasTimer, sendSilently, sendWhenOnline, schedule, sendWithTimer in
++    return { sourceView, canSendSilently, _, _, _, hasTimer, sendSilently, _, _, sendWithTimer in
+         guard sourceView.window != nil else {
+             return false
+         }
+@@ -630,24 +630,6 @@
+             }, action: { _, f in
+                 f(.default)
+                 sendSilently()
+-            })))
+-        }
+-
+-        if canSendWhenOnline {
+-            items.append(.action(ContextMenuActionItem(text: presentationData.strings.Conversation_SendMessage_SendWhenOnline, icon: { theme in
+-                return generateTintedImage(image: UIImage(bundleImageName: "Chat/Input/Menu/WhenOnlineIcon"), color: theme.contextMenu.primaryColor)
+-            }, action: { _, f in
+-                f(.default)
+-                sendWhenOnline()
+-            })))
+-        }
+-
+-        if canSchedule {
+-            items.append(.action(ContextMenuActionItem(text: reminder ? presentationData.strings.Conversation_SendMessage_SetReminder : presentationData.strings.Conversation_SendMessage_ScheduleMessage, icon: { theme in
+-                return generateTintedImage(image: UIImage(bundleImageName: "Chat/Input/Menu/ScheduleIcon"), color: theme.contextMenu.primaryColor)
+-            }, action: { _, f in
+-                f(.default)
+-                schedule()
+             })))
+         }
+ 

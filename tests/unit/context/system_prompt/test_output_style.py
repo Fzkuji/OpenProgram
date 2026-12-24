@@ -23,13 +23,13 @@ def _no_user_styles(tmp_path):
 
 
 def test_builtin_styles_are_listed(_no_user_styles):
-    styles = os_mod.list_styles(cwd=_no_user_styles)
+    styles = os_mod.list_styles()
     for name in ("default", "concise", "explanatory", "direct", "detailed"):
         assert name in styles
 
 
 def test_default_style_is_empty(_no_user_styles):
-    assert os_mod.list_styles(cwd=_no_user_styles)["default"] == ""
+    assert os_mod.list_styles()["default"] == ""
 
 
 def test_user_dir_md_file_is_discovered(tmp_path):
@@ -37,37 +37,20 @@ def test_user_dir_md_file_is_discovered(tmp_path):
     user.mkdir()
     (user / "lab-notes.md").write_text("Write like a lab notebook.", encoding="utf-8")
     with patch.object(os_mod, "user_dir", return_value=user):
-        styles = os_mod.list_styles(cwd=tmp_path)
+        styles = os_mod.list_styles()
     assert styles["lab-notes"] == "Write like a lab notebook."
 
 
-def test_project_dir_overrides_user_and_builtin(tmp_path):
-    user = tmp_path / "user-styles"
-    user.mkdir()
-    (user / "concise.md").write_text("USER VERSION", encoding="utf-8")
-    project = tmp_path / "output-styles"
-    project.mkdir()
-    (project / "concise.md").write_text("PROJECT VERSION", encoding="utf-8")
-    with patch.object(os_mod, "user_dir", return_value=user):
-        styles = os_mod.list_styles(cwd=tmp_path)
-    assert styles["concise"] == "PROJECT VERSION"
-
-
-def test_frontmatter_is_stripped(tmp_path):
-    project = tmp_path / "output-styles"
-    project.mkdir()
-    (project / "fm.md").write_text(
-        "---\ndescription: a style\n---\nBODY ONLY", encoding="utf-8",
-    )
-    styles = os_mod.list_styles(cwd=tmp_path)
-    assert styles["fm"] == "BODY ONLY"
+def test_a_user_file_overrides_the_builtin_of_its_name(tmp_path):
+    (tmp_path / "concise.md").write_text("---\ndescription: a style\n---\nBODY ONLY", encoding="utf-8")
+    with patch.object(os_mod, "user_dir", return_value=tmp_path):
+        assert os_mod.list_styles()["concise"] == "BODY ONLY", "the front matter is not part of it"
 
 
 def test_empty_file_is_not_registered(tmp_path):
-    project = tmp_path / "output-styles"
-    project.mkdir()
-    (project / "blank.md").write_text("   \n", encoding="utf-8")
-    assert "blank" not in os_mod.list_styles(cwd=tmp_path)
+    (tmp_path / "blank.md").write_text("   \n", encoding="utf-8")
+    with patch.object(os_mod, "user_dir", return_value=tmp_path):
+        assert "blank" not in os_mod.list_styles()
 
 
 # active style resolution
@@ -91,11 +74,11 @@ def test_blank_config_value_falls_back_to_default():
 
 
 def test_unknown_style_resolves_to_empty_text(_no_user_styles):
-    assert os_mod.style_text("no-such-style", cwd=_no_user_styles) == ""
+    assert os_mod.style_text("no-such-style") == ""
 
 
 def test_style_text_default_is_empty(_no_user_styles):
-    assert os_mod.style_text("default", cwd=_no_user_styles) == ""
+    assert os_mod.style_text("default") == ""
 
 
 # system-prompt effect

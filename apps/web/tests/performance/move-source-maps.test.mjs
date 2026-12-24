@@ -1,6 +1,6 @@
 /**
  * The export's source maps leave out/ (what the Worker serves) for out-maps/,
- * each with a copy of its chunk; maps of builds a month old are removed.
+ * each with a copy of its chunk; maps go a week after a build replaced them.
  */
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, utimesSync, writeFileSync } from "node:fs";
@@ -21,10 +21,12 @@ test("maps move out of the export with their chunks; old ones are pruned", () =>
   writeFileSync(join(out, "index.html"), "<html>");
   mkdirSync(join(maps, "old"), { recursive: true });
   const stale = join(maps, "old", "b.js.map");
-  writeFileSync(stale, "{}");
+  const replaced = join(maps, "old", "served-until-now.js.map");
   const now = Date.now();
-  const longAgo = (now - 40 * 86_400_000) / 1000;
-  utimesSync(stale, longAgo, longAgo);
+  for (const [path, days] of [[stale, 40], [replaced, 20]]) {
+    writeFileSync(path, "{}");
+    utimesSync(path, now / 1000 - days * 86_400, now / 1000 - days * 86_400);
+  }
 
   assert.deepEqual(moveSourceMaps(out, maps, { now }), { moved: 1, removed: 1 });
   assert.equal(existsSync(join(chunks, "a.js.map")), false, "nothing to fetch beside the chunk");
@@ -32,6 +34,14 @@ test("maps move out of the export with their chunks; old ones are pruned", () =>
   assert.equal(readFileSync(join(maps, "_next", "static", "chunks", "a.js.map"), "utf8"), "{}");
   assert.equal(readFileSync(join(maps, "_next", "static", "chunks", "a.js"), "utf8"), "a()");
   assert.equal(existsSync(stale), false);
+  assert.ok(existsSync(replaced), "the log of the last days names the chunks of the build that ran in them");
+  const build = (days) => {
+    writeFileSync(join(chunks, "a.js.map"), "{}");
+    return moveSourceMaps(out, maps, { now: now + days * 86_400_000 }).removed;
+  };
+  assert.deepEqual([build(7), existsSync(replaced)], [0, true]);
+  assert.deepEqual([build(9), existsSync(replaced)], [1, false], "its time went on when it was replaced, and not after that");
+  assert.ok(existsSync(join(maps, "_next", "static", "chunks", "a.js.map")));
 });
 
 test("a map is kept under the name of the file that names it, and nothing served names one", () => {

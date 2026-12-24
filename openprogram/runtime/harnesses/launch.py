@@ -12,7 +12,11 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
-from typing import Mapping, Optional
+import threading
+import time
+from typing import Callable, Mapping, Optional
+
+from openprogram.runtime.harnesses import kept
 
 #: The longest command line ``CreateProcess`` takes, without the NUL that ends it.
 WINDOWS_COMMAND_LINE = 32_766
@@ -43,6 +47,58 @@ def command(program: str) -> list[str]:
         if argv[-1] == "":  # the argument is still one of its own: no cmd.exe in between
             return argv[:-1]
     return [program]
+
+
+#: What each program said its version is: its file (``kept.stamp_of``), the version, when asked.
+_versions: dict[str, tuple[list, str, float]] = {}
+_versions_lock = threading.Lock()
+#: A program that did not say its version is asked again after this long.
+UNKNOWN_VERSION_SECONDS = 60.0
+#: An answer this new stands for one asked for again.
+_REPEATED_SECONDS = 1.0
+
+
+def _said_version(program: str, stamp: list) -> Optional[tuple[str, float]]:
+    """What the program at ``stamp`` said last and when, None for nothing. What it said to the
+    Worker before this one is as old as an answer can be."""
+    with _versions_lock:
+        known = _versions.get(program)
+        if known is None and kept.in_worker():
+            version = kept.get(f"version of {program}", stamp)
+            if version:
+                known = _versions[program] = (stamp, version, float("-inf"))
+    return known[1:] if known and known[0] == stamp else None
+
+
+def version_of(program: str, ask: Callable[[str], str]) -> str:
+    """The version ``program`` said last, by ``ask(program)``, while its file is the same one: for
+    who must not wait for a process. The file can be a version manager's launcher, which an update
+    of the program behind it leaves as it is, so each reading of a harness asks again
+    (:func:`ask_version`). "" for a program that is gone or does not say."""
+    stamp = kept.stamp_of(program)
+    if not stamp or len(stamp) == 1:
+        return ""
+    said = _said_version(program, stamp)
+    if said and (said[0] or time.monotonic() - said[1] < UNKNOWN_VERSION_SECONDS):
+        return said[0]
+    return ask_version(program, ask)
+
+
+def ask_version(program: str, ask: Callable[[str], str]) -> str:
+    """The version ``ask(program)`` gives now, kept for :func:`version_of`, in the next Worker too.
+    One that does not say it this time has the version it said last, while its file is the same."""
+    stamp = kept.stamp_of(program)
+    if not stamp or len(stamp) == 1:
+        return ""
+    said = _said_version(program, stamp)
+    if said and time.monotonic() - said[1] < _REPEATED_SECONDS:
+        return said[0]
+    version = ask(program) or (said[0] if said else "")
+    with _versions_lock:
+        _versions[program] = (stamp, version, time.monotonic())
+    if version and kept.in_worker():
+        kept.put(f"version of {program}", stamp, version)
+    return version
 
 
 def start_argv(argv: list[str], env: Optional[Mapping[str, str]] = None) -> list[str]:

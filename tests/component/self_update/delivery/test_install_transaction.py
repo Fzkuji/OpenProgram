@@ -3,35 +3,83 @@ import json
 import os
 from pathlib import Path
 import plistlib
+import shutil
 import subprocess
 
 import pytest
 
 from tests.component.config.test_distribution_release._support import MACOS_DESKTOP_INSTALL, _fake_desktop_app
+from tests.support.copies import copy_checkouts, copy_folder, prepared
 
 pytestmark = [pytest.mark.macos, MACOS_DESKTOP_INSTALL]
 INSTALLER = Path(__file__).resolve().parents[4] / "apps/desktop/scripts/install-app.sh"
 
 
-@pytest.fixture
-def installation(tmp_path):
-    env = {"DESTDIR": str(tmp_path / "root"), "HOME": str(tmp_path / "home"),
-           "PATH": os.environ.get("PATH", "/usr/bin:/bin"), "TMPDIR": str(tmp_path / "tmp")}
-    Path(env["TMPDIR"]).mkdir()
-    old = _fake_desktop_app(tmp_path / "old", "0.6.1")
-    candidate = _fake_desktop_app(tmp_path / "new", "0.6.2")
-    def run(*args, check=True, extra_env=None):
-        result = subprocess.run(["bash", str(INSTALLER), *map(str, args)], env={**env, **(extra_env or {})},
+class Installer:
+    """The installer, run on the fixture Apps below ``folder``."""
+
+    def __init__(self, folder):
+        self.folder = folder
+        self.runs = 0
+        self.env = {"DESTDIR": str(folder / "root"), "HOME": str(folder / "home"),
+                    "PATH": os.environ.get("PATH", "/usr/bin:/bin"), "TMPDIR": str(folder / "tmp")}
+
+    def __call__(self, *args, check=True, extra_env=None):
+        self.runs += 1
+        result = subprocess.run(["bash", str(INSTALLER), *map(str, args)], env={**self.env, **(extra_env or {})},
                                 capture_output=True, text=True, timeout=30)
         if check:
             assert result.returncode == 0, result.stdout + result.stderr
         return result
-    run(old)
-    target = Path(env["DESTDIR"]) / "Applications/OpenProgram.app"
-    yield run, candidate, target, tmp_path
+
+    def go_on_from(self, build):
+        """Stand where ``build`` ends, which the installer did once in this process; the transaction's folder."""
+        folder, transaction = prepared(build)
+        shutil.rmtree(self.folder / "root")
+        copy_folder(folder / "root", self.folder / "root")
+        self.runs += 1
+        return self.folder / transaction
+
+
+def _install_the_old_app(folder):
+    (folder / "tmp").mkdir()
+    old = _fake_desktop_app(folder / "old", "0.6.1")
+    _fake_desktop_app(folder / "new", "0.6.2")
+    Installer(folder)(old)
+
+
+@pytest.fixture
+def installation(tmp_path):
+    # Every test starts from the same first installation: made once, by the installer, and copied.
+    copy_checkouts(prepared(_install_the_old_app)[0], tmp_path)
+    yield (Installer(tmp_path), tmp_path / "new/OpenProgram.app",
+           tmp_path / "root/Applications/OpenProgram.app", tmp_path)
+
+
+def _prepare_the_new_app(folder):
+    copy_checkouts(prepared(_install_the_old_app)[0], folder)
+    return _prepare(Installer(folder), folder / "new/OpenProgram.app").relative_to(folder)
+
+
+def _activate_the_new_app(folder):
+    copy_checkouts(prepared(_prepare_the_new_app)[0], folder)
+    transaction = prepared(_prepare_the_new_app)[1]
+    Installer(folder)("--activate", folder / transaction)
+    return transaction
 
 
 def prepare(run, candidate):
+    """The first ``--prepare`` of a test finds what it finds in every other test: a copy of what it made."""
+    return run.go_on_from(_prepare_the_new_app) if run.runs == 0 else _prepare(run, candidate)
+
+
+def activated(run):
+    """The same after ``--activate``."""
+    assert run.runs == 0
+    return run.go_on_from(_activate_the_new_app)
+
+
+def _prepare(run, candidate):
     result = run("--prepare", candidate)
     rows = [line.removeprefix("OPENPROGRAM_TRANSACTION_DIR=") for line in result.stdout.splitlines()
             if line.startswith("OPENPROGRAM_TRANSACTION_DIR=")]

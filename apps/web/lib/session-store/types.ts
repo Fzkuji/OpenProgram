@@ -184,6 +184,8 @@ export interface ConvSummary {
   project?: string;
   /** Shown by its tab alone, never by a list (lib/chat/private-chats.ts). */
   private?: boolean;
+  /** A conversation of an earlier version that could not be brought into the present form: why. */
+  not_converted?: string;
   workspace_alignment?: {
     status?: "aligned" | "mismatch";
     reason?: string;

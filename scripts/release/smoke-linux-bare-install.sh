@@ -15,14 +15,15 @@ command -v docker >/dev/null 2>&1 || {
 }
 digest="$(sha256sum "$archive" | awk '{print $1}')"
 
+image="$(bash "$repo_root/scripts/release/pull-image.sh" debian:bookworm-slim)"
 # Variables in the command expand inside the container.
 # shellcheck disable=SC2016
-docker run --rm --pull always \
+docker run --rm \
   --mount "type=bind,src=$archive,dst=/opt/openprogram/runtime.tar.gz,readonly" \
   --mount "type=bind,src=$repo_root/scripts/release/install-release.sh,dst=/opt/openprogram/install-release.sh,readonly" \
   --env "OPENPROGRAM_VERSION=$version" \
   --env "OPENPROGRAM_RUNTIME_SHA256=$digest" \
-  debian:bookworm-slim bash -euo pipefail -c '
+  "$image" bash -euo pipefail -c '
     useradd --create-home openprogram
     su openprogram -c "
       set -eu

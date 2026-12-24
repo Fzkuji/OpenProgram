@@ -9,6 +9,8 @@ from collections import Counter
 from collections.abc import Iterator
 from contextlib import contextmanager
 
+from openprogram.state.store.record.old_form import StillOld
+
 from .. import server as state
 from .run_slots import (
     SELECTED,
@@ -108,6 +110,11 @@ def _stop_session_work(session_id: str, *, reason: str) -> list[str]:
     best-effort: a deleted session must still be deleted when one of them
     fails. Returns the execution ids a cancel was requested for.
     """
+    from openprogram.state.store.record import old_form
+    from openprogram.state.store.record.record import conversations_root
+
+    if old_form.is_old(conversations_root(), session_id):
+        return []       # nothing of this program ever ran in it, and to look would convert it
     from openprogram.runtime.execution import default_store
     from openprogram.runtime.execution.waits import DurableWaitStore
     from openprogram.runtime.execution.run_control.cancellation import (
@@ -219,12 +226,10 @@ def _get_or_create_session(session_id: str = None,
             from openprogram.runtime.context.session_database import default_db
             _db = default_db()
             _sess = _db.get_session(session_id)
-            if _sess is None:
-                from openprogram.operations.utility_host import conversations
-                if conversations.convert_now(session_id):
-                    _sess = _db.get_session(session_id)
             _hydrated = (_db.get_branch_outline(session_id) or []) if _sess and hydrate_messages else []
             _hydrated_head = _sess.get("head_id") if _sess else None
+        except StillOld:
+            raise       # it is there, so nobody begins an empty one in its place
         except Exception:
             _hydrated = []
             _sess = None

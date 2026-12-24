@@ -6,7 +6,7 @@ import UIKit
 enum SecureFormAlert {
     /// `fill` gets the values by field name.
     static func show(_ form: Wire.SecureForm, fill: @escaping ([String: String]) -> Void) {
-        let zh = Locale.preferredLanguages.first?.hasPrefix("zh") == true
+        let zh = AppLanguage.isChinese
         guard let presenter = Self.topController() else {
             return
         }

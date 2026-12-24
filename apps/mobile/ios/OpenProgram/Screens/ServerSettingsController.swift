@@ -1,92 +1,52 @@
-import AVFoundation
 import AccountContext
+import AlertComponent
+import AlertInputFieldComponent
+import ComponentFlow
 import Display
 import Foundation
 import ItemListUI
-import Photos
 import PresentationDataUtils
-import Speech
+import SettingsUI
 import SwiftSignalKit
 import TelegramPresentationData
 import UIKit
-import UserNotifications
-
-private struct SettingRow: Equatable {
-    let key: String
-    let group: String
-    let label: String
-    let widget: String
-    let valueString: String
-    let boolValue: Bool
-    let choices: [String]
-    let isSecret: Bool
-    let isSet: Bool
-}
-
-private enum DevicePermissionKind: String, CaseIterable {
-    case camera
-    case microphone
-    case photos
-    case speech
-    case notifications
-}
-
-private enum DevicePermissionStatus: Equatable {
-    case granted
-    case notDetermined
-    case denied
-}
-
-private struct DevicePermissionRow: Equatable {
-    let kind: DevicePermissionKind
-    let title: String
-    let status: DevicePermissionStatus
-    let statusText: String
-}
 
 private struct ServerSettingsState: Equatable {
     var loading: Bool = true
-    var rows: [SettingRow] = []
-    var devicePermissions: [DevicePermissionRow] = []
+    var title: String?
+    /// Why the computer cannot be asked; nil while it is connected.
+    var absence: String?
+    var rows: [ComputerSetting] = []
     var error: String?
 }
 
 private final class ServerSettingsArguments {
-    let toggleBool: (SettingRow, Bool) -> Void
-    let editRow: (SettingRow) -> Void
-    let handleDevicePermission: (DevicePermissionRow) -> Void
-    var lifecycleObserver: NSObjectProtocol?
+    let toggle: (ComputerSetting, Bool) -> Void
+    let edit: (ComputerSetting) -> Void
+    let computers = MetaDisposable()
 
     init(
-        toggleBool: @escaping (SettingRow, Bool) -> Void,
-        editRow: @escaping (SettingRow) -> Void,
-        handleDevicePermission: @escaping (DevicePermissionRow) -> Void
+        toggle: @escaping (ComputerSetting, Bool) -> Void,
+        edit: @escaping (ComputerSetting) -> Void
     ) {
-        self.toggleBool = toggleBool
-        self.editRow = editRow
-        self.handleDevicePermission = handleDevicePermission
+        self.toggle = toggle
+        self.edit = edit
     }
 
     deinit {
-        if let observer = self.lifecycleObserver {
-            NotificationCenter.default.removeObserver(observer)
-        }
+        self.computers.dispose()
     }
 }
 
 private enum ServerSettingsEntry: ItemListNodeEntry {
-    case deviceHeader(title: String)
-    case devicePermission(index: Int, row: DevicePermissionRow)
     case loading(String)
     case error(String)
     case header(sectionId: Int32, title: String)
-    case toggle(sectionId: Int32, index: Int, row: SettingRow)
-    case disclosure(sectionId: Int32, index: Int, row: SettingRow)
+    case toggle(sectionId: Int32, index: Int, row: ComputerSetting)
+    case disclosure(sectionId: Int32, index: Int, row: ComputerSetting)
 
     var section: ItemListSectionId {
         switch self {
-        case .deviceHeader, .devicePermission:
-            return 0
         case .loading, .error:
             return 1
         case let .header(sectionId, _), let .toggle(sectionId, _, _), let .disclosure(sectionId, _, _):
@@ -96,8 +56,6 @@ private enum ServerSettingsEntry: ItemListNodeEntry {
 
     var stableId: String {
         switch self {
-        case .deviceHeader: return "device_header"
-        case let .devicePermission(_, row): return "device_\(row.kind.rawValue)"
         case .loading: return "loading"
         case .error: return "error"
         case let .header(sectionId, _): return "header_\(sectionId)"
@@ -115,8 +73,6 @@ private enum ServerSettingsEntry: ItemListNodeEntry {
 
     private var sortRank: Int {
         switch self {
-        case .deviceHeader: return 0
-        case let .devicePermission(index, _): return 1 + index
         case .loading: return 0
         case .error: return 1
         case .header: return 0
@@ -128,20 +84,6 @@ private enum ServerSettingsEntry: ItemListNodeEntry {
     func item(presentationData: ItemListPresentationData, arguments: Any) -> ListViewItem {
         let args = arguments as! ServerSettingsArguments
         switch self {
-        case let .deviceHeader(title):
-            return ItemListSectionHeaderItem(presentationData: presentationData, text: title, sectionId: self.section)
-        case let .devicePermission(_, row):
-            return ItemListDisclosureItem(
-                presentationData: presentationData,
-                systemStyle: .glass,
-                title: row.title,
-                label: row.statusText,
-                sectionId: self.section,
-                style: .blocks,
-                action: {
-                    args.handleDevicePermission(row)
-                }
-            )
         case let .loading(text):
             return ItemListActivityTextItem(displayActivity: true, presentationData: presentationData, text: text, color: .generic, sectionId: self.section)
         case let .error(text):
@@ -153,312 +95,225 @@ private enum ServerSettingsEntry: ItemListNodeEntry {
                 presentationData: presentationData,
                 systemStyle: .glass,
                 title: row.label,
-                value: row.boolValue,
+                text: row.explanation.isEmpty ? nil : row.explanation,
+                value: row.isOn,
+                maximumNumberOfLines: 0,
                 sectionId: self.section,
                 style: .blocks,
                 updated: { val in
-                    args.toggleBool(row, val)
+                    args.toggle(row, val)
                 }
             )
         case let .disclosure(_, _, row):
-            let displayValue: String
-            if row.isSecret {
-                displayValue = row.isSet ? "••••••" : ""
-            } else {
-                displayValue = row.valueString
-            }
+            let isStatus = row.kind == .status
             return ItemListDisclosureItem(
                 presentationData: presentationData,
                 systemStyle: .glass,
                 title: row.label,
-                label: displayValue,
+                label: row.shown,
                 sectionId: self.section,
                 style: .blocks,
-                action: {
-                    args.editRow(row)
+                disclosureStyle: isStatus ? .none : .arrow,
+                action: isStatus ? nil : {
+                    args.edit(row)
                 }
             )
         }
     }
 }
 
-func makeServerSettingsController(context: AccountContext) -> ViewController {
-    let zh = Locale.preferredLanguages.first?.hasPrefix("zh") == true
+func makeServerSettingsController(context: AccountContext, world: TelegramWorld) -> ViewController {
+    let zh = AppLanguage.isChinese
     let stateRef = Atomic<ServerSettingsState>(value: ServerSettingsState())
     let stateValue = ValuePromise<ServerSettingsState>(ServerSettingsState(), ignoreRepeated: true)
     var pushImpl: ((ViewController) -> Void)?
     var popImpl: (() -> Void)?
-    var presentAlertImpl: ((UIAlertController) -> Void)?
+    var presentImpl: ((ViewController) -> Void)?
 
-    func statusLabel(_ status: DevicePermissionStatus) -> String {
-        switch status {
-        case .granted:
-            return zh ? "已允许" : "On"
-        case .notDetermined:
-            return zh ? "去开启" : "Turn on"
-        case .denied:
-            return zh ? "去设置" : "Settings"
+    func update(_ change: @escaping (inout ServerSettingsState) -> Void) {
+        DispatchQueue.main.async {
+            stateValue.set(stateRef.modify { state in
+                var state = state
+                change(&state)
+                return state
+            })
         }
     }
 
-    func refreshDevicePermissions() {
-        let cameraStatus: DevicePermissionStatus = {
-            switch AVCaptureDevice.authorizationStatus(for: .video) {
-            case .authorized: return .granted
-            case .notDetermined: return .notDetermined
-            default: return .denied
-            }
-        }()
-        let micStatus: DevicePermissionStatus = {
-            switch AVCaptureDevice.authorizationStatus(for: .audio) {
-            case .authorized: return .granted
-            case .notDetermined: return .notDetermined
-            default: return .denied
-            }
-        }()
-        let photosStatus: DevicePermissionStatus = {
-            switch PHPhotoLibrary.authorizationStatus(for: .readWrite) {
-            case .authorized, .limited: return .granted
-            case .notDetermined: return .notDetermined
-            default: return .denied
-            }
-        }()
-        let speechStatus: DevicePermissionStatus = {
-            switch SFSpeechRecognizer.authorizationStatus() {
-            case .authorized: return .granted
-            case .notDetermined: return .notDetermined
-            default: return .denied
-            }
-        }()
-
-        UNUserNotificationCenter.current().getNotificationSettings { settings in
-            let notifStatus: DevicePermissionStatus
-            switch settings.authorizationStatus {
-            case .authorized, .provisional, .ephemeral:
-                notifStatus = .granted
-            case .notDetermined:
-                notifStatus = .notDetermined
-            default:
-                notifStatus = .denied
-            }
-            let items = [
-                DevicePermissionRow(kind: .camera, title: zh ? "相机" : "Camera", status: cameraStatus, statusText: statusLabel(cameraStatus)),
-                DevicePermissionRow(kind: .microphone, title: zh ? "麦克风" : "Microphone", status: micStatus, statusText: statusLabel(micStatus)),
-                DevicePermissionRow(kind: .photos, title: zh ? "相册" : "Photos", status: photosStatus, statusText: statusLabel(photosStatus)),
-                DevicePermissionRow(kind: .speech, title: zh ? "语音识别" : "Speech Recognition", status: speechStatus, statusText: statusLabel(speechStatus)),
-                DevicePermissionRow(kind: .notifications, title: zh ? "通知" : "Notifications", status: notifStatus, statusText: statusLabel(notifStatus)),
-            ]
-            DispatchQueue.main.async {
-                let updated = stateRef.modify { cur in
-                    var copy = cur
-                    copy.devicePermissions = items
-                    return copy
-                }
-                stateValue.set(updated)
-            }
-        }
-    }
-
-    func openAppSettings() {
-        if let url = URL(string: UIApplication.openSettingsURLString) {
-            UIApplication.shared.open(url)
-        }
-    }
-
-    func parseRows(_ rawList: [[String: Any]]) -> [SettingRow] {
-        return rawList.compactMap { item -> SettingRow? in
-            guard let key = item["key"] as? String else { return nil }
-            let group = (item["group"] as? String) ?? (zh ? "常规" : "General")
-            let label = zh ? ((item["label_zh"] as? String) ?? (item["label"] as? String) ?? key) : ((item["label"] as? String) ?? key)
-            let widget = (item["widget"] as? String) ?? "text"
-            let rawVal = item["value"]
-            let boolVal = (rawVal as? Bool) ?? false
-            let strVal: String
-            if let s = rawVal as? String {
-                strVal = s
-            } else if let n = rawVal as? NSNumber {
-                strVal = n.stringValue
-            } else {
-                strVal = ""
-            }
-            let rawChoices = (item["choices"] as? [Any]) ?? []
-            let choices: [String] = rawChoices.compactMap { c in
-                if let s = c as? String { return s }
-                if let d = c as? [String: Any] { return (d["value"] as? String) ?? (d["label"] as? String) }
-                return nil
-            }
-            let isSecret = item["set"] != nil
-            let isSet = (item["set"] as? Bool) ?? false
-            return SettingRow(key: key, group: group, label: label, widget: widget, valueString: strVal, boolValue: boolVal, choices: choices, isSecret: isSecret, isSet: isSet)
-        }
-    }
-
+    /// Reads the settings when the computer is there, and says why not
+    /// otherwise. Called on `TelegramServer`'s queue.
     func load() {
-        let next = stateRef.modify { cur in
-            var copy = cur
-            copy.loading = true
-            copy.error = nil
-            return copy
-        }
-        stateValue.set(next)
-
-        TelegramServer.shared.queue.async {
-            let world = TelegramServer.shared.world
-            if world.isDemo {
-                let rows = parseRows(world.demoSettingsRows())
-                DispatchQueue.main.async {
-                    let updated = stateRef.modify { cur in
-                        var copy = cur
-                        copy.loading = false
-                        copy.rows = rows
-                        return copy
-                    }
-                    stateValue.set(updated)
-                }
-                return
+        let catalogue = world.catalogue
+        let title = catalogue.worlds.count > 1 ? catalogue.name(of: world) : nil
+        if let absence = catalogue.absence(of: world) {
+            update {
+                $0.title = title
+                $0.absence = absence
+                $0.loading = false
+                $0.error = nil
             }
-            world.requestByType(["action": "get_settings"], expecting: "settings") { raw in
-                let list = (raw as? [[String: Any]]) ?? []
-                let rows = parseRows(list)
-                DispatchQueue.main.async {
-                    let updated = stateRef.modify { cur in
-                        var copy = cur
-                        copy.loading = false
-                        copy.rows = rows
-                        if raw == nil {
-                            copy.error = zh ? "无法连接到电脑" : "Computer did not answer"
-                        }
-                        return copy
-                    }
-                    stateValue.set(updated)
+            return
+        }
+        update {
+            $0.title = title
+            $0.absence = nil
+            $0.loading = true
+            $0.error = nil
+        }
+        world.settings { rows in
+            // A computer that went away meanwhile is told of by `follow`.
+            update {
+                $0.loading = false
+                if let rows {
+                    $0.rows = rows
+                } else {
+                    $0.error = zh ? "电脑没有回应" : "The computer did not answer"
                 }
             }
         }
     }
 
-    func saveSetting(key: String, value: Any) {
-        let next = stateRef.modify { cur in
-            var copy = cur
-            copy.rows = cur.rows.map { row in
-                guard row.key == key else { return row }
-                if let b = value as? Bool {
-                    return SettingRow(key: row.key, group: row.group, label: row.label, widget: row.widget, valueString: row.valueString, boolValue: b, choices: row.choices, isSecret: row.isSecret, isSet: row.isSet)
-                }
-                let s = String(describing: value)
-                return SettingRow(key: row.key, group: row.group, label: row.label, widget: row.widget, valueString: s, boolValue: row.boolValue, choices: row.choices, isSecret: row.isSecret, isSet: !s.isEmpty)
-            }
-            return copy
-        }
-        stateValue.set(next)
-
+    func reload() {
         TelegramServer.shared.queue.async {
-            let world = TelegramServer.shared.world
-            guard !world.isDemo else { return }
-            world.requestByType(["action": "set_setting", "key": key, "value": value], expecting: "setting_result") { raw in
-                guard let dict = raw as? [String: Any] else { return }
-                if (dict["ok"] as? Bool) == false {
-                    let err = (dict["error"] as? String) ?? (dict["message"] as? String) ?? (zh ? "保存失败" : "Failed to save setting")
-                    DispatchQueue.main.async {
-                        let alert = UIAlertController(title: zh ? "设置未保存" : "Setting Not Saved", message: err, preferredStyle: .alert)
-                        alert.addAction(UIAlertAction(title: zh ? "好" : "OK", style: .default))
-                        presentAlertImpl?(alert)
-                        load()
+            load()
+        }
+    }
+
+    /// The computer may have come, gone or been named anew.
+    func follow() {
+        TelegramServer.shared.queue.async {
+            let absence = world.catalogue.absence(of: world)
+            if absence != stateRef.with(\.absence) {
+                load()
+            }
+        }
+    }
+
+    func say(_ title: String?, _ text: String) {
+        let strings = context.sharedContext.currentPresentationData.with { $0 }.strings
+        presentImpl?(textAlertController(context: context, title: title, text: text, actions: [TextAlertAction(type: .defaultAction, title: strings.Common_OK, action: {})]))
+    }
+
+    func show(_ setting: ComputerSetting) {
+        update { state in
+            state.rows = state.rows.map { $0.key == setting.key ? setting : $0 }
+        }
+    }
+
+    /// The row shows what the person chose at once, and what the computer
+    /// keeps when it did not take it.
+    func save(_ setting: ComputerSetting, _ value: Any) {
+        show(setting.with(value))
+        TelegramServer.shared.queue.async {
+            world.change(setting, to: value) { change in
+                let name = world.catalogue.name(of: world)
+                DispatchQueue.main.async {
+                    let title = zh ? "设置未保存" : "Setting Not Saved"
+                    switch change {
+                    case let .saved(kept, note):
+                        show(setting.with(kept))
+                        if let note {
+                            say(nil, note)
+                        }
+                    case let .refused(reason):
+                        show(setting)
+                        say(title, reason.isEmpty ? (zh ? "\(name) 拒绝了这个更改。" : "\(name) refused the change.") : reason)
+                    case .unanswered:
+                        show(setting)
+                        say(title, zh ? "\(name) 没有回应。" : "\(name) did not answer.")
+                        reload()
                     }
                 }
+            }
+        }
+    }
+
+    func ask(_ setting: ComputerSetting, _ value: Any) {
+        TelegramServer.shared.queue.async {
+            let question = setting.question(world.catalogue.name(of: world))
+            DispatchQueue.main.async {
+                guard let question else {
+                    save(setting, value)
+                    return
+                }
+                let strings = context.sharedContext.currentPresentationData.with { $0 }.strings
+                presentImpl?(textAlertController(context: context, title: setting.label, text: question, actions: [
+                    TextAlertAction(type: .genericAction, title: strings.Common_Cancel, action: {
+                        show(setting)
+                    }),
+                    TextAlertAction(type: .defaultAction, title: strings.Common_Save, action: {
+                        save(setting, value)
+                    }),
+                ], dismissOnOutsideTap: false))
             }
         }
     }
 
     let arguments = ServerSettingsArguments(
-        toggleBool: { row, val in
-            saveSetting(key: row.key, value: val)
+        toggle: { row, val in
+            show(row.with(val))
+            ask(row, val)
         },
-        editRow: { row in
-            if !row.choices.isEmpty {
-                let options = row.choices.map { ($0, $0, nil as String?) }
-                let picker = makeOptionPickerController(context: context, title: row.label, options: options, selected: row.valueString) { picked, _ in
-                    saveSetting(key: row.key, value: picked)
+        edit: { row in
+            if row.kind == .choice {
+                let options = row.choices.map { PickerOption(id: $0.value, name: $0.label) }
+                pushImpl?(makeOptionPickerController(context: context, title: row.label, options: .single(options), selected: row.value, footer: row.explanation) { picked in
                     popImpl?()
-                }
-                pushImpl?(picker)
+                    ask(row, picked.id)
+                })
                 return
             }
-            let alert = UIAlertController(title: row.label, message: row.key, preferredStyle: .alert)
-            alert.addTextField { field in
-                field.text = row.isSecret ? "" : row.valueString
-                field.isSecureTextEntry = row.isSecret
-                if row.widget == "number" {
-                    field.keyboardType = .decimalPad
-                }
+            let presentationData = context.sharedContext.currentPresentationData.with { $0 }
+            let input = AlertInputFieldComponent.ExternalState()
+            var content: [AnyComponentWithIdentity<AlertComponentEnvironment>] = [
+                AnyComponentWithIdentity(id: "title", component: AnyComponent(AlertTitleComponent(title: row.label))),
+            ]
+            if !row.explanation.isEmpty {
+                content.append(AnyComponentWithIdentity(id: "text", component: AnyComponent(AlertTextComponent(content: .plain(row.explanation)))))
             }
-            alert.addAction(UIAlertAction(title: zh ? "取消" : "Cancel", style: .cancel))
-            alert.addAction(UIAlertAction(title: zh ? "保存" : "Save", style: .default) { _ in
-                let text = alert.textFields?.first?.text ?? ""
-                if row.widget == "number", let num = Double(text) {
-                    saveSetting(key: row.key, value: num == floor(num) ? Int(num) : num)
-                } else {
-                    saveSetting(key: row.key, value: text)
-                }
-            })
-            presentAlertImpl?(alert)
-        },
-        handleDevicePermission: { row in
-            switch row.status {
-            case .granted:
-                openAppSettings()
-            case .denied:
-                openAppSettings()
-            case .notDetermined:
-                switch row.kind {
-                case .camera:
-                    AVCaptureDevice.requestAccess(for: .video) { _ in
-                        refreshDevicePermissions()
-                    }
-                case .microphone:
-                    AVCaptureDevice.requestAccess(for: .audio) { _ in
-                        refreshDevicePermissions()
-                    }
-                case .photos:
-                    PHPhotoLibrary.requestAuthorization(for: .readWrite) { _ in
-                        refreshDevicePermissions()
-                    }
-                case .speech:
-                    SFSpeechRecognizer.requestAuthorization { _ in
-                        refreshDevicePermissions()
-                    }
-                case .notifications:
-                    UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { _, _ in
-                        refreshDevicePermissions()
-                    }
-                }
-            }
+            // Addresses, names of models and JSON are taken as typed.
+            content.append(AnyComponentWithIdentity(id: "input", component: AnyComponent(AlertInputFieldComponent(
+                context: context,
+                initialValue: row.isSecret ? "" : row.value,
+                placeholder: row.label,
+                hasClearButton: true,
+                isSecureTextEntry: row.isSecret,
+                keyboardType: row.kind != .number ? .default : row.allowsNegative ? .numbersAndPunctuation : .numberPad,
+                autocapitalizationType: .none,
+                autocorrectionType: .no,
+                isInitiallyFocused: true,
+                externalState: input
+            ))))
+            presentImpl?(AlertScreen(
+                configuration: AlertScreen.Configuration(allowInputInset: true),
+                content: content,
+                actions: [
+                    .init(title: presentationData.strings.Common_Cancel),
+                    .init(title: presentationData.strings.Common_Save, type: .default, action: {
+                        if row.isSecret || input.value != row.value {
+                            ask(row, input.value)
+                        }
+                    }),
+                ],
+                updatedPresentationData: (presentationData, context.sharedContext.presentationData)
+            ))
         }
     )
-
-    arguments.lifecycleObserver = NotificationCenter.default.addObserver(
-        forName: UIApplication.didBecomeActiveNotification,
-        object: nil,
-        queue: .main
-    ) { _ in
-        refreshDevicePermissions()
-    }
 
     let signal = combineLatest(queue: .mainQueue(), context.sharedContext.presentationData, stateValue.get())
     |> map { presentationData, state -> (ItemListControllerState, (ItemListNodeState, Any)) in
         var entries: [ServerSettingsEntry] = []
-        if !state.devicePermissions.isEmpty {
-            entries.append(.deviceHeader(title: (zh ? "本机权限" : "IPHONE PERMISSIONS")))
-            for (idx, row) in state.devicePermissions.enumerated() {
-                entries.append(.devicePermission(index: idx, row: row))
-            }
-        }
-        if state.loading {
+        var emptyStateItem: ItemListControllerEmptyStateItem?
+        if entries.isEmpty, state.rows.isEmpty, let text = state.loading ? "" : state.absence ?? state.error {
+            emptyStateItem = state.loading ? ItemListLoadingIndicatorEmptyStateItem(theme: presentationData.theme) : ItemListTextEmptyStateItem(text: text)
+        } else if state.loading, state.rows.isEmpty {
             entries.append(.loading(zh ? "正在读取设置…" : "Loading settings…"))
-        } else if let err = state.error, !err.isEmpty {
-            entries.append(.error(err))
         } else {
+            if let text = state.absence ?? state.error {
+                entries.append(.error(text))
+            }
             var groups: [String] = []
-            var grouped: [String: [SettingRow]] = [:]
+            var grouped: [String: [ComputerSetting]] = [:]
             for row in state.rows {
                 if grouped[row.group] == nil {
                     groups.append(row.group)
@@ -467,10 +322,10 @@ func makeServerSettingsController(context: AccountContext) -> ViewController {
                 grouped[row.group]?.append(row)
             }
             for (gIdx, groupName) in groups.enumerated() {
-                let sectionId = Int32(gIdx + 1)
+                let sectionId = Int32(gIdx + 2)
                 entries.append(.header(sectionId: sectionId, title: groupName.uppercased()))
                 for (rIdx, row) in (grouped[groupName] ?? []).enumerated() {
-                    if row.widget == "bool" || row.widget == "toggle" || row.widget == "checkbox" {
+                    if row.kind == .toggle {
                         entries.append(.toggle(sectionId: sectionId, index: rIdx, row: row))
                     } else {
                         entries.append(.disclosure(sectionId: sectionId, index: rIdx, row: row))
@@ -479,9 +334,10 @@ func makeServerSettingsController(context: AccountContext) -> ViewController {
             }
         }
 
+        let title = zh ? "OpenProgram 设置" : "OpenProgram Settings"
         let controllerState = ItemListControllerState(
             presentationData: ItemListPresentationData(presentationData),
-            title: .text(zh ? "OpenProgram 设置" : "OpenProgram Settings"),
+            title: state.title.map { .textWithSubtitle(title, $0) } ?? .text(title),
             leftNavigationButton: nil,
             rightNavigationButton: nil,
             backNavigationButton: ItemListBackButton(title: presentationData.strings.Common_Back)
@@ -490,6 +346,7 @@ func makeServerSettingsController(context: AccountContext) -> ViewController {
             presentationData: ItemListPresentationData(presentationData),
             entries: entries,
             style: .blocks,
+            emptyStateItem: emptyStateItem,
             animateChanges: true
         )
         return (controllerState, (listState, arguments))
@@ -502,10 +359,13 @@ func makeServerSettingsController(context: AccountContext) -> ViewController {
     popImpl = { [weak controller] in
         controller?.navigationController?.popViewController(animated: true)
     }
-    presentAlertImpl = { [weak controller] alert in
-        controller?.present(alert, animated: true)
+    presentImpl = { [weak controller] next in
+        controller?.present(next, in: .window(.root))
     }
-    refreshDevicePermissions()
-    load()
+    arguments.computers.set((OpenProgramDeviceHooks.changed.signal()
+    |> deliverOnMainQueue).startStrict(next: { _ in
+        follow()
+    }))
+    reload()
     return controller
 }

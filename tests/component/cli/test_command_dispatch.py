@@ -107,6 +107,8 @@ def test_a_cloned_application_without_a_worker_says_how_to_record_it(monkeypatch
     from openprogram.host.security import backend_endpoint
     from openprogram.interfaces.cli.commands.capabilities import programs
 
+    # The guard of the real checkout reads the source's address as a path below the working folder.
+    monkeypatch.chdir(tmp_path)
     source = tmp_path / "app"
     source.mkdir()
     (source / "application.json").write_text("{}", encoding="utf-8")

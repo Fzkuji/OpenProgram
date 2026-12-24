@@ -304,6 +304,16 @@ def app_version() -> str:
 _takes_images = False
 
 
+def takes_images() -> bool:
+    return _takes_images
+
+
+def take_images(said: bool) -> None:
+    """What it said of images to the Worker before this one."""
+    global _takes_images
+    _takes_images = said
+
+
 class AcpServer(AppServer):
     """``dsh --profile acp``: JSON-RPC 2.0 lines and ACP's handshake."""
 

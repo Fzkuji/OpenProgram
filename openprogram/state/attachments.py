@@ -344,8 +344,8 @@ def _moved(raw: Path, session_id: str) -> Optional[Path]:
     for folder in _session_repo_candidates(session_id):
         for converted in (True, False):
             try:
-                if not converted and renamed_by_windows(os.path.join(*rest)):
-                    return None
+                if not converted and rest and renamed_by_windows(Path(*rest)):
+                    return None     # Windows would open another file; the record was asked by the name as it was
                 candidate = _was(folder, raw, rest) if converted else folder.joinpath(*rest)
                 found = None if candidate is None else candidate.resolve()
                 if found is not None and found.is_file():

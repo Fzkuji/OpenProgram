@@ -14,7 +14,7 @@ import tempfile
 import time
 
 from ..control.supervisor import _tree_digest
-from openprogram.state.store.session.files.atomic_file import atomic_write_text
+from openprogram.host._platform.atomic_file import atomic_write_text
 from openprogram.host._platform import filesystem
 from openprogram.host._platform.architecture import interpreter_architecture
 from openprogram.host._platform.dev_releases import FOLDER, Releases

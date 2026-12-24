@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import atexit
 import logging
+import os
 import threading
 import time
 from typing import Any
@@ -130,6 +131,8 @@ def _slim(data: dict[str, Any]) -> dict[str, Any]:
 
 
 def _fetch_catalogue(timeout: float) -> dict[str, Any]:
+    if os.environ.get("OPENPROGRAM_NO_CATALOGUE_FETCH", "").strip() in ("1", "true", "yes"):
+        return {}
     safe_http = __getattr__("safe_http")
     try:
         with safe_http.safe_client("webui.model_listing.fixed") as client:

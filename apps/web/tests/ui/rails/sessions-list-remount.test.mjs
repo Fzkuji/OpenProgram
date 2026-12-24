@@ -43,7 +43,7 @@ test('mounting again with the same projects and collapsed set renders the list o
   globalThis.localStorage = { getItem: (k) => stored.get(k) ?? null, setItem: (k, v) => stored.set(k, v), removeItem: (k) => stored.delete(k) };
   window.location = { pathname: '/s/a', search: '', hash: '', href: 'http://localhost/s/a' };
   window.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
-  Object.assign(globalThis, { window, document: window.document, HTMLElement: window.HTMLElement, customElements: window.customElements, IS_REACT_ACT_ENVIRONMENT: true });
+  Object.assign(globalThis, { window, document: window.document, HTMLElement: window.HTMLElement, customElements: window.customElements, requestAnimationFrame: setImmediate, IS_REACT_ACT_ENVIRONMENT: true });
   const { act, createElement } = await import('react');
   const { createRoot } = await import('react-dom/client');
   const { SessionsList, replies, useSessionStore, listRenders } = await import(pathToFileURL(join(dir, 'test.mjs')));

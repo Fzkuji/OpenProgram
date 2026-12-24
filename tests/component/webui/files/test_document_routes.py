@@ -19,7 +19,7 @@ def digest(raw: bytes) -> str:
 
 
 @pytest.fixture
-def documents(tmp_path, monkeypatch):
+def documents(tmp_path, monkeypatch, web_app, as_owner):
     root = tmp_path / "project"
     root.mkdir()
     monkeypatch.setenv("HOME", str(tmp_path))
@@ -30,11 +30,7 @@ def documents(tmp_path, monkeypatch):
                                     location_state="available", is_default=False,
                                     **capture_directory_identity(root))
     monkeypatch.setattr(project_store, "get_project", lambda key: project if key == "p1" else None)
-    from openprogram.interfaces.server.server import create_app
-    app = create_app()
-    client = TestClient(app, base_url="http://127.0.0.1:18100",
-                        headers={"Authorization": f"Bearer {app.state.owner_auth.token}"},
-                        raise_server_exceptions=False)
+    client = TestClient(web_app, raise_server_exceptions=False, **as_owner)
     yield client, root, state, project
     client.close()
 

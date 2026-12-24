@@ -31,13 +31,14 @@ esac
 # The release runtime is built on Ubuntu 24.04, then consumed read-only by the
 # oldest Linux userspace in the public support contract.  This catches copied
 # host binaries or native wheels that accidentally acquire a newer glibc ABI.
+image="$(bash "$(dirname "${BASH_SOURCE[0]}")/pull-image.sh" ubuntu:22.04)"
 # Variables in the command expand inside the container.
 # shellcheck disable=SC2016
-docker run --rm --pull always \
+docker run --rm \
   --mount "type=bind,src=$runtime_root,dst=/opt/openprogram/runtime,readonly" \
   --env "OPENPROGRAM_EXPECTED_ARCH=$expected_arch" \
   --env "OPENPROGRAM_PYTHON_RELATIVE=$python_relative" \
-  ubuntu:22.04 bash -euxo pipefail -c '
+  "$image" bash -euxo pipefail -c '
     export DEBIAN_FRONTEND=noninteractive
     apt-get update
     apt-get install --no-install-recommends --yes \

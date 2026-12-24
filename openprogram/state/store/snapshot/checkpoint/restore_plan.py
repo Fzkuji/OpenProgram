@@ -17,7 +17,7 @@ STATS_MAX_BYTES = 1024 * 1024
 #: Contents of snapshots a plan reads to count lines.
 STATS_MAX_TOTAL = 16 * STATS_MAX_BYTES
 # Facts a target carries for planning; a restore does not act on them.
-_PLANNING_KEYS = {"captured_sequence", "changed_since_edit", "permissions", "root"}
+_PLANNING_KEYS = {"captured_sequence", "changed_since_edit", "folder_modes", "permissions", "root"}
 
 
 def written_by_another_session(path: str, session: str, origin: dict, since: int) -> bool:
@@ -160,7 +160,8 @@ def build_restore_plan(
     read, so writes by other sessions after that point are left alone; its
     ``changed_since_edit`` flag marks a file that no longer matches the journal,
     ``permissions`` one whose permission bits the turns changed;
-    ``root`` is the folder below which folders that are gone are made again.
+    ``root`` is the folder below which folders that are gone are made again, with
+    the access rights in ``folder_modes``.
     Actions are the transaction's input, one for every
     non-skipped row. With ``capture_current`` the present content is saved so
     the transaction can roll back; without it this function writes nothing.
@@ -220,7 +221,7 @@ def build_restore_plan(
                     rollback["blob_path"] = str(checkpoints.blob_path(stored))
         else:
             try:
-                chain = journal._capture_parent_chain(path, make_below=target.get("root"))
+                chain = journal._capture_parent_chain(path, make_below=target.get("root"), modes=target.get("folder_modes"))
             except FileNotFoundError:
                 skip(path, "parent_missing")
                 continue

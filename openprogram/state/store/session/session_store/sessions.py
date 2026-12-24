@@ -4,9 +4,10 @@ from __future__ import annotations
 import sqlite3
 
 from openprogram.state.facts import execution as execution_facts
+from openprogram.state.facts import old_conversations
 from openprogram.state.store import recordings
 from openprogram.state.store.catalog import removal
-from openprogram.state.store.record import reading
+from openprogram.state.store.record import old_form, reading
 from openprogram.state.store.record.database import Deleted, StoreError
 from openprogram.state.store.record.record import Record, open_record
 from openprogram.state.store.record.removal import has_no_room
@@ -417,6 +418,8 @@ class SessionsOperations:
         most: the one HEAD names, since a HEAD on a call is its reply."""
         pair = self._open(session_id)
         if pair is None:
+            if is_session_id(session_id) and not self.read_only and (self.listed_session(session_id) or {}).get("old_form"):
+                self.catalog.note_old()     # its old folder went since: the list has it no more
             return None
         return self._meta_to_session(session_id, dict(pair[1].meta), head_id=pair[1].head_id)
 
@@ -456,10 +459,13 @@ class SessionsOperations:
 
     def showing_recording(self, id: str) -> list[str] | None:
         """The conversations with a message that shows this recorded demonstration; None when the search for messages
-        written before records noted that did not come to its end."""
+        written before records noted that did not come to its end, or when only one that is not converted yet may show it."""
         noted = self.catalog.showing_recording(id)
         found = self.get_search_index().find_conversations(recordings.shown_as(id))
-        return sorted({*noted, *(hit.conversation for hit in found.hits)}) if found.complete or noted else None
+        shown = sorted({*noted, *(hit.conversation for hit in found.hits)})
+        if not shown and old_form.any_left(self.conversations_path):
+            return None
+        return shown if found.complete or noted else None
 
 
     def _shown_recordings(self, record: Record, session_id: str) -> set[str]:
@@ -477,6 +483,9 @@ class SessionsOperations:
 
     def _delete_recordings(self, ids: set[str], session_id: str) -> None:
         """Delete these demonstrations, except those another conversation shows. ``session_id`` is deleted by then."""
+        if ids and old_form.any_left(self.conversations_path):
+            shared._log.info("the recordings of %s stay: a conversation that is not converted yet may show them", session_id)
+            return
         for id in ids:
             try:
                 shown = self.showing_recording(id)
@@ -488,6 +497,9 @@ class SessionsOperations:
 
     def _delete_session(self, session_id: str) -> None:
         root = self.root_path if self._explicit_root else None
+        was_old = old_form.is_old(self.conversations_path, session_id)
+        if was_old:
+            old_conversations.remove(self.conversations_path, session_id)   # nobody waits for its record any more
         with self._conversation_write_lock(session_id):
             folder = self._session_dir(session_id)
             record = self._record_to_delete(session_id)
@@ -496,7 +508,7 @@ class SessionsOperations:
                 removal.delete(record)
                 self._delete_recordings(shown, session_id)
                 self._mark_search_deleted(session_id)       # for the case that the index was locked
-            elif shared.is_deleted(self.root_path, session_id):
+            elif not was_old and shared.is_deleted(self.root_path, session_id):
                 # What a request already under way stored in the folder after the deletion.
                 shared.remove_tree(folder, ignore_errors=True)
                 if self.catalog.conversation(session_id) is not None:
@@ -528,6 +540,7 @@ class SessionsOperations:
         offset: int = 0,
         source: shared.Optional[str] = None,
         include_archived: bool = False,
+        with_record: bool = False,
         **filters: shared.Any,
     ) -> list[dict[str, shared.Any]]:
         """The rows of the catalog, newest activity first. None requests all matching rows.
@@ -538,14 +551,18 @@ class SessionsOperations:
         session (memory scan, run-state repair, commit lookup) pass
         ``include_archived=True``; an explicit ``archived=`` filter
         selects one side on its own.
+
+        A conversation of the old form is listed like the others, and is
+        converted by whoever opens it. A pass that opens each one asks for
+        those ``with_record`` and meets the others once they are converted.
         """
         self._look_for_other_writers()
         asked = {key: value for key, value in filters.items() if value is not None}
         archived = asked.pop("archived", None if include_archived else False)
         if not asked:
-            return self._rows(agent_id=agent_id, source=source, archived=archived,
+            return self._rows(agent_id=agent_id, source=source, archived=archived, with_record=with_record,
                               limit=None if limit is None else max(0, limit), offset=max(0, offset))
-        rows = [row for row in self._rows(agent_id=agent_id, source=source, archived=archived)
+        rows = [row for row in self._rows(agent_id=agent_id, source=source, archived=archived, with_record=with_record)
                 if all(row.get(key) == value for key, value in asked.items())]
         return rows[offset:] if limit is None else rows[offset:offset + limit]
 
@@ -566,6 +583,11 @@ class SessionsOperations:
         with self._index_lock:
             running = set(self._running_here)
         return [row_of(found, found.id in running) for found in self.catalog.private()]
+
+
+    def is_there(self, session_id: str) -> bool:
+        """Whether there is such a conversation, also one of the old form, which stays as it is."""
+        return old_form.is_old(self.conversations_path, session_id) or self._open(session_id) is not None
 
 
     def set_archived(self, session_id: str, archived: bool) -> bool:

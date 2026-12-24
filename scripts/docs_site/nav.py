@@ -411,6 +411,7 @@ TAB_SECTIONS: dict[str, list[tuple[str, str, list[str]]]] = {
             "reference/design/runtime/session/storage-consistency.html",
             "reference/design/runtime/session/conversation-record.html",
             "reference/design/runtime/session/conversation-catalog.html",
+            "reference/design/runtime/session/conversation-conversion.html",
             "reference/design/runtime/session/name.html",
             "reference/design/runtime/session/private-chat.html",
             "reference/design/runtime/session/compare-models.html",

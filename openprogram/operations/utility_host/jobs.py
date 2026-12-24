@@ -36,6 +36,9 @@ PROCESSES = {
     # Asked again as soon as it answered, for as long as other apps' conversations are followed.
     "follow": Limits(resident=300 * _MB, hard=800 * _MB, idle=None, least=60.0),
     "bulk": Limits(resident=300 * _MB, hard=2048 * _MB, idle=60.0),
+    # Lives while conversations of the old form wait: somebody may open one at any moment, and starting the
+    # process would be half of the time that takes. Two convert in the background, and up to three more what is opened.
+    "convert": Limits(resident=300 * _MB, hard=2048 * _MB, idle=600.0),
     # Lives for one documentation build of a source checkout.
     "docs": Limits(resident=300 * _MB, hard=2048 * _MB, idle=60.0),
     # Lives for one backup.
@@ -65,6 +68,9 @@ class Job:
     child_only: bool = False
     """It is never done in the Worker instead: while the child cannot be started it waits, and
     where there is none it fails as ``unavailable``."""
+    here_when_off: bool = False
+    """A ``child_only`` job that the Worker does all the same with ``OPENPROGRAM_UTILITY_HOST=off``: there
+    is no child to wait for, and nothing else would do it."""
     reports: bool = False
     """The function takes ``report``: it calls ``report(value)`` with how far it is, a plain JSON
     value the Worker reads with ``UtilityHost.progress``. In the Worker the call raises once the
@@ -106,10 +112,11 @@ JOBS: dict[str, Job] = {
     "index.refresh": Job("openprogram.state.store.session.reading.index_refresh:refresh_in_child", 600,
                          reads_files=True,
                          here="openprogram.state.store.session.reading.index_refresh:refresh_here"),
-    # Conversations of the old form become records, one after another. The Worker reads none of the old ones,
-    # so it never does this itself. The limit leaves room for a log of gigabytes.
-    "conversations.convert": Job("openprogram.operations.utility_host.upkeep:convert", 900, reads_files=True,
-                                 child_only=True),
+    # Conversations of the old form become records. The Worker does this itself only without child processes,
+    # because a log of gigabytes takes as much of its memory. The limit leaves room for a log of gigabytes. In processes of their own: in ``bulk`` one
+    # that somebody opened waited 19 s behind other jobs.
+    "conversations.convert": Job("openprogram.operations.utility_host.upkeep:convert", 900, process="convert",
+                                 reads_files=True, child_only=True, here_when_off=True),
     # Ends deletions and purges, checks files, and compares the list with the records.
     "conversations.keep": Job("openprogram.operations.utility_host.upkeep:keep", 600),
     # The documentation site of a source checkout whose pages changed. In a process of

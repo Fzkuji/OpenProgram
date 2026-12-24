@@ -2,28 +2,95 @@ import Combine
 import Foundation
 import TelegramApi
 
-// What TelegramWorld and ComputerConnection use of the app's other files, kept
-// to what a send needs. TelegramMarkers is not here: the test takes the app's.
+/// How many seconds pass for the app in one second (CLOCK_SPEED): a test of a wait of
+/// half a minute takes a tenth of it. The app's own files call the two below, which
+/// Swift prefers to those of the system because they take exactly what is given.
+let clockSpeed = ProcessInfo.processInfo.environment["CLOCK_SPEED"].flatMap(Double.init) ?? 1
 
-struct Computer: Equatable, Sendable {
-    static let demoID = "demo"
-    let id: String
-    var name: String
-    var addresses: [String]
+extension DispatchQueue {
+    func asyncAfter(deadline: DispatchTime, execute work: @escaping () -> Void) {
+        let now = DispatchTime.now()
+        let left = deadline > now ? Double(deadline.uptimeNanoseconds - now.uptimeNanoseconds) / 1e9 : 0
+        self.asyncAfter(deadline: now + left / clockSpeed, qos: .unspecified, flags: [], execute: work)
+    }
 }
 
+extension URLRequest {
+    init(url: URL, timeoutInterval: TimeInterval) {
+        self.init(url: url, cachePolicy: .useProtocolCachePolicy, timeoutInterval: timeoutInterval / clockSpeed)
+    }
+}
+
+/// What was read as JSON so far: which type, of how many bytes, and whether on the main thread.
+/// The app's own files use this one, as they do the two above.
+final class JSONDecoder: Foundation.JSONDecoder {
+    private static let lock = NSLock()
+    private static var decoded: [[String: Any]] = []
+
+    static var all: [[String: Any]] {
+        return self.lock.withLock { self.decoded }
+    }
+
+    override func decode<T: Decodable>(_ type: T.Type, from data: Data) throws -> T {
+        JSONDecoder.lock.withLock {
+            JSONDecoder.decoded.append(["type": String(reflecting: type), "bytes": data.count, "main": Thread.isMainThread])
+        }
+        return try super.decode(type, from: data)
+    }
+}
+
+// What the files under test use of the app's other files, kept to what a send
+// needs. What a file is and what is known of it are the app's own.
+
+/// The phone's computers without the Keychain: every credential is CREDENTIAL, or "test".
 final class ComputerStore: ObservableObject {
     static let shared = ComputerStore()
-    static let session = URLSession(configuration: .ephemeral)
-    @Published var address: String?
-    @Published var currentID: String?
-    var computers: [Computer] = []
+    @Published private(set) var list = ComputerList()
+    let woke = PassthroughSubject<Void, Never>()
+    private var addresses: [String: String] = [:]
 
-    func credential(for id: String) -> String? { return nil }
-    func connect() {}
-    static func ordered(_ addresses: [String]) -> [String] { return addresses }
-    /// Every address here is of this machine: by its name it stands for a remote one.
-    static func isLocal(_ origin: String) -> Bool { return !origin.contains("localhost") }
+    /// The computer answers at its address from now on, and the network changed.
+    func use(_ computer: Computer) {
+        var next = self.list
+        if let at = next.computers.firstIndex(where: { $0.id == computer.id }) {
+            next.computers[at].addresses = computer.addresses
+        } else {
+            next.computers.append(computer)
+        }
+        self.list = next
+        self.woke.send()
+    }
+
+    /// Exactly these at once, as a list kept by an earlier run.
+    func use(all computers: [Computer]) {
+        self.list = ComputerList(computers: computers)
+    }
+
+    func forget(_ id: String) {
+        _ = self.list.remove(id)
+    }
+
+    func learn(_ id: String, _ server: Wire.ServerIdentity) {
+        let host = server.host
+        _ = self.list.learn(id, host: host?.id, name: host?.name, system: host?.system, version: server.version)
+    }
+
+    func link(through id: String, _ machines: [ComputerList.Machine]) {
+        _ = self.list.link(through: id, machines)
+    }
+
+    func proved(_ id: String) {
+        self.list.prove(id)
+    }
+
+    func refuse(_ id: String, saying reason: String) -> Bool {
+        _ = self.list.refuse(id)
+        return false
+    }
+
+    func credential(for id: String) -> String? { return ProcessInfo.processInfo.environment["CREDENTIAL"] ?? "test" }
+    func lastAddress(of id: String) -> String? { return self.addresses[id] }
+    func reached(_ id: String, at address: String) { self.addresses[id] = address }
 }
 
 enum TelegramServerLog {
@@ -32,61 +99,198 @@ enum TelegramServerLog {
     }
 }
 
-func bits(_ numbers: Int32...) -> Int32 {
-    return numbers.reduce(0) { $0 | (Int32(1) << $1) }
-}
-
-struct TelegramFileFacts {
-    var size: Int64
-    var type: String
-}
-
-struct TelegramUpload {
-    var name: String
-    var data: Data
-    var facts: TelegramFileFacts
-}
-
-final class TelegramFiles {
-    var known: [String: TelegramFileFacts] = [:]
-
-    func expect(_ facts: TelegramFileFacts, session: String) {}
-    func settle(_ facts: TelegramFileFacts, session: String) {}
-    func know(_ path: String, _ facts: TelegramFileFacts) { self.known[path] = facts }
-    func askAgain() {}
-    func learn(_ files: [TelegramFile], session: String, connection: ComputerConnection, completion: @escaping () -> Void) { completion() }
-}
-
-final class TelegramThinkingTranslationStore {
-    func resetModes() {}
-}
-
+/// Telegram's formatting, counted: what the app asks for is what the main cost of a message is.
 enum TelegramRich {
+    struct Formatted {
+        let text: String
+        let entities: [Api.MessageEntity]
+        let rich: Api.RichMessage?
+    }
+
+    static var formats = 0
+    static let isAvailable = true
+
     static func whenAvailable(on queue: DispatchQueue, _ block: @escaping () -> Void) { block() }
+
+    static func format(_ markdown: String, blocks: [[String: Any]] = [], running: Bool = false, thinkingContext: ThinkingContext? = nil) -> Formatted {
+        self.formats += 1
+        return Formatted(text: markdown, entities: [], rich: nil)
+    }
+
+    static func format(_ parts: [TelegramWaitItem.Content.Part]) -> Formatted {
+        return Formatted(text: parts.map(\.words).joined(separator: "\n"), entities: [], rich: nil)
+    }
+
+    static func written(_ markdown: String) -> Formatted {
+        let (text, quotes) = TelegramQuotes.read(markdown)
+        return Formatted(text: text, entities: quotes.map { .messageEntityBlockquote(.init(flags: 0, offset: Int32($0.location), length: Int32($0.length))) }, rich: nil)
+    }
+
+    final class Draft {
+        func format(_ markdown: String) -> Formatted { return TelegramRich.format(markdown) }
+    }
+
+    static func free() {}
+
+    static func thinkingSourcesByGroup(in blocks: [[String: Any]]) -> [Int: String] { return [:] }
 }
 
-extension TelegramWorld {
-    enum Side {
-        case forum
-        case agent
+enum OpenProgramHooksSetup {
+    static func opening(_ command: String, of chat: TelegramWorld.Chat) -> () -> Void {
+        let (id, title) = (chat.id, chat.title)
+        return { say(["event": "opened", "screen": command, "chat": id, "title": title]) }
+    }
+}
 
-        var told: ReferenceWritableKeyPath<Chat, [Int32: String]> {
-            return self == .forum ? \Chat.told : \Chat.toldDirect
+/// The system's alert for a protected form, which is UIKit's: noted, and never filled in.
+enum SecureFormAlert {
+    static func show(_ form: Wire.SecureForm, fill: @escaping ([String: String]) -> Void) {
+        say(["event": "form", "fields": (form.fields ?? []).map { $0.name ?? "" }])
+    }
+}
+
+enum TelegramAnswer {
+    case value(Any)
+    case error(Int32, String)
+}
+
+enum TelegramResponse {
+    static func data(_ object: TLObjectBacked) -> Any { return object }
+}
+
+/// What TelegramServer.swift is to the files under test, without the calls and the sessions
+/// Telegram's network code has of its own: what it pushes is noted.
+final class TelegramServer {
+    typealias Reply = (TelegramAnswer) -> Void
+    typealias Handler = (TelegramRequest, @escaping Reply) -> Void
+
+    let queue: DispatchQueue
+    let catalogue = TelegramCatalogue()
+    var chatListRead = true
+    private(set) var pushed: [Api.Update] = []
+
+    init(queue: DispatchQueue) {
+        self.queue = queue
+    }
+
+    private var handlers: [String: Handler] = [:]
+
+    func on(_ name: String, _ handler: @escaping Handler) { self.handlers[name] = handler }
+    func on(_ name: String, _ value: @escaping (TelegramRequest) -> TelegramAnswer) {
+        self.on(name) { request, reply in reply(value(request)) }
+    }
+
+    /// Makes a call as Telegram does.
+    func call(_ name: String, _ arguments: [String: Any], _ reply: @escaping Reply) {
+        let named = Dictionary(uniqueKeysWithValues: arguments.map { (TelegramRequest.key($0.key), $0.value) })
+        self.handlers[name]!(TelegramRequest(name: name, arguments: named), reply)
+    }
+
+    func handleThinkingTranslationCallback(request: TelegramRequest, payload: String, reply: @escaping Reply) {}
+
+    func push(channel: Int64, edited: Int32? = nil, users: [Api.User] = [], chats: [Api.Chat] = [], _ make: (Int32) -> Api.Update) {
+        let pts = self.catalogue.nextPts(channel: channel)
+        let update = make(pts)
+        self.catalogue.record(update, channel: channel, pts: pts, edited: edited)
+        self.push(.updates(.init(updates: [update], users: users, chats: chats, date: 0, seq: 0)))
+    }
+
+    func push(_ updates: Api.Updates) {
+        switch updates {
+        case let .updates(batch):
+            self.pushed += batch.updates
+        case let .updateShort(short):
+            self.pushed.append(short.update)
         }
     }
 
-    var users: [Api.User] { return [] }
-
-    func place(_ chat: Chat, _ side: Side) -> Int32? { return 0 }
-    func last(of chat: Chat, _ side: Side = .forum) -> Int32 { return 0 }
-    func top(of chat: Chat, _ side: Side) -> Int32 { return 0 }
-
-    func number(_ chat: Chat, _ side: Side, _ spot: TelegramIdentity.Spot, at second: Int32, after: Int32, last: Bool = false) -> Int32 {
-        return after + 1
+    /// What was pushed since this was asked last: the messages, new or in place of another, and the parts of a
+    /// reply being written; how far chats and rows are read; and what is pinned.
+    func taken() -> (messages: [[String: Any]], read: [[String: Any]], pinned: [[String: Any]]) {
+        defer { self.pushed = [] }
+        return (self.messages(), self.pushed.compactMap(self.read), self.pushed.compactMap { update in
+            guard case let .updatePinnedForumTopic(pin) = update else {
+                return nil
+            }
+            return ["topic": pin.topicId, "pinned": pin.flags & bits(0) != 0]
+        })
     }
 
-    func loadDemoData(for computer: Computer) {}
-    func demoStop(_ chat: Chat) {}
-    func demoAnswerWait(_ wait: TelegramWaitItem, in chat: Chat, summary: String) {}
-    func demoSend(_ chat: Chat, _ side: Side, text: String, files: [TelegramUpload], ids: [Int32], date: Int32, completion: @escaping ((ids: [Int32], date: Int32)?) -> Void) {}
+    /// Up to where what the person wrote is read, by topic: asked before `taken`.
+    func ticks() -> [[String: Any]] {
+        return self.pushed.compactMap { update in
+            guard case let .updateReadChannelDiscussionOutbox(read) = update else {
+                return nil
+            }
+            return ["topic": read.topMsgId, "upTo": read.readMaxId]
+        }
+    }
+
+    /// `topic` 0: the row of the list, with the number on it.
+    private func read(_ update: Api.Update) -> [String: Any]? {
+        switch update {
+        case let .updateReadChannelInbox(row):
+            return ["side": "forum", "topic": 0, "unread": row.stillUnreadCount, "upTo": row.maxId]
+        case let .updateReadChannelDiscussionInbox(chat):
+            return ["side": "forum", "topic": chat.topMsgId, "unread": 0, "upTo": chat.readMaxId]
+        case let .updateReadHistoryInbox(read):
+            return ["side": "agent", "topic": read.topMsgId ?? 0, "unread": read.stillUnreadCount, "upTo": read.maxId]
+        default:
+            return nil
+        }
+    }
+
+    private func messages() -> [[String: Any]] {
+        return self.pushed.compactMap { update in
+            switch update {
+            case let .updateNewChannelMessage(new):
+                return self.told(new.message, "new")
+            case let .updateEditChannelMessage(new):
+                return self.told(new.message, "edit")
+            case let .updateChannelUserTyping(typing):
+                if case let .sendMessageTextDraftAction(draft) = typing.action, case let .textWithEntities(text) = draft.text {
+                    return ["kind": "draft", "text": text.text, "stays": draft.flags & bits(1) != 0]
+                }
+                return nil
+            default:
+                return nil
+            }
+        }
+    }
+
+    /// The messages of forums that were deleted since this was asked last. It is asked before `taken`.
+    func gone() -> [Int32] {
+        return self.pushed.flatMap { update -> [Int32] in
+            guard case let .updateDeleteChannelMessages(deleted) = update else {
+                return []
+            }
+            return deleted.messages
+        }
+    }
+
+    /// Which came first: the edits and the deletions in forums since this was asked last. It is asked before `taken`.
+    func order() -> [String] {
+        return self.pushed.compactMap { update in
+            switch update {
+            case .updateEditChannelMessage:
+                return "edit"
+            case .updateDeleteChannelMessages:
+                return "gone"
+            default:
+                return nil
+            }
+        }
+    }
+
+    /// The app's is in TelegramComputers.swift, with Telegram's list of sessions.
+    static func computerHash(_ id: String) -> Int64 {
+        return id.utf8.reduce(7) { $0 &* 31 &+ Int64($1) }
+    }
+
+    private func told(_ message: Api.Message, _ kind: String) -> [String: Any]? {
+        guard case let .message(data) = message else {
+            return nil
+        }
+        return ["kind": kind, "id": data.id, "text": data.message, "out": data.flags & bits(1) != 0]
+    }
 }

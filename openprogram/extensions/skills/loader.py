@@ -37,7 +37,6 @@ the listing is for discovery, the ``skill`` tool loads the full body.
 """
 from __future__ import annotations
 
-import hashlib
 import json
 import logging
 import os
@@ -46,10 +45,13 @@ from dataclasses import dataclass, field, asdict, replace
 from pathlib import Path
 from typing import Iterable
 
-from openprogram.host._platform.filesystem import deep_directory, filesystem_path, remove_file, remove_tree, write_json_atomic
+from openprogram.host._platform.filesystem import (
+    deep_directory, filesystem_path, remove_file, remove_tree, resolved_path, write_json_atomic,
+)
 from openprogram.host._platform.locking import advisory_lock
 from openprogram.state.files import frontmatter as _h
-from openprogram.state.files.text_encoding import read_text
+from openprogram.state.files.text_encoding import read_text, text_or_none
+from openprogram.state.safeguards.project_files import text_sha256
 
 _log = logging.getLogger(__name__)
 
@@ -180,11 +182,9 @@ def skill_text(path: str | os.PathLike) -> str:
 
 
 def _parse_skill_md(path: Path, source: str, root: Path) -> Skill | None:
-    try:
-        text = skill_text(path)
-    except (OSError, UnicodeError):
-        # One file that is no text must not take the other skills away.
-        _log.warning("skill file cannot be read: %s", path, exc_info=True)
+    # One file that is no text must not take the other skills away.
+    text = text_or_none(path, read=skill_text)
+    if text is None:
         return None
     fm, body = _h.parse_frontmatter(text.removeprefix("\ufeff"))
     # Hierarchical name from directory layout relative to the source root.
@@ -230,19 +230,15 @@ def _parse_skill_md(path: Path, source: str, root: Path) -> Skill | None:
     )
 
 
-def text_sha256(text: str) -> str:
-    """What a pin of a SKILL.md holds."""
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()
-
-
 #: Directories that hold no skill of their own: a project's ``skills`` folder
 #: can carry installed packages, and each directory costs a ``stat`` per listing.
 _SKIPPED_DIRS = frozenset({".git", "node_modules", "__pycache__", ".venv", "venv"})
 
 
 def walk_skill_files(root: str | os.PathLike) -> Iterable[tuple[str, bool]]:
-    """``(directory, whether it holds a SKILL.md)`` for ``root`` and below."""
-    for folder, names, files in os.walk(root):
+    """``(directory, whether it holds a SKILL.md)`` for ``root`` and below,
+    past MAX_PATH on Windows too: the directories open as they are spelled."""
+    for folder, names, files in os.walk(deep_directory(root)):
         names[:] = [name for name in names if name not in _SKIPPED_DIRS]
         yield folder, "SKILL.md" in files
 
@@ -292,9 +288,7 @@ def _unchanged(directories: dict[str, int], files: dict[str, tuple[int, int]]) -
 def _inside(path: Path, folder: Path) -> bool:
     """Whether ``path`` is in ``folder`` once its links are followed."""
     try:
-        # Both in the spelling of the walk, which on Windows has a prefix
-        # that ``resolve`` keeps.
-        return deep_directory(path).resolve().is_relative_to(deep_directory(folder).resolve())
+        return Path(resolved_path(path)).is_relative_to(resolved_path(folder))
     except (OSError, RuntimeError):
         return False
 
@@ -684,9 +678,9 @@ def delete_files(skill: Skill) -> None:
     folder is a source's root or holds other skills, which stay."""
     md = Path(skill.path)
     folder = deep_directory(md.parent)
-    at_root = not md.parent.as_posix().endswith("/" + skill.name)
+    at_root = not folder.as_posix().endswith("/" + skill.name)
     if at_root or any(holds and Path(path) != folder for path, holds in walk_skill_files(folder)):
-        remove_file(folder / md.name, read_only=True)
+        remove_file(md, read_only=True)
     else:
         remove_tree(folder, ignore_errors=True)
 

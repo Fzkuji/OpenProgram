@@ -10,16 +10,19 @@ def test_mcp_exposed_tools_missing_config_is_default_empty(monkeypatch):
 
     row = _setting("mcp_server.exposed_tools")
 
-    assert {key: value for key, value in row.items() if not key.endswith("_zh")} == {
+    assert row == {
         "key": "mcp_server.exposed_tools",
         "group": "MCP server",
         "label": "Exposed Runtime tools",
+        "label_zh": "对外提供的 Runtime 工具",
+        "group_zh": "MCP 服务器",
         "widget": "json",
         "apply": "next_start",
         "help": (
             "Runtime tools available to authenticated MCP clients. Empty by "
             "default; changes apply on the next server start."
         ),
+        "help_zh": "已认证的 MCP 客户端可以使用的 Runtime 工具。默认为空；更改在服务器下次启动时生效。",
         "value": "[]",
         "minimum": None,
     }
@@ -47,17 +50,15 @@ def test_mcp_exposed_tools_validates_before_persistence(monkeypatch):
     assert len(saved) == 1
 
 
-def test_every_setting_has_its_label_and_help_in_chinese():
-    from pathlib import Path
-    import re
-
+def test_every_setting_is_named_and_explained_in_both_languages():
+    """The terminal interface and the phone list them all, and the web some of them."""
     from openprogram.state import settings
-    # The web shows some groups from these rows, the terminal interface all of them.
+
     for spec in settings.SETTINGS:
-        assert spec.label_zh and (spec.help_zh or not spec.help), spec.key
-    panel = Path(__file__).parents[3] / "apps/cli/src/components/SettingsPanel.tsx"
-    names = panel.read_text(encoding="utf-8").split("GROUPS_ZH", 1)[1].split("};", 1)[0]
-    named = {a or b for a, b in re.findall(r"^  (?:'([^']+)'|(\w+)): ", names, re.M)}
-    assert {spec.group for spec in settings.SETTINGS} - named == set()
+        assert spec.help and spec.label_zh and spec.help_zh, spec.key
+        # Providers and output styles the person added have only their own name.
+        if spec.choices and spec.key not in ("search.default_provider", "agent.output_style"):
+            assert set(spec.choices()) <= (spec.choice_labels or {}).keys(), spec.key
+    assert all(row["group_zh"] for row in settings.get_settings())
     row = _setting("ui.web_port")
     assert row["label_zh"] == "前端端口" and row["help_zh"]

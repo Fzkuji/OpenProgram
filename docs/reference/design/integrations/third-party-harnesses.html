@@ -55,7 +55,7 @@
 <dt>Mark</dt><dd>Per file: size, modification time, the offset after its last complete line, and a hash of the 64 bytes before that offset.</dd>
 <dt>Resume</dt><dd>A file that grew and whose 64 bytes still match is read from the offset; one that shrank or changed is read from the start.</dd>
 <dt>Partial line</dt><dd>A last line without its newline waits for the next scan.</dd>
-<dt>Databases</dt><dd>An Antigravity conversation is read whole again when its transcript, its <code translate="no">.db</code> or that database's write-ahead log changes.</dd>
+<dt>Databases</dt><dd>An Antigravity conversation is read whole again when its transcript, its <code translate="no">.db</code> or that database's write-ahead log changes. An empty write-ahead log counts as none: any program that opens the database makes one.</dd>
 <dt>Archive</dt><dd>A zstd archive is read whole, and again only when its size or time changes.</dd>
 <dt>Markers</dt><dd>A line is parsed only when it holds a marker (<code translate="no">"usage"</code>, <code translate="no">token_count</code>, a title record), so tool output and images are skipped as bytes.</dd>
 <dt>Timing</dt><dd>The <a href="../runtime/operations/worker-processes.html#utility-host">Utility host</a> scans, not the Worker: in steps after the first page, and again when the page asks and the last scan is older than 5 seconds. A request reads for at most about 5 seconds, shows what is indexed, and the next one reads on. The open page asks every 10 seconds.</dd>

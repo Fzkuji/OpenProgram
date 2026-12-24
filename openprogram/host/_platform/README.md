@@ -35,6 +35,7 @@ and ``asyncio``.
 
 - **`architecture.py`** — The CPU architecture this Python runs as, in the release matrix's words
 - **`asyncio.py`** — Platform asyncio
+- **`atomic_file.py`** — Atomic whole-file writes, for the small state files that are replaced
 - **`background_passes.py`** — What a process does on its own: how often, why, and what processor time it takes
 - **`changes.py`** — How a Worker learns that something changed, instead of looking again
 - **`clipboard.py`** — Putting text on the system clipboard with the tool each platform ships

@@ -50,14 +50,18 @@ _found: dict[str, tuple[Optional[str], float]] = {}
 
 
 def _which(name: str) -> Optional[str]:
-    """``name`` on PATH or in the login shell; a miss is looked for again after a while."""
+    """``name`` on PATH or in the login shell; a miss is looked for again after a while,
+    and either one when the login shell has another PATH."""
+    from openprogram.runtime.harnesses.claude_code.client import login_path_unchanged_since
     path, at = _found.get(name, (None, 0.0))
-    if path and Path(path).is_file():
-        return path
-    if name in _found and path is None and time.monotonic() - at < _MISSING_SECONDS:
-        return None
+    if login_path_unchanged_since(at):
+        if path and Path(path).is_file():
+            return path
+        if path is None and time.monotonic() - at < _MISSING_SECONDS:
+            return None
+    looked = time.monotonic()
     path = shutil.which(name) or _login_shell_which(name)
-    _found[name] = (path, time.monotonic())
+    _found[name] = (path, looked)
     return path
 
 
@@ -95,28 +99,21 @@ def _path_env(binary: str) -> dict[str, str]:
     return {} if folder in current.split(os.pathsep) else {"PATH": os.pathsep.join([folder, current])}
 
 
-_versions: dict[tuple[str, float], str] = {}
-
-
 def binary_version(binary: str) -> str:
-    """The installed version: ``hermes --version``, kept until the launcher changes."""
-    try:
-        real = Path(binary).resolve()
-        key = (str(real), real.stat().st_mtime)
-    except OSError:
-        return ""
-    if key in _versions:
-        return _versions[key]
+    """The installed version: ``hermes --version``."""
+    from openprogram.runtime.harnesses.launch import ask_version
+    return ask_version(binary, _ask_version)
+
+
+def _ask_version(binary: str) -> str:
     from openprogram.host._platform.process_ownership import run_with_deadline
     try:
         out = run_with_deadline([binary, "--version"], text=True, errors="replace", timeout=30,
                                 stdin=subprocess.DEVNULL, env={**os.environ, **_path_env(binary)}).stdout
-        match = re.search(r"\d+\.\d+\.\d+\S*", out or "")
-        version = match.group(0) if match else ""
     except (OSError, subprocess.SubprocessError):
-        version = ""
-    _versions[key] = version
-    return version
+        return ""
+    match = re.search(r"\d+\.\d+\.\d+\S*", out or "")
+    return match.group(0) if match else ""
 
 
 # -- the ACP server ---------------------------------------------------------

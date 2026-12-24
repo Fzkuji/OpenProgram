@@ -1,10 +1,11 @@
-"""What the bulk process does for the conversations when nobody asks: convert the old ones, and keep the records in order.
+"""What child processes do for the conversations: convert the old ones, and keep the records in order.
 
 Each function works for about ``seconds`` and answers with ``more`` while something is left. It can be ended at any
 moment: what it has not noted as done, it does again.
 """
 from __future__ import annotations
 
+import contextlib
 import logging
 import os
 import sqlite3
@@ -18,7 +19,7 @@ from openprogram.runtime.execution.store.thinning import compact, thin
 from openprogram.state.store.catalog import Catalog, open_catalog, purge
 from openprogram.state.store.catalog.catalog import stamp_of
 from openprogram.state.store.catalog.removal import clean as clean_lists, follow
-from openprogram.state.store.record import reading, removal
+from openprogram.state.store.record import old_form, reading, removal
 from openprogram.state.store.record.database import Busy, Damaged, Deleted, StoreError
 from openprogram.state.store.record.record import RECORD, Record, folder_name, record_at, visit
 from openprogram.state.store.record.salvage import repair
@@ -37,14 +38,19 @@ DELETED_FOR = _DAY
 #: What the keys of the operations that deleted messages begin with.
 DELETIONS = "deletion:"
 _STATE = ".upkeep.json"
+#: The search index of the former program, beside the old conversations. It was made from their logs, and that program makes
+#: it again; nothing here reads it. SQLite's two files beside it go first: without the index they mean nothing.
+_FORMER_INDEX = ("search_index.sqlite-wal", "search_index.sqlite-shm", "search_index.sqlite")
 
 
-def convert(state: str, first: list[str], seconds: float, starting: Callable[[Path | None], bool] | None = None) -> dict[str, Any]:
-    """One step of the conversion; the ids that are records now, and whether more wait."""
+def convert(state: str, first: list[str], seconds: float, rest: float = 0.0,
+            starting: Callable[[Path | None], bool] | None = None) -> dict[str, Any]:
+    """One step of the conversion; the ids that are records now, and whether more wait. ``convert_some`` says what
+    the arguments mean."""
     from openprogram.operations.convert_records import convert_some
 
-    step = convert_some(state, first=first, seconds=seconds, starting=starting)
-    return {"converted": [result.id for result in step.results if result.state == "converted"], "more": step.more}
+    step = convert_some(state, first=first, seconds=seconds, rest=rest, starting=starting)
+    return {"converted": [result.now or result.id for result in step.results if result.state == "converted"], "more": step.more}
 
 
 def keep(root: str, seconds: float) -> dict[str, Any]:
@@ -75,6 +81,9 @@ class _Upkeep:
         more = False
         if not self.at:
             removal.finish_deletions(self.root)
+            _remove_former_index(self.root)
+            with contextlib.suppress(OSError):
+                catalog.note_old()      # an old folder may have gone, or come back with its drive
             for id in catalog.to_check():
                 if self._check(catalog, folder_name(id)):
                     catalog.checked(id)
@@ -84,7 +93,8 @@ class _Upkeep:
         if self.at or _now() - self.looked >= LOOK_EVERY:
             more = self._look_at_each(catalog)
         if not more:
-            clean_lists(self.root)      # also after what was purged in this round
+            # Also after what was purged in this round. The index of many conversations takes longer than one step.
+            more = clean_lists(self.root, self.end) is None
         return {"repaired": self.repaired, "more": more}
 
     def _look_at_each(self, catalog: Catalog) -> bool:
@@ -180,6 +190,18 @@ class _Upkeep:
             _log.warning("%s could not be checked", folder / RECORD, exc_info=True)
             return False
         return True
+
+
+def _remove_former_index(root: Path) -> None:
+    """Once no old conversation waits: gigabytes, and the text of messages that were deleted since."""
+    files = [path for name in _FORMER_INDEX if (path := root.parent / old_form.PROJECTS / name).is_file()]
+    try:
+        if not files or old_form.due(root) is not None:
+            return
+        for path in files:
+            path.unlink(missing_ok=True)
+    except OSError:
+        _log.warning("the search index of the former program is removed in an hour", exc_info=True)
 
 
 def _now() -> int:

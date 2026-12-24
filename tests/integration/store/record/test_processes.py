@@ -15,7 +15,7 @@ import pytest
 from openprogram.state.store.record import OUTPUT, Record, close_all, copy
 from openprogram.state.store.record.database import Database
 from tests.support.conversation_record import ROOT, content, texts, user
-from tests.support.record_processes import Process, delete_beside_users, kill_for, new_record, visit_many
+from tests.support.record_processes import Process, delete_beside_users, kill_writers, new_record, visit_many
 
 posix = pytest.mark.skipif(os.name == "nt", reason="fork, resource limits and POSIX locks")
 
@@ -24,7 +24,7 @@ posix = pytest.mark.skipif(os.name == "nt", reason="fork, resource limits and PO
 
 
 def test_two_writers_that_are_killed_lose_nothing(home: Path) -> None:
-    kill_for(home, 10)
+    kill_writers(home, 12)
 
 
 @posix

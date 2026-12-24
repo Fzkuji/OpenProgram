@@ -16,6 +16,8 @@ import pytest
 
 from openprogram.operations.project_site import INSTALL_SCRIPT_URL
 
+from tests.support.copies import copy_checkouts, prepared
+
 from ._support import ROOT, _desktop_package
 
 
@@ -53,7 +55,7 @@ def test_native_release_workflow_has_platform_jobs() -> None:
         "OPENPROGRAM_RELEASE_WINDOWS_RUNTIME", "OPENPROGRAM_RELEASE_WINDOWS_ARM64",
         "OPENPROGRAM_RELEASE_DESKTOP_MAC", "OPENPROGRAM_RELEASE_DESKTOP_WINDOWS",
         "OPENPROGRAM_RELEASE_DESKTOP_LINUX", "OPENPROGRAM_RELEASE_MAC_THIN",
-        "OPENPROGRAM_RELEASE_CLI_SEEDS",
+        "OPENPROGRAM_RELEASE_CLI_SEEDS", "OPENPROGRAM_RELEASE_MAC_ARM64_ON_GITHUB",
     ):
         assert f"vars.{variable}" in workflow
     assert "fromJSON(needs.platforms.outputs.runtime)" in workflow
@@ -357,7 +359,7 @@ def test_environment_reads_each_switch_its_own_way() -> None:
     defaults = read({})
     assert defaults.desktop_mac and defaults.desktop_windows and defaults.desktop_linux and defaults.windows_runtime
     assert defaults.mac_thin
-    assert not (defaults.windows_arm64 or defaults.cli_seeds)
+    assert not (defaults.windows_arm64 or defaults.cli_seeds or defaults.mac_arm64_on_github or defaults.rehearse)
     assert read({"OPENPROGRAM_RELEASE_MAC_THIN": "false"}).mac_thin is False
     assert not (defaults.mac_signing or defaults.windows_signing or defaults.update_key)
     assert read({"OPENPROGRAM_RELEASE_DESKTOP_LINUX": "false"}).desktop_linux is False
@@ -435,12 +437,52 @@ def test_the_runtime_layer_job_uploads_every_layer_and_can_run_alone() -> None:
 def test_select_prints_actions_outputs() -> None:
     result = subprocess.run(
         ["python3", str(ROOT / "scripts/release/release-matrix.py"), "select"],
-        capture_output=True, text=True, check=True, env={"PATH": os.environ["PATH"]},
+        capture_output=True, text=True, check=True,
+        env={"PATH": os.environ["PATH"], "OPENPROGRAM_MAC_SIGNING_AVAILABLE": "true",
+             "OPENPROGRAM_UPDATE_KEY_TRUSTED": "true"},
     )
     outputs = dict(line.split("=", 1) for line in result.stdout.splitlines())
-    assert outputs["desktop_count"] == "2" and outputs["seed_count"] == "0"
-    assert len(json.loads(outputs["runtime"])["include"]) == 5
+    assert outputs["desktop_count"] == "5" and outputs["seed_count"] == "5"
+    # Five are planned; the Apple silicon one is made on the maintainer's Mac, so no job is started for it.
+    jobs = json.loads(outputs["runtime"])["include"]
+    planned = json.loads(outputs["plan"])["runtime"]
+    assert len(planned) == 5 and [row for row in planned if row not in jobs] == [
+        {"runner": "macos-26", "platform": "macos", "arch": "arm64", "made_on": "owner-mac"}]
+    assert outputs["runtime_count"] == str(len(jobs)) == "4"
     assert "omitted" in json.loads(outputs["plan"])
+    given_back = subprocess.run(
+        ["python3", str(ROOT / "scripts/release/release-matrix.py"), "select"],
+        capture_output=True, text=True, check=True,
+        env={"PATH": os.environ["PATH"], "OPENPROGRAM_RELEASE_MAC_ARM64_ON_GITHUB": "true"},
+    )
+    assert "runtime_count=5" in given_back.stdout and "owner-mac" not in given_back.stdout
+
+
+@pytest.mark.parametrize("rehearse", ["", "true"])
+@pytest.mark.parametrize("environment", [
+    {"OPENPROGRAM_RELEASE_MAC_THIN": "false", "OPENPROGRAM_MAC_SIGNING_AVAILABLE": "true",
+     "OPENPROGRAM_UPDATE_KEY_TRUSTED": "true"},
+    {"OPENPROGRAM_UPDATE_KEY_TRUSTED": "true"},
+    {"OPENPROGRAM_MAC_SIGNING_AVAILABLE": "true"},
+    {"OPENPROGRAM_RELEASE_DESKTOP_MAC": "false"},
+    {"OPENPROGRAM_MAC_SIGNING_AVAILABLE": "true", "OPENPROGRAM_UPDATE_KEY_TRUSTED": "true"},
+], ids=["thin switched off", "no signing", "no update key", "no Mac App", "thin"])
+def test_every_full_app_finds_the_runtime_it_embeds(environment: dict[str, str], rehearse: str) -> None:
+    result = subprocess.run(
+        ["python3", str(ROOT / "scripts/release/release-matrix.py"), "select"], capture_output=True, text=True,
+        check=True, env={"PATH": os.environ["PATH"], "OPENPROGRAM_RELEASE_REHEARSE": rehearse, **environment},
+    )
+    outputs = dict(line.split("=", 1) for line in result.stdout.splitlines())
+    jobs = json.loads(outputs["runtime"])["include"]
+    assert all(set(row) == {"runner", "platform", "arch"} for row in jobs)
+    built = {(row["platform"], row["arch"]) for row in jobs}
+    embedded = {(row["runtime_platform"], row["arch"])
+                for row in json.loads(outputs["desktop"])["include"] if row["layout"] == "full"}
+    assert embedded <= built
+    # No Apple silicon machine is asked for without need, and the release still takes the Mac's package.
+    assert (("macos", "arm64") in built) == bool(embedded)
+    assert ("owner-mac" in outputs["plan"]) == (not rehearse)
+    assert ("a rehearsal does not build it" in outputs["plan"]) == (bool(rehearse) and not embedded)
 
 
 def _file(path: Path, content: str = "x") -> None:
@@ -588,23 +630,19 @@ def _git(repository: Path, *arguments: str, **options) -> subprocess.CompletedPr
 RETIRED_STAND_IN = "retired-example"
 
 
-@pytest.fixture
-def publishing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path]:
-    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
-    monkeypatch.setenv("GIT_CONFIG_SYSTEM", os.devnull)
-    monkeypatch.setenv("GIT_AUTHOR_NAME", "test")
-    monkeypatch.setenv("GIT_AUTHOR_EMAIL", "test@example.invalid")
-    monkeypatch.setenv("GIT_COMMITTER_NAME", "test")
-    monkeypatch.setenv("GIT_COMMITTER_EMAIL", "test@example.invalid")
-    repository, origin = tmp_path / "repository", tmp_path / "origin.git"
+def _build_publishing(folder: Path) -> None:
+    """A repository with everything the publishing script reads, a bare one to push to, and a ``gh``."""
+    repository, origin = folder / "repository", folder / "origin.git"
     subprocess.run(["git", "init", "--quiet", "--bare", str(origin)], check=True)
     subprocess.run(["git", "init", "--quiet", "-b", "dev", str(repository)], check=True)
-    monkeypatch.setenv("OPENPROGRAM_DOCS_PYTHON", sys.executable)
+    # Without these two Python would take the package of a checkout on PYTHONPATH, and with it the real check.
+    _file(repository / "scripts/__init__.py", "")
+    _file(repository / "scripts/docs_site/__init__.py", "")
     _file(repository / "scripts/docs_site/check.py", "")  # the real check has its own tests
     _file(repository / "scripts/docs_site/check_landing.py", "")  # so has the landing check
     for relative in (
         "scripts/publishing/publish-github.sh", "scripts/git-hooks/pre-push",
-        "scripts/git-hooks/pre-commit", "scripts/git-hooks/install.sh",
+        "scripts/git-hooks/pre-commit", "scripts/git-hooks/commit-msg", "scripts/git-hooks/install.sh",
         "scripts/publishing/retired_accounts.py", "scripts/release/release-version.py",
         "scripts/release/office-archive.py",
     ):
@@ -636,6 +674,8 @@ def publishing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, P
     # The announcement waiter is tested on its own; here it records how it was started.
     _file(repository / "scripts/release/announce-when-built.sh",
           '#!/usr/bin/env bash\nprintf \'%s\\n\' "$*" >> "$(dirname "$0")/announce-calls.log"\n')
+    _file(repository / "scripts/release/build-mac-package.sh",
+          '#!/usr/bin/env bash\nprintf \'%s\\n\' "$*" >> "$(dirname "$0")/mac-package-calls.log"\n')
     _version_places(repository, "1.2.0")
     _file(repository / "openprogram/programs/applications/office_editor/install.py", (
         'OFFICE_RELEASES = "https://github.com/Owner/Repo/releases"\n'
@@ -644,24 +684,43 @@ def publishing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, P
         f'OFFICE_DOWNLOAD_BYTES = {len(OFFICE_BYTES)}\n'
     ))
     # gh answers from GH_ASSETS (the names on the newest release and the
-    # tag's draft) and logs every call, so nothing reaches GitHub.
-    fake_bin = tmp_path / "bin"
+    # tag's draft) and logs every call, so nothing reaches GitHub. Like the
+    # oldest gh in use it has no `variable get`.
+    fake_bin = folder / "bin"
     _file(fake_bin / "gh", (
         '#!/bin/sh\nprintf \'%s\\n\' "$*" >> "$GH_LOG"\n'
         'case "$*" in "release view"*"--json assets"*) printf \'%s\\n\' $GH_ASSETS ;; '
-        '"release view"*) exit 1 ;; '
+        '"release view"*) exit 1 ;; "variable get"*) echo "unknown command" >&2; exit 1 ;; '
+        '"api --paginate repos/Fzkuji/OpenProgram/actions/variables"*) '
+        'test -z "$VARIABLES_FAIL" || { echo "HTTP 403"; exit 1; }; echo "$MAC_ON_GITHUB" ;; '
         # The newest Release workflow run: 100, then 101 once one was dispatched.
         '"run list"*) echo $((100 + $(grep -c "^workflow run release.yml" "$GH_LOG"))) ;; esac\n'
     ))
     (fake_bin / "gh").chmod(0o755)
-    monkeypatch.setenv("PATH", f"{fake_bin}{os.pathsep}{os.environ['PATH']}")
-    monkeypatch.setenv("GH_LOG", str(tmp_path / "gh.log"))
-    monkeypatch.setenv("GH_ASSETS", OFFICE_NAME)
-    monkeypatch.setenv("OPENPROGRAM_RELEASE_HOME", str(tmp_path / "release-home"))
     _file(repository / ".github/release-notes/v1.2.0.md", "# OpenProgram 1.2.0 Release Notes\n\nText.\n")
     _git(repository, "add", ".", check=True)
     _git(repository, "commit", "--quiet", "-m", "First", check=True)
+    # What the script itself installs at its first run; test_a_daily_sync starts without them.
+    subprocess.run(["sh", str(repository / "scripts/git-hooks/install.sh")], check=True, capture_output=True)
+
+
+@pytest.fixture
+def publishing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path]:
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    monkeypatch.setenv("GIT_CONFIG_SYSTEM", os.devnull)
+    monkeypatch.setenv("GIT_AUTHOR_NAME", "test")
+    monkeypatch.setenv("GIT_AUTHOR_EMAIL", "test@example.invalid")
+    monkeypatch.setenv("GIT_COMMITTER_NAME", "test")
+    monkeypatch.setenv("GIT_COMMITTER_EMAIL", "test@example.invalid")
+    copy_checkouts(prepared(_build_publishing)[0], tmp_path)
+    repository, origin = tmp_path / "repository", tmp_path / "origin.git"
     _git(repository, "remote", "add", "origin", str(origin), check=True)
+    monkeypatch.setenv("OPENPROGRAM_DOCS_PYTHON", sys.executable)
+    monkeypatch.setenv("PATH", f"{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("GH_LOG", str(tmp_path / "gh.log"))
+    monkeypatch.setenv("GH_ASSETS", OFFICE_NAME)
+    monkeypatch.delenv("OPENPROGRAM_RELEASE_MAC_ARM64_ON_GITHUB", raising=False)
+    monkeypatch.setenv("OPENPROGRAM_RELEASE_HOME", str(tmp_path / "release-home"))
     return repository, origin
 
 
@@ -705,6 +764,7 @@ def _publish(repository: Path, *arguments: str) -> subprocess.CompletedProcess:
 
 def test_tag_dry_run_shows_the_tag_and_changes_nothing(publishing) -> None:
     repository, origin = publishing
+    shutil.rmtree(repository / ".git/hooks")
     result = _publish(repository, "-m", "Version", "--tag", "v1.2.0", "--dry-run")
     assert result.returncode == 0, result.stderr
     assert "would release the new main commit as v1.2.0" in result.stdout
@@ -774,7 +834,11 @@ def test_a_release_nobody_updated_to_is_refused_before_anything_moves(publishing
     assert _git(origin, "for-each-ref").stdout == ""
     shown = _publish(repository, "-m", "V", "--tag", "v1.2.0", "--dry-run")
     assert shown.returncode == 0 and "would refuse v1.2.0" in shown.stderr
+    unexplained = _publish(repository, "-m", "V", "--tag", "v1.2.0", "--skip-update-drill")
+    assert unexplained.returncode == 2 and "needs the reason" in unexplained.stderr
     assert _publish(repository, "-m", "A sync releases nothing").returncode == 0
+    explained = _publish(repository, "-m", "V", "--tag", "v1.2.0", "--skip-update-drill", "installed by hand")
+    assert "without a passed update drill: installed by hand" in explained.stderr
 
 
 def test_tag_without_the_office_archive_on_github_is_refused_or_seeded_first(
@@ -863,6 +927,40 @@ def _code_only(repository: Path, version: str) -> None:
     _file(repository / f".github/release-notes/v{version}.md", f"# OpenProgram {version} Release Notes\n\nFix.\n")
     _git(repository, "add", ".", check=True)
     _git(repository, "commit", "--quiet", "-m", version, check=True)
+
+
+@pytest.mark.parametrize("on_github", ["", " True"])
+def test_a_feature_release_makes_the_apple_silicon_package_here_unless_github_does(
+    publishing, monkeypatch: pytest.MonkeyPatch, on_github: str,
+) -> None:
+    repository, _ = publishing
+    monkeypatch.setenv("MAC_ON_GITHUB", on_github)
+    result = _publish(repository, "-m", "Version", "--tag", "v1.2.0")
+    assert result.returncode == 0, result.stderr
+    assert ("this Mac makes the Apple silicon command-line package of v1.2.0" in result.stdout) == (not on_github)
+    # The announcement is started after it, so once that is there this one was started too.
+    calls = {name: repository / f"scripts/release/{name}-calls.log" for name in ("announce", "mac-package")}
+    for _ in range(100):
+        if calls["announce"].exists() and (on_github or calls["mac-package"].exists()):
+            break
+        time.sleep(0.05)
+    assert calls["announce"].exists()
+    assert (calls["mac-package"].read_text().split() if calls["mac-package"].exists() else None) == (
+        None if on_github else ["v1.2.0"])
+
+
+def test_who_makes_the_apple_silicon_package_is_known_before_anything_is_pushed(
+    publishing, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repository, origin = publishing
+    monkeypatch.setenv("VARIABLES_FAIL", "1")
+    refused = _publish(repository, "-m", "Version", "--tag", "v1.2.0")
+    assert refused.returncode != 0 and "cannot read the repository variables" in refused.stderr
+    assert _git(origin, "for-each-ref").stdout == "" and _git(repository, "tag").stdout == ""
+    monkeypatch.setenv("OPENPROGRAM_RELEASE_MAC_ARM64_ON_GITHUB", "true")
+    said = _publish(repository, "-m", "Version", "--tag", "v1.2.0")
+    assert said.returncode == 0, said.stderr
+    assert "this Mac makes" not in said.stdout
 
 
 @pytest.mark.parametrize("version", ["1.2.1", "1.2.0.1"])
@@ -967,8 +1065,10 @@ def test_a_daily_sync_pushes_dev_to_main_without_a_tag(publishing) -> None:
     _file(repository / "notes.txt", "A day's work.\n")
     _git(repository, "add", ".", check=True)
     _git(repository, "commit", "--quiet", "-m", "Day", check=True)
+    shutil.rmtree(repository / ".git/hooks")
     result = _publish(repository, "-m", "Today's work")
     assert result.returncode == 0, result.stderr
+    assert os.access(repository / ".git/hooks/pre-push", os.X_OK), "it installs the hooks that guard the push"
     main = _git(repository, "rev-parse", "refs/heads/main").stdout.strip()
     assert _git(repository, "rev-parse", "main^{tree}").stdout == _git(repository, "rev-parse", "dev^{tree}").stdout
     assert _git(origin, "for-each-ref", "--format=%(refname) %(objectname)").stdout.split() == ["refs/heads/main", main]
@@ -1055,8 +1155,7 @@ def test_history_github_already_has_is_not_checked_again(publishing) -> None:
     }
     empty = _git(repository, "hash-object", "-t", "tree", os.devnull, check=True).stdout.strip()
     old = _git(repository, "commit-tree", empty, "-m", "Before 1.0.0", env=other, check=True).stdout.strip()
-    _git(repository, "push", "--quiet", str(origin), f"{old}:refs/heads/main",
-         env={**os.environ, "OPENPROGRAM_GITHUB_PUBLISH": "1"}, check=True)
+    _git(repository, "push", "--quiet", "--no-verify", str(origin), f"{old}:refs/heads/main", check=True)
     _git(repository, "update-ref", "refs/heads/main", old, check=True)
     result = _publish(repository, "-m", "Version")
     assert result.returncode == 0, result.stderr
@@ -1076,6 +1175,13 @@ def _waiter(
         "calls = log.read_text().count('announce') if log.exists() else 0\n"
         "log.open('a').write(' '.join(sys.argv[1:]) + '\\n')\n"
         "sys.exit(int(os.environ['ANNOUNCES'].split()[calls]))\n"
+    ))
+    _file(root / "scripts/release/take-mac-package.py", (
+        "import os, pathlib, sys\n"
+        "log = pathlib.Path(os.environ['WAITER_LOG']).with_name('late.log')\n"
+        "calls = len(log.read_text().splitlines()) if log.exists() else 0\n"
+        "log.open('a').write(' '.join(sys.argv[1:]) + '\\n')\n"
+        "sys.exit(int((os.environ.get('LATE', '1').split() + ['1'] * 99)[calls]))\n"
     ))
     subprocess.run(["git", "init", "--quiet", str(root)], check=True)
     fake_bin = tmp_path / "bin"
@@ -1137,3 +1243,16 @@ def test_a_failed_or_cancelled_run_is_not_announced_until_rerun_succeeds(
     assert calls == ["announce v1.2.0"]
     assert output.count("ended with conclusion=failure; waiting for rerun") == 1
     assert output.count("ended with conclusion=cancelled; waiting for rerun") == 1
+
+
+def test_a_package_that_came_after_the_publish_job_runs_that_job_again_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("LATE", "1 0")  # Not there at the first check, there at the second.
+    _, calls, _ = _waiter(
+        tmp_path, monkeypatch,
+        "completed_failure_t1 completed_failure_t1 in_progress_none_t2 completed_failure_t3 completed_success_t4",
+        "0",
+    )
+    assert calls == ["announce v1.2.0"]
+    assert (tmp_path / "late.log").read_text().splitlines() == ["late v1.2.0 101"] * 2

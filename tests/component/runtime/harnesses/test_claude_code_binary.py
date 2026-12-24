@@ -4,9 +4,13 @@ from __future__ import annotations
 import json
 import os
 import sys
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
+from openprogram.runtime.harnesses import kept, launch, models
 from openprogram.runtime.harnesses.claude_code import client
 
 
@@ -92,10 +96,109 @@ def test_a_version_answer_is_kept_while_the_file_is_the_same(tmp_path, monkeypat
     calls = []
     real = client.binary_version
     monkeypatch.setattr(client, "binary_version", lambda path: calls.append(path) or real(path))
-    client._versions.pop(str(binary), None)
+    monkeypatch.setattr(launch, "_versions", {})
     assert client.version_of(str(binary)) == "2.1.5"
     assert client.version_of(str(binary)) == "2.1.5"
     assert calls == [str(binary)]
+
+
+def test_installs_that_do_not_say_their_version_are_asked_at_once():
+    together = threading.Barrier(2)
+
+    def ask(path):
+        together.wait(10)  # passes only while the other one is being asked
+        return {"/one": "2.1.5", "/two": "2.1.9"}[path]
+
+    assert client.pick(["/one", "/two"], read=lambda path: "", ask=ask) == "/two"
+
+
+@pytest.fixture
+def login_shell(monkeypatch):
+    """A login shell that answers when it is let: ``asked`` counts, ``answer`` is its PATH, and
+    ``read_again`` how often its answer had the harnesses read again."""
+    class Shell:
+        asked, answer, may, read_again = 0, ["/first"], threading.Event(), 0
+
+        @classmethod
+        def another_path(cls):
+            cls.read_again += 1
+
+    def ask():
+        Shell.asked += 1
+        assert Shell.may.wait(10)
+        return list(Shell.answer)
+
+    monkeypatch.setattr(client, "_login", (0.0, []))
+    monkeypatch.setattr(client, "_login_changed", 0.0)
+    monkeypatch.setattr(client, "_shell_path", ask)
+    monkeypatch.setattr(models, "read_all_again", Shell.another_path)
+    return Shell
+
+
+def _login_asked():
+    """Wait until nobody asks the login shell."""
+    assert client._asking_login.acquire(timeout=10)
+    client._asking_login.release()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no login shell")
+def test_one_login_shell_answers_all_who_wait(login_shell):
+    with ThreadPoolExecutor(6) as pool:
+        waiting = [pool.submit(client._login_dirs) for _ in range(6)]
+        login_shell.may.set()
+        assert [found.result(10) for found in waiting] == [["/first"]] * 6
+    assert login_shell.asked == 1
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no login shell")
+def test_an_old_login_path_is_answered_while_the_shell_is_asked_again(login_shell, monkeypatch):
+    login_shell.may.set()
+    assert client._login_dirs() == ["/first"]
+    login_shell.may.clear()
+    login_shell.answer = ["/second"]
+    monkeypatch.setattr(client, "_login", (time.monotonic() - client.LOGIN_PATH_SECONDS, ["/first"]))
+    with ThreadPoolExecutor(1) as pool:
+        assert pool.submit(client._login_dirs).result(5) == ["/first"]
+    login_shell.may.set()
+    _login_asked()
+    assert client._login_dirs() == ["/second"] and login_shell.asked == 2
+    login_shell.answer = []  # it did not answer: the last PATH stays
+    monkeypatch.setattr(client, "_login", (time.monotonic() - client.LOGIN_PATH_SECONDS, ["/second"]))
+    client._login_dirs()
+    _login_asked()
+    assert client._login_dirs() == ["/second"] and login_shell.asked == 3
+    assert login_shell.read_again == 1  # for the other PATH, not for the shell that did not answer
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no login shell")
+def test_nobody_waits_for_the_login_shell_over_the_path_the_last_worker_kept(login_shell, tmp_path, monkeypatch):
+    monkeypatch.setattr("openprogram.state.paths.get_state_dir", lambda: tmp_path)
+    monkeypatch.setattr(kept, "in_worker", lambda: True)
+    kept.put("login-path", client._login_stamp(), ["/kept"])
+    began = time.monotonic()
+    with ThreadPoolExecutor(6) as pool:
+        waiting = [pool.submit(client._login_dirs) for _ in range(6)]
+        try:
+            assert [found.result(5) for found in waiting] == [["/kept"]] * 6  # the shell has not answered
+        finally:
+            login_shell.may.set()
+    _login_asked()
+    assert client._login_dirs() == ["/first"] and login_shell.asked == 1
+    assert login_shell.read_again == 1 and not client.login_path_unchanged_since(began)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no login shell")
+def test_a_folder_under_another_link_is_the_same_path(login_shell, tmp_path, monkeypatch):
+    """fnm gives each shell a link of its own to the folder of one Node version."""
+    links = [tmp_path / "one", tmp_path / "two"]
+    for link in links:
+        link.symlink_to(tmp_path)
+    login_shell.may.set()
+    login_shell.answer = [str(links[1])]
+    monkeypatch.setattr(client, "_login", (float("-inf"), [str(links[0])]))
+    client._login_dirs()
+    _login_asked()
+    assert client._login_dirs() == [str(links[1])] and login_shell.read_again == 0
 
 
 def _windows(monkeypatch, tmp_path):

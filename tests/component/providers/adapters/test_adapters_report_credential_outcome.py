@@ -11,7 +11,6 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import pytest
 
 from openprogram.models.auth import selection
-from openprogram.models.providers.streaming import credential_failover
 from openprogram.models.auth.credential_provider import (
     CredentialProvider, set_credential_provider_for_testing,
 )
@@ -20,6 +19,7 @@ from openprogram.models.auth.types import Credential, CredentialData
 from openprogram.models.providers.types import (
     Context, Model, SimpleStreamOptions, UserMessage,
 )
+from tests.support.provider_waits import no_provider_waits
 
 P = "outcome-test"
 
@@ -108,11 +108,9 @@ def test_a_limited_key_gives_way_to_the_next_after_one_request(api, server, stor
 
 @pytest.mark.parametrize("api", sorted(APIS))
 def test_a_server_error_is_sent_again_twice_on_the_same_key(api, server, store, monkeypatch):
-    async def no_wait(_s):
-        return None
-
-    monkeypatch.setattr(credential_failover.asyncio, "sleep", no_wait)
+    waited = no_provider_waits(monkeypatch)
     _Refuser.status = 503
     _send(api, server)
     assert _Refuser.keys == ["sk-first-0000000000"] * 3, api
+    assert len(waited) == 2, api
     assert all(c.status == "ready" for c in store.get(P).credentials)

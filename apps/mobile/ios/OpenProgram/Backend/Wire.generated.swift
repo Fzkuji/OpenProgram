@@ -406,6 +406,15 @@ enum Wire {
         }
     }
 
+    struct ServerHost {
+        let json: [String: Any]
+
+        var id: String? { return json["id"] as? String }
+        var machine: String? { return json["machine"] as? String }
+        var name: String? { return json["name"] as? String }
+        var system: String? { return json["system"] as? String }
+    }
+
     struct ServerIdentity {
         let json: [String: Any]
 
@@ -413,7 +422,7 @@ enum Wire {
         var version: String? { return json["version"] as? String }
         var `protocol`: Int? { return json["protocol"] as? Int }
         var capabilities: [String]? { return json["capabilities"] as? [String] }
-        var host: [String: Any]? { return json["host"] as? [String: Any] }
+        var host: ServerHost? { return (json["host"] as? [String: Any]).map { ServerHost(json: $0) } }
     }
 
     struct FirstRead {

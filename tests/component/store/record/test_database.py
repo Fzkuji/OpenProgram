@@ -14,7 +14,7 @@ from typing import Any
 
 import pytest
 
-from openprogram.state.store.record import Busy, Deleted, NotSaved, Record, close_all, open_record, visit, watch
+from openprogram.state.store.record import Busy, Deleted, NotSaved, Record, close_all, open_record, removal, visit, watch
 from openprogram.state.store.record import database as database_module
 from openprogram.state.store.record.database import flush_file
 from tests.support.conversation_record import content, raw, reply, texts, user
@@ -689,6 +689,40 @@ def test_an_open_one_does_not_hold_up_the_others(root: Path) -> None:
         assert time.monotonic() - began < 5
     waiting.join()
     other.close()
+
+
+@pytest.mark.parametrize("replaced", [True, False])
+def test_an_interrupted_replacement_leaves_one_whole_state(
+    record: Record, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, replaced: bool,
+) -> None:
+    """The one before with its last writes, or the new one without them; and nothing beside it."""
+    from openprogram.state.store.record import copy, put_in_place
+
+    user(record, "u1", "in both")
+    copy(record, tmp_path / "backup.sqlite")
+    user(record, "u2", "only in the journal")
+    replace = database_module.replace_file
+
+    def interrupted(source: Any, target: Any) -> None:
+        last = str(source).endswith("backup.sqlite")
+        if replaced or not last:
+            replace(source, target)
+        if last:
+            raise KeyboardInterrupt
+    monkeypatch.setattr(database_module, "replace_file", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        put_in_place(tmp_path / "backup.sqlite", record.path)
+    monkeypatch.undo()
+    assert texts(record) == (["in both"] if replaced else ["in both", "only in the journal"])
+    assert not Path(record.path + "-wal.old").exists()
+
+
+def test_a_purge_removes_the_journal_a_killed_replacement_left(record: Record) -> None:
+    user(record, "u1", "secret words")
+    left = Path(record.path + "-wal.old")
+    left.write_bytes(b"secret words")
+    assert removal.purge(record, ["u1"])
+    assert not left.exists()
 
 
 def test_an_old_journal_is_not_applied_to_a_file_put_in_place(record: Record, tmp_path: Path) -> None:

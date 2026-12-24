@@ -52,7 +52,7 @@ def _git_output(
         if len(output) > max_bytes:
             raise _OutputLimitError("git output exceeds review limit")
         return output
-    from openprogram.host._platform.git_locks import READ_WITHOUT_LOCKS, remove_locks_left_by
+    from openprogram.host._platform.git_locks import READ_WITHOUT_LOCKS, let_git_end, remove_locks_left_by
     from openprogram.host._platform.process_ownership import ProcessTreeOwner
     from openprogram.state.store.project import git_programs
     words, more = git_programs.reading(root, args)
@@ -72,12 +72,15 @@ def _git_output(
         )
 
         def stop() -> None:
+            let_git_end(process)
             if not tree.terminate():
                 process.kill()
             process.wait()
             remove_locks_left_by(command, since=started)
 
-        deadline = time.monotonic() + timeout
+        # Most of these end within a few milliseconds, and a review runs a
+        # dozen of them one after the other.
+        deadline, pause = time.monotonic() + timeout, 0.0005
         while process.poll() is None:
             if os.fstat(stdout.fileno()).st_size > max_bytes:
                 stop()
@@ -85,7 +88,8 @@ def _git_output(
             if time.monotonic() >= deadline:
                 stop()
                 raise TimeoutError("git command timed out")
-            time.sleep(0.01)
+            time.sleep(pause)
+            pause = min(pause * 1.5, 0.01)
         tree.release()
         if process.returncode != 0:
             stderr.seek(0)

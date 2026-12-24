@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -357,10 +358,21 @@ def test_records_that_hold_one_file_under_two_paths_are_joined(store, work, monk
     assert target.read_bytes() == b"original\n"
 
 
-@pytest.mark.skipif(os.name == "nt", reason="POSIX names a file by exactly one path")
-def test_a_posix_path_is_recorded_as_given():
+@pytest.mark.skipif(os.name == "nt", reason="Windows records the disk's own name")
+@pytest.mark.parametrize("names_matter", [True, False])
+def test_a_posix_path_is_recorded_as_given(monkeypatch, names_matter):
+    """macOS compares names the way the volume does; elsewhere another spelling is another file."""
+    from openprogram.state.store.snapshot.checkpoint import paths
     from openprogram.state.store.snapshot.checkpoint.paths import names_one_file, path_key, recorded_path
 
+    if sys.platform == "darwin":
+        monkeypatch.setattr(paths, "_names_matter", lambda _path: names_matter)
+        assert names_one_file("/work/caf\u00e9.py", "/work/cafe\u0301.py")
+    if sys.platform == "darwin" and not names_matter:
+        assert names_one_file("/work/a.py", "/work/A.py")
+        assert recorded_path("/work/A.py") == "/work/A.py"
+        assert path_key("mesh://host/A.py") == "mesh://host/A.py"
+        return
     for path in ("/work/a.py", "/work/A.py", "/work/back\\slash", "mesh://host/a.py"):
         assert recorded_path(path) == path_key(path) == path
     assert not names_one_file("/work/a.py", "/work/A.py")
@@ -385,7 +397,7 @@ def test_the_home_folder_on_a_substituted_drive_keeps_program_folders_closed(wor
     (work / "me" / ".codex" / "auth.json").write_text("{}")
     (work / "me" / "note.md").write_text("n")
     monkeypatch.setattr(workspace_scan, "resolved_path", lambda _path: stands_for)
-    monkeypatch.setattr(workspace_scan.os.path, "realpath", lambda path, **_: (
+    monkeypatch.setattr(helpers.os.path, "realpath", lambda path, **_: (
         stands_for + r"\me" if path == os.path.expanduser("~") else path))
     files, _truncated = helpers._scan_bash_workdir(str(work))
     assert sorted(files) == [str(work / "a.py"), str(work / "me" / "note.md")]

@@ -74,9 +74,10 @@ def test_a_failed_transcription_says_why_in_any_language(packages, tmp_path, mon
 
 def _media_player(monkeypatch, path: str) -> list[str]:
     """The argv that plays ``path`` on a Windows with none of the players on PATH."""
-    which = tts.shutil.which
+    # Asked before the system is "win32": off Windows, Python cannot look for a program as Windows does.
+    powershell = tts.shutil.which("powershell") or "powershell.exe"
     monkeypatch.setattr(sys, "platform", "win32")
-    monkeypatch.setattr(tts.shutil, "which", lambda name: (which(name) or "powershell.exe") if name == "powershell" else None)
+    monkeypatch.setattr(tts.shutil, "which", lambda name: powershell if name == "powershell" else None)
     return tts._player_argv(path)
 
 

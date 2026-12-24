@@ -1847,7 +1847,17 @@ def main():
     # -------- Subcommand dispatch --------
     dispatch = _COMMAND_DISPATCH.get(args.command)
     if dispatch is not None:
-        dispatch(args)
+        try:
+            dispatch(args)
+        except Exception as error:
+            from openprogram.state.store.record.old_form import StillOld
+
+            if not isinstance(error, StillOld):
+                raise
+            from openprogram.interfaces.cli.commands._output import emit_error
+            from openprogram.interfaces.server.server_runtime.old_conversations import explanation
+
+            sys.exit(emit_error(explanation(error)["message"], as_json=bool(getattr(args, "json", False))))
 
 
 # ---------------------------------------------------------------------------

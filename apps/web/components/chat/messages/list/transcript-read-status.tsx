@@ -17,8 +17,9 @@ const failures = new Map<string, number>();
 
 /** Answers that asking again cannot change: the conversation does not exist
  *  (deleted elsewhere, a stale link, a draft the server has not seen yet),
- *  or the server refused the request itself. */
-const PERMANENT_CODES = new Set(['session_not_found', 'invalid_request', 'unknown_action']);
+ *  or the server refused the request itself, or the conversation stays in the
+ *  form of an earlier version (`NotConverted` says so in its place). */
+const PERMANENT_CODES = new Set(['session_not_found', 'invalid_request', 'unknown_action', 'conversation_not_converted']);
 
 /** The conversation a failed load names, when the failure is permanent. */
 export function permanentLoadFailure(frame: unknown): string | null {

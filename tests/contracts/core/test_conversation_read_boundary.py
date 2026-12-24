@@ -46,6 +46,7 @@ METADATA = {
     "held_operations": lambda store: store.held_operations(SID),
     "invalidate_cache": lambda store: store.invalidate_cache(SID),
     "is_created": lambda store: store.is_created(SID),
+    "is_there": lambda store: store.is_there(SID),
     "list_sessions": lambda store: store.list_sessions(include_archived=True),
     "listed_session": lambda store: store.listed_session(SID),
     "merged_heads": lambda store: store.merged_heads(SID),
@@ -57,6 +58,7 @@ METADATA = {
     "sessions_with_binding": lambda store: store.sessions_with_binding("telegram", None),
     "search_messages": lambda store: store.search_messages("zircon"),  # of conversations already indexed
     "search_sessions": lambda store: store.search_sessions("zircon"),
+    "showing_recording": lambda store: store.showing_recording("r1"),  # from the search index
     "stamp_of": lambda store: store.stamp_of(SID),
     "state_file": lambda store: store.state_file(SID, "todo.json").exists(),
     "state_file_at": lambda store: store.state_file_at(store.session_workdir(SID), "todo.json").exists(),

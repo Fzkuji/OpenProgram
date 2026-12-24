@@ -4,8 +4,9 @@ The Worker's chat command and ``openprogram --print`` take typed text the
 same way: text that names a registered builtin command (``/commit-message``,
 ``/goal``) runs that command here; ``/compact`` compacts the conversation;
 ``/task`` and ``/merge`` become a model turn marked with its
-``slash_action``; anything else, an unknown ``/name`` included, is sent to
-the model as written. Only the delivery is the surface's own (a frame, a
+``slash_action``; a command of the project that is not trusted yet is
+refused with how to trust it; anything else, an unknown ``/name`` included,
+is sent to the model as written. Only the delivery is the surface's own (a frame, a
 line on stdout).
 """
 from __future__ import annotations
@@ -15,6 +16,8 @@ from dataclasses import dataclass
 from typing import Any, Callable, Mapping
 
 from openprogram.host.language import said, tr
+
+from .chat_input import parse_chat_input
 
 
 @dataclass
@@ -26,7 +29,9 @@ class LocalOutcome:
     message as the one that sets a Goal (``/goal <objective>``): it is written
     on the user message, which then stands for ``text`` on a surface that
     draws messages. ``invoke`` names an Agent method the command asks the
-    surface to run (``/goal``).
+    surface to run (``/goal``). ``refused`` marks a command that did not run
+    because it is not trusted; ``text`` says why, and the surface reports it
+    as an error.
     """
 
     command: str
@@ -34,28 +39,41 @@ class LocalOutcome:
     send_text: str | None = None
     starts_goal: bool = False
     invoke: dict | None = None
+    refused: bool = False
 
 
-def resolve(text: str, session_id: str):
-    """The registered local command ``text`` names, or ``None``."""
+def _taken_by_the_surface(text: str) -> bool:
+    """``/compact``, ``/task`` and ``/merge`` are in no registry: the surface
+    reads them from the text itself, whatever file has the same name."""
+    return compact_args(text) is not None or parse_chat_input(text)["action"] != "query"
+
+
+def resolve(text: str, session_id: str, *, project: Any = None):
+    """The registered local command ``text`` names, or the project's command
+    that is not trusted yet; ``None`` for any other text. ``project`` is the
+    folder a conversation that is not created yet will belong to; by default
+    it is that of ``session_id``."""
     if not text.startswith("/"):
         return None
     try:
         from openprogram.runtime.commands.dispatch import invoke
 
-        resolved = invoke(text, session_id=session_id)
+        resolved = invoke(text, session_id=session_id, project=project)
     except Exception:  # noqa: BLE001 - not a command this surface can run
         return None
     if resolved.ok and resolved.kind == "local" and callable(resolved.local_handler):
         return resolved
-    return None
+    return resolved if resolved.kind == "untrusted" and not _taken_by_the_surface(text) else None
 
 
 def run(resolved, session_id: str, *, branch_id: str | None = None, scoped: bool = False) -> LocalOutcome:
     """Run a command :func:`resolve` found; a failing command answers with
     its error instead of raising. ``branch_id`` names the branch the command
     was sent on when it is not the selected one; ``scoped`` says that someone
-    else than the owner sent it."""
+    else than the owner sent it. One that is not trusted is answered with the
+    reason."""
+    if resolved.kind == "untrusted":
+        return LocalOutcome(command=resolved.command_name, text=resolved.error, refused=True)
     context = {"session_id": session_id, **({"branch_id": branch_id} if branch_id else {}),
                **({"scoped": True} if scoped else {})}
     try:
@@ -99,7 +117,7 @@ def compact(session_id: str, *, agent_id: str, keep_recent_tokens: int | None = 
 
 def slash_fields(parsed: Mapping[str, Any]) -> dict:
     """The request fields a parsed ``/task`` or ``/merge`` adds
-    (``interfaces/server/chat_input.parse_chat_input``); ``slash_action`` is
+    (``chat_input.parse_chat_input``); ``slash_action`` is
     ``None`` for any other text, so ``interaction`` keeps the authority's
     value."""
     action = parsed.get("action")

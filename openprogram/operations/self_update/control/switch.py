@@ -28,7 +28,6 @@ from typing import Any, Iterator
 from ..store import SelfUpdateStore, is_candidate_worker
 from ..types import ConcurrentUpdateError, UpdatePhase, UpdateRecord, is_held, is_terminal
 from openprogram.host._platform import runtime_layout as paths
-from ..official.repository import repeat_refused_write
 from ..versions import impact as impacts
 from ..versions import pointer as pointers
 from ..versions import store as sealed
@@ -196,6 +195,8 @@ class LiveHost:
     # Git ----------------------------------------------------------------
 
     def _git(self, cwd: Path, *args: str, timeout: float = 120) -> subprocess.CompletedProcess:
+        from ..official.repository import repeat_refused_write
+
         return repeat_refused_write(args[0], lambda: run_with_deadline(
             [
                 "git",
@@ -445,7 +446,7 @@ class LiveHost:
         for name in SNAPSHOT_FOLDERS:
             if (state / name).is_dir():
                 _copy_tree(state / name, target / name)
-        revisions = filesystem.deep_directory(RunRecords(self.state_dir).global_path)
+        revisions = RunRecords(state).global_path
         if revisions.is_file():
             shutil.copy2(revisions, target / revisions.name)
         backups, root = state / "backups", filesystem.deep_directory(self.layout.root)

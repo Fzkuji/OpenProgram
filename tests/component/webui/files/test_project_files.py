@@ -1276,15 +1276,8 @@ def test_reveal_launch_failure_reported_not_raised(project_root, monkeypatch):
 # ---- GET /files/raw --------------------------------------------------------
 
 @pytest.fixture
-def client(project_root):
-    from openprogram.interfaces.server.server import create_app
-    # 不进 lifespan（不用 with）——只测路由，避免启动钩子副作用。
-    app = create_app()
-    return TestClient(
-        app,
-        base_url="http://127.0.0.1:18100",
-        headers={"Authorization": f"Bearer {app.state.owner_auth.token}"},
-    )
+def client(project_root, web_app, as_owner):
+    return TestClient(web_app, **as_owner)
 
 
 def test_raw_image_inline_with_hardening_headers(client, project_root):

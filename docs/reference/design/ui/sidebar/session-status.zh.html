@@ -36,6 +36,21 @@
 </tbody>
 </table>
 
+<h2 id="read-marks">什么时候算读过</h2>
+<p>把对话标为未读的事情（没人看着时一轮结束、常驻对话的报告、运行失败、用户自己标记）同时写下时刻 <code translate="no">unread_at</code>，用的是保存这个对话的电脑的时钟。</p>
+<p>对话未读期间，列表里的这一行和显示圆点的 <code translate="no">session_updated</code> 帧都带着它。任何两次标记的时刻都不相同，时钟被调回时也一样。</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">操作</th><th scope="col">作用</th></tr></thead>
+<tbody>
+<tr><th scope="row">带 <code translate="no">session_id</code> 的 <code translate="no">mark_session_read</code></th><td>客户端正打开这个对话。清除圆点和这个对话的新报告；客户端显示它期间在那里结束的轮次不产生圆点</td></tr>
+<tr><th scope="row">再带 <code translate="no">read_up_to</code></th><td>只有 <code translate="no">unread_at</code> 不晚于给出的时间才清除圆点，报告也只清除到这个时间为止。之后结束的回复仍是未读。比较和清除都在对话的锁内进行，一轮结束时的写入也在这把锁内</td></tr>
+<tr><th scope="row">不带 <code translate="no">session_id</code> 的 <code translate="no">mark_session_read</code></th><td>客户端离开了它打开的对话</td></tr>
+<tr><th scope="row"><code translate="no">mark_sessions_read</code></th><td>多个对话，都不因此被打开。这时 <code translate="no">read_up_to</code> 按 id 给出各自的时间：这台电脑不在线时读过的客户端，事后再发送标记</td></tr>
+</tbody>
+</table>
+<p class="note">客户端用收到的 <code translate="no">unread_at</code> 回答，从不用自己的时钟。不给时间的客户端照旧清除圆点，所以旧客户端不用改；懂得时间的 Worker 在握手里声明 <code translate="no">read_up_to</code>。不是数字的时间不清除任何内容。</p>
+<p class="note">代码：<code translate="no">state/store/session/read_marks.py</code>、<code translate="no">websocket_actions/session/lifecycle.py</code>。测试：<code translate="no">tests/component/webui/runtime/test_read_marks.py</code>。</p>
+
 <details>
 <summary>安装和验收</summary>
 <p>TSX 和 CSS 走正常的发布资源流程，绝不手改已安装的压缩 JavaScript 和生成的资源名。工作区根目录的包清单保存工作区定义，与桌面端清单分开。</p>
@@ -48,4 +63,4 @@
 </details>
 
 <h2 id="implementation-status">实现状态</h2>
-<p>已实现。</p>
+<p>已实现，只有纯导入的对话除外：对它的已读标记目前不保存。Web 界面和终端发送的标记不带时间。</p>

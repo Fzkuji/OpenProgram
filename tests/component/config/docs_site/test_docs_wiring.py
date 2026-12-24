@@ -14,6 +14,7 @@ from openprogram.operations.self_update.versions import build as version_build
 from scripts.docs_site.hook_status import stale_hooks
 from scripts.testing import affected_tests
 from scripts.testing.affected_tests import commands, prepare_web, run_planned, select, web_test_count
+from tests.support.copies import copy_checkouts, prepared
 
 ROOT = Path(__file__).resolve().parents[4]
 
@@ -62,9 +63,14 @@ def repository(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.delenv("CHECK_EXIT", raising=False)
     # It would put this checkout's own check before the stand-in.
     monkeypatch.delenv("PYTHONPATH", raising=False)
-    repository = tmp_path / "repository"
+    copy_checkouts(prepared(_build_repository)[0], tmp_path)
+    return tmp_path / "repository"
+
+
+def _build_repository(folder: Path) -> None:
+    repository = folder / "repository"
     subprocess.run(["git", "init", "--quiet", "-b", "dev", str(repository)], check=True)
-    for relative in ("scripts/git-hooks/pre-commit", "scripts/git-hooks/pre-push", "scripts/git-hooks/post-merge", "scripts/git-hooks/install.sh"):
+    for relative in ("scripts/git-hooks/pre-commit", "scripts/git-hooks/commit-msg", "scripts/git-hooks/pre-push", "scripts/git-hooks/post-merge", "scripts/git-hooks/install.sh"):
         target = repository / relative
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(ROOT / relative, target)
@@ -77,7 +83,6 @@ def repository(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     (repository / ".venv/bin").mkdir(parents=True)
     (repository / ".venv/bin/python").symlink_to(sys.executable)
     subprocess.run(["sh", str(repository / "scripts/git-hooks/install.sh")], check=True)
-    return repository
 
 
 def _log(repository: Path) -> str:
@@ -98,6 +103,18 @@ def test_hook_refuses_a_staged_violation_and_names_it(repository: Path) -> None:
     assert "docs/bad.html:1: error format.style-attribute" in result.stdout + result.stderr
     assert "commit refused" in result.stderr
     assert _git(repository, "log", "--format=%s", "-1").stdout.strip() == "First"
+
+
+def test_a_commit_names_no_ai_tool_as_its_author(repository: Path) -> None:
+    kept = "Read Claude Code sessions\n\nWritten with care: Codex chats too.\n\nCo-authored-by: Ada <ada@example.invalid>"
+    added = "\n\U0001f916 Generated with [Claude Code](https://example.invalid)\nCo-Authored-By: Claude <noreply@example.invalid>"
+    _write(repository / "docs/more.html", "<h1>More</h1>\n")
+    _git(repository, "add", "docs/more.html")
+
+    result = _git(repository, "commit", "--quiet", "-m", kept + added)
+
+    assert result.returncode == 0, result.stderr
+    assert _git(repository, "log", "--format=%B", "-1").stdout.strip() == kept
 
 
 def test_hook_judges_the_commit_not_another_sessions_dirty_page(repository: Path) -> None:
@@ -289,7 +306,7 @@ def test_web_checks_that_cannot_run_exit_two_and_say_why(
 ) -> None:
     ran: list[list[str]] = []
     monkeypatch.setattr(affected_tests, "prepare_web", lambda root: "node is not on PATH")
-    monkeypatch.setattr(affected_tests, "_stream", lambda command, directory: (ran.append(command), [])[0] or (0, []))
+    monkeypatch.setattr(affected_tests, "_stream", lambda command, directory, env=None: (ran.append(command), [])[0] or (0, []))
 
     status = run_planned([*WEB_PLAN, (".", ["python", "-m", "pytest"])], tmp_path)
 
@@ -300,7 +317,7 @@ def test_web_checks_that_cannot_run_exit_two_and_say_why(
 
 def test_a_failure_outranks_web_being_unavailable(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(affected_tests, "prepare_web", lambda root: "no node")
-    monkeypatch.setattr(affected_tests, "_stream", lambda command, directory: (1, []))
+    monkeypatch.setattr(affected_tests, "_stream", lambda command, directory, env=None: (1, []))
 
     assert run_planned([*WEB_PLAN, (".", ["python", "-m", "pytest"])], tmp_path) == 1
 

@@ -1,0 +1,205 @@
+"""What the iOS client's messages of approvals and questions show, and what their buttons and a typed answer send.
+
+The client is the one ``test_ios_send`` builds, with ``TelegramWaits.swift`` and
+``TelegramWaitItem.swift`` as the app has them; the Worker pushes each wait as its own frame.
+"""
+from __future__ import annotations
+
+import pytest
+
+from tests.integration.mobile.test_ios_send import (  # noqa: F401
+    Phone,
+    Worker,
+    client_binary,
+    connect,
+    pytestmark,
+)
+from tests.support.waiting import wait_until
+from tests.support.wire_frames import check_frame
+
+
+class Asked:
+    """A wait of the chat ``c`` as its message on the phone shows it."""
+
+    def __init__(self, connect, **fields) -> None:  # noqa: F811
+        self.phone, self.server = connect(lambda cmd, number: [])
+        frame = {"type": "question.asked", "data": {
+            "id": "w", "session_id": "c", "kind": "ask", "execution_id": "e", "wait_generation": 1,
+            "expected_version": 1, "prompt": "", "options": [], "multi": False, "allow_custom": True, "detail": "",
+            "schema": {}, "questions": [], "allowed_scopes": ["once"], "created_at": 5.0, "expires_at": 0, **fields}}
+        # Two fields of a request for system access the definition does not name.
+        named = {name: value for name, value in frame["data"].items() if name not in ("required_capabilities", "target_app")}
+        assert check_frame({**frame, "data": named})
+        self.server.push(frame)
+        assert wait_until(lambda: self.message)
+
+    @property
+    def message(self) -> dict | None:
+        self.phone.do("messages", chat="c")
+        return next(iter(self.phone.until("messages")["messages"]), None)
+
+    @property
+    def text(self) -> str:
+        return self.message["message"]
+
+    @property
+    def buttons(self) -> list[str]:
+        return self.message["buttons"]
+
+    def press(self, *titles: str) -> str:
+        for title in titles:
+            self.phone.do("press", chat="c", button=title)
+            said = self.phone.until("pressed")["message"]
+        return said
+
+    def type(self, text: str) -> None:
+        self.phone.do("write", chat="c", text=text)
+        self.phone.until("written", error="")
+
+    def sent(self) -> dict:
+        """The answer that went to the computer, and the only one."""
+        assert wait_until(lambda: self.server.commands)
+        [command] = self.server.commands
+        assert check_frame(command)
+        assert wait_until(lambda: self.buttons == [])
+        return command["payload"]
+
+    def nothing_sent(self) -> None:
+        self.phone.shown()
+        assert not self.server.commands and not self.server.chats
+
+
+def test_an_approval_shows_what_it_allows_as_it_is(connect):  # noqa: F811
+    command = "echo '**kept**' `id` <b>" + "x" * 20000
+    wait = Asked(connect, kind="approval", tool="bash", detail="Runs `rm` *here*", args={"command": command},
+                 allowed_scopes=["once", "always_path"])
+    assert "Runs `rm` *here*" in wait.text and "echo '**kept**' `id` <b>" in wait.text
+    assert wait.buttons == ["Show more", "Allow Once", "Always Allow This Path", "Decline"]
+    assert "x" * 15000 in wait.text and command not in wait.text and "more characters are not shown" in wait.text
+
+    assert wait.press("Show more") == ""
+    assert command in wait.text and "Show more" not in wait.buttons and "are not shown" not in wait.text
+    wait.nothing_sent()
+
+    assert wait.press("Always Allow This Path") == ""
+    assert wait.sent()["answer"] == {"answer": "approve", "scope": "always_path"}
+    assert "✓ Always Allow This Path" in wait.text
+
+
+def test_the_arguments_of_an_approval_are_shown_once(connect):  # noqa: F811
+    """The computer's detail ends with the tool and its arguments."""
+    wait = Asked(connect, kind="approval", tool="deploy", args={"target": "prod"},
+                 detail='It runs with all your permissions.\n\ndeploy\n{\n  "target": "prod"\n}')
+    assert "It runs with all your permissions." in wait.text
+    assert wait.text.count("prod") == 1
+
+
+@pytest.mark.parametrize(("fields", "said"), [
+    ({"tool": "edit", "args": {"new_string": "b = 2\nc = 3", "file_path": "/w/src/auth.py", "old_string": "a = 1", "replace_all": False}},
+     ["Editing auth.py", "Path: /w/src/auth.py", "Replace all: No", "Before:", "a = 1", "After:", "b = 2\nc = 3"]),
+    ({"tool": "write", "args": {"file_path": "notes.md", "content": ""}},
+     ["Editing notes.md", "Content:", "(empty)"]),
+    ({"tool": "bash", "args": {"command": "rm -r build", "workdir": "/w", "timeout": 30}},
+     ["Running a command", "Folder: /w", "Timeout: 30", "rm -r build"]),
+    # The reason stands in the detail, in the call and in what the computer adds to it.
+    ({"tool": "bash:sandbox-escalation", "detail": 'Needs the network\n\nbash\n{\n  "command": "curl x"\n}',
+      "args": {"command": "curl x", "sandbox_permissions": "require_escalated", "justification": "Needs the network",
+               "_sandbox_escalation": {"from": "seatbelt", "to": "hard-constraints-only", "justification": "Needs the network"}}},
+     ["Running a command outside the sandbox", "Needs the network", "curl x"]),
+    # A reason the computer gives twice, and the folder it names by itself.
+    ({"tool": "apply_patch", "reason": "To fix it", "detail": "To fix it\nWrite access to /w", "write_root": "/w",
+      "args": {"path": "/w/a.py", "input": "*** Begin Patch\n*** Update File: /w/a.py\n-a\n+b\n*** Delete File: /w/b.py\n*** End Patch"}},
+     ["Editing a.py +1", "To fix it", "Write directory: /w", "Path: /w/a.py", "Changes:",
+      "*** Begin Patch\n*** Update File: /w/a.py\n-a\n+b\n*** Delete File: /w/b.py\n*** End Patch"]),
+    ({"tool": "permissions", "args": {"network": {"enabled": True}, "file_system": {"write": ["/w", "/x"]}}},
+     ["More Access", "Network:", "On: Yes", "Files:", "Write:\n  • /w\n  • /x"]),
+    ({"tool": "my_tool", "args": {"some_option": "one", "steps": [{"name": "a", "extra": None}, {"name": "b"}]}},
+     ["my tool", "Some option: one", "Steps:", "1:\n  Name: a\n2:\n  Name: b"]),
+    ({"tool": "my_tool", "args": "not an object"}, ["my tool", "not an object"]),
+])
+def test_an_approval_reads_as_lines_and_not_as_json(connect, fields, said):  # noqa: F811
+    wait = Asked(connect, kind="approval", **fields)
+    assert wait.text == "\n".join(said)
+
+
+def test_an_approval_in_chinese(connect):  # noqa: F811
+    wait = Asked(lambda answer: connect(answer, language="zh-Hans"), kind="approval", tool="edit_file", risk_level="medium",
+                 args={"path": "src/auth.py", "old_string": "a", "new_string": "b"})
+    assert wait.text == "\u4fee\u6539 auth.py\n\u98ce\u9669\uff1a\u4e2d\n\u8def\u5f84\uff1asrc/auth.py\n\u4fee\u6539\u524d\uff1a\na\n\u4fee\u6539\u540e\uff1a\nb"
+
+
+def test_a_question_takes_an_option_or_what_is_typed(connect):  # noqa: F811
+    wait = Asked(connect, prompt="Which one?", options=["left", "right"])
+    assert wait.buttons == ["left", "right", "Decline"]
+    wait.type("neither")
+    assert wait.sent()["answer"] == "neither"
+    assert not wait.server.chats
+
+
+def test_several_options_go_as_a_list_with_what_is_typed(connect):  # noqa: F811
+    wait = Asked(connect, prompt="Which ones?", options=["a", "b", "c"], multi=True)
+    assert wait.press("Submit") == "Select at least one option"
+    wait.press("○ a", "○ c", "✓ a")
+    assert wait.buttons[:3] == ["○ a", "○ b", "✓ c"]
+    wait.type("d")
+    assert wait.sent()["answer"] == ["c", "d"]
+
+
+def test_a_confirmation_takes_no_other_words(connect):  # noqa: F811
+    wait = Asked(connect, kind="confirm", prompt="Go on?", options=["yes", "no"], allow_custom=False)
+    assert "Send a message" not in wait.text
+    wait.press("yes")
+    assert wait.sent()["answer"] == "yes"
+
+
+def test_several_questions_are_asked_one_after_another_and_answered_together(connect):  # noqa: F811
+    wait = Asked(connect, kind="ask_many", questions=[
+        {"prompt": "Colour?", "options": ["red", "blue"], "multi": False, "allow_custom": True},
+        {"prompt": "Sizes?", "options": ["s", "m"], "multi": True, "allow_custom": True},
+        {"prompt": "Name?", "options": [], "multi": False, "allow_custom": True}])
+    assert "Question 1 of 3" in wait.text and "Colour?" in wait.text and "Sizes?" not in wait.text
+    wait.press("red", "○ m", "Next")
+    assert "✓ Colour? red" in wait.text and "✓ Sizes? m" in wait.text and "Name?" in wait.text
+    wait.press("Back", "Back", "blue", "○ s", "Next")
+    wait.nothing_sent()
+    wait.type("Ada")
+    assert wait.sent()["answer"] == ["blue", ["s"], "Ada"]
+
+
+def test_a_form_is_answered_field_by_field_in_the_types_it_names(connect):  # noqa: F811
+    wait = Asked(connect, kind="form", prompt="Settings", schema={
+        "count": {"type": "integer", "title": "How many", "minimum": 1, "maximum": 9, "required": True},
+        "mode": {"type": "string", "enum": ["fast", "slow"], "default": "slow", "required": True},
+        "loud": {"type": "boolean"},
+        "note": {"type": "string", "description": "Anything else"}})
+    assert "How many" in wait.text and "Leave Out" not in wait.buttons
+    wait.type("many")
+    assert "“many” is not a whole number." in wait.text
+    wait.type("10")
+    assert "It must be at most 9." in wait.text
+    wait.nothing_sent()
+    wait.type("3")
+    assert wait.buttons == ["fast", "slow (default)", "Back", "Decline"]
+    wait.press("slow (default)", "Yes")
+    assert "Anything else" in wait.text
+    wait.press("Leave Out")
+    assert wait.sent()["answer"] == {"count": 3, "mode": "slow", "loud": True}
+
+
+@pytest.mark.parametrize(("fields", "said"), [
+    ({"kind": "system_access", "required_capabilities": ["screen_recording"], "target_app": "Notes"}, "Screen Recording"),
+    ({"kind": "human_takeover", "prompt": "Sign in"}, "hand back there"),
+])
+def test_what_only_the_computer_can_do_has_no_buttons_and_takes_no_words(connect, fields, said):  # noqa: F811
+    wait = Asked(connect, **fields)
+    assert said in wait.text and wait.buttons == []
+    wait.phone.do("write", chat="c", text="done")
+    assert wait_until(lambda: wait.server.chats)
+    assert not wait.server.commands
+
+
+def test_a_declined_question_is_told_to_the_computer(connect):  # noqa: F811
+    wait = Asked(connect, prompt="Which one?")
+    assert wait.buttons == ["Decline"]
+    wait.press("Decline")
+    assert "answer" not in wait.sent()
