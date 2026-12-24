@@ -1184,6 +1184,13 @@ def create_app(*, owner_auth=None, port: int = 18100):
 
         return index_refresh.install(running)
 
+    def _start_list_sender():
+        from openprogram.interfaces.server.websocket_actions.session.listing import ListSender
+
+        sender = ListSender()
+        sender.start()
+        return sender
+
     async def _timed_hook(hook):
         hook_began = time.monotonic()
         await hook()
@@ -1216,6 +1223,7 @@ def create_app(*, owner_auth=None, port: int = 18100):
         await _timed_hook(_capture_loop)
         await _timed_hook(_subscribe_event_bus)
         index_refresh = await asyncio.to_thread(_install_index_refresh)
+        list_sender = await asyncio.to_thread(_start_list_sender)
         await asyncio.to_thread(_keep_prepared_process, True)
         # Independent thread-offloaded startup hooks run concurrently so
         # startup waits for the max rather than the sum of their delays.
@@ -1379,10 +1387,8 @@ def create_app(*, owner_auth=None, port: int = 18100):
             use_process(follow_in_utility_host)
 
             archive_sync.install(
-                on_result=lambda sid, state: _broadcast(json.dumps({
-                    "type": "session_updated",
-                    "data": {"id": sid, "external_archive_sync": state},
-                }, default=str))
+                on_result=lambda sid, state: _broadcast(json.dumps(
+                    {"type": "archive_sync_state", "data": {"session_id": sid, **state}}, default=str))
             )
 
             def projects_changed() -> None:
@@ -1443,6 +1449,7 @@ def create_app(*, owner_auth=None, port: int = 18100):
             share_listener = sys.modules.get("openprogram.interfaces.server.share_listener")
             if share_listener is not None:
                 await share_listener.stop()
+            list_sender.close()
             lag_watch.stop()
             collection_watch.stop()
             if full_collections is not None:

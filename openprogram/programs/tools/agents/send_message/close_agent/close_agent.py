@@ -159,17 +159,6 @@ def _caller_active_branch_heads(db, cur: str) -> set[str]:
     return heads
 
 
-def _broadcast_session_update(session_id: str, row: dict | None = None) -> None:
-    try:
-        from openprogram.runtime import interface_link
-        interface_link.broadcast({
-            "type": "session_updated",
-            "data": row or {"id": session_id, "archived": True},
-        })
-    except Exception:  # noqa: BLE001 - UI refresh only
-        _log.debug("session_updated broadcast failed for %s", session_id, exc_info=True)
-
-
 def _resolve_whole_session(ident: str, cur: str) -> dict | None:
     """Return the session row if ``ident`` names a whole session rather than a branch."""
     from openprogram.runtime.context.session_database import default_db
@@ -244,7 +233,6 @@ def _close_whole_session(session_row: dict, *, cur: str, stop_only: bool) -> str
         )
     else:
         db.set_archived(target_sid, True)
-        _broadcast_session_update(target_sid, _session_meta(db, target_sid))
         done = (
             f"stopped {stopped_count} execution(s) and archived session"
             if stopped_count else "archived session"

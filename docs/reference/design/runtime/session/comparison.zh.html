@@ -194,7 +194,7 @@
 <tr><th scope="row">后处理</th><td>JSON schema structured output</td><td>去 <code translate="no">&lt;think&gt;</code> 标签、取首非空行、截断 100 字符</td><td>—</td><td>JSON schema 结构化输出；Unicode 修剪；80 码点上限</td></tr>
 <tr><th scope="row">幂等标记</th><td>无（靠是否已有 <code translate="no">ai-title</code> 条目判断）</td><td>靠 <code translate="no">isDefaultTitle</code> 正则判断</td><td>—</td><td><code translate="no">_auto_titled</code> 布尔值；<code translate="no">_user_titled</code> 锁</td></tr>
 <tr><th scope="row">竞态保护</th><td>无</td><td>无</td><td>—</td><td>后台线程写入前检查 title 是否仍是截取值</td></tr>
-<tr><th scope="row">标题广播</th><td>无（前端重读 JSONL）</td><td>无（TUI 直接读数据库）</td><td>—</td><td>WebSocket <code translate="no">session_updated {id, title}</code></td></tr>
+<tr><th scope="row">标题广播</th><td>无（前端重读 JSONL）</td><td>无（TUI 直接读数据库）</td><td>—</td><td>WebSocket <code translate="no">session_updated</code>，带整行</td></tr>
 </tbody>
 </table>
 </details>

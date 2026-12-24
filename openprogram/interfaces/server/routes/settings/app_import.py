@@ -146,8 +146,6 @@ async def _delete_conversations(ids: list[str]) -> int:
             deleted.append(ident)
         except Exception:  # noqa: BLE001 - it stays listed, and is counted as kept
             _log.warning("the imported conversation %s was not deleted", ident, exc_info=True)
-    if deleted:
-        sessions.broadcast_sessions_changed(deleted)
     return len(deleted)
 
 

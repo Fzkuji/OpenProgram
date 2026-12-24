@@ -91,25 +91,22 @@ def moment(monkeypatch):
 def connections(monkeypatch):
     from openprogram.interfaces.server import server as _s
 
-    frames: list[dict] = []
     monkeypatch.setattr(_s, "_ws_connections", [])
-    monkeypatch.setattr(_s, "_broadcast", lambda msg, **kw: frames.append(json.loads(msg)))
-    return _s._ws_connections, frames
+    monkeypatch.setattr(_s, "_broadcast", lambda _msg, **_kw: None)
+    return _s._ws_connections
 
 
 @pytest.mark.parametrize("failed, status", [(False, "done"), (True, "failed")])
 def test_turn_end_marks_unread_when_nobody_looks(connections, failed, status):
     from openprogram.runtime.conversation.turn_runtime.turn_writer import mark_session_finished
 
-    sockets, frames = connections
+    sockets = connections
     sockets.append(_WS(focused="other"))
     db = _DB()
 
     mark_session_finished(db, "s1", failed=failed)
 
     assert db.updates == [("s1", {"status": status, "unread": True, "unread_at": AT})]
-    assert frames == [{"type": "session_updated",
-                       "data": {"id": "s1", "status": status, "unread": True, "unread_at": AT}}]
 
 
 def test_a_turn_that_ends_while_another_runs_leaves_the_conversation_running(connections, monkeypatch):
@@ -118,7 +115,7 @@ def test_a_turn_that_ends_while_another_runs_leaves_the_conversation_running(con
     conversation is not done until that one is. A failure is still said."""
     from openprogram.runtime.conversation.turn_runtime import turn_writer
 
-    sockets, frames = connections
+    sockets = connections
     sockets.append(_WS(focused="s1"))
     db = _DB()
     asked = []
@@ -130,13 +127,12 @@ def test_a_turn_that_ends_while_another_runs_leaves_the_conversation_running(con
 
     assert asked == [("s1", "notice_user")]
     assert [fields["status"] for _sid, fields in db.updates] == ["running", "failed"]
-    assert frames[0]["data"]["status"] == "running"
 
 
 def test_a_quiet_turn_end_leaves_the_dot_alone(connections):
     from openprogram.runtime.conversation.turn_runtime.turn_writer import mark_session_finished
 
-    sockets, frames = connections
+    sockets = connections
     sockets.append(_WS(focused="other"))
     db = _DB()
 
@@ -144,20 +140,18 @@ def test_a_quiet_turn_end_leaves_the_dot_alone(connections):
     mark_session_finished(db, "s1", quiet=True, failed=True)
 
     assert db.updates == [("s1", {"status": "done"}), ("s1", {"status": "failed", "unread": True, "unread_at": AT})]
-    assert frames[0] == {"type": "session_updated", "data": {"id": "s1", "status": "done"}}
 
 
 def test_turn_end_on_screen_is_not_unread(connections):
     from openprogram.runtime.conversation.turn_runtime.turn_writer import mark_session_finished
 
-    sockets, frames = connections
+    sockets = connections
     sockets.append(_WS(focused="s1"))
     db = _DB()
 
     mark_session_finished(db, "s1")
 
     assert db.updates == [("s1", {"status": "done", "unread": False})]
-    assert frames[-1]["data"] == {"id": "s1", "status": "done", "unread": False}
 
 
 def _read(ws, session_id, db_updates, monkeypatch):
@@ -177,7 +171,7 @@ def test_turn_end_in_a_hidden_window_is_unread(connections):
     from openprogram.interfaces.server.websocket_actions.session import handle_set_window_hidden
     from openprogram.runtime.conversation.turn_runtime.turn_writer import mark_session_finished
 
-    sockets, _ = connections
+    sockets = connections
     ws = _WS(focused="s1")
     sockets.append(ws)
     asyncio.run(handle_set_window_hidden(ws, {"hidden": True}))
@@ -197,7 +191,7 @@ def test_turn_end_in_a_hidden_window_is_unread(connections):
 def test_a_second_visible_window_keeps_it_on_screen(connections):
     from openprogram.runtime.conversation.turn_runtime.turn_writer import mark_session_finished
 
-    sockets, _ = connections
+    sockets = connections
     hidden = _WS(focused="s1")
     hidden._window_hidden = True
     sockets.extend([hidden, _WS(focused="s1")])
@@ -215,7 +209,6 @@ def test_mark_all_read_clears_each_listed_conversation_without_moving_focus(conn
     from openprogram.runtime.conversation.always_on import pending
     from openprogram.runtime.context import session_database
 
-    _, frames = connections
     updates: list = []
     seen: list[str] = []
     monkeypatch.setattr(session_database, "default_db", lambda: types.SimpleNamespace(
@@ -228,11 +221,9 @@ def test_mark_all_read_clears_each_listed_conversation_without_moving_focus(conn
     assert ws._focused_session_id == "open"
     assert updates == [("a", {"unread": False}), ("b", {"unread": False})]
     assert seen == ["a", "b"]
-    assert frames == [{"type": "session_updated", "data": {"id": sid, "unread": False}} for sid in ("a", "b")]
 
 
 def test_a_hidden_window_keeps_focus_but_clears_nothing(connections, monkeypatch):
-    _, frames = connections
     ws = _WS(focused="other")
     ws._window_hidden = True
     updates: list = []
@@ -240,18 +231,16 @@ def test_a_hidden_window_keeps_focus_but_clears_nothing(connections, monkeypatch
     seen = _read(ws, "s1", updates, monkeypatch)
 
     assert ws._focused_session_id == "s1"
-    assert (updates, seen, frames) == ([], [], [])
+    assert (updates, seen) == ([], [])
 
 
 def test_a_visible_window_still_clears_dot_and_news(connections, monkeypatch):
-    _, frames = connections
     updates: list = []
 
     seen = _read(_WS(), "s1", updates, monkeypatch)
 
     assert updates == [("s1", {"unread": False})]
     assert seen == ["s1"]
-    assert frames == [{"type": "session_updated", "data": {"id": "s1", "unread": False}}]
 
 
 def test_failed_turn_records_failure_with_unread(connections):
@@ -308,7 +297,7 @@ def test_two_turns_ending_together_leave_the_conversation_done(connections, monk
     from openprogram.runtime.execution.event_effects import ExecutionEventEffects
     from openprogram.runtime.execution.model import ExecutionStatus
 
-    sockets, frames = connections
+    sockets = connections
     sockets.append(_WS(focused="s1"))
     db = _DB()
     store = _Turns(("a", ExecutionStatus.RUNNING), ("b", ExecutionStatus.RUNNING))
@@ -328,7 +317,6 @@ def test_two_turns_ending_together_leave_the_conversation_done(connections, monk
     effects._settle_session_status(_ended("b"))
 
     assert db.rows["s1"]["status"] == "done"
-    assert frames[-1] == {"type": "session_updated", "data": {"id": "s1", "status": "done"}}
 
 
 @pytest.mark.parametrize("last_reply, status", [("completed", "done"), ("cancelled", "idle")])
@@ -345,7 +333,6 @@ def test_a_queued_turn_stopped_before_it_ran_does_not_leave_the_conversation_run
     from openprogram.runtime.execution.event_effects import ExecutionEventEffects
     from openprogram.runtime.execution.model import ExecutionStatus
 
-    _sockets, _frames = connections
     db = _DB()
     db.replies["notice_reply"] = last_reply
     store = _Turns(("notice", ExecutionStatus.RUNNING), ("goal", ExecutionStatus.QUEUED))

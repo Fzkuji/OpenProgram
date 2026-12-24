@@ -663,13 +663,6 @@ def _create_standalone_session(
         values["knowledge"] = list(parent_cfg["knowledge"])
     if values:
         db.update_branch_config(new_sid, None, values)
-
-    try:
-        from openprogram.runtime import interface_link
-        if not parent_row.get("private"):
-            interface_link.broadcast({"type": "session_updated", "data": db.get_session(new_sid) or {"id": new_sid}})
-    except Exception:  # noqa: BLE001 - UI refresh only
-        _log.debug("standalone session broadcast failed for %s", new_sid, exc_info=True)
     return new_sid, None
 
 

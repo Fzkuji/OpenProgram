@@ -194,7 +194,7 @@
 <tr><th scope="row">Post-processing</th><td>JSON schema structured output</td><td>Strip <code translate="no">&lt;think&gt;</code> tags, take the first non-empty line, truncate to 100 characters</td><td>—</td><td>JSON schema structured output; Unicode trim; 80-code-point guard</td></tr>
 <tr><th scope="row">Idempotency marker</th><td>None (inferred from whether an <code translate="no">ai-title</code> entry already exists)</td><td>Inferred from an <code translate="no">isDefaultTitle</code> regex</td><td>—</td><td><code translate="no">_auto_titled</code> bool; <code translate="no">_user_titled</code> lock</td></tr>
 <tr><th scope="row">Race protection</th><td>None</td><td>None</td><td>—</td><td>The background thread checks that the title is still the truncated value before writing</td></tr>
-<tr><th scope="row">Title broadcast</th><td>None (the frontend re-reads the JSONL)</td><td>None (the TUI reads the database directly)</td><td>—</td><td>WebSocket <code translate="no">session_updated {id, title}</code></td></tr>
+<tr><th scope="row">Title broadcast</th><td>None (the frontend re-reads the JSONL)</td><td>None (the TUI reads the database directly)</td><td>—</td><td>WebSocket <code translate="no">session_updated</code> with the row</td></tr>
 </tbody>
 </table>
 </details>

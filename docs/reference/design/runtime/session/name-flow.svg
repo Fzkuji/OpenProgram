@@ -194,7 +194,7 @@
   <g filter="url(#soft)">
     <rect x="530" y="662" width="360" height="50" rx="10" fill="var(--green-fill)" stroke="#3fb950" stroke-width="1.4"/>
     <text x="710" y="683" text-anchor="middle" font-size="12" font-weight="600" fill="#3fb950">Write + broadcast (shared entry)</text>
-    <text x="710" y="700" text-anchor="middle" font-size="9" class="s">db.update_session(title=...) → _broadcast(session_updated)</text>
+    <text x="710" y="700" text-anchor="middle" font-size="9" class="s">db.update_session(title=...) → session_updated</text>
   </g>
 
   <!-- Arrow to frontend -->

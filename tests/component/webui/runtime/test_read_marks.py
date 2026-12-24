@@ -5,7 +5,6 @@ The marks go to a real store; the turn ends as a live one ends.
 from __future__ import annotations
 
 import asyncio
-import json
 import threading
 from types import SimpleNamespace
 
@@ -24,15 +23,14 @@ def store(tmp_path, monkeypatch):
     from openprogram.interfaces.server import server
 
     db = SessionDB(tmp_path / "projects")
-    frames: list[dict] = []
     monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: db)
     monkeypatch.setattr(server, "_ws_connections", [])
-    monkeypatch.setattr(server, "_broadcast", lambda frame, **_kwargs: frames.append(json.loads(frame)))
+    monkeypatch.setattr(server, "_broadcast", lambda _frame, **_kwargs: None)
     monkeypatch.setattr(pending.store, "load_reports", lambda _sid, _limit: [])
     for sid in ("s1", "s2"):
         db.create_session(sid, "main")
         db.append_message(sid, {"id": f"u-{sid}", "role": "user", "content": "hi", "timestamp": 0, "predecessor": None})
-    return SimpleNamespace(db=db, frames=frames, connections=server._ws_connections)
+    return SimpleNamespace(db=db, connections=server._ws_connections)
 
 
 def phone() -> SimpleNamespace:
@@ -42,7 +40,7 @@ def phone() -> SimpleNamespace:
 def replied(store, sid: str = "s1") -> float:
     """A turn ends with nobody looking; the moment a client is told."""
     mark_session_finished(store.db, sid)
-    data = store.frames[-1]["data"]
+    data = row(sid)
     assert data["unread"] is True
     return data["unread_at"]
 
@@ -60,15 +58,13 @@ def test_a_reply_after_the_given_time_stays_unread(store):
     assert row()["unread_at"] == first
     second = replied(store)
     client = phone()
-    told = len(store.frames)
 
     opened(client, "s1", read_up_to=first)
     assert (row()["unread"], row()["unread_at"]) == (True, second)
-    assert client._focused_session_id == "s1" and len(store.frames) == told
+    assert client._focused_session_id == "s1"
 
     opened(client, "s1", read_up_to=second)
     assert row()["unread"] is False and "unread_at" not in row()
-    assert store.frames[-1] == {"type": "session_updated", "data": {"id": "s1", "unread": False}}
 
 
 def test_a_client_that_names_no_time_reads_everything_as_before(store):

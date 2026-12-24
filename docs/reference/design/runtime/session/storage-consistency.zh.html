@@ -20,10 +20,10 @@
 </table>
 
 <h3 id="registry-processes">多个进程，一份列表</h3>
-<p>每个进程把自己写入所改变的行写进同一个目录，所以列表对所有进程都是最新的。进程还要把其他进程的改动告诉自己的客户端：</p>
+<p>每个进程把自己写入所改变的行写进同一个目录，所以列表对所有进程都是最新的。服务器中唯一的发送线程（<a href="../../ui/sidebar/session-list-scale.zh.html#change">一次变化的开销</a>）读取目录的变更日志，日志给出每个进程的改动，再告诉客户端。进程还要重新索引其他进程改动的对话：</p>
 <ol>
 <li><code translate="no">list_sessions()</code> 向目录查询本进程上次查看之后改变的行，略去自己写的。</li>
-<li>其余的以 <code translate="no">session_rows</code> 发出信号。服务器把每一行作为 <code translate="no">session_updated</code> 发送，被删除的作为 <code translate="no">session_deleted</code> 发送；搜索重新索引它们。</li>
+<li>其余的以 <code translate="no">session_rows</code> 发出信号，发送线程随之查看日志；搜索重新索引它们。</li>
 </ol>
 
 <h3 id="registry-sweep">进程被杀死之后</h3>

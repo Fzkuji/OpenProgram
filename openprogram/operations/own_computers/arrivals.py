@@ -197,7 +197,7 @@ def finish(move_id: str) -> dict[str, Any]:
 
 
 def _tell(result: Mapping[str, Any]) -> None:
-    answers.conversations_changed([result["session_id"]], removed=[result["replaced"]] if result["replaced"] else [])
+    answers.conversations_changed([result["session_id"]])
 
 
 def _finish(move_id: str) -> dict[str, Any]:

@@ -88,7 +88,6 @@ def test_delete_session_stops_work_before_removing_the_repo(monkeypatch):
     import openprogram.runtime.context.session_database as session_db
 
     order: list[str] = []
-    broadcasts: list[dict] = []
     monkeypatch.setattr(
         _s, "_stop_session_work",
         lambda sid, *, reason: order.append(f"stop:{sid}") or [],
@@ -99,7 +98,6 @@ def test_delete_session_stops_work_before_removing_the_repo(monkeypatch):
             delete_session=lambda sid: order.append(f"delete:{sid}"),
         ),
     )
-    monkeypatch.setattr(_s, "_broadcast", lambda msg: broadcasts.append(json.loads(msg)))
     monkeypatch.setattr(lifecycle, "_close_browser_tabs", lambda sid: None)
     monkeypatch.setattr(lifecycle, "_remove_conversation_instances", lambda sid: order.append(f"instances:{sid}"))
 
@@ -107,7 +105,6 @@ def test_delete_session_stops_work_before_removing_the_repo(monkeypatch):
     asyncio.run(handle_delete_session(_FakeWS(), {"session_id": "s1"}))
 
     assert order == ["stop:s1", "delete:s1", "instances:s1"]
-    assert broadcasts == [{"type": "session_deleted", "session_id": "s1"}]
 
 
 def test_delete_session_failure_resends_the_real_list(monkeypatch):

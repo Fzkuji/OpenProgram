@@ -6,12 +6,14 @@ import time
 import pytest
 
 import openprogram.runtime.execution as execution_module
+from openprogram.host._platform import changes
 from openprogram.interfaces.server.server_runtime import waiting
 from openprogram.interfaces.server.websocket_actions.session import listing
 from openprogram.runtime.execution import waits
 from openprogram.runtime.execution.attempts import AttemptStore
 from openprogram.runtime.execution.model import CapabilitySet
 from openprogram.runtime.execution.store import ExecutionStore
+from openprogram.state.store.session.session_store.index import ROWS_TOPIC
 
 
 @pytest.fixture
@@ -34,7 +36,7 @@ def ask(monkeypatch, tmp_path):
     monkeypatch.setattr(execution_module, "default_store", lambda: store)
     monkeypatch.setattr(waiting, "_waiting", None)
     told: list[set[str]] = []
-    monkeypatch.setattr(listing, "broadcast_sessions_changed", lambda ids: told.append(set(ids)))
+    stop = changes.subscribe(ROWS_TOPIC, lambda ids: told.append(set(ids)))
 
     def open_question(wait_id: str, *, expires_in: float = 60, **request):
         waits.DurableWaitStore(store).open_wait(
@@ -52,6 +54,7 @@ def ask(monkeypatch, tmp_path):
 
     open_question.told, open_question.end = told, end
     yield open_question
+    stop()
     waits.unregister_wait_change_listener(waiting._wait_changed)
 
 

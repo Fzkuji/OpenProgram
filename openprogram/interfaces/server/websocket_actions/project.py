@@ -483,8 +483,6 @@ async def handle_set_session_project(ws, cmd: dict):
         # Other open pages regroup the conversation; sent before the reply so
         # a caller that hangs up does not take their notice with it.
         _projects_changed(project_id)
-        from openprogram.interfaces.server.websocket_actions.session.listing import broadcast_session_upsert
-        await asyncio.to_thread(broadcast_session_upsert, session_id)
     await ws.send_text(json.dumps({
         "type": "session_project_set",
         "data": {"ok": ok, "session_id": session_id, "project_id": project_id, "error": error},
@@ -544,8 +542,6 @@ async def handle_move_session_to_project(ws, cmd: dict):
             session_id, _move_session_to_project, session_id, project_id)
     if ok:
         _projects_changed(project_id)
-        from openprogram.interfaces.server.websocket_actions.session.listing import broadcast_session_upsert
-        await asyncio.to_thread(broadcast_session_upsert, session_id)
     await ws.send_text(json.dumps({
         "type": "session_moved",
         "data": {**request_reference(cmd, "move_session_to_project"), "ok": ok, "session_id": session_id, "from_project_id": from_project_id,

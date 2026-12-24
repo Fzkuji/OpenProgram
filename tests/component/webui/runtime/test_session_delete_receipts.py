@@ -22,7 +22,6 @@ class Socket:
 
 
 COMMAND = {"action": "delete_session", "session_id": "alpha", "request_id": "request-a"}
-BROADCAST = {"type": "session_deleted", "session_id": "alpha"}
 
 
 @pytest.fixture
@@ -51,7 +50,7 @@ def test_committed_delete_confirms_only_to_the_sender(isolated):
     asyncio.run(lifecycle.handle_delete_session(ws, COMMAND))
     assert {r["id"] for r in store.list_sessions()} == {"beta"}
     assert stopped == ["alpha"]
-    assert broadcasts == [BROADCAST]
+    assert not broadcasts       # the other clients hear from the list's sender
     assert ws.sent == [_receipt("deleted")]
 
 
@@ -74,9 +73,9 @@ def test_store_failure_reports_the_request_without_sending_a_list(isolated, monk
     assert ws.sent == [_receipt("failed")]
 
 
-@pytest.mark.parametrize("target", ["_close_browser_tabs", "_remove_conversation_instances", "_broadcast"])
+@pytest.mark.parametrize("target", ["_close_browser_tabs", "_remove_conversation_instances"])
 def test_a_later_cleanup_failure_cannot_reverse_a_committed_delete(isolated, monkeypatch, target):
-    store, broadcasts, _ = isolated
+    store, _broadcasts, _ = isolated
 
     def refuse(_):
         raise OSError("cleanup unavailable")
@@ -84,13 +83,12 @@ def test_a_later_cleanup_failure_cannot_reverse_a_committed_delete(isolated, mon
     async def unexpected_list(*_):
         pytest.fail("delete already committed")
 
-    monkeypatch.setattr(server if target == "_broadcast" else lifecycle, target, refuse)
+    monkeypatch.setattr(lifecycle, target, refuse)
     monkeypatch.setattr(lifecycle, "handle_list_sessions", unexpected_list)
     ws = Socket()
     asyncio.run(lifecycle.handle_delete_session(ws, COMMAND))
     assert {r["id"] for r in store.list_sessions()} == {"beta"}
     assert ws.sent == [_receipt("deleted")]
-    assert broadcasts == ([] if target == "_broadcast" else [BROADCAST])
 
 
 def test_disconnected_requester_does_not_change_a_committed_result(isolated):
@@ -99,12 +97,11 @@ def test_disconnected_requester_does_not_change_a_committed_result(isolated):
             self.sent.append(json.loads(text))
             raise OSError("closed")
 
-    store, broadcasts, stopped = isolated
+    store, _broadcasts, stopped = isolated
     ws = LostSocket()
     asyncio.run(lifecycle.handle_delete_session(ws, COMMAND))
     assert ws.sent == [_receipt("deleted")]
     assert stopped == ["alpha"]
-    assert broadcasts == [BROADCAST]
     assert {r["id"] for r in store.list_sessions()} == {"beta"}
 
 

@@ -20,10 +20,10 @@
 </table>
 
 <h3 id="registry-processes">Several processes, one list</h3>
-<p>Every process writes the rows of its own writes into the one catalog, so a list is current for all of them. A process also tells its clients what others changed:</p>
+<p>Every process writes the rows of its own writes into the one catalog, so a list is current for all of them. The server's one sender (<a href="../../ui/sidebar/session-list-scale.html#change">what one change costs</a>) reads the catalog's change log, which names the changes of every process, and tells the clients. A process also has to index again what others changed:</p>
 <ol>
 <li><code translate="no">list_sessions()</code> asks the catalog for the rows changed since this process last looked, and leaves out those it wrote itself.</li>
-<li>The rest is signalled as <code translate="no">session_rows</code>. The server sends each as <code translate="no">session_updated</code>, a removed one as <code translate="no">session_deleted</code>, and search indexes them again.</li>
+<li>The rest is signalled as <code translate="no">session_rows</code>, which makes the sender look, and search indexes them again.</li>
 </ol>
 
 <h3 id="registry-sweep">After a process that was killed</h3>

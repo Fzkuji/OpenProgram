@@ -124,10 +124,6 @@ def switch_harness(session_id: str, body: dict) -> tuple[int, dict]:
             with contextlib.suppress(Exception):
                 old.close()
     emit_ws_frame({"type": "agent_settings_changed", "data": {}})
-    if selected:
-        # The sidebar marks the conversations an outside agent runs.
-        from openprogram.interfaces.server.websocket_actions.session.listing import broadcast_session_upsert
-        broadcast_session_upsert(session_id)
     return 200, {"session_id": session_id, **picked_reply(row)}
 
 
@@ -221,8 +217,6 @@ def import_agent_sessions(harness: str, body: dict) -> tuple[int, dict]:
         return _HISTORY_STATUS.get(exc.code, 502), {"error": str(exc), "code": exc.code}
     changed = [row["session_id"] for row in results if row["status"] in ("created", "appended") or row.get("moved")]
     if changed:
-        from openprogram.interfaces.server.websocket_actions.session import broadcast_sessions_changed
-        broadcast_sessions_changed(changed)
         # An import can register the folders its conversations ran in.
         emit_ws_frame({"type": "projects_changed", "data": {}})
     return 200, {"results": results}

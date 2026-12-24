@@ -21,22 +21,22 @@ GIVE_KEYS = "own_computers.give_keys"
 MAX_ANSWER_BYTES = 8 * 1024 * 1024
 
 _load: Optional[Callable[[list[str]], None]] = None
-_list: Optional[Callable[[list[str], list[str], str], None]] = None
+_list: Optional[Callable[[list[str], str], None]] = None
 
 
 def loads_with(load: Optional[Callable[[list[str]], None]],
-               conversations: Optional[Callable[[list[str], list[str], str], None]] = None) -> None:
+               conversations: Optional[Callable[[list[str], str], None]] = None) -> None:
     """A running worker registers how it takes up changed items, and conversations that came or went; elsewhere
     there is nothing to load."""
     global _load, _list
     _load, _list = load, conversations
 
 
-def conversations_changed(changed: list[str], *, removed: Iterable[str] = (), machine_id: str = "") -> None:
+def conversations_changed(changed: list[str], *, machine_id: str = "") -> None:
     """``machine_id`` is the computer the ``changed`` ones are on, when it is not this one."""
     if _list is not None:
         try:
-            _list(changed, list(removed), machine_id)
+            _list(changed, machine_id)
         except Exception:  # noqa: BLE001 - they are stored; a page reads them on its next visit
             _log.warning("the moved conversations were not announced", exc_info=True)
 

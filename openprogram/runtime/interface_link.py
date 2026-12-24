@@ -57,9 +57,6 @@ class InterfaceLink(Protocol):
     def auto_unarchive_session(self, session_id: str) -> bool:
         """Restore an archived session because new activity arrived on it."""
 
-    def broadcast_session_upsert(self, session_id: str) -> None:
-        """Send one up-to-date session summary row to every client."""
-
     def run_state_changed(self, session_id: str) -> None:
         """Send the session's current run state to every client."""
 
@@ -140,12 +137,6 @@ def auto_unarchive_session(session_id: str) -> bool:
     With no interface registered nothing is restored and this reports False.
     """
     return bool(_link.auto_unarchive_session(session_id)) if _link is not None else False
-
-
-def broadcast_session_upsert(session_id: str) -> None:
-    """Send one up-to-date session summary row to every client."""
-    if _link is not None:
-        _link.broadcast_session_upsert(session_id)
 
 
 def run_state_changed(session_id: str) -> None:

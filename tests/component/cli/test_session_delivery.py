@@ -406,7 +406,6 @@ def test_session_close_stops_only_confirmed_targets(worker, monkeypatch):
     from openprogram.runtime.execution.run_control import cancellation
 
     monkeypatch.setattr(inbox, "clear", lambda *a, **kw: 0)
-    monkeypatch.setattr(routes, "_broadcast_session_events", lambda *a, **kw: None)
     monkeypatch.setattr(cancellation, "cancel_session_executions", lambda sid: [
         {"execution_id": RUN, "session_id": sid, "status": "cancelling"},
     ])
@@ -417,7 +416,6 @@ def test_session_close_stops_only_confirmed_targets(worker, monkeypatch):
 def test_remote_update_list_and_read_use_the_worker(worker, monkeypatch, capsys):
     from openprogram.interfaces.cli.commands.conversations import listing
 
-    monkeypatch.setattr(routes, "_broadcast_session_events", lambda *a, **kw: None)
     code, result = worker.call("update", SID, "--title", "Changed")
     assert code == 0 and result["session_id"] == SID and result["changes"] == ["title"]
     assert listing._cmd_chat_sessions(as_json=True) == 0

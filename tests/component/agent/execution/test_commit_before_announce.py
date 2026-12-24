@@ -206,18 +206,16 @@ def _background_work(h):
 
 @pytest.mark.parametrize("beside", ["nothing", "background work"])
 def test_a_stopped_turn_never_shows_its_conversation_as_done(real_agent_chat, ending, monkeypatch, beside):
-    from openprogram.runtime import interface_link
-
     h = real_agent_chat
-    told: list[str] = []
-    broadcast = interface_link.broadcast
+    ended: list[str] = []
+    update = h.sessions.update_session
 
-    def tell(frame, *args, **kwargs):
-        if frame.get("type") == "session_updated" and "status" in frame["data"]:
-            told.append(frame["data"]["status"])
-        return broadcast(frame, *args, **kwargs)
+    def write(session_id, **fields):
+        if fields.get("status") not in (None, "running"):
+            ended.append(fields["status"])
+        return update(session_id, **fields)
 
-    monkeypatch.setattr(interface_link, "broadcast", tell)
+    monkeypatch.setattr(h.sessions, "update_session", write)
     job = _background_work(h).execution_id if beside == "background work" else None
     h.provider.block_calls.add(0)
     h.provider.add_response(ScriptedText("never shown"))
@@ -229,7 +227,7 @@ def test_a_stopped_turn_never_shows_its_conversation_as_done(real_agent_chat, en
     _wait(lambda: h.store.ending_owed(turn.execution_id) is None)
 
     assert [reply["status"] for reply in _replies(h)] == ["cancelled"]
-    assert (told, _status(h)) == (["idle"], "idle")
+    assert (ended, _status(h)) == (["idle"], "idle")
 
 
 @pytest.mark.parametrize("admitted", ["held", "refused"])

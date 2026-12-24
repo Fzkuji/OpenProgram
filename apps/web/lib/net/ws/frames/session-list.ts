@@ -263,19 +263,15 @@ function reconcileSessionStatusWithRunningTask(
     });
   }
 }
-/** Patch (or insert when full summary is provided) a single conversation
- *  from a ``session_updated`` frame so activity bumps and edits reflect
- *  immediately without a full re-list. */
-export function handleSessionUpdated(
-  data: (Partial<SessionRow> & {
-    id?: string;
-    external_archive_sync?: { desired?: boolean; status?: string; reason?: string } | null;
-  }) | null,
+
+/** What became of an archive change in the app the conversation belongs to. */
+export function handleArchiveSyncState(
+  data: { session_id?: string; desired?: boolean; status?: string } | null,
 ): void {
-  if (!data || !data.id) return;
-  const syncState = data.external_archive_sync;
-  if (syncState?.status === "deferred") {
-    const msg = syncState.desired === false
+  const sid = data?.session_id;
+  if (!sid) return;
+  if (data.status === "deferred") {
+    const msg = data.desired === false
       ? translateText(
           "Unarchived locally; will sync once the external app is idle or running.",
           "已在本地取消归档，外部应用空闲或启动后将自动同步。",
@@ -284,16 +280,23 @@ export function handleSessionUpdated(
           "Archived locally; will sync once the external app is idle or running.",
           "已在本地归档，外部应用空闲或启动后将自动同步。",
         );
-    showToast(msg, { tone: "info", sessionId: data.id, key: `archive-sync:${data.id}` });
-  } else if (syncState?.status === "failed") {
+    showToast(msg, { tone: "info", sessionId: sid, key: `archive-sync:${sid}` });
+  } else if (data.status === "failed") {
     showToast(
       translateText(
         "Updated locally, but syncing archive state to the external app failed.",
         "已在本地更新，但同步外部应用归档状态失败。",
       ),
-      { tone: "warn", sessionId: data.id, key: `archive-sync:${data.id}` },
+      { tone: "warn", sessionId: sid, key: `archive-sync:${sid}` },
     );
   }
+}
+
+/** Patch (or insert when full summary is provided) a single conversation
+ *  from a ``session_updated`` frame so activity bumps and edits reflect
+ *  immediately without a full re-list. */
+export function handleSessionUpdated(data: (Partial<SessionRow> & { id?: string }) | null): void {
+  if (!data || !data.id) return;
   const held = useSessionStore.getState().conversations[data.id];
   if (!held) {
     // Allow full summary upserts (new session created, remote session bumped,
@@ -408,6 +411,9 @@ export const sessionListFrames: FrameHandlers = {
   },
   session_updated: ({ data: d }) => {
     handleSessionUpdated((d ?? null) as never);
+  },
+  archive_sync_state: ({ data: d }) => {
+    handleArchiveSyncState((d ?? null) as never);
   },
   sessions_batch_updated: ({ data: d }) => {
     handleSessionsBatchUpdated((d ?? null) as never);

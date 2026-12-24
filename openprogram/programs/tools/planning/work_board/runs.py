@@ -370,10 +370,8 @@ def _new_conversation(project: Any, title: str, agent: str) -> tuple[str, str, s
 def _show_conversation(session_id: str) -> None:
     """The windows list the conversation at once."""
     from openprogram.runtime import interface_link
-    from openprogram.runtime.context.session_database import default_db
 
     try:
-        interface_link.broadcast({"type": "session_updated", "data": default_db().get_session(session_id) or {"id": session_id}})
         # The lists of projects say which conversations each one has.
         interface_link.broadcast({"type": "projects_changed", "data": {}})
     except Exception:  # noqa: BLE001 - the list shows it at its next read
