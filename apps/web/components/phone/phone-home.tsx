@@ -46,7 +46,7 @@ import { armNativePress, nativeMenus } from "@/lib/mobile/native-menu";
 import { navigate } from "@/lib/nav/navigate";
 import { projectTitles } from "@/lib/projects/duplicate-names";
 import { listSessionProjects } from "@/lib/projects/list-projects";
-import { projectGroups, type ProjectGroupSource } from "@/lib/projects/project-groups";
+import { projectChatCount, projectGroups, type ProjectGroupSource } from "@/lib/projects/project-groups";
 import { useSessionStore } from "@/lib/session-store";
 import { conversationRows } from "@/lib/session-store/conversation-table";
 import { openNewChat, prepareNewChat } from "@/lib/tabs/navigation/open-session";
@@ -657,7 +657,7 @@ function mergeSearchRows(local: Row[], remote: Row[]): Row[] {
 
 function PhoneProjects() {
   const { t, text, locale } = useTranslation();
-  const { groups: all } = useGroupsState();
+  const { groups: all, projects } = useGroupsState();
   const socket = useSessionStore((s) => s.wsStatus);
   const [query, setQuery] = useState("");
   const computer = mobileBridge()?.computer;
@@ -684,6 +684,8 @@ function PhoneProjects() {
   const projectRow = (group: (typeof groups)[number]) => {
     const title = group.displayName || text("Other", "其他");
     const baseName = group.name || title;
+    const count = projectChatCount(
+      group.registered ? projects.find((project) => project.id === group.id) : undefined, group.rows.length);
     return (
       <ListItem
         key={group.id}
@@ -694,7 +696,7 @@ function PhoneProjects() {
         title={title}
         after={chatTime(group.latest, locale)}
         badge={group.waiting || undefined}
-        text={`${text(`${group.rows.length} ${group.rows.length === 1 ? "chat" : "chats"}`, `${group.rows.length} 个对话`)}${group.rows[0] ? ` · ${displayTitle(group.rows[0].conv)}` : ""}`}
+        text={`${text(`${count} ${count === 1 ? "chat" : "chats"}`, `${count} 个对话`)}${group.rows[0] ? ` · ${displayTitle(group.rows[0].conv)}` : ""}`}
       >
         <span slot="media" className="phone-project-icon" style={{ background: projectTone(baseName) }} aria-hidden="true">
           <ProjectIcon
@@ -798,13 +800,10 @@ function PhoneProject({ projectId }: { projectId: string }) {
   const shown = q ? rows : rows.slice(0, limit);
   const loading = !projectsLoaded && !group;
   const name = loading ? "" : (group?.displayName || text("Other", "其他"));
-  const project = projects.find((source) => group?.registered && source.id === group.id) as
-    (ProjectGroupSource & { unarchived_session_count?: number }) | undefined;
+  const project = projects.find((source) => group?.registered && source.id === group.id);
   const searchAside = useSearchAside(rows.length > 0);
   useReadAhead(group && liveFirst(group.rows));
-  const serverUnloaded = !q && typeof project?.unarchived_session_count === "number"
-    ? Math.max(0, project.unarchived_session_count - rows.length)
-    : 0;
+  const serverUnloaded = q ? 0 : projectChatCount(project, rows.length) - rows.length;
   const hasMore = (!q && rows.length > shown.length) || serverUnloaded > 0;
 
   return (

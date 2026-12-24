@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { projectGroups } from "../../lib/projects/project-groups.ts";
+import { projectChatCount, projectGroups } from "../../lib/projects/project-groups.ts";
 
 const projects = [
   { id: "default", name: "Home", path: "/home/tester", is_default: true, session_ids: [] },
@@ -32,4 +32,10 @@ test("a filtered list keeps only the groups that still have chats", () => {
 test("grouping does not reorder the registry it was given", () => {
   projectGroups(projects, sessions);
   assert.deepEqual(projects.map((project) => project.id), ["default", "zeta", "alpha", "empty"]);
+});
+
+test("a project's chats are counted with those the page has not read yet", () => {
+  assert.equal(projectChatCount({ ...projects[1], unarchived_session_count: 84 }, 50), 84);
+  assert.equal(projectChatCount({ ...projects[1], unarchived_session_count: 84 }, 85), 85, "one just started counts at once");
+  assert.equal(projectChatCount(undefined, 3), 3);
 });
