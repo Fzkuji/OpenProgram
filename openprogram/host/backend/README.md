@@ -34,6 +34,7 @@ know nothing of configured machines.
 - **`local.py`** — Local backend
 - **`memory_checkpoint.py`** — Unified Live Memory + Filesystem Sandbox Hibernation & Restore helpers
 - **`mesh.py`** — Transparent N-Computer MeshExecutionBackend & mesh:// URI parser for unified remote execution
+- **`mesh_transfer.py`** — Raw bytes to and from a command on a paired computer, in pieces that its ``exec`` route carries
 - **`process.py`** — Collect a local command with execution cancellation and child cleanup
 - **`program.py`** — A program that runs on a machine for a while and talks over its standard input and output
 - **`remote_sandbox.py`** — HTTP client backend driver for remote/cloud execution sandboxes (Modal/Firecracker/worker)

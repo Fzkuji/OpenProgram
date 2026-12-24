@@ -28,6 +28,7 @@ import { sendExecutionCancel, sendRequestCancel } from "@/lib/execution/cancel-e
 import { getPendingUserRequestId, type SendRejection } from "@/lib/chat/send/pending-user-text";
 import { useCallback, useEffect } from "react";
 
+import { addToDraft } from "@/lib/chat/add-to-draft";
 import { selectViewRows, useSessionStore } from "@/lib/session-store";
 import { stopOverlay } from "@/lib/chat/transcript/model/apply-transcript-update";
 import { getSocket } from "@/lib/net/ws/socket";
@@ -114,12 +115,6 @@ function socketOpen(): boolean {
 export function draftOf(owner: string | null): string {
   const drafts = useSessionStore.getState().composerDrafts;
   return (owner ? drafts[owner] : drafts.__new__) ?? "";
-}
-
-/** Put `text` in `owner`'s draft, after what is typed there. */
-export function addToDraft(owner: string | null, text: string): void {
-  const draft = draftOf(owner);
-  useSessionStore.getState().setComposerInputFor(owner, draft.trim() ? `${draft}\n\n${text}` : text);
 }
 
 /** A command given while a turn runs goes beside it, outside the wait of an

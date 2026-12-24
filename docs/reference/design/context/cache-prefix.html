@@ -151,7 +151,7 @@
 <tr><th scope="row">Which conversation</th><td>One a person types into. A sub-agent, a scheduled run, a check-in and an <code translate="no">openprogram --print</code> run are left alone</td></tr>
 <tr><th scope="row">At least $0.05</th><td>What the returning user saves, a cache write less a read and less every refresh, must reach <code translate="no">MIN_SAVED_USD</code></td></tr>
 <tr><th scope="row">How often</th><td><code translate="no">tuning.refreshes_for</code> replays the user's pauses of the last 30 days and takes the count that would have saved most, from none to six (30 minutes). With fewer than 20 pauses it spends at most a quarter of what an expired cache costs</td></tr>
-<tr><th scope="row">When it stops</th><td>The next request on the branch, a compaction, a deleted conversation, an error, a wake after the cache expired. A refresh that reads less than half the prompt from the cache is the last for that model until the Worker restarts</td></tr>
+<tr><th scope="row">When it stops</th><td>The next request on the branch, a compaction, a deleted conversation, an error, a wake after the cache expired, a change of what <a href="../providers/requests/request-redaction.html">request redaction</a> hides (a value allowed for the turn alone is hidden again after it). A refresh that reads less than half the prompt from the cache is the last for that model until the Worker restarts</td></tr>
 <tr><th scope="row">Thinking budgets</th><td>A model that thinks within a token budget is not refreshed: the budget does not fit in one token, and a request without it misses the cached messages</td></tr>
 </tbody>
 </table>

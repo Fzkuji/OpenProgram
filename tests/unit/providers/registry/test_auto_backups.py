@@ -101,6 +101,54 @@ def test_a_conversation_does_not_move_between_two_models_of_a_class(enabled, lef
     assert _said("Rename that function too", monkeypatch=monkeypatch).model_override == first
 
 
+@pytest.mark.parametrize("status, kept", [("completed", True), ("error", False)])
+def test_a_model_that_wrote_no_reply_is_not_kept(enabled, left_out, monkeypatch, status, kept):  # noqa: F811
+    enabled.models = [MID, MID.model_copy(update={"id": "acme-two"})]
+    announced = []
+    monkeypatch.setattr("openprogram.models.usage.prefix_fingerprint.expect_break",
+                        lambda session, cause: announced.append((session, cause)))
+    turn = _said("Rename this function", monkeypatch=monkeypatch)
+    first = turn.model_override
+    arm = next(a for a in enabled.store.list_arms("default") if a.model == first)
+    for _ in range(40):
+        enabled.store.update_arm_posterior("default", arm.arm_id, model=arm.model, tier=arm.tier,
+                                           features=[0.0] * arm.dim, reward=0.0, success=False)
+    _ended(turn, status)
+    # The turn's end reaches the next message at once, not when the cache would have expired.
+    assert (auto_model._last_model("s", "main") == first) is kept
+    assert (auto_model._last_model("s", "main") is None) is not kept
+    again = _said("Rename this function", context=20_000, monkeypatch=monkeypatch)
+    assert (again.model_override == first) is kept and (again.auto_choice["why"] == "kept") is kept
+    assert announced == ([] if kept else [("s", "model_switch")])
+
+
+def test_a_failed_turn_leaves_the_model_of_another_branch(enabled, left_out, monkeypatch):  # noqa: F811
+    main = _said("Rename this function", monkeypatch=monkeypatch)
+    side = _said(HARD, branch="side", monkeypatch=monkeypatch)
+    _ended(main, "error")
+    assert auto_model._last_model("s", "side") == side.model_override != main.model_override
+    # The branch reads what it shares with the conversation's last message.
+    assert auto_model._last_model("s", "main") == side.model_override
+
+
+@pytest.mark.parametrize("context, stays", [(2_000, False), (150_000, True)])
+def test_an_easy_message_leaves_a_stronger_model_when_that_costs_less(enabled, left_out, monkeypatch, context, stays):  # noqa: F811
+    """At 2,000 tokens the reply decides the cost, at 150,000 the conversation."""
+    from openprogram.models.providers.types import ModelCost
+    strong = BIG.model_copy(update={"cost": ModelCost(input=5.0, output=25.0, cache_read=0.5)})
+    quick = MINI.model_copy(update={"cost": ModelCost(input=1.0, output=5.0, cache_read=0.1)})
+    enabled.models = [quick, strong]
+    assert _said(HARD, monkeypatch=monkeypatch).model_override == "other/other-opus"
+    for ref, tier in (("acme/acme-mini", "fast"), ("other/other-opus", "frontier")):
+        arm = enabled.store.get_or_init_arm("default", f"auto:{ref}", model=ref, tier=tier, dim=8)
+        for _ in range(200):
+            enabled.store.update_arm_posterior("default", arm.arm_id, model=ref, tier=tier,
+                                               features=[0.0] * arm.dim, reward=1.0, success=True)
+    assert auto_model.choose("yes, do it", record=False) is quick
+    follow_up = _said("yes, do it", context=context, monkeypatch=monkeypatch)
+    assert (follow_up.model_override == "other/other-opus") is stays
+
+
 def test_a_hard_message_leaves_the_weaker_model(enabled, left_out, monkeypatch):  # noqa: F811
     assert _said("Rename this function", monkeypatch=monkeypatch).model_override != "other/other-opus"
     assert _said(HARD, context=50_000, monkeypatch=monkeypatch).model_override == "other/other-opus"
@@ -145,10 +193,10 @@ def test_two_branches_answer_for_their_own_model(enabled, left_out, monkeypatch)
     main = _said("Rename this function", monkeypatch=monkeypatch)
     side = _said(HARD, branch="side", monkeypatch=monkeypatch)
     assert main.model_override != side.model_override
+    assert auto_model._last_model("s", "main") == main.model_override
     _ended(main, "error")
     _ended(side)
     assert told == [(main.model_override, 0.1), (side.model_override, 0.9)]
-    assert auto_model._last_model("s", "main") == main.model_override
     assert auto_model._last_model("s", "side") == side.model_override
     # A new branch reads the cache of the conversation it leaves.
     assert auto_model._last_model("s", "new") == side.model_override
@@ -359,6 +407,31 @@ def test_the_context_in_use_is_that_of_the_model_that_answered(monkeypatch):
     assert model_that_answered(req) == "acme/acme-one"
     monkeypatch.setattr(turn_runtime, "_resolve_model", lambda _profile, ref: MID if ref == "acme/acme-one" else BIG)
     assert turn_runtime._resolve_finalize_context(req)[1] < 200_001
+    # Outside Auto every round asks the chosen model first: when it writes the last response, the reply is its own.
+    assert answered(BIG, []) == ("other/other-opus", 1_000_000)
+    assert model_that_answered(req) == "other/other-opus" and turn_runtime._resolve_finalize_context(req)[1] > 200_001
+
+
+@pytest.mark.parametrize("last, named, passed", [
+    (BIG, "other-opus", None),  # the chosen model wrote the reply after all: it was not passed over
+    (MID, "acme-one", [{"model": "other/other-opus", "reason": "overloaded"}]),
+])
+def test_a_reply_after_a_backup_names_the_model_that_wrote_its_last_response(last, named, passed):
+    """A is picked by name and overloaded in the first round, where B answers with a tool call."""
+    from openprogram.runtime.agent.turns.request import TurnRequest
+    from openprogram.runtime.conversation.turn_runtime.persistence import persist_assistant_message
+    from openprogram.runtime.conversation.turn_runtime.turn_tally import _note_switch
+    req = TurnRequest(session_id="s", user_text="x", agent_id="main", source="web", model_override="other/other-opus")
+    _note_switch(req, SimpleNamespace(provider="acme", model="acme-one", failover=[
+        {"provider": "other", "model": "other-opus", "reason": "overloaded"}]), BIG)
+    _note_switch(req, SimpleNamespace(provider=last.provider, model=last.id, failover=[]), BIG)
+    rows = []
+    db = SimpleNamespace(append_message=lambda _session, row: rows.append(row))
+    persist_assistant_message(
+        db=db, req=req, session={}, usage={"input_tokens": 5, "output_tokens": 1}, final_text="done", history=[],
+        tool_calls=[], _ordered_blocks=[], _agentic_tool_names={}, _placeholder_inserted=False, cancel_event=None,
+        assistant_msg_id="a", user_msg_id="u")
+    assert (rows[0]["model"], rows[0].get("model_switch")) == (named, passed)
 
 
 def test_the_command_lists_and_changes_them(enabled, left_out, capsys):  # noqa: F811

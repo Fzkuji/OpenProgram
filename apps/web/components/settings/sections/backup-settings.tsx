@@ -25,7 +25,7 @@ import { showToast } from "@/lib/format-utils/toast";
 import { useTranslation } from "@/lib/i18n";
 import { errorDetailText } from "@/lib/net/error-text";
 import { HttpError, jsonFetch } from "@/lib/net/fetch-client";
-import { refreshSettings, useSettingsData } from "@/lib/prefs/settings-cache";
+import { refreshSettings, useSettingsData, useSettingsFailure } from "@/lib/prefs/settings-cache";
 import {
   backupDownloadUrl, backupFailureText, backupPercent, isBackupProblem, restoreOutcome, runningBackupText, waitForRestore,
   type Backup, type BackupsReply,
@@ -33,6 +33,7 @@ import {
 import { BACKUPS_URL } from "@/lib/settings/settings-urls";
 import { SettingsDropdown, type DropdownOption } from "./general-section";
 import { ProjectSnapshotsSection } from "./project-snapshots-section";
+import { ReadFailed } from "../read-failed";
 import { SettingsPage, SettingsRow, SettingsSection } from "../settings-ui";
 
 const MADE_AT = { dateStyle: "medium", timeStyle: "short" } as const;
@@ -48,6 +49,7 @@ type Question = { kind: "restore" | "delete"; backup: Backup };
 export function BackupSettings() {
   const { t, text, locale } = useTranslation();
   const page = useSettingsData<BackupsReply>(BACKUPS_URL);
+  const failure = useSettingsFailure(BACKUPS_URL);
   const running = useHasLocalOpenProgramWork();
   const [withKeys, setWithKeys] = useState(false);
   const [busy, setBusy] = useState<"create" | "upload" | "restore" | null>(null);
@@ -238,12 +240,14 @@ export function BackupSettings() {
             `OpenProgram 运行时自动创建，不含密钥，只保留最新的 ${page?.automatic_kept ?? 5} 份。失败后六小时再试。`,
           )}
         >
-          <SettingsDropdown
-            label={text("Automatic backup", "自动备份")}
-            value={page?.automatic ?? "off"}
-            options={schedules}
-            onChange={(value) => void schedule(value)}
-          />
+          {page ? (
+            <SettingsDropdown
+              label={text("Automatic backup", "自动备份")}
+              value={page.automatic}
+              options={schedules}
+              onChange={(value) => void schedule(value)}
+            />
+          ) : null}
         </SettingsRow>
       </SettingsSection>
 
@@ -282,7 +286,11 @@ export function BackupSettings() {
             )}
           />
         ) : null}
-        {!page ? <DelayedLoading loading rows={3} /> : page.folder_error ? (
+        {!page ? (failure ? (
+          <ReadFailed url={BACKUPS_URL} reason={failure}>
+            {text("Couldn't read the backups and their schedule.", "无法读取备份及其自动备份设置。")}
+          </ReadFailed>
+        ) : <DelayedLoading loading rows={3} />) : page.folder_error ? (
           <p role="alert" className="py-3 text-fs-base text-destructive">
             {text(page.folder_error, `备份目录不存在或无法访问：${page.directory}`)}
           </p>

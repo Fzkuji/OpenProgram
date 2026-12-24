@@ -394,6 +394,86 @@ def test_a_command_that_was_ended_leaves_labels_that_the_next_pass_removes(sandb
 
 
 @windows_only
+@pytest.mark.parametrize("renamed", ["project", "the folder above"])
+def test_a_folder_that_got_another_name_loses_its_labels(sandboxed, tmp_path, project, renamed):
+    before = [security(project), security(project / ".git"), security(project / "sub" / "a.txt")]
+    assert run('"x" > new.txt', project).exit_code == 0
+    if renamed == "project":
+        moved = tmp_path / "moved"
+        os.rename(project, moved)
+        project.mkdir()  # Another one under the old name, where a command runs too.
+        assert run('"x" > new.txt', project).exit_code == 0
+    else:
+        moved = tmp_path.with_name(tmp_path.name + "-moved") / "project"
+        os.rename(tmp_path, moved.parent)
+    assert limit.LEVEL in security(moved / "new.txt") and limit.GUARD in security(moved / ".git")
+
+    assert limit.release_idle(now=True) == 0 and not list(limit._records().glob("*.json"))
+    assert [security(moved), security(moved / ".git"), security(moved / "sub" / "a.txt")] == before
+    assert limit.LEVEL not in security(moved / "new.txt")
+    if project.exists():
+        assert limit.LEVEL not in security(project)
+
+
+@windows_only
+def test_a_command_in_a_renamed_folder_and_the_release_of_its_old_name_leave_each_other_alone(
+        sandboxed, tmp_path, project):
+    before = security(project / "sub" / "a.txt")
+    protected = limit._protection(str(project), sandbox.SandboxPolicy())
+    old, _record = limit._hold_root(str(project), protected)
+    old.close()
+    moved = tmp_path / "moved"
+    os.rename(project, moved)
+    use, _record = limit._hold_root(str(moved), limit._protection(str(moved), sandbox.SandboxPolicy()))
+    assert limit.release_idle(now=True) == 1
+    assert limit.LEVEL in security(moved / "sub" / "a.txt") and limit.GUARD in security(moved / ".git")
+    assert limit.LEVEL not in security(moved / ".git" / "config")
+    use.close()
+    assert limit.release_idle(now=True) == 0
+    assert security(moved / "sub" / "a.txt") == before and limit.GUARD not in security(moved / ".git")
+
+
+@windows_only
+def test_the_record_of_a_drive_that_is_not_attached_stays(sandboxed, tmp_path, project):
+    use, path = limit._hold_root(str(project), lambda path: False)
+    use.close()
+    moved = tmp_path / "moved"
+    os.rename(project, moved)
+    record = json.loads(path.read_text(encoding="utf-8"))
+    path.write_text(json.dumps({**record, "volume": "\\\\?\\Volume{00000000-0000-0000-0000-000000000000}\\"}),
+                    encoding="utf-8")
+    assert limit.release_idle(now=True) == 0 and path.exists()  # No pass waits for it.
+    path.write_text(json.dumps(record), encoding="utf-8")
+    assert limit.release_idle(now=True) == 0 and not path.exists()
+    assert limit.LEVEL not in security(moved / "sub" / "a.txt")
+
+
+@windows_only
+def test_the_record_of_a_deleted_folder_goes(sandboxed, project):
+    use, path = limit._hold_root(str(project), lambda path: False)
+    use.close()
+    shutil.rmtree(project)
+    assert limit.release_idle(now=True) == 0 and not path.exists()
+
+
+@windows_only
+@pytest.mark.parametrize("labels", ["there", "gone"])
+def test_no_command_runs_while_a_protected_file_keeps_a_label(sandboxed, project, labels):
+    """As after ``git config`` in an administrator's terminal: the new file belongs to somebody else."""
+    config = project / ".git" / "config"
+    assert run('"x" > new.txt', project).exit_code == 0
+    config.unlink()
+    config.write_text("second", encoding="utf-8")
+    assert limit.LEVEL in security(config)
+    set_access(config, "(A;;0x1301bf;;;OW)")  # "Modify", also for its owner.
+    if labels == "gone":
+        limit.release_idle(now=True)
+    refused = run('"bad" > .git\\config', project)
+    assert refused.exit_code != 0 and "takeown" in refused.stderr and str(config) in refused.stderr
+    assert config.read_text(encoding="utf-8") == "second"
+
+
+@windows_only
 def test_a_folder_in_use_keeps_its_labels(sandboxed, project):
     use, record = limit._hold_root(str(project), lambda path: False)
     try:

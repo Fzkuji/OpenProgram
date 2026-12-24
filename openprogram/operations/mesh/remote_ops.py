@@ -972,6 +972,7 @@ async def _read_stream_capped(stream: asyncio.StreamReader | None, cap: int) -> 
 
 #: In every command ``MeshExecutionBackend.run_bytes`` sends.
 _BYTE_TRANSFER_MARKER = "__OP_BYTES_B64__:"
+_LONG_BASE64 = re.compile(r"[A-Za-z0-9+/]{400,}={0,2}")
 #: The working folder as ``MeshExecutionBackend.run`` and ``host.backend.workdir`` write it before a command.
 _LEADING_CD = re.compile(r"cd (?:-- )?((?:'[^']*'|\"'\"|[^\s'\"])+)(?: && | \|\| exit\n)")
 _NO_GIT_BASH = ("This Windows computer has no Git Bash. Install Git for Windows on it, or name its bash.exe in the "
@@ -1140,12 +1141,15 @@ async def execute_local_command(
     audit_hash = hashlib.sha256(
         json.dumps([actor_nid, ident.node_id, proj["mesh_project_id"], clean_cmd], separators=(",", ":")).encode("utf-8")
     ).hexdigest()
+    # The bytes of a file are no part of the record, on the way here or back.
+    transfer = any(_BYTE_TRANSFER_MARKER in part for part in clean_cmd)
     job = await asyncio.to_thread(
         store.record_exec_job,
         origin_node_id=actor_nid,
         target_node_id=ident.node_id,
         project_id=proj["project_id"],
-        command=clean_cmd,
+        command=[_LONG_BASE64.sub(lambda data: f"[{len(data[0])} characters]", part) for part in clean_cmd]
+        if transfer else clean_cmd,
         audit_hash=audit_hash,
         session_id=session_id,
     )
@@ -1258,9 +1262,11 @@ async def execute_local_command(
         job["job_id"],
         status=status,
         exit_code=exit_code,
-        stdout=stdout_txt,
+        stdout="" if transfer else stdout_txt,
         stderr=stderr_txt,
     )
+    if transfer:
+        updated = {**(updated or job), "stdout": stdout_txt}
     await asyncio.to_thread(
         _audit_event,
         action="mesh.remote_exec",

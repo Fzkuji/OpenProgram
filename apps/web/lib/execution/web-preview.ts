@@ -77,12 +77,14 @@ function keepFollowed(): void {
 }
 
 /** Previews started in a chat that was not sent yet stay with the conversation
- *  once it is; when its tab is closed instead, they stop. */
-export function stopWithDraft(chatKey: string): void {
+ *  once it is; when its tab is closed instead, they stop. `left`: the chat is
+ *  not shown any more, so its tab may be closed already. */
+export function stopWithDraft(chatKey: string, left = false): void {
   if (followed.has(chatKey)) return;
   followed.add(chatKey);
   keepFollowed();
-  const unsubscribe = useCenterTabs.subscribe(() => {
+  let unsubscribe = () => {};
+  const look = () => {
     if (isDraftSession(chatKey)) return;
     unsubscribe();
     setTimeout(() => {
@@ -94,7 +96,9 @@ export function stopWithDraft(chatKey: string): void {
       // The Worker leaves a chat that was sent alone.
       void jsonFetch(`${base(chatKey)}?unsent=true`, { method: "DELETE" }).catch(() => undefined);
     }, SETTLE_MS);
-  });
+  };
+  if (left && !isDraftSession(chatKey)) look();
+  else unsubscribe = useCenterTabs.subscribe(look);
 }
 
 /** Follow the unsent chats of the page before it was loaded again. */

@@ -126,8 +126,9 @@ async function existing(found: Found[], cwd: string, limit: number): Promise<Fil
  * The files and folders under `cwd` whose name or path contains the needle
  * (case-insensitive), at most `limit`: a match in the name before one in the
  * path, at its start before inside it, and of equal ones the nearest to the top,
- * as `/api/file-search` orders them. Ignored files are left out as there. The
- * folder is read in the background: typing and the screen go on meanwhile.
+ * as `/api/file-search` orders them. As there, ignored files are left out and
+ * `.\src\ind` finds `src/index.tsx`. The folder is read in the background:
+ * typing and the screen go on meanwhile.
  */
 export async function fileCompletions(
   needle: string,
@@ -135,7 +136,7 @@ export async function fileCompletions(
   limit = 12,
   maxScan = 20_000,
 ): Promise<FoundFiles> {
-  const lower = needle.toLowerCase();
+  const lower = needle.replace(/\\/g, '/').replace(/^(?:\.\/)+/, '').toLowerCase();
   const { entries, incomplete } = await listingOf(cwd, maxScan);
   const found: Found[] = [];
   for (const entry of entries) {

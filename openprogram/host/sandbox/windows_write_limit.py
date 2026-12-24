@@ -28,7 +28,9 @@ The labels on the user's files are temporary. :func:`hold_roots` adds them
 before a command and :func:`release_idle` removes them when the folder has not
 been used for a while, when the process that started the commands ends, and,
 after a crash, the next time OpenProgram starts. A record in the state folder,
-written before the first label, names the folder. Files are changed one by one
+written before the first label, names the folder by its path and by the file ID
+the volume knows it under, so that a folder renamed since is found again; while
+its drive is not attached the record stays. Files are changed one by one
 without the system's inheritance propagation, which would recompute the access
 list of every file; the label's level is used by nothing else, so exactly the
 labels that were added are removed.
@@ -91,6 +93,9 @@ _WRITE_DAC = 0x00040000
 _WRITE_OWNER = 0x00080000
 _READ_ATTRIBUTES = 0x80
 _ACCESS_DENIED = 5
+#: What OpenFileById answers for an ID no file of the volume has: file not found, path not found,
+#: invalid parameter.
+_NO_SUCH_ID = (2, 3, 87)
 _DACL_INFORMATION = 0x4
 _LABEL_INFORMATION = 0x10
 _SE_DACL_AUTO_INHERITED = 0x0400
@@ -124,6 +129,11 @@ class _ByHandleInformation(ctypes.Structure):
                 ("size", c_uint32 * 2), ("links", c_uint32), ("index", c_uint32 * 2)]
 
 
+class _FileId(ctypes.Structure):
+    """FILE_ID_DESCRIPTOR with the 128-bit ID that both NTFS and ReFS know."""
+    _fields_ = [("size", c_uint32), ("kind", c_int32), ("id", ctypes.c_ubyte * 16)]
+
+
 class _AclSize(ctypes.Structure):
     _fields_ = [("count", c_uint32), ("used", c_uint32), ("free", c_uint32)]
 
@@ -151,6 +161,9 @@ _PROTOTYPES: dict[str, dict[str, tuple[Any, list[Any]]]] = {
     "kernel32": {
         "CreateFileW": (c_void_p, [c_wchar_p, c_uint32, c_uint32, c_void_p, c_uint32, c_uint32, c_void_p]),
         "GetFileInformationByHandle": (c_int32, [c_void_p, c_void_p]),
+        "GetFileInformationByHandleEx": (c_int32, [c_void_p, c_int32, c_void_p, c_uint32]),
+        "GetFinalPathNameByHandleW": (c_uint32, [c_void_p, c_wchar_p, c_uint32, c_uint32]),
+        "OpenFileById": (c_void_p, [c_void_p, c_void_p, c_uint32, c_uint32, c_void_p, c_uint32]),
         "GetVolumeInformationW": (c_int32, [c_wchar_p, c_wchar_p, c_uint32, _DWORD_OUT, _DWORD_OUT, _DWORD_OUT,
                                             c_wchar_p, c_uint32]),
         "GetVolumePathNameW": (c_int32, [c_wchar_p, c_wchar_p, c_uint32]),
@@ -649,9 +662,79 @@ def _records() -> Path:
     return Path(get_state_dir()) / "sandbox" / "windows-labels"
 
 
+def _final_path(handle: int, kind: int) -> str:
+    """The path of an open file, with its drive (``kind`` 0) or with the GUID of its volume (1); "" without one."""
+    buffer = ctypes.create_unicode_buffer(32768)
+    length = _api().GetFinalPathNameByHandleW(handle, buffer, len(buffer), kind)
+    return buffer.value if 0 < length < len(buffer) else ""
+
+
+def _identity(folder: str) -> dict[str, str]:
+    """The volume of ``folder`` and its file ID there, which a new name does not change; empty when unknown."""
+    handle = _open(folder, _READ_ATTRIBUTES)
+    if handle is None:
+        return {}
+    try:
+        found = (ctypes.c_ubyte * 24)()  # FILE_ID_INFO: the volume's serial number, then the ID.
+        volume = re.match(r"\\\\\?\\Volume\{[^}]*\}\\", _final_path(handle, 1))
+        if not volume or not _api().GetFileInformationByHandleEx(handle, 18, found, len(found)):
+            return {}
+        return {"volume": volume[0], "id": bytes(found[8:]).hex()}
+    finally:
+        _api().CloseHandle(handle)
+
+
+def _found_folder(record: dict[str, Any]) -> str | None:
+    """Where the folder of a record is now: "" when it was deleted, None while that cannot be told."""
+    root = record["root"]
+    if not record.get("id"):
+        return root if os.path.isdir(root) else ""
+    if _identity(root) == {"volume": record["volume"], "id": record["id"]}:
+        return root
+    volume = _open(record["volume"], _READ_ATTRIBUTES)
+    if volume is None:
+        return None  # The drive is not attached.
+    try:
+        wanted = _FileId(ctypes.sizeof(_FileId), 2, (ctypes.c_ubyte * 16)(*bytes.fromhex(record["id"])))
+        handle = _api().OpenFileById(volume, ctypes.byref(wanted), _READ_ATTRIBUTES, 0x7, None, 0x02000000)
+        if handle in (None, _INVALID_HANDLE):
+            return "" if ctypes.get_last_error() in _NO_SUCH_ID else None  # type: ignore[attr-defined]
+    finally:
+        _api().CloseHandle(volume)
+    try:
+        path = _final_path(handle, 0) or _final_path(handle, 1)
+        return (path[4:] if path[5:6] == ":" else path) or None
+    finally:
+        _api().CloseHandle(handle)
+
+
+def _located(record: dict[str, Any], folder: str) -> dict[str, Any]:
+    """``record`` with the paths its files have since its folder became ``folder``."""
+    root = record["root"]
+    if folder == root:
+        return record
+    # The folder that got another name can be one above.
+    old, new = root, folder
+    while os.path.normcase(os.path.basename(old)) == os.path.normcase(os.path.basename(new)) != "":
+        old, new = os.path.dirname(old), os.path.dirname(new)
+
+    def now(path: str) -> str:
+        if _inside(path, root):
+            return folder + path[len(root):]
+        return new + path[len(old):] if _inside(path, old) and not os.path.lexists(path) else path
+
+    return {**record, "root": folder, **{
+        key: [now(item) for item in record[key]] for key in ("protected", "guarded") if key in record}}
+
+
+def _new_record(root: str) -> dict[str, Any]:
+    return {"root": root, "ready": False, **_identity(root)}
+
+
 def _record_path(root: str) -> Path:
-    return _records() / (hashlib.sha256(os.path.normcase(root).encode("utf-8", "surrogatepass")).hexdigest()[:32]
-                         + ".json")
+    # A folder made anew under the name of one that was moved away has a record of its own.
+    name = f"{os.path.normcase(root)}\0{_identity(root).get('id', '')}"
+    return _records() / (hashlib.sha256(name.encode("utf-8", "surrogatepass")).hexdigest()[:32] + ".json")
 
 
 def _read_record(path: Path) -> dict[str, Any] | None:
@@ -679,11 +762,17 @@ def _changing(path: Path) -> Iterator[None]:
         yield
 
 
+def _others(path: Path) -> Iterator[tuple[Path, dict[str, Any]]]:
+    """The other records, with the paths their folders have now."""
+    for item in sorted(path.parent.glob("*.json")):
+        if item != path and (other := _read_record(item)) is not None:
+            yield item, _located(other, _found_folder(other) or other["root"])
+
+
 def _related(path: Path, root: str) -> list[tuple[Path, dict[str, Any]]]:
     """The other records whose folder contains ``root`` or lies in it."""
-    return [(item, other) for item in sorted(path.parent.glob("*.json"))
-            if item != path and (other := _read_record(item)) is not None
-            and (_inside(root, other["root"]) or _inside(other["root"], root))]
+    return [(item, other) for item, other in _others(path)
+            if _inside(root, other["root"]) or _inside(other["root"], root)]
 
 
 @contextlib.contextmanager
@@ -817,9 +906,9 @@ def _hold_root(root: str, protected: Callable[[str], bool], named: Iterable[str]
         if record is None:
             # Written first, so that labels never exist without a record of them, and
             # so that the command of a folder around this one learns what it protects.
-            _write_record(path, {"root": root, "ready": False, "protected": [p for p in named if os.path.lexists(p)]})
+            _write_record(path, {**_new_record(root), "protected": [p for p in named if os.path.lexists(p)]})
         elif record.get("ready") and _covers_deny(record, deny, path) and not _unprotected(record, named):
-            _label_root(root)  # Checked each time: the folder can have been made anew since.
+            _label_root(root)  # Checked each time: another program can have removed the label.
             return _Use(path), path
     with _changing_with_related(path, root):
         _prepare_root(path, root, protected, named, deny)
@@ -834,7 +923,7 @@ def _label_root(root: str) -> None:
 
 def _prepare_root(path: Path, root: str, protected: Callable[[str], bool], named: list[str], deny: list[str]) -> None:
     """Add the labels ``root`` lacks, and take away those that what is protected carries."""
-    record = _read_record(path) or {"root": root}
+    record = _read_record(path) or _new_record(root)
     labelled = "guarded" in record  # Labels were added before, by a command that may have been ended.
     others = [other for _item, other in _related(path, root)]
     labelled_around = [other["root"] for other in others if _inside(root, other["root"])]
@@ -873,9 +962,14 @@ def _prepare_root(path: Path, root: str, protected: Callable[[str], bool], named
     guarded = list(dict.fromkeys(folder for item in added for folder in _folders_above(item, top)))
     record["guarded"] = list(dict.fromkeys([*record["guarded"], *guarded]))
     _write_record(path, record)
-    if labelled or labelled_around:
-        for item in added:
-            _set_labels(_with_everything_below(item), on=False)
+    for item in added:
+        # The item itself also in a folder without labels: an earlier release can have failed at it.
+        inherited = _with_everything_below(item) if labelled or labelled_around else [(item, False)]
+        for left, is_folder in inherited:
+            if _set_label(left, folder=is_folder, on=False) and _carries_label(left):
+                raise SandboxSetupError(
+                    f"{left} is protected, and the command could change it: this account may not remove the label the "
+                    f"file has. In a terminal of an administrator, make it yours: takeown /f \"{left}\"")
     for folder in guarded:
         code = _guard(folder, on=True)
         if code:
@@ -890,6 +984,9 @@ def _release_record(path: Path) -> bool:
     do when a linked worktree of it is a project too. What both need stays
     until the last of the two is released. One release runs at a time, so that
     neither leaves its labels to the other.
+
+    A folder that was renamed or moved is looked for by its file ID. The record
+    of one whose drive is not attached stays, for a later pass; no pass waits for it.
     """
     with _changing(path.with_name("release")), _changing(path):
         record = _read_record(path)
@@ -898,10 +995,13 @@ def _release_record(path: Path) -> bool:
             return True
         if _in_use(path):
             return False
-        root = record["root"]
-        if os.path.isdir(root):
-            others = [other for item in path.parent.glob("*.json")
-                      if item != path and (other := _read_record(item)) is not None]
+        found = _found_folder(record)
+        if found is None:
+            return True
+        if found:
+            record = _located(record, found)
+            root = record["root"]
+            others = [other for _item, other in _others(path)]
             nested = {os.path.normcase(other["root"]) for other in others if _inside(other["root"], root)}
             labelled_for_another = any(
                 _inside(root, other["root"])

@@ -12,7 +12,7 @@
 <tr><th scope="row">Each additional working folder</th><td>Yes</td></tr>
 <tr><th scope="row">Outside a Git checkout</th><td>None</td></tr>
 <tr><th scope="row">Folder inside a larger checkout</th><td>Branch and pull request are the checkout's. The numbers are the folder's own, over the same files as <a href="../workspace/review-pane.html#special-cases">Review</a>; a file moved over the folder's edge counts on both sides.</td></tr>
-<tr><th scope="row">Two folders in one checkout</th><td>One git half, with the numbers of its own folder: project first, then list order (<code translate="no">git-chip-registry.ts</code>). Separate worktrees have separate roots and keep their own.</td></tr>
+<tr><th scope="row">Two folders in one checkout</th><td>One git half, with the numbers of its own folder: project first, then list order (<code translate="no">git-chip-registry.ts</code>). Separate worktrees have separate roots and keep their own, as do checkouts at the same path on two machines.</td></tr>
 <tr><th scope="row">Folder on an SSH host or in WSL</th><td>Yes, read by the git there (<code translate="no">machine_id</code>, <code translate="no">folder_git.on_machine</code>): counts, branches, worktrees beside the repository there, and pull requests with the <code translate="no">gh</code> there. Review reads it through the same git.</td></tr>
 </tbody>
 </table>

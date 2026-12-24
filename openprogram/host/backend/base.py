@@ -157,6 +157,9 @@ class Backend(abc.ABC):
     machine_id: str = ""
     # The longest command ``run`` lets finish, in seconds, where the machine itself sets a limit.
     max_run_seconds: float | None = None
+    # The bytes one command answers best, where the output of ``feed`` comes only when the command has
+    # ended; 0 where it comes as it is written.
+    answer_bytes: int = 0
 
     @property
     def spawns(self) -> bool:

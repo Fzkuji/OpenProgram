@@ -137,6 +137,24 @@ test("a browser the restarted Worker refuses learns that the restore ended, and 
   delete window.openprogramDesktop;
 });
 
+test("a list that cannot be read says why, and Try again brings it", async () => {
+  const warn = console.warn;
+  console.warn = () => {};
+  let answer = () => new Response(JSON.stringify({ error: "PermissionError: backups" }), { status: 500 });
+  globalThis.fetch = async () => answer();
+  invalidateAllSettings();
+  const view = await render(h(BackupSettings));
+  await settle();
+  assert.match(document.querySelector('[role="alert"]').textContent, /Couldn't read the backups.*PermissionError: backups/);
+  answer = () => new Response(JSON.stringify(reply()));
+  await act(async () => [...document.querySelectorAll("button")].find((one) => one.textContent === "Try again").click());
+  await settle();
+  assert.equal(document.querySelector('[role="alert"]'), null);
+  assert.match(document.body.textContent, /Automatic.*2 KB/);
+  await view.unmount();
+  console.warn = warn;
+});
+
 test("the page keeps saying how the last restore ended", async () => {
   let page = reply({ last_restore: { id: "a", ok: true, archive: "a.tar.gz", finished_at: 1_700_000_000 } });
   globalThis.fetch = async () => new Response(JSON.stringify(page));

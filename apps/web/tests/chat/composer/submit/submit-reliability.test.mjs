@@ -27,7 +27,7 @@ const mocks = {
     state = init(set, get, store);
     return store;
   }`,
-  "@/lib/session-store": `export const useSessionStore = { getState: () => host.sessions,
+  "@/lib/session-store": `export const COMPOSER_NEW_KEY = "__new__"; export const useSessionStore = { getState: () => host.sessions,
     subscribe: (listener) => { host.storeListeners.add(listener); return () => host.storeListeners.delete(listener); } };
     export const selectViewRows = () => (state) => state.rowsById; export const selectRow = (_sid, id) => (state) => state.rowsById[id];`,
     "@/lib/net/ws/socket": "export const getSocket = () => host.socket;",

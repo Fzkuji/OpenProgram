@@ -15,6 +15,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'fs';
 import { homedir, tmpdir } from 'os';
 import { basename, extname, join, posix, win32 } from 'path';
 import { fileURLToPath } from 'url';
+import { extractAttachmentMentions } from '../../../web/lib/chat/send/attachment-marker.ts';
 import { execFileNoThrow } from '../runtime/utils/execFileNoThrow.js';
 import type { Attachment } from '../ws/wire.generated.js';
 
@@ -274,6 +275,38 @@ export function buildOutgoing(
     }
   }
   return { text: out, attachments: payload };
+}
+
+/**
+ * A stored message for the input again, the opposite of `buildOutgoing`: the
+ * marker of each image, PDF and Office file becomes a placeholder. The model
+ * is shown an image only from its bytes, which `readImage` reads from the
+ * place the message names. An image without them, named in `unread`, and every
+ * other marker stay as text.
+ */
+export async function messageAgain(
+  stored: string, readImage: (path: string) => Promise<Buffer | null>,
+): Promise<{ text: string; attachments: PendingAttachment[]; unread: string[] }> {
+  const attachments: PendingAttachment[] = [];
+  const unread: string[] = [];
+  let text = stored;
+  for (const { raw, filename, kb, path, previewPath } of extractAttachmentMentions(stored, true).mentions) {
+    const kind = attachableKind(filename);
+    if (!raw || !path || !kind) continue;
+    const base = { label: labelFor(kind, attachments.length + 1), kind, filename };
+    if (kind === 'image') {
+      const bytes = await readImage(previewPath || path);
+      if (!bytes?.length || bytes.length > MAX_FILE_BYTES) {
+        unread.push(filename);
+        continue;
+      }
+      attachments.push({ ...base, mediaType: IMAGE_TYPES[extOf(filename)]!, sizeBytes: bytes.length, data: bytes.toString('base64') });
+    } else {
+      attachments.push({ ...base, mediaType: kind === 'pdf' ? PDF_TYPE : OFFICE_TYPES[extOf(filename)]!, sizeBytes: Number(kb) * 1024, path });
+    }
+    text = text.replace(raw, () => base.label);
+  }
+  return { text, attachments, unread };
 }
 
 /** `@path` tokens in a message that name an image, PDF or Office file on disk. */

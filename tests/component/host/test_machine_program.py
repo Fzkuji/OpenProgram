@@ -150,6 +150,26 @@ def test_a_stopped_command_is_ended_there_by_its_supervisor(machine, monkeypatch
     assert ended()
 
 
+@pytest.mark.parametrize("answers", [True, False])
+def test_code_that_runs_into_its_limit_is_ended_there(machine, monkeypatch, tmp_path, answers):
+    from openprogram.host import machines
+    from openprogram.host.processes import supervisor
+    from openprogram.programs.tools.code import execute_code
+
+    (tmp_path / "home" / ".profile").write_text("", encoding="utf-8")
+    python = tmp_path / "home" / "python3"
+    python.write_bytes(b"#!/bin/sh\ncat >/dev/null\necho $$ > \"$HOME/pid\"\necho started\nexec sleep 300\n")
+    python.chmod(0o755)
+    monkeypatch.setattr(machines, "get_active_backend", lambda: machine)
+    end = supervisor.end_on_machine
+    monkeypatch.setattr(supervisor, "end_on_machine", lambda launch: end(launch) and answers)
+    result = execute_code.execute("print(1)", timeout=5, python=f"{machine.home}/python3")
+    assert result.is_error and "timed out" in result.text
+    assert ("may still be running" in result.text) is not answers
+    pid = machine.run_bytes("cat \"$HOME/pid\"")[1].decode().strip()
+    assert pid and _gone(machine, pid)
+
+
 def test_an_empty_trash_there_is_listed(machine):
     from openprogram.host.sandbox import remote_delete
     assert remote_delete.list_on_machine(machine, where="machine box") == []

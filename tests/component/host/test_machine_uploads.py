@@ -13,7 +13,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from openprogram.host.machines import remote as machine_files, status
-from openprogram.host.machines.remote import ChangedThere, RemoteFS
+from openprogram.host.machines.remote import ABSENT, ChangedThere, RemoteFS
 from openprogram.interfaces.server.routes.files import upload
 from openprogram.interfaces.server.websocket_actions.files import remote
 from tests.component.host.machine_stand_in import KINDS, set_up, shell_folder
@@ -112,6 +112,19 @@ def test_a_transfer_that_ends_early_leaves_nothing(box):
     with pytest.raises(ConnectionError, match="before the whole file"):
         transfer.finish()
     assert not (box.folder / "short.bin").exists() and not _left_over(box)
+
+
+def test_a_save_cut_off_on_its_way_leaves_the_file_as_it_was(box, monkeypatch):
+    """The connection ends in the middle: the machine sees the end of the input, as after the last byte."""
+    (box.folder / "a.txt").write_bytes(b"old")
+    run = box.fs.backend.run_bytes
+    monkeypatch.setattr(box.fs.backend, "run_bytes", lambda command, *, data=None, timeout=60.0: run(
+        command, data=data and data[:5], timeout=timeout))
+    for name, options in (("a.txt", {}), ("a.txt", {"expected": _sum(b"old")}), ("b.txt", {"expected": ABSENT}),
+                          ("b.txt", {"mode": "600"})):
+        with pytest.raises(ConnectionError, match="before all of"):
+            box.fs.write_bytes(f"{box.project.path}/{name}", b"new content", **options)
+    assert [(path.name, path.read_bytes()) for path in box.folder.iterdir()] == [("a.txt", b"old")]
 
 
 def test_a_browser_that_cancels_ends_the_transfer(box):

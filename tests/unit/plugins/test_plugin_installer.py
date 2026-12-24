@@ -76,6 +76,38 @@ def test_an_npm_batch_file_without_npm_beside_it_is_given_plain_names_only(windo
     assert windows_npm.started[0][-1].count("@scope/plain-name@1.2.0") == 1
 
 
+@pytest.mark.parametrize("package", ["acme-openprogram-plugin", "@acme/plugin"])
+def test_npm_is_given_the_name_of_the_package_not_of_the_plugin(plugin_home, monkeypatch, package):
+    from openprogram.extensions.plugins import autoupdate
+    from openprogram.interfaces.cli.commands.capabilities import plugins as command
+
+    folder = write_plugin(paths.npm_modules_dir() / package, "acme")
+    trust.set_trust("acme", "community")
+    loader.rescan()
+    given: list[tuple[str, str]] = []
+    removes = False
+
+    def npm(what, *_options, package):
+        given.append((what, package))
+        if removes and what == "uninstall":
+            installer.remove_tree(folder)
+        return True, "up to date"
+
+    monkeypatch.setattr(installer, "_run_npm", npm)
+    monkeypatch.setattr("shutil.which", lambda name, *args, **kwargs: name)
+    monkeypatch.setattr(autoupdate, "_check_npm", lambda name, _version: given.append(("latest", name)))
+    loader.get_plugin("acme").enabled = loader.get_plugin("acme").loaded = True
+    autoupdate._scan()
+    command._cmd_plugins_update(False, "acme")
+
+    left = installer.uninstall("acme")
+    assert not left["success"] and "is still there" in left["log"]
+    assert trust.get_trust("acme") == "community"
+    removes = True
+    assert installer.uninstall("acme")["success"] and not folder.exists()
+    assert given == [("latest", package), ("install", package), ("uninstall", package), ("uninstall", package)]
+
+
 # --------------------------------------------------------------------------- git
 
 def _read_only_object(plugin: Path) -> None:
@@ -112,6 +144,38 @@ def test_a_plugin_that_takes_the_name_of_an_uninstalled_one_is_not_trusted(plugi
     loader.rescan()
     assert installer.uninstall("demo")["success"]
     assert (trust.get_trust("demo"), trust.get_trust("other")) == ("untrusted", "verified")
+
+
+def test_a_plugin_that_takes_the_name_gets_neither_settings_nor_data(plugin_home):
+    """The settings can hold a token, which a manifest puts into its servers with ``${user_config.KEY}``."""
+    for name in ("demo", "other"):
+        write_plugin(paths.plugins_dir() / name, name)
+        paths.options_file(name).write_text(json.dumps({"token": f"{name}-1"}), encoding="utf-8")
+        paths.data_dir(name).mkdir(parents=True)
+        (paths.data_dir(name) / "notes.txt").write_text(name, encoding="utf-8")
+    loader.rescan()
+    assert installer.uninstall("demo")["success"]
+    assert loader._options("demo") == {} and loader._options("other") == {"token": "other-1"}
+    assert not paths.data_dir("demo").exists() and paths.data_dir("other").is_dir()
+    [aside] = (paths.root() / "plugin-data" / ".removed").iterdir()
+    assert (aside / "notes.txt").read_text(encoding="utf-8") == "demo", "the user can take it back"
+
+
+def test_settings_that_could_not_be_deleted_are_named(plugin_home, monkeypatch):
+    write_plugin(paths.plugins_dir() / "demo", "demo")
+    paths.options_file("demo").write_text("{}", encoding="utf-8")
+    loader.rescan()
+    unlink = Path.unlink
+
+    def refuse(self, *args, **kwargs):
+        if self == paths.options_file("demo"):
+            raise PermissionError(13, "in use")
+        return unlink(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", refuse)
+    monkeypatch.setattr(installer, "retry_sharing_violation", lambda operation: operation())
+    result = installer.uninstall("demo")
+    assert not result["success"] and str(paths.options_file("demo")) in result["log"]
 
 
 def test_a_clone_whose_checkout_fails_leaves_nothing_behind(plugin_home, monkeypatch):

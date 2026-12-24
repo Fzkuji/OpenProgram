@@ -205,6 +205,17 @@ def test_an_import_cut_off_in_the_middle_is_listed_and_can_be_undone(home, state
     assert not (state / "skills" / "one").exists()
 
 
+def test_a_skill_with_a_repository_of_ones_own_is_not_removed(home, state):  # noqa: F811
+    for name in ("one", "two"):
+        _write(home / ".claude" / "skills" / name / "SKILL.md", f"---\nname: {name}\ndescription: d\n---\nText.\n")
+    app_import.bring(list(_items()))
+    history = _write(state / "skills" / "one" / ".git" / "HEAD", "ref: refs/heads/main\n")
+    _write(state / "skills" / "two" / "__pycache__" / "run.pyc", "")
+    outcome = app_import.undo()
+    assert {row["name"]: row["status"] for row in outcome["results"]} == {"one": "kept", "two": "undone"}
+    assert history.is_file() and not (state / "skills" / "two").exists()
+
+
 # --- plugins --------------------------------------------------------------------
 
 @pytest.fixture
@@ -257,6 +268,13 @@ def test_a_plugin_is_copied_updated_and_taken_back(home, state, plugins):  # noq
     assert not copy.exists() and folder.is_dir()
     plugins.rescan()
     assert plugins.get_plugin("tidy-tools") is None
+
+
+def test_a_plugin_with_a_repository_of_ones_own_is_not_removed(home, state, plugins):  # noqa: F811
+    _installed(home, "1.0.0", "One.")
+    app_import.bring(["claude-code/plugin/tidy-tools@market"])
+    history = _write(state / "plugins" / "tidy-tools" / ".git" / "HEAD", "ref: refs/heads/main\n")
+    assert app_import.undo()["results"][0]["status"] == "kept" and history.is_file()
 
 
 def test_a_plugin_whose_parts_the_marketplace_names_and_one_from_codex(home, plugins):  # noqa: F811
@@ -538,3 +556,30 @@ def test_an_extension_of_claude_desktop_is_the_server_it_starts(home, state, mon
     [config] = load_configs(include_disabled=True)
     assert config.command == ["node", f"{folder}/server/index.js", "/a b", "/c", "--mode=read"]
     assert not config.enabled and "AAAA" not in json.dumps(config.to_storage_dict())
+
+
+# --- conversations ------------------------------------------------------------------
+
+def test_a_conversation_listed_after_it_went_on_here_is_kept(home, state, monkeypatch):  # noqa: F811
+    from openprogram.state.store import SessionStore, current
+    from openprogram.state.store.session.external_import import service
+
+    folder = home / ".claude" / "projects" / "-work"
+    for name in ("cc-1", "cc-2"):
+        _write(folder / f"{name}.jsonl", "".join(json.dumps({
+            "type": kind, "uuid": f"{name}{kind}", "parentUuid": parent, "sessionId": name, "cwd": str(home),
+            "timestamp": f"2026-10-01T10:00:0{at}Z", "message": {"role": kind, "content": [{"type": "text", "text": f"{kind} of {name}"}]},
+        }) + "\n" for at, (kind, parent) in enumerate((("user", None), ("assistant", f"{name}user")))))
+    store = SessionStore(state / "sessions")
+    monkeypatch.setattr(current, "_resolver", lambda: store)
+    went_on, untouched = [row["session_id"] for row in service.import_transcripts(
+        ["claude-code"], store=store, paths=[str(folder / f"{name}.jsonl") for name in ("cc-1", "cc-2")])]
+    for role in ("user", "assistant"):
+        store.append_after_head(went_on, {"id": f"my-{role}", "role": role, "content": "said here"})
+
+    run = app_import.bring([], conversations=[went_on, untouched])["run"]
+    # The page asks again when only the answer was lost.
+    assert app_import.bring([], conversations=[went_on, untouched])["run"] == ""
+    assert [row["conversations"] for row in app_import.history()] == [2]
+    outcome = app_import.undo(run)
+    assert outcome["conversations"] == [untouched] and outcome["conversations_kept"] == 1

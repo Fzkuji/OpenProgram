@@ -93,14 +93,28 @@ def protocol_of(path: str) -> str:
 async def masked_bytes(body: bytes, headers: Mapping[str, str], agent: str, *, note: str = "",
                        keep: bool = False) -> tuple[bytes, dict[str, str], Optional[Any]]:
     """:func:`masked_json` of a body not read yet, and the headers it goes out
-    with: both as they came when the body is no JSON or holds nothing to mask."""
+    with: both as they came when the body is no JSON or holds nothing to mask.
+    A body in an encoding not read here is refused while redaction is on, since
+    nobody could tell what it holds."""
     sent = dict(headers)
     if not body:
         return body, sent, None
     encoding = next((value for name, value in sent.items() if name.lower() == "content-encoding"), "")
     try:
-        data = json.loads(await asyncio.to_thread(decoded, body, encoding))
-    except Exception:  # noqa: BLE001 - a file, a form, or an encoding not read here
+        plain = await asyncio.to_thread(decoded, body, encoding)
+    except Exception as exc:  # noqa: BLE001 - another encoding, or a damaged body
+        from openprogram.models.providers.request_hygiene.redaction import redaction_enabled
+
+        from .conversion import GatewayError
+        if not redaction_enabled():
+            return body, sent, None
+        raise GatewayError(415, "invalid_request", (
+            f"OpenProgram cannot read this request's Content-Encoding {encoding!r}, so it cannot hide the secrets in it "
+            "and did not send it. Send it uncompressed or as gzip, deflate or zstd, or turn off "
+            "'Redact secrets in requests' in Settings.")) from exc
+    try:
+        data = json.loads(plain)
+    except ValueError:  # a file or a form
         return body, sent, None
     out, vault = await masked_json(data, agent, note=note, keep=keep)
     if vault:
@@ -143,4 +157,5 @@ def restored_bytes(chunks: Any, content_type: str, vault: Optional[Any]) -> Any:
     return raw_requests.restored_bytes(chunks, content_type, vault)
 
 
-__all__ = ["decoded", "masked", "masked_bytes", "masked_json", "restored", "restored_bytes"]
+__all__ = ["decoded", "masked", "masked_bytes", "masked_json", "protocol_of", "restored", "restored_bytes",
+           "restored_json"]

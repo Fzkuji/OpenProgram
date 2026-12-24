@@ -14,7 +14,7 @@
 <tr><th scope="row"><code translate="no">openprogram plugins update --all</code></th><td>Reinstall npm plugins, or pass one name</td></tr>
 <tr><th scope="row"><code translate="no">openprogram plugins enable &lt;name&gt;</code>, <code translate="no">disable &lt;name&gt;</code></th><td>Toggle</td></tr>
 <tr><th scope="row"><code translate="no">openprogram plugins reload &lt;name&gt;</code></th><td>Re-read its manifest and files</td></tr>
-<tr><th scope="row"><code translate="no">openprogram plugins uninstall &lt;name&gt;</code></th><td>Also ends its trust level. For a linked plugin, removes only the link</td></tr>
+<tr><th scope="row"><code translate="no">openprogram plugins uninstall &lt;name&gt;</code></th><td>Also deletes its trust level and its settings, and moves its data folder to <code translate="no">~/.openprogram/plugin-data/.removed/</code>. For a linked plugin, leaves the folder it links to</td></tr>
 <tr><th scope="row"><code translate="no">openprogram plugins inspect</code></th><td>What a plugin may contain, every hook event, what is refused, each entry's exposure tier; <code translate="no">--json</code></td></tr>
 </tbody></table>
 <table class="stack fixed">

@@ -39,6 +39,19 @@ test("a preview of an unsent chat stops with its tab and goes on once the chat i
   assert.equal(tabs.listeners.size, 0);
 });
 
+test("a server whose start is answered after its unsent chat was closed is stopped", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  Object.assign(tabs, { requests: [], conversations: { sent: {} }, drafts: new Set(["open"]) });
+  for (const key of ["gone", "sent", "open"]) stopWithDraft(key, true);
+  t.mock.timers.tick(10_000);
+  assert.deepEqual(tabs.requests, [["DELETE", "/api/session/gone/web-preview?unsent=true"]]);
+  tabs.drafts.clear();
+  tabs.conversations.open = {};
+  changed();
+  t.mock.timers.tick(10_000);
+  assert.equal(tabs.requests.length, 1);
+});
+
 test("after the page is loaded again an unsent chat is still followed", (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   tabs.requests = [];

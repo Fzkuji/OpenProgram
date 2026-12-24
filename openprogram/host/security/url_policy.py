@@ -5,10 +5,12 @@ from __future__ import annotations
 import ipaddress
 import re
 import socket
+import unicodedata
 from collections.abc import Callable, Iterable
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
+from encodings.idna import nameprep
 from enum import Enum
 from typing import Any, Iterator
 from urllib.parse import urlsplit, urlunsplit
@@ -89,6 +91,25 @@ class NormalizedURL:
     safe_url: str
 
 
+#: Characters the standard of 2003 (Python's ``idna`` codec) replaces or drops, and which since the standard of
+#: 2008 are part of a name: sharp s, final sigma and the two joiners.
+_KEPT_IN_NAMES = re.compile("([\u00df\u03c2\u200c\u200d])")
+
+
+def ascii_hostname(host: str) -> str:
+    """``host`` in the ASCII form a browser opens and shows (``xn--...``); ``UnicodeError`` when it has none."""
+    if _KEPT_IN_NAMES.search(host):
+        labels = []
+        for label in re.split("[.\u3002\uff0e\uff61]", host):
+            if _KEPT_IN_NAMES.search(label):
+                parts = (part if _KEPT_IN_NAMES.fullmatch(part) else nameprep(part)
+                         for part in _KEPT_IN_NAMES.split(label))
+                label = "xn--" + unicodedata.normalize("NFC", "".join(parts)).encode("punycode").decode("ascii")
+            labels.append(label)
+        host = ".".join(labels)
+    return host.encode("idna").decode("ascii").lower()
+
+
 @dataclass(frozen=True)
 class URLDecision:
     consumer: str
@@ -135,7 +156,7 @@ def _normalize_egress_pattern(raw: str) -> str:
         prefix = "."
         host_part = pattern[1:]
     try:
-        host_part = host_part.encode("idna").decode("ascii").lower()
+        host_part = ascii_hostname(host_part)
     except UnicodeError:
         pass
     return f"{prefix}{host_part}" if host_part else pattern
@@ -171,7 +192,7 @@ def _hostname_matches_egress_allowlist(hostname: str, allowlist: tuple[str, ...]
     host = str(hostname or "").strip().lower().rstrip(".")
     if host:
         try:
-            host = host.encode("idna").decode("ascii").lower()
+            host = ascii_hostname(host)
         except UnicodeError:
             pass
     if not host or not allowlist:
@@ -211,7 +232,7 @@ def _invalid_safe_url(url: object) -> str:
         canonical = ipaddress.ip_address(hostname).compressed
     except ValueError:
         try:
-            canonical = hostname.encode("idna").decode("ascii").lower()
+            canonical = ascii_hostname(hostname)
         except UnicodeError:
             return "<invalid-url>"
     authority = f"[{canonical}]" if ":" in canonical else canonical
@@ -260,7 +281,7 @@ def _canonical_hostname(hostname: str, url: str) -> str:
         literal = ipaddress.ip_address(hostname)
     except ValueError:
         try:
-            canonical = hostname.encode("idna").decode("ascii").lower()
+            canonical = ascii_hostname(hostname)
         except UnicodeError:
             _raise("INVALID_HOST", url)
         if len(canonical) > 253 or any(

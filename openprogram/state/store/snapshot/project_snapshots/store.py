@@ -699,8 +699,9 @@ class ProjectSnapshots:
 
         files: list[Change] = []
         unsaved: list[str] = []
+        earlier_names = set(same.values())
         for name, (old, new) in rows.items():
-            if name in same.values():
+            if name in earlier_names:
                 continue
             earlier = same.get(name, name)
             if name in same:

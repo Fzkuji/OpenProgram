@@ -22,7 +22,8 @@ processes but needs for a *silent* reconnect:
     (:meth:`FileTokenStorage.keep_only_for`), never sent there.
   * ``former`` — the sign-in in use before the one that is under way
     (:meth:`FileTokenStorage.set_aside`). It goes when the new one is finished
-    and comes back when that one is cancelled or refused.
+    and comes back when that one is cancelled or refused. One for an address
+    or client that the configuration changes stays until the change is saved.
 
 Everything lives in ``<state>/mcp_tokens/<server_name>.json`` so
 user-visible state (config file in the same state dir) and runtime
@@ -32,6 +33,7 @@ since the file holds a bearer token.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import logging
 import json
@@ -39,6 +41,7 @@ import re
 import threading
 import time
 import urllib.parse
+from contextlib import asynccontextmanager
 from dataclasses import fields
 from pathlib import Path
 from typing import Awaitable, Callable, Optional
@@ -56,6 +59,7 @@ from mcp.shared.auth import (
 
 from .authorization_servers import metadata_answer, takes_resource
 from .config import MCPServerConfig, get_tokens_dir
+from .disclosure import http_status
 
 _log = logging.getLogger(__name__)
 
@@ -80,6 +84,18 @@ class SignInNeeded(OAuthTokenError):
     """The server accepts no stored sign-in, and nobody connects it at this moment."""
 
     shown_reason = "a sign-in in the browser is needed"
+
+
+class RenewalPutOff(Exception):
+    """The token endpoint cannot renew the sign-in at this moment (429, 5xx).
+
+    A connection failure, not an ``OAuthTokenError``: the stored sign-in is
+    valid and the supervisor connects again later.
+    """
+
+    def __init__(self, status: int) -> None:
+        super().__init__(f"token refresh put off: {status}")
+        self.shown_reason = f"the sign-in cannot be renewed now: {http_status(status)}"
 
 
 class ClientRefused(OAuthTokenError):
@@ -152,7 +168,9 @@ class FileTokenStorage(TokenStorage):
 
     async def set_tokens(self, tokens: OAuthToken) -> None:
         def update(data: dict) -> None:
-            data.pop("former", None)
+            former = data.get("former")
+            if not isinstance(former, dict) or former.get("made_for") == data.get("made_for"):
+                data.pop("former", None)
             data["tokens"] = tokens.model_dump(mode="json", exclude_none=True)
             # ``expires_in`` is relative; persist the absolute expiry.
             if tokens.expires_in is not None:
@@ -223,15 +241,18 @@ class FileTokenStorage(TokenStorage):
     def keep_only_for(self, address: str, client: str) -> bool:
         """Drop the stored sign-in when it was made for another ``address`` or
         ``client``; whether it was. One that does not say is taken as made for
-        these: it was stored before that was recorded."""
+        these: it was stored before that was recorded. One that
+        :meth:`set_aside` kept and that was made for these takes its place."""
         made_for = {"address": address, "client": client}
         dropped = False
 
         def update(data: dict) -> None:
             nonlocal dropped
             if data.get("made_for") not in (None, made_for):
-                dropped = "tokens" in data
+                dropped, former = "tokens" in data, data.get("former")
                 data.clear()
+                if isinstance(former, dict) and former.get("made_for") == made_for:
+                    data.update(former)
             data["made_for"] = made_for
 
         with _server_refresh_lock(self._path.stem):
@@ -239,16 +260,22 @@ class FileTokenStorage(TokenStorage):
                 self._update(update)
         return dropped
 
-    def set_aside(self, address: str, client: str) -> None:
+    def set_aside(self, address: str, client: str, *, moved_to: tuple[str, str] | None = None) -> None:
         """Begin a new sign-in and keep the present one, made for ``address`` and
         ``client``, until the new one is finished (:meth:`put_back`). While a new
-        one is under way already, the one kept for it stays kept."""
+        one is under way already, the one kept for it stays kept.
+
+        ``moved_to`` is the address and client the server gets now. When that
+        change is not saved, :meth:`keep_only_for` takes up the kept one."""
         def update(data: dict) -> None:
-            former = data.get("former")
-            if "tokens" in data:
-                former = {**data, "made_for": data.get("made_for") or {"address": address, "client": client}}
+            former, configured = data.get("former"), {"address": address, "client": client}
+            if "tokens" in data and not (isinstance(former, dict) and former.get("made_for") == configured):
+                former = {**data, "made_for": data.get("made_for") or configured}
+                former.pop("former", None)
             data.clear()
             data["former"] = former
+            if moved_to is not None:
+                data["made_for"] = {"address": moved_to[0], "client": moved_to[1]}
 
         with _server_refresh_lock(self._path.stem):
             if self.has_tokens() or self.has_former():
@@ -258,7 +285,7 @@ class FileTokenStorage(TokenStorage):
         """Take up the sign-in :meth:`set_aside` kept, when no new one was finished."""
         def update(data: dict) -> None:
             former = data.get("former")
-            if isinstance(former, dict):
+            if isinstance(former, dict) and "tokens" not in data:
                 data.clear()
                 data.update(former)
 
@@ -274,6 +301,28 @@ class FileTokenStorage(TokenStorage):
         with _server_refresh_lock(self._path.stem):
             if "former" in (self._read() or {}):
                 self._update(lambda data: data.pop("former", None))
+
+    @asynccontextmanager
+    async def renewing(self):
+        """Hold the lock under which this sign-in is renewed: a server that
+        rotates refresh tokens takes each of them once. The holder reads the
+        file after it has the lock, since another renewal may have ended."""
+        lock = _server_refresh_lock(self._path.stem)
+        # Tried again, not waited for in a thread: a cancelled wait would leave the lock held.
+        while not lock.acquire(blocking=False):  # noqa: ASYNC110 - a thread may hold it, and sets no event
+            await asyncio.sleep(0.05)
+        try:
+            yield
+        finally:
+            lock.release()
+
+    def stored(self) -> dict:
+        """What the file holds, decrypted; empty for none or an unreadable one."""
+        return self._read() or {}
+
+    def stored_access(self) -> Optional[str]:
+        tokens = self.stored().get("tokens")
+        return tokens.get("access_token") if isinstance(tokens, dict) else None
 
     def set_discovery(self, discovery: dict) -> None:
         """Persist OAuth discovery state (token endpoint et al.)."""
@@ -415,9 +464,12 @@ class PersistentOAuthProvider(OAuthClientProvider):
 
     The token file is the one source of truth: the gateway's MCP
     forwarding (``models/gateway/mcp/forward.py``) renews the same
-    sign-in and may store a rotated refresh token. Before each request
+    sign-in and may store a rotated refresh token, and so does the worker's
+    periodic renewal (:func:`refresh_expiring_mcp_token`). Before each request
     the provider reloads its state when the stored tokens are no longer
-    the ones it holds, so it never refreshes with a spent refresh token.
+    the ones it holds, and it renews under the lock all of them take
+    (:meth:`FileTokenStorage.renewing`), so it never refreshes with a spent
+    refresh token.
 
     ``send_elsewhere`` sends the flow's requests to another origin than the
     MCP server's (an authorization server on its own host), which the
@@ -461,16 +513,36 @@ class PersistentOAuthProvider(OAuthClientProvider):
             current.refresh_token,
         )
 
+    async def _take_up_stored(self) -> None:
+        """Load the stored sign-in, also again after another writer renewed it."""
+        if not self._initialized or self._stored_changed():
+            await self._initialize()
+
+    def _must_renew(self) -> bool:
+        return not self.context.is_token_valid() and self.context.can_refresh_token()
+
+    def _is_elsewhere(self, outgoing: httpx.Request, request: httpx.Request) -> bool:
+        return self._send_elsewhere is not None and _origin(outgoing) != _origin(request)
+
     async def _auth_flow(self, request: httpx.Request):
-        # Another writer renewed the sign-in: load it again (under the
-        # SDK's lock, via ``_initialize``) instead of using our copy.
-        if self._initialized and self._stored_changed():
-            self._initialized = False
+        async with self.context.lock:
+            await self._take_up_stored()
+            if self._must_renew():
+                async with self._file_storage.renewing():
+                    await self._take_up_stored()
+                    if self._must_renew():
+                        renewal = await self._refresh_token()
+                        if self._is_elsewhere(renewal, request):
+                            answer = await self._send_elsewhere(renewal)
+                        else:
+                            answer = yield renewal
+                        await self._handle_refresh_response(answer)
+        # With a refused renewal no token is held: the SDK's flow signs in anew.
         flow = super()._auth_flow(request)
         try:
             outgoing = await flow.__anext__()
             while True:
-                if self._send_elsewhere is not None and _origin(outgoing) != _origin(request):
+                if self._is_elsewhere(outgoing, request):
                     answer = await self._send_elsewhere(outgoing)
                 else:
                     answer = yield outgoing
@@ -491,9 +563,7 @@ class PersistentOAuthProvider(OAuthClientProvider):
         await super()._initialize()
         # Gap 1: restore the absolute expiry so an expired token routes
         # into the SDK's pre-request refresh path instead of 401→browser.
-        expires_at = self._file_storage.expires_at()
-        if expires_at is not None:
-            self.context.token_expiry_time = expires_at
+        self.context.token_expiry_time = self._file_storage.expires_at()
         # Gap 2: restore discovery so that refresh POSTs to the real
         # token endpoint. Best-effort — a corrupt blob just degrades to
         # the SDK's fallback behaviour.
@@ -545,10 +615,16 @@ class PersistentOAuthProvider(OAuthClientProvider):
         self._persist_discovery()
 
     async def _handle_refresh_response(self, response: httpx.Response) -> bool:
+        if response.status_code == 429 or response.status_code >= 500:
+            raise RenewalPutOff(response.status_code)
         # Gap 3: hold on to the previous refresh token when the server
         # doesn't rotate it in the response.
         prior = self.context.current_tokens
         ok = await super()._handle_refresh_response(response)
+        if not ok and prior is not None and self._file_storage.stored_access() not in (None, prior.access_token):
+            # Another process renewed it with the same refresh token before this one.
+            await self._initialize()
+            return self.context.is_token_valid()
         current = self.context.current_tokens
         if (
             ok

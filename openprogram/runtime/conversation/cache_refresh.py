@@ -19,7 +19,9 @@ What it may cost is bounded per pause:
   expired cache would cost;
 - a refresh that did not read the cache is the last one, and its model is left
   alone until the process restarts;
-- a refresh that comes too late (the computer slept) is not sent.
+- a refresh that comes too late (the computer slept) is not sent;
+- nor is one that would hide other values than the turn did (a value allowed for
+  that turn alone, a changed choice): it is another request to the provider.
 
 Only a conversation somebody types into is refreshed, not a sub-agent's, a
 scheduled run or another turn nobody comes back to. With the one-hour cache
@@ -70,6 +72,7 @@ class _Rest:
     refreshed_at: float  # the start of the request that last read the cache
     sent: int = 0
     usage: dict[str, Any] = field(default_factory=dict)
+    hides: tuple[Any, ...] = ()  # which values the turn's requests hid (``redaction.hiding_rules``)
 
     @property
     def due(self) -> float:
@@ -136,6 +139,7 @@ def turn_ended(req: Any, anchor_id: Optional[str]) -> None:
 
 def _turn_ended(req: Any, anchor_id: Optional[str]) -> None:
     global _thread
+    from openprogram.models.providers.request_hygiene.redaction import hiding_rules
     from openprogram.models.usage.context import current_usage_context
     from openprogram.models.usage.event import CALL_KIND_CHAT
     from openprogram.state.settings import setting_value
@@ -153,7 +157,7 @@ def _turn_ended(req: Any, anchor_id: Optional[str]) -> None:
     rest = _resting(source, req.session_id, getattr(req, "branch_id", None))
     if rest is None or not setting_value("models.prompt_cache_refresh"):
         return
-    rest = replace(rest, usage={name: getattr(attributed, name) for name in _ATTRIBUTION})
+    rest = replace(rest, usage={name: getattr(attributed, name) for name in _ATTRIBUTION}, hides=hiding_rules())
     with _changed:
         _wait_for(rest)
         if _thread is None:
@@ -217,6 +221,8 @@ def _refresh(rest: _Rest) -> Optional[_Rest]:
     # The model, the lifetime setting and the reasoning may have been ruled out since.
     if _lifetime(source) is None:
         return None
+    if _hides_now(rest) != rest.hides:
+        return None
     count = tuning.refreshes_for(_pauses(now), rest.read, rest.write)
     if rest.sent >= count or rest.write - (count + 1) * rest.read < MIN_SAVED_USD:
         return None
@@ -231,6 +237,15 @@ def _refresh(rest: _Rest) -> Optional[_Rest]:
     from openprogram.models.listing import auto_model
     auto_model.cache_read(rest.session_id, rest.branch_id, source.model)
     return replace(rest, refreshed_at=now, sent=rest.sent + 1)
+
+
+def _hides_now(rest: _Rest) -> tuple[Any, ...]:
+    """The rules a refresh of ``rest`` sent now hides values by."""
+    from openprogram.models.providers.request_hygiene.redaction import hiding_rules
+    from openprogram.models.usage import usage_scope
+
+    with usage_scope(session_id=rest.session_id):
+        return hiding_rules()
 
 
 async def _send(source: fork.ForkSource, rest: _Rest) -> Any:

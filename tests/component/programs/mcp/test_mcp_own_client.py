@@ -491,6 +491,53 @@ def test_another_account_replaces_the_sign_in_only_when_it_is_finished(app, endi
 
 
 @pytest.mark.parametrize("ending", ["cancelled", "refused"])
+def test_a_new_sign_in_of_a_server_that_is_not_connected_keeps_the_stored_one(app, ending):
+    """The server or its token endpoint may only be out of reach."""
+    async def work(http):
+        client = registry.get_client("svc")
+        client._session, client.error, client.error_kind = None, "mcp_circuit_open", "circuit_open"
+        path = "/api/mcp/servers/svc/auth"
+        again = asyncio.create_task(http.post(f"{path}/reauth"))
+        await _waiting("svc")
+        if ending == "cancelled":
+            await http.post(f"{path}/cancel")
+        else:
+            await http.post(f"{path}/callback", json={"address": "error=access_denied&state=s"})
+        await again
+
+    _with_a_connected_server(app, work)
+    assert _token() == "old" and "former" not in FileTokenStorage("svc")._read()
+
+
+def test_a_sign_in_the_server_no_longer_accepts_is_not_said_to_stay_in_use(app, monkeypatch):
+    from openprogram.extensions.mcp.client import MCPClient
+    from openprogram.extensions.mcp.token_storage import SignInNeeded
+
+    connect = MCPClient._run_http
+
+    async def run_http(self):
+        await self._build_remote_auth()  # Takes up the sign-in from before.
+        if FileTokenStorage(self.config.name).has_tokens() and dead:
+            raise SignInNeeded(SignInNeeded.shown_reason)
+        await connect(self)
+
+    dead = []
+    monkeypatch.setattr(MCPClient, "_run_http", run_http)
+
+    async def work(http):
+        dead.append(True)
+        path = "/api/mcp/servers/svc/auth"
+        again = asyncio.create_task(http.post(f"{path}/reauth"))
+        await _waiting("svc")
+        await http.post(f"{path}/callback", json={"address": "error=access_denied&state=s"})
+        status = (await again).json()
+        assert status["error_kind"] == "needs_reauth" and status["error_detail"] == "the sign-in was refused"
+        assert "sign_in_error" not in status
+
+    _with_a_connected_server(app, work)
+
+
+@pytest.mark.parametrize("ending", ["cancelled", "refused"])
 def test_a_sign_in_asked_for_twice_still_gives_the_former_one_back(app, ending):
     async def work(http):
         path = "/api/mcp/servers/svc/auth"
@@ -556,6 +603,32 @@ def test_a_cancelled_change_of_the_address_keeps_the_sign_in(app):
 
     _with_a_connected_server(app, work)
     assert _token() == "old" and load_configs()[0].url == "https://svc.example/mcp"
+
+
+@pytest.mark.parametrize("switched_off", [False, True])
+def test_a_change_that_is_not_saved_keeps_the_sign_in(app, monkeypatch, switched_off):
+    """Another client changed another server while this one connected to its new address."""
+    save = routes.save_configs_revision
+
+    def changed_meanwhile(configs, *, expected_revision):
+        monkeypatch.setattr(routes, "save_configs_revision", save)
+        save_configs([*load_configs(include_disabled=True), parse_entry("other", {**_entry("other"), "enabled": False})])
+        return save(configs, expected_revision=expected_revision)
+
+    monkeypatch.setattr(routes, "save_configs_revision", changed_meanwhile)
+
+    async def work(http):
+        path, body = "/api/mcp/servers/svc", {"url": "https://new.example/mcp"}
+        moving = asyncio.create_task(http.patch(path, json={**body, "enabled": False} if switched_off else body))
+        if not switched_off:
+            await _waiting("svc")
+            await http.post(f"{path}/auth/callback", json={"address": "code=c&state=s"})
+        assert (await moving).status_code == 409
+        assert (await http.post(f"{path}/restart")).json()["ready"]
+
+    _with_a_connected_server(app, work)
+    assert load_configs()[0].url == "https://svc.example/mcp"
+    assert _token() == "old" and "former" not in FileTokenStorage("svc")._read()
 
 
 def test_a_change_of_the_address_forgets_the_sign_in(app):

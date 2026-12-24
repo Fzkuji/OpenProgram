@@ -141,7 +141,7 @@ def _record_turn_end(ev, tally: _TurnTally, *, req, on_event, ordered_blocks_out
         )
     if getattr(msg, "stop_reason", None) == "error":
         _raise_provider_error(msg)
-    _note_switch(req, msg)
+    _note_switch(req, msg, model)
     model = _answering_model(req, msg, model)
     text = _extract_text(msg)
     _add_response_text(tally, msg)
@@ -197,10 +197,16 @@ def _record_turn_end(ev, tally: _TurnTally, *, req, on_event, ordered_blocks_out
         _append_response_blocks(msg, tally, ordered_blocks_out)
 
 
-def _note_switch(req, msg) -> None:
-    """Keep which models failed before this response and which one wrote it, for the reply's row."""
+def _note_switch(req, msg, model=None) -> None:
+    """Keep which models failed before this response and which one wrote it, for the reply's row.
+
+    A turn on a model picked by name asks that ``model`` first in every round, so it may write
+    the later responses after a backup wrote an earlier one."""
     tried = getattr(msg, "failover", None)
     if not tried:
+        switch, wrote = getattr(req, "model_switch", None), (getattr(msg, "provider", None), getattr(msg, "model", None))
+        if switch and model is not None and wrote == (getattr(model, "provider", ""), getattr(model, "id", "")):
+            req.model_switch = {**switch, "answered": f"{wrote[0]}/{wrote[1]}"}
         return
     before = (getattr(req, "model_switch", None) or {}).get("tried") or []
     now = [{"model": f"{item.get('provider')}/{item.get('model')}", "reason": str(item.get("reason") or "")}

@@ -16,7 +16,7 @@ installLoader({
       export const joinConversation = (host) => { globalThis.__host = host; return () => {}; };
       export const setOpenRequest = (request) => log('request', request?.decision.id ?? null, request?.unconfirmed ?? false);
       export const stopSpeaking = () => log('silence');`,
-    '/components/chat/composer/submit/use-chat-submit.ts': 'export const addToDraft = (chat, text) => (globalThis.__log ??= []).push(["draft", chat, text]);',
+    '/lib/chat/add-to-draft.ts': 'export const addToDraft = (chat, text) => (globalThis.__log ??= []).push(["draft", chat, text]);',
     '/lib/live-control/live-control-store.ts': 'export const useLiveControlStore = { getState: () => ({ active: Boolean(globalThis.__live) }) };',
     '/lib/format-utils/toast.ts': 'export const showToast = (message) => (globalThis.__log ??= []).push(["toast", message]);',
     '/lib/chat/decisions/answer-wait.ts': `import { useSessionStore } from '@/lib/session-store';

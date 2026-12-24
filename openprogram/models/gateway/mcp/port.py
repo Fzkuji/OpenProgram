@@ -42,8 +42,8 @@ def servers() -> list[Any]:
 
 
 def token_storage(name: str) -> Any:
-    """The token file of the server called ``name`` (``path()``,
-    ``set_tokens``)."""
+    """The token file of the server called ``name`` (``stored()``,
+    ``set_tokens``, ``renewing()``)."""
     found = _behaviours.get("token_storage")
     if found is None:
         raise LookupError("OpenProgram's MCP client isn't loaded")

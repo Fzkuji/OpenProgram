@@ -125,3 +125,31 @@ test("refusing when a hook gives no answer is offered for a rule too, and not wh
   assert.deepEqual(state.hooks["turn.stop"], [{ command: "tests" }]);
   await view.unmount();
 });
+
+test("a rule is not saved for an event that reads no answer, and refusing goes with such an event", async () => {
+  const state = server({
+    "tool.before": [{ type: "prompt", prompt: "no deletions" }, { command: "guard", fail_closed: true }],
+  });
+  const view = await render(h(HooksSettings));
+  await view.act(settle);
+  const dialog = () => view.container.querySelector('[role="dialog"]');
+  const save = () => view.act(async () => {
+    view.container.querySelector("form").dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true }));
+    await settle(); await settle(); await settle();
+  });
+  await press(view, "Edit no deletions");
+  await press(view, "When a reply fails (StopFailure)");
+  assert.match(dialog().querySelector('[role="alert"]').textContent, /a rule would not be checked/);
+  assert.equal(button(view, "Save").disabled, true);
+  await save();
+  assert.equal(state.hooks["tool.before"][0].prompt, "no deletions", "nothing was saved");
+  await press(view, "Before a message is answered (UserPromptSubmit)");
+  assert.equal(dialog().querySelector('[role="alert"]'), null);
+  await save();
+  assert.deepEqual(state.hooks["turn.before"], [{ type: "prompt", prompt: "no deletions" }]);
+  await press(view, "Edit guard");
+  await press(view, "When a reply fails (StopFailure)");
+  await save();
+  assert.deepEqual(state.hooks["turn.failed"], [{ command: "guard" }]);
+  await view.unmount();
+});

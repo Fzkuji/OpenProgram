@@ -14,6 +14,7 @@ import zipfile
 import pytest
 
 from openprogram.extensions.skills import loader
+from openprogram.programs.tools.files import _office
 from openprogram.programs.tools.files._office import read_office
 
 ROOT = Path(__file__).resolve().parents[4]
@@ -107,6 +108,22 @@ def test_changes_links_tables_notes_and_comments_of_a_document(tmp_path):
     assert "See [this](https://example.com/x) new[^2][comment 0]" in text and "struck out" not in text
     assert "| Wide |  |" in text and "| a\\|b | c |" in text
     assert "[^2]: A note" in text and "[comment 0] Ann: Why?" in text and "tracked changes" in text
+
+
+def test_a_document_cannot_ask_for_more_memory_than_it_holds(tmp_path, monkeypatch):
+    """A cell over two thousand million columns, and a list that starts there with letters."""
+    widths = []
+    lines = _office._table_lines
+    monkeypatch.setattr(_office, "_table_lines", lambda rows: widths.append(max(map(len, rows))) or lines(rows))
+    cell = '<w:tc><w:tcPr><w:gridSpan w:val="{}"/></w:tcPr><w:p><w:r><w:t>Wide</w:t></w:r></w:p></w:tc>'
+    level = ('<w:abstractNum w:abstractNumId="7"><w:lvl w:ilvl="0"><w:start w:val="{}"/><w:numFmt w:val="lowerLetter"/>'
+             '<w:lvlText w:val="%1."/></w:lvl></w:abstractNum><w:num w:numId="3"><w:abstractNumId w:val="7"/></w:num>')
+    # Large enough to be seen, and small enough for a computer that does build it.
+    path = document(tmp_path, f"<w:tbl><w:tr>{cell.format(100_000)}{cell.format(-5)}</w:tr></w:tbl>"
+                    + paragraph("Item", '<w:numPr><w:ilvl w:val="0"/><w:numId w:val="3"/></w:numPr>'),
+                    numbering=level.format(1_000_000))
+    text = read_file(path)
+    assert widths == [64] and "1000000. Item" in text
 
 
 def test_a_long_paragraph_is_continued_and_a_document_is_read_in_pages(tmp_path):

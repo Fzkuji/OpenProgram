@@ -10,7 +10,7 @@ installLoader({
   replace: {
     "/lib/execution/web-preview.ts": `
       const api = globalThis.previewApi;
-      export const stopWithDraft = (key) => { api.followed = key; };
+      export const stopWithDraft = (key, left = false) => { api.followed = key; api.left = left; };
       export const followKeptDrafts = () => {};
       export const previewErrorText = (failure) => failure.message;
       export const readWebPreviews = async (_id, find) => ({ previews: api.previews, ...(find ? { found: api.found } : {}) });
@@ -94,6 +94,21 @@ test("a chat that was not sent yet previews the project picked for it", async ()
     assert.deepEqual([api.asked.id, api.asked.projectId], ["local_1", "p1"]);
     assert.equal(api.followed, "local_1", "its server stops when the chat is discarded");
   } finally { await view.unmount(); globalThis.boundChat = { sessionId: "chat", chatKey: "chat" }; }
+});
+
+test("a draft that is left before its server's start is answered is followed all the same", async () => {
+  let answer;
+  globalThis.boundChat = { sessionId: null, chatKey: "local_1" };
+  Object.assign(api, { found: [dev], previews: [], next: running, started: [], followed: null, held: new Promise((done) => { answer = done; }) });
+  const view = await render(h(PreviewChip));
+  try {
+    await view.act(async () => { button(view, "npm run dev").click(); await wait(); });
+    assert.equal(api.followed, null);
+    await view.unmount();
+    answer();
+    await wait();
+    assert.deepEqual([api.followed, api.left], ["local_1", true]);
+  } finally { api.held = null; globalThis.boundChat = { sessionId: "chat", chatKey: "chat" }; }
 });
 
 test("an answer that comes after a switch does not reach the next chat's menu", async () => {

@@ -985,11 +985,12 @@ export const REPL: React.FC<REPLProps> = ({
   ) : panel ? (
     <PanelHost
       panel={panel} client={client} sessionId={conversationId} say={pushSystem} close={closePanel} write={setPromptDraft}
-      reload={() => {
+      giveBack={message => queue.giveBack([{ id: randomLocalId(), ...message }])}
+      reload={notice => {
         // An answer can come after another conversation was opened.
         if (selectedId.current !== conversationId) return;
         transcript.leave();
-        reads.reload();
+        reads.reload(notice);
       }}
     />
   ) : null;

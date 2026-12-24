@@ -178,6 +178,10 @@ _EXAMPLE = re.compile(r"example|placeholder|change[_-]?me|replace|your[_-]|redac
 _REFERENCE = re.compile(r"\$[{(]|\{\{|%\(|%[sd]\b|\$env:|^\$|^\.{1,2}/|^~/|^[A-Za-z]:[\\/]|://|\\[dwsDWSbnux]")
 # First characters of a path, a reference or a template, which a random value can have too (_refers).
 _LEADS = "/@&~<([{"
+# What a chosen password has after such a character and no identifier, path or sum has;
+# and an address's query or coded character, which has it too.
+_CHOSEN = re.compile(r"[!@#$%^&*?~]")
+_ADDRESS_PART = re.compile(r"[/\\]|\?\w+=|%[0-9A-Fa-f]{2}")
 _CLOSING = {"<": ">", "(": ")", "[": "]", "{": "}"}
 _CODE = re.compile(r"[(){}\[\]<>|]")
 _PIECES = re.compile(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])|\d+")
@@ -198,15 +202,19 @@ def _looks_random(value: str) -> bool:
     return digits > 1 and not re.search(r"[-_./:]", value)
 
 
-def _refers(value: str) -> bool:
+def _refers(value: str, *, password: bool = False) -> bool:
     """Whether ``value`` is a path, a reference or a template by its first
     character: ``/etc/key1.pem``, ``@param2``, ``&buffer1``, ``<token-1>``. A
     random value that begins with one (Base64 has the slash) has no word
-    between its separators and nothing that closes its bracket."""
+    between its separators and nothing that closes its bracket. Under the name
+    of a password, ``@Summer2024!`` is one a person chose."""
     if value[:1] not in _LEADS:
         return False
     if _CLOSING.get(value[0], "\0") in value:
         return True
+    if (password and not _ADDRESS_PART.search(value, 1) and any(map(str.isdigit, value))
+            and _CHOSEN.search(value, 0 if value[0] == "~" else 1)):
+        return False
     parts = [part for part in re.split(r"[/.\\_:-]", value[1:]) if part]
     letters = [piece for piece in _PIECES.findall(value) if not piece.isdigit()]
     return (any(re.fullmatch(r"[A-Za-z]?[a-z]{2,}|[A-Z]{3,}|v\d+", part) for part in parts)
@@ -220,7 +228,7 @@ def _assigned(value: str, *, quoted: bool, password: bool) -> str:
     else:
         value = re.split(r"&\w+=|\\[nrt]|\\?$", value, maxsplit=1)[0].rstrip(")]}>.")
     if (len(value) < 8 or any(char.isspace() for char in value) or _EXAMPLE.search(value)
-            or _REFERENCE.search(value) or _refers(value) or not quoted and _CODE.search(value)):
+            or _REFERENCE.search(value) or _refers(value, password=password) or not quoted and _CODE.search(value)):
         return ""
     if value[-1] in "-_" and len(value) < 20:
         return ""  # an issuer's prefix alone, as code compares with

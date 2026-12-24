@@ -63,7 +63,12 @@ _WEB_PACKAGES = frozenset({
 #: Scripts of a server that neither reads PORT nor moves to a free port when it has nobody to ask: it takes
 #: ``--port``. Of more than one command in a script nobody can tell which gets the arguments.
 _NEEDS_PORT_OPTION = re.compile(
-    r"ng\s+serve|gatsby\s+develop|docusaurus\s+start|storybook\s+dev|start-storybook|next\b.*\s(?:-p|--port)\b")
+    r"ng\s+serve|gatsby\s+develop|docusaurus\s+start|storybook\s+dev|start-storybook|next\b.*\s(?:-p(?:\d|\b)|--port\b)"
+    r"|\bPORT=\d.*\bnext\b")
+#: A script that sets PORT itself, over the one it is given.
+_SETS_PORT = re.compile(r"\bPORT=\d")
+#: Programs of ``_SERVERS`` that serve on PORT and move to no other port when it is taken.
+_ONLY_ON_PORT = re.compile(r"\bnext\b|react-scripts\s+start")
 _SEVERAL_COMMANDS = re.compile(r"[&|;<>]")
 _PORT_IN_SCRIPT = re.compile(r"(?:--port[= ]|(?:^|\s)-p[= ]?|\bPORT=)(\d{2,5})\b")
 _URL = re.compile(
@@ -181,7 +186,7 @@ def _node(folder: Path, root: Path, label: str) -> list[Found]:
         script = scripts.get(name)
         if not isinstance(script, str) or not script.strip():
             continue
-        port = next((default for pattern, default in _SERVERS if re.search(pattern, script)), None)
+        port = known = next((default for pattern, default in _SERVERS if re.search(pattern, script)), None)
         if port is None:
             if not needs & _WEB_PACKAGES or re.search(r"\belectron\b", script):
                 continue
@@ -190,14 +195,15 @@ def _node(folder: Path, root: Path, label: str) -> list[Found]:
         manager = _package_manager(folder, root)
         # npm keeps for itself what stands before a ``--``; the others pass everything on.
         option = " -- --port " if manager == "npm" else " --port "
+        if not _NEEDS_PORT_OPTION.search(script) or _SEVERAL_COMMANDS.search(script):
+            option = ""
+        fixed = not option and _SETS_PORT.search(script) and (known is None or _ONLY_ON_PORT.search(script))
         installed = not needs or any((place / "node_modules").is_dir() or (place / ".pnp.cjs").is_file()
                                      for place in _within(folder, root))
         return [Found(name=f"{label}: {name}" if label else name, command=f"{_program(manager)} run {name}",
                       folder=str(folder), port=port, install="" if installed else f"{_program(manager)} install",
                       install_from="" if installed else "package.json",
-                      port_option=option if _NEEDS_PORT_OPTION.search(script)
-                      and not _SEVERAL_COMMANDS.search(script) else "",
-                      source="package.json")]
+                      port_option=option, auto_port=False if fixed else None, source="package.json")]
     return []
 
 

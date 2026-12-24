@@ -8,7 +8,7 @@
  * Each panel opens as a page of its own.
  */
 
-import { useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { Copy, Link2, Pencil, Pin, PinOff, type LucideIcon } from "lucide-react";
 import { Block, BlockTitle, Button, List, ListButton, ListItem, Navbar, Page, Segmented } from "framework7-react";
 
@@ -17,6 +17,7 @@ import { useSessionActions } from "@/components/chat/pane/session-actions-menu";
 import { AgentMark } from "@/components/chat/top-bar/chips/model-mark";
 import { shellPart } from "@/components/shell-part";
 import { SolarIcon, type SolarIconName } from "@/components/solar-icons";
+import { Button as PlainButton } from "@/components/ui/button";
 import { displayTitle, type LegacyConv } from "@/components/sidebar/sessions/helpers";
 import { addToDraft } from "@/lib/chat/add-to-draft";
 import { autoRenameSession } from "@/lib/chat/session-auto-rename";
@@ -26,6 +27,7 @@ import { useTranslation } from "@/lib/i18n";
 import { useSessionStore } from "@/lib/session-store";
 import { findMachine, machineKeepsFiles, projectFilesReadable, projectFolderHere, projectMachineId, useMachines } from "@/lib/machines/store";
 import { agentName } from "@/lib/models/harnesses";
+import { onReconnected } from "@/lib/net/ws/change-bus";
 import { wsRequest } from "@/lib/net/ws/ws-request";
 import { setSessionTranscriptView, type TranscriptView } from "@/lib/prefs/transcript-view";
 
@@ -73,24 +75,40 @@ function Tile({ icon: Icon, label, onClick }: { icon: LucideIcon; label: string;
   );
 }
 
-interface FolderGit { is_repo: boolean; root?: string; branch?: string | null; changes?: { insertions: number; deletions: number } }
+interface FolderGit { is_repo: boolean; error?: string; code?: string; root?: string; branch?: string | null; changes?: { insertions: number; deletions: number } }
 
 /** The folder's uncommitted lines, for the Changes row, and its branch (the
- *  git chip's light read); null outside a repository, undefined until read. */
+ *  git chip's light read); `git` is null outside a repository, undefined until
+ *  read. `unread`: no answer came yet, and `again` asks once more. */
 function useFolderGit(path: string | undefined, machineId: string | undefined) {
-  const [git, setGit] = useState<{ path: string; status: FolderGit } | null>(null);
-  useEffect(() => {
+  const folder = path ? `${machineId ?? ""}\u0000${path}` : "";
+  const [answer, setAnswer] = useState<{ folder: string; status: FolderGit | null } | null>(null);
+  const [reading, setReading] = useState(false);
+  const newest = useRef(0);
+  const read = useCallback(async () => {
     if (!path) return;
-    let live = true;
-    const read = () => void wsRequest<{ path: string; status: FolderGit }>(
+    const mine = ++newest.current;
+    const data = await wsRequest<{ path: string; status: FolderGit }>(
       "git_folder_status", { path, ...(machineId ? { machine_id: machineId } : {}) }, "git_folder_status",
-    ).then((data) => { if (live && data?.status) setGit({ path, status: data.status }); });
-    read();
-    window.addEventListener("op:git-changed", read);
-    return () => { live = false; window.removeEventListener("op:git-changed", read); };
-  }, [path, machineId]);
-  if (!git || git.path !== path) return undefined;
-  return git.status.is_repo ? git.status : null;
+    );
+    if (mine !== newest.current) return;
+    setReading(false);
+    // A git that did not finish says nothing about the folder: what was read before stays.
+    const status = data?.status && !(data.status.is_repo && data.status.error && !data.status.code) ? data.status : null;
+    setAnswer((before) => (!status && before?.folder === folder && before.status ? before : { folder, status }));
+  }, [path, machineId, folder]);
+  useEffect(() => {
+    void read();
+    const again = () => void read();
+    window.addEventListener("op:git-changed", again);
+    const off = onReconnected(again);
+    return () => { newest.current += 1; window.removeEventListener("op:git-changed", again); off(); };
+  }, [read]);
+  const status = answer && answer.folder === folder ? answer.status : undefined;
+  return {
+    git: status ? (status.is_repo ? status : null) : undefined,
+    unread: status === null, reading, again: () => { setReading(true); void read(); },
+  };
 }
 
 const PullsTitle = ({ className, children }: { className?: string; children: ReactNode }) => <h2 className={`text-fs-md font-medium ${className ?? ""}`}>{children}</h2>;
@@ -133,7 +151,7 @@ export function PhoneDetails({ sessionId, page }: { sessionId: string; page: Det
   const machineId = projectMachineId(project);
   const gitMachine = useMachines((s) => (!folderHere && machineKeepsFiles(findMachine(s.items, machineId)) ? machineId : undefined));
   const gitReadable = folderHere || !!gitMachine;
-  const git = useFolderGit((page && page !== "pulls") || !gitReadable ? undefined : project?.path, gitMachine);
+  const { git, unread, reading, again } = useFolderGit((page && page !== "pulls") || !gitReadable ? undefined : project?.path, gitMachine);
   const lines = git?.changes && (git.changes.insertions || git.changes.deletions) ? git.changes : null;
 
   if (page) {
@@ -162,7 +180,17 @@ export function PhoneDetails({ sessionId, page }: { sessionId: string; page: Det
             !project?.path || !gitReadable ? (
               <p className="phone-details-empty">{text("This chat has no project folder whose Git can be read", "这个对话没有可以读取 Git 的项目文件夹")}</p>
             ) : git ? <PullsPage path={project.path} machineId={gitMachine} git={git} sessionId={sessionId} />
-              : git === null ? <p className="phone-details-empty">{text("This folder is not in a Git repository", "此文件夹不在 Git 仓库中")}</p> : PENDING_PANE
+              : git === null ? <p className="phone-details-empty">{text("This folder is not in a Git repository", "此文件夹不在 Git 仓库中")}</p>
+                : unread ? (
+                  <div className="phone-details-empty flex flex-col items-center gap-3">
+                    <p role="alert">{gitMachine
+                      ? text("The folder's Git did not answer. The machine may be off or out of reach.", "这个文件夹的 Git 没有响应，机器可能已关机或无法连接。")
+                      : text("The folder's Git did not answer.", "这个文件夹的 Git 没有响应。")}</p>
+                    <PlainButton variant="elevated" disabled={reading} onClick={again}>
+                      {reading ? text("Trying…", "正在重试…") : text("Try again", "重试")}
+                    </PlainButton>
+                  </div>
+                ) : PENDING_PANE
           ) : null}
           {page === "files" ? (
             !project?.id ? (

@@ -1,6 +1,6 @@
 /** JSON requests of the terminal's panels to the Worker, and reading again when it says something changed. */
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { backendBase, backendFetch } from './backend.js';
+import { FETCH_LIMIT_MS, backendBase, backendFetch, backendRequest } from './backend.js';
 import type { BackendClient } from '../ws/client.js';
 
 const MAX_REASON = 300;
@@ -30,7 +30,7 @@ export async function workerJson<T>(
   const limit = AbortSignal.timeout(timeoutMs);
   let response: Response;
   try {
-    response = await backendFetch(`${backendBase()}${path}`, {
+    response = await (timeoutMs < FETCH_LIMIT_MS ? backendFetch : backendRequest)(`${backendBase()}${path}`, {
       method,
       signal: signal ? AbortSignal.any([signal, limit]) : limit,
       ...(body === undefined ? {} : { headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }),

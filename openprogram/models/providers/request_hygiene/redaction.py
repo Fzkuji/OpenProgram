@@ -711,12 +711,17 @@ def _session() -> str:
     return getattr(request_context(), "session_id", None) or ""
 
 
+#: The usage kinds of the calls the gateway makes for an outside agent, whose name is the call's
+#: label: its turn, and the advisor's reading of it (``models/gateway/advisor.py``).
+_AGENT_CALLS = frozenset({"harness", "advisor"})
+
+
 def _gateway_agent() -> str:
     """The outside agent whose turn the model gateway makes this call for, or empty."""
     from ..usage_port import request_context
 
     here = request_context()
-    return str(getattr(here, "call_label", None) or "") if getattr(here, "call_kind", None) == "harness" else ""
+    return str(getattr(here, "call_label", None) or "") if getattr(here, "call_kind", None) in _AGENT_CALLS else ""
 
 
 def _session_field(session: str, name: str) -> Any:
@@ -869,12 +874,27 @@ def new_vault(*, agent: str = "") -> Vault:
     return Vault(emails=_setting("redact_emails", False), allowed=allowed, agent=agent)
 
 
+def hiding_rules() -> tuple[Any, ...]:
+    """What decides which values a request made here hides: the settings, the
+    user's own entries, and what the model may see. Two requests of one text
+    hide the same values when their rules are equal. Nothing is taken: an
+    allowance for one turn counts only for the turn that has it."""
+    from ..usage_port import request_context
+
+    if not redaction_enabled():
+        return ()
+    here = request_context()
+    once = hidden.shown_once(getattr(here, "session_id", None) or "", getattr(here, "execution_id", None) or "")
+    return _setting("redact_emails", False), choices.own_entries(), choices.allowed_digests(_project) | once
+
+
 __all__ = [
     "NOTE",
     "Vault",
     "collect_secrets",
     "fitted",
     "fitted_command",
+    "hiding_rules",
     "map_strings",
     "misnamed_placeholder",
     "new_vault",

@@ -233,10 +233,14 @@ def execute(
         before = prepare_bash_checkpoint(folder, worktree=current_worktree_path(), tool=NAME)
         if keeps_own_files(backend):
             note_unrecorded_changes("other_machine")
+        marked = getattr(backend, "marked", None)
+        shell_cmd, ending = marked(shell_cmd) if marked is not None else (shell_cmd, None)
         try:
             proc = backend.spawn(shell_cmd)
             stdout_text, _ = proc.communicate(input=code, timeout=timeout)
         except subprocess.TimeoutExpired as e:
+            elapsed = time.time() - started
+            still = ""
             try:
                 proc.kill()
                 proc.wait(timeout=5)
@@ -244,6 +248,12 @@ def execute(
                 # The process may have exited at the deadline; partial output is still returned.
                 _log.debug("timed-out code process not killed", exc_info=True)
             finally:
+                if ending is not None:
+                    # The end of the client does not end the program on its machine.
+                    from openprogram.host.processes.supervisor import end_on_machine
+
+                    if not end_on_machine(ending):
+                        still = "\nThe program could not be ended there and may still be running."
                 for stream in (getattr(proc, "stdin", None), getattr(proc, "stdout", None), getattr(proc, "stderr", None)):
                     if stream is not None:
                         try:
@@ -252,10 +262,9 @@ def execute(
                             pass
             partial = (e.stdout or "") if isinstance(e.stdout, str) \
                       else (e.stdout or b"").decode("utf-8", errors="replace")
-            elapsed = time.time() - started
             return ToolReturn(text=(
                 f"Error: timed out after {timeout:.1f}s "
-                f"(elapsed {elapsed:.1f}s) via {backend.backend_id}\n\n"
+                f"(elapsed {elapsed:.1f}s) via {backend.backend_id}{still}\n\n"
                 f"## stdout (partial)\n{partial[:4000]}"
             ), is_error=True)
         finally:

@@ -7,8 +7,8 @@ folders are created (a folder arrives as its files). A name that is taken is
 refused with ``EXISTS``; with ``replace=1`` the file that has it moves to the
 trash. ``POST /api/files/upload/check`` says beforehand which names are taken.
 
-The folder of a project in a WSL distribution or on an SSH host is on that
-machine. Each piece goes on to it as it arrives, through the machine's shell
+The folder of a project in a WSL distribution, on an SSH host or on a paired
+computer is on that machine. Each piece goes on to it as it arrives, through the machine's shell
 (``files.remote.incoming``), so the browser's progress is that of the whole
 way. A request that ends early leaves no part of the file in either place.
 """

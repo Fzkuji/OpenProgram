@@ -364,8 +364,14 @@ def register(agent_id: str) -> None:
 
 def unregister(agent_id: str) -> None:
     _READERS.pop(agent_id, None)
+    forget_readings(agent_id)
+
+
+def forget_readings(agent_id: str) -> None:
+    """Read the agent anew at the next question, on this computer and on every machine."""
     with _cache_lock:
-        _cache.pop(agent_id, None)
+        for key in [key for key in _cache if key.partition("@")[0] == agent_id]:
+            del _cache[key]
 
 
 for _agent_id in _ACP_AGENTS:

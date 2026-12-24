@@ -26,6 +26,7 @@ const REASONS_ZH: Record<string, string> = {
 /** Reasons that name something, and the answers of the MCP routes (routes/catalog/mcp.py) to a connection. */
 const PATTERNS_ZH: [RegExp, (...named: string[]) => string][] = [
   [/^the sign-in was not accepted \((.+)\)$/, (code) => `登录未被接受（${code}）`],
+  [/^the sign-in cannot be renewed now: (.+)$/, (why) => `现在无法续期登录：${why}`],
   [/^server '(.+)' already exists$/, (name) => `已有名为 ${name} 的服务器`],
   [/^server '(.+)' was (?:changed or )?removed while it connected$/, (name) => `连接过程中，服务器 ${name} 被更改或移除`],
   [/^the sign-in to '(.+)' was cancelled$/, (name) => `已取消登录 ${name}`],

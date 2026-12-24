@@ -282,7 +282,8 @@ export function useWsEvents(ctx: WsEventsCtx) {
   const ctxRef = useRef(ctx);
   ctxRef.current = ctx;
   const reads = useRef({
-    reload: () => {}, retire: () => {}, cancelRefresh: () => {},
+    /** Read the conversation again. `notice` is a line shown already, which the read would take away. */
+    reload: (_notice?: string) => {}, retire: () => {}, cancelRefresh: () => {},
     /** Read the turns before those held; false when there are none, or the read failed. */
     older: async (): Promise<boolean> => false,
   });
@@ -312,6 +313,8 @@ export function useWsEvents(ctx: WsEventsCtx) {
     ) => {
       if (c.turn.checkingOut || sessionId !== c.conversationId) return;
       if (mode === 'refresh' && (c.turn.waitingForView || c.holdRef.current)) mode = 'recover';
+      // The read this one replaces has not said it yet.
+      notice ??= check?.sessionId === sessionId ? check.notice : undefined;
       retire();
       const requestId = randomLocalId();
       // After a lost connection only what changed meanwhile is read.
@@ -430,9 +433,9 @@ export function useWsEvents(ctx: WsEventsCtx) {
       operationId = undefined;
       forgetPages();
     };
-    reads.current.reload = () => {
+    reads.current.reload = (notice) => {
       const c = ctxRef.current;
-      if (c.conversationId && client.getState() === 'connected') checkRun(c, c.conversationId);
+      if (c.conversationId && client.getState() === 'connected') checkRun(c, c.conversationId, notice);
     };
     reads.current.cancelRefresh = () => {
       if (check?.mode === 'refresh') retire();

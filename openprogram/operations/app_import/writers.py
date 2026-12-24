@@ -36,7 +36,7 @@ from openprogram.state.user import output_style
 from . import plugin_packages
 from .found import COMMAND, NEW, PRESENT, SKILL, TAKEN, UPDATE, Found, NotImported, PartlyImported
 from .journal import Journal, Run, backup_folder
-from .sources import fingerprint, skill_files
+from .sources import fingerprint, holds_own_work, skill_files
 
 UNDONE, KEPT, GONE = "undone", "kept", "gone"
 Undo = dict[str, Any]
@@ -363,7 +363,7 @@ class Skills(Slash):
         place = self._folder(undo["target"])
         if not place.is_dir():
             return GONE
-        if fingerprint(skill_files(place)) != undo["after"]:
+        if fingerprint(skill_files(place)) != undo["after"] or holds_own_work(place):
             return KEPT
         remove_tree(place)
         if undo["backup"]:
@@ -526,7 +526,7 @@ class Plugins(Copies):
         place = self._folder(name)
         if not place.is_dir():
             return GONE
-        if compute_directory_sha256(place) != undo["after"]:
+        if compute_directory_sha256(place) != undo["after"] or (place / ".git").exists():
             return KEPT
         was_on = name in loader._load_enabled()
         _unload(name)

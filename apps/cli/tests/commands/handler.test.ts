@@ -1,5 +1,6 @@
-import { afterEach, describe, it, expect, vi } from 'vitest';
+import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
 import { contextBreakdownText, handleSlash, INIT_PROMPT, SlashContext } from '../../src/commands/handler.js';
+import { longThroughFetch } from '../workerRoutes.js';
 
 const originalCwd = process.cwd();
 
@@ -20,6 +21,7 @@ const makeCtx = (overrides: Partial<SlashContext> = {}): SlashContext => ({
 });
 
 describe('handleSlash', () => {
+  beforeEach(longThroughFetch);
   afterEach(() => {
     process.chdir(originalCwd);
     vi.unstubAllGlobals();

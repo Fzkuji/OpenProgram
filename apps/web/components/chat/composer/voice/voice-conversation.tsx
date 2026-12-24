@@ -11,6 +11,7 @@ import { AudioLines, VolumeX, X } from "lucide-react";
 
 import { Button, buttonVariants } from "@/components/ui/button";
 import { HoverTip, TipBody } from "@/components/ui/tooltip";
+import { addToDraft } from "@/lib/chat/add-to-draft";
 import { openDecisionFor, sendWaitAnswer } from "@/lib/chat/decisions/answer-wait";
 import { useDecisionDrafts, type DecisionDraft } from "@/lib/chat/decisions/decision-drafts";
 import { useDecisionSubmissions } from "@/lib/chat/decisions/decision-submissions";
@@ -24,7 +25,7 @@ import {
 } from "@/lib/voice/conversation";
 import { useReadAloud } from "@/lib/voice/read-aloud";
 import type { RequestInfo, SpokenPick } from "@/lib/voice/spoken-request";
-import { addToDraft, type RunningSendMode, type SubmitPayload } from "../submit/use-chat-submit";
+import type { RunningSendMode, SubmitPayload } from "../submit/use-chat-submit";
 import { requestInfo } from "./request-info";
 import { toggleVoiceConversation } from "./toggle-voice";
 import styles from "./voice-conversation.module.css";

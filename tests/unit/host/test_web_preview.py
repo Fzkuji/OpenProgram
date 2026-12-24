@@ -169,6 +169,8 @@ def test_addresses_are_read_without_colours_and_in_a_form_a_browser_opens():
     ({"_config.yml": "", "Gemfile": ""}, " --port "),
     ({"package.json": {"scripts": {"start": "ng serve"}}}, " -- --port "),
     ({"package.json": {"scripts": {"dev": "next dev -p 4100"}}, "yarn.lock": ""}, " --port "),
+    ({"package.json": {"scripts": {"dev": "next dev -p4100"}}}, " -- --port "),
+    ({"package.json": {"scripts": {"dev": "cross-env PORT=4100 next dev"}}}, " -- --port "),
     # These read PORT or move to a free port themselves.
     ({"package.json": {"scripts": {"dev": "next dev"}}}, ""),
     ({"package.json": {"scripts": {"dev": "vite"}}}, ""),
@@ -179,6 +181,17 @@ def test_how_a_server_is_told_its_port(tmp_path, files, option):
     for name, text in files.items():
         write(tmp_path / name, text)
     assert web_preview.detect(tmp_path)[0].port_option == option
+
+
+@pytest.mark.parametrize("script, allowed", [
+    ("PORT=4100 node server.js", False), ("cross-env PORT=4100 react-scripts start", False),
+    ("node server.js", None), ("PORT=4100 next dev", None),  # The second one takes --port.
+    ("PORT=4100 vite", None),  # It moves to a free port itself.
+])
+def test_a_script_that_sets_its_port_allows_no_other(tmp_path, script, allowed):
+    """Another port would never reach the server, which then says only that its address is in use."""
+    write(tmp_path / "package.json", {"scripts": {"dev": script}, "dependencies": {"express": "5"}})
+    assert web_preview.detect(tmp_path)[0].auto_port is allowed
 
 
 def test_windows_powershell_has_no_double_ampersand(monkeypatch):

@@ -344,6 +344,12 @@ def once_digests(session: str, execution: str) -> frozenset[str]:
     return now
 
 
+def shown_once(session: str, execution: str) -> frozenset[str]:
+    """The allowances the turn ``execution`` has taken; none is taken or ended here."""
+    with _lock:
+        return frozenset(digest for digest, bound in _once.get(session, {}).items() if execution and bound == execution)
+
+
 def once_of(session: str) -> frozenset[str]:
     """What is allowed for the running or the next reply; an allowance whose turn ended is over."""
     from openprogram.state.facts.execution import turn_running
@@ -413,5 +419,5 @@ def summary(days: int = 30) -> dict[str, Any]:
 
 __all__ = [
     "AGENT", "KEPT_DAYS", "TOPIC", "allow_once", "end_once", "find", "flush", "forget_kept", "forget_session", "kept", "kept_values",
-    "note", "once_digests", "once_of", "recent", "session_rows", "still_used", "summary", "tell",
+    "note", "once_digests", "once_of", "recent", "session_rows", "shown_once", "still_used", "summary", "tell",
 ]

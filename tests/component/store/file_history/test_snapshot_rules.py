@@ -309,15 +309,26 @@ def test_a_moved_file_goes_back_and_a_new_one_goes_away_only_when_asked(store, p
     assert _files(project) == {"old/a.txt": b"moved", "new/b.txt": text + b"and more\n", "made.txt": b"made"}
 
 
-def test_a_name_changed_only_in_case_is_the_same_file(store, project):  # noqa: F811
+def test_a_name_changed_only_in_case_is_the_same_file(store, project, monkeypatch):  # noqa: F811
+    from openprogram.state.store.snapshot.project_snapshots.store import ProjectSnapshots
     _put(project, {"Read.me": b"one", "Same.txt": b"same"})
     if not (project / "read.ME").exists():
         pytest.skip("the disk tells names apart by case")
+    pair, compared, gone_through = ProjectSnapshots._same_files, [], []
+
+    class Pairs(dict):
+        def values(self):
+            gone_through.append(1)
+            return super().values()
+    monkeypatch.setattr(ProjectSnapshots, "_same_files",
+                        lambda *a: compared.append(1) or Pairs(pair(*a)))
     with _turn(store, "u1", "a1", "ROOT"):
         _command(project, lambda: (os.rename(project / "Read.me", project / "READ.me"),
                                    os.rename(project / "Same.txt", project / "SAME.txt"),
                                    _put(project, {"READ.me": b"two"})))
     assert _observed(plan_rewind("s", "u1")) == {"READ.me": "restore"}
+    # Once a comparison, not once a file: a renamed folder can hold thousands.
+    assert compared and len(gone_through) == len(compared)
 
 
 def test_the_read_only_mark_and_empty_folders_come_back(store, project):  # noqa: F811

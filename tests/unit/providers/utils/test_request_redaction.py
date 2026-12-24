@@ -200,8 +200,23 @@ def test_a_first_character_or_a_bracket_does_not_show_a_random_value(text: str, 
     assert secret_values(text) == ([value] if value else [])
 
 
+@pytest.mark.parametrize(("text", "value"), [
+    ("DB_PASSWORD=@Summer2024!", "@Summer2024!"), ("DB_PASSWORD=&Sunshine42!", "&Sunshine42!"),
+    ('password: "@Welcome2024!"', "@Welcome2024!"), ('password: "~Welcome2024"', "~Welcome2024"),
+    ('{"password": "/Welcome2024!"}', "/Welcome2024!"), ("postgres://u:&Summer24!@h/db", "&Summer24!"),
+    ('password: "(Summer2024!"', "(Summer2024!"),
+    # Paths, references, addresses and sums; and a name that is not a password's.
+    ("password = @param2024", ""), ("password=&buffer12", ""), ("password = &buffer1+16", ""),
+    ("password: <token-12!>", ""), ("password: /run/secrets/db1!", ""), ('password: "/reset2024?step=1"', ""),
+    ('password: "/reset%202024"', ""), ('token: "@Welcome2024!"', ""),
+])
+def test_a_chosen_password_is_found_behind_the_first_character_of_a_reference(text: str, value: str) -> None:
+    assert secret_values(text) == ([value] if value else [])
+
+
 def test_a_secret_argument_is_known_by_its_name() -> None:
     assert field_secret("dbPassword", "Summer2024!") == "Summer2024!"
+    assert field_secret("password", "@Welcome2024!") == "@Welcome2024!"
     assert field_secret("api_key", "k3jf9dkq2mz8") == "k3jf9dkq2mz8"
     assert field_secret("old_string", "k3jf9dkq2mz8") == "" and field_secret("password", "required") == ""
 
@@ -462,7 +477,7 @@ def test_an_agent_of_the_gateway_gets_no_value_of_another_one_or_of_a_conversati
     assert Vault(agent="codex").restore(text) == f"{own} {TOKEN}"
     assert Vault(agent="pi").restore(text) == text
     # The provider call the gateway makes for an agent's turn is the agent's as well.
-    for kind, seen in (("harness", f"{own} {TOKEN}"), ("chat", f"{KEY} {codex}")):
+    for kind, seen in (("harness", f"{own} {TOKEN}"), ("advisor", f"{own} {TOKEN}"), ("chat", f"{KEY} {codex}")):
         monkeypatch.setitem(usage_port._providers, "request_context",
                             lambda _=None, kind=kind: SimpleNamespace(call_kind=kind, call_label="codex"))
         _, vault = redaction.prepared(Context(messages=[UserMessage(content=text, timestamp=1)]))

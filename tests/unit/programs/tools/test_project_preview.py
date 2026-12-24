@@ -109,21 +109,29 @@ def rules(project, monkeypatch):
 
 @pytest.mark.parametrize("kind", ["deny", "ask"])
 def test_a_website_the_rules_keep_from_the_agent_is_not_shown(rules, monkeypatch, kind):
+    from openprogram.runtime.permissions import site_rules
+
     driver = Redirecting([{"tab": "t1", "url": PREVIEW["url"]}])
     monkeypatch.setattr(services, "lookup", lambda name: SimpleNamespace(tabs=SimpleNamespace(driver=lambda: driver)))
     getattr(rules, kind).append("computer_use(domain:company.test)")
-    result = module._check(PREVIEW, "", "session")
+    with site_rules.decided(()):
+        result = module._check(PREVIEW, "", "session")
     assert result.is_error and "login.company.test" in result.text and "website" in result.text.lower()
     assert "the site's text" not in result.text and not result.images and "repeat this step" not in result.text
     assert [action for action, _ in driver.calls] == ["list_tabs", "reload"]
 
 
-def test_rules_for_other_websites_leave_the_preview_alone(rules, monkeypatch):
-    driver = Redirecting([{"tab": "t1", "url": PREVIEW["url"]}])
+@pytest.mark.parametrize("ask", ["localhost", "*"])
+@pytest.mark.parametrize("opened", ["a tab", "a new tab"])
+def test_rules_for_other_websites_leave_the_preview_alone(rules, monkeypatch, ask, opened):
+    from openprogram.runtime.permissions import site_rules
+
+    driver = Redirecting([{"tab": "t1", "url": PREVIEW["url"]}] if opened == "a tab" else [])
     monkeypatch.setattr(services, "lookup", lambda name: SimpleNamespace(tabs=SimpleNamespace(driver=lambda: driver)))
     rules.deny.append("computer_use(domain:other.test)")
-    rules.ask.append("computer_use(domain:localhost)")  # The user let this server run.
-    result = module._look(PREVIEW, "", "session", reload=False)
+    rules.ask.append(f"computer_use(domain:{ask})")  # The user let this server run.
+    with site_rules.decided(()):  # As a call runs whose approval names no website.
+        result = module._look(PREVIEW, "", "session", reload=False)
     assert not result.is_error and "the site's text" in result.text and result.images == [b"png"]
 
 

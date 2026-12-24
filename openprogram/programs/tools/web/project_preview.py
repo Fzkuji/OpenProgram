@@ -216,10 +216,13 @@ def _seen(driver: Any, state: dict[str, Any], url: str, session: str, *, navigat
     from openprogram.runtime.agent.turns.request import get_turn_request
     from openprogram.runtime.permissions import site_rules
 
-    # The previewed server itself was started for the conversation: opening its pages asks nothing more.
-    gate = site_rules.gates("computer_use", session, get_turn_request())((site_rules.Site(state["url"]),))
+    turn = get_turn_request()
+    gate = site_rules.gates("computer_use", session, turn)(())
     if gate is not None:
-        gate = replace(gate, can_ask=False)  # This tool has no question about a website.
+        # The previewed server itself was started for the conversation: opening its pages asks nothing more, and
+        # this tool has no question about any other website.
+        own = {site_rules.host_of(state["url"])} if turn is not None else set()
+        gate = replace(gate, admitted=gate.admitted | own, can_ask=False)
 
     def run(action: str, args: dict[str, Any]) -> dict[str, Any]:
         if gate is not None:

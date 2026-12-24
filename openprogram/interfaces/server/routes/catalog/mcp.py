@@ -509,7 +509,7 @@ def _set_sign_in_aside(stored: MCPServerConfig, updated: MCPServerConfig) -> boo
     before, after = sign_in_identity(stored), sign_in_identity(updated)
     if before[0] == after[0] and (updated.auth_kind != "oauth" or before == after):
         return False
-    FileTokenStorage(stored.name).set_aside(*before)
+    FileTokenStorage(stored.name).set_aside(*before, moved_to=after)
     return True
 
 

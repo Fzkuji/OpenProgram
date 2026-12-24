@@ -4,7 +4,7 @@ import {
   cancelSignIn, connectServer, connectService, freeName, needsClient, needsToken, serverLine, serverText, serviceRequest, signInAgain, signInPage,
   type McpServer, type McpService,
 } from '../../src/commands/mcpConnect.js';
-import { workerRoutes } from '../workerRoutes.js';
+import { longThroughFetch, workerRoutes } from '../workerRoutes.js';
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -17,6 +17,7 @@ const PAGE = 'https://linear.app/oauth/authorize?state=x';
 describe('connectServer', () => {
   it('writes the sign-in page once while it waits, then how it ended', async () => {
     let finish!: (response: Response) => void;
+    longThroughFetch();
     const looks: string[] = [];
     vi.stubGlobal('fetch', vi.fn((address: string, init: RequestInit = {}) => {
       if (init.method === 'POST') return new Promise<Response>((resolve) => { finish = resolve; });
@@ -46,6 +47,7 @@ describe('connectServer', () => {
   });
 
   it('is cancelled by the Worker, which is said once', async () => {
+    longThroughFetch();
     let refuse!: (response: Response) => void;
     vi.stubGlobal('fetch', vi.fn((address: string, init: RequestInit = {}) => {
       if (init.method !== 'POST') return Promise.resolve(Response.json(server()));

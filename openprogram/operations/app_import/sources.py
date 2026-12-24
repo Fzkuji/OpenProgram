@@ -44,7 +44,8 @@ MAX_TEXT_BYTES = 1024 * 1024
 MEMORY_CHARS = 1500
 _IMPORT_LINE = re.compile(r"(?m)^[ \t]*@(\S+)[ \t]*$")
 #: Folders of a skill that hold no part of it.
-_NOT_COPIED = frozenset({".git", "node_modules", "__pycache__", ".venv", ".DS_Store"})
+_OWN_WORK = frozenset({".git", "node_modules", ".venv"})
+_NOT_COPIED = _OWN_WORK | {"__pycache__", ".DS_Store"}
 #: The key Cursor's editor keeps the User Rules under.
 _CURSOR_RULES = "aicontext.personalContext"
 
@@ -156,6 +157,12 @@ def skill_files(folder: Path) -> Optional[dict[str, bytes]]:
                 return None
             files[path.relative_to(folder).as_posix()] = path.read_bytes()
     return files
+
+
+def holds_own_work(folder: Path) -> bool:
+    """Whether a copied skill has something in it that was added here and that :func:`skill_files` leaves out: a
+    repository, an environment, installed packages. What the system or Python writes by itself does not count."""
+    return any(not _OWN_WORK.isdisjoint((*folders, *names)) for _root, folders, names in walk(folder))
 
 
 def clean_skill(files: dict[str, bytes]) -> tuple[dict[str, bytes], list[str]]:

@@ -110,6 +110,31 @@ def test_a_cache_that_was_not_kept_is_not_refreshed_again(sent):
     assert _turn("u2") is None
 
 
+def test_a_refresh_that_would_hide_other_values_is_not_sent(sent, monkeypatch):
+    """A value allowed for the turn alone is hidden again in a refresh: the provider has no cache of that
+    request, which says nothing about the model."""
+    from openprogram.state.facts import execution
+    from openprogram.state.secrets import choices, hidden
+    running = ["turn-1"]
+    monkeypatch.setitem(execution._providers, "current_execution_id", lambda *_: running[0])
+    monkeypatch.setattr(hidden, "_once", {})
+    hidden.allow_once("c", "digest")
+    assert hidden.once_digests("c", "turn-1") == {"digest"}
+    rest = _turn()
+    running[0] = None
+    assert rest is not None and cache_refresh._refresh(rest) is None
+    assert sent.requests == [] and not cache_refresh._not_kept
+    # An allowance the next turn takes changes nothing, and stays for that turn.
+    cache_refresh._waiting.clear()
+    hidden.end_once("c", "digest")
+    hidden.allow_once("c", "later")
+    rest = _turn("u2")
+    assert cache_refresh._refresh(rest) is not None and hidden.once_digests("c", "turn-2") == {"later"}
+    # The user hides a value of their own while the conversation rests.
+    monkeypatch.setattr(choices, "own_entries", lambda: (("hi", "mine"),))
+    assert cache_refresh._refresh(rest) is None and len(sent.requests) == 1
+
+
 def test_a_later_turn_a_late_wake_and_the_setting_end_it(sent, monkeypatch):
     rest = _turn()
     from dataclasses import replace

@@ -89,9 +89,21 @@ def _path() -> Path:
 
 
 def _read() -> dict[str, dict]:
+    """The records, to show; none while the file cannot be read."""
     try:
-        data = json.loads(_path().read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        return _stored(seconds=0.25)
+    except OSError:
+        return {}
+
+
+def _stored(*, seconds: float | None = None) -> dict[str, dict]:
+    """The records. Raises ``OSError`` when the file is there and cannot be read: whoever writes it from
+    what was read would otherwise drop the continuations of all other conversations."""
+    from openprogram.host._platform.filesystem import retry_sharing_violation
+    try:
+        # On Windows another program, such as a virus scanner, can hold the file for a moment.
+        data = json.loads(retry_sharing_violation(_path().read_bytes, seconds=seconds))
+    except (FileNotFoundError, ValueError):
         return {}
     records = data.get("records") if isinstance(data, dict) else None
     return {key: value for key, value in records.items() if isinstance(value, dict)} if isinstance(records, dict) else {}
@@ -103,7 +115,7 @@ def _change(reply_id: str, change) -> dict | None:
     from openprogram.host._platform.locking import advisory_lock
 
     with _lock, advisory_lock(_path().with_suffix(".lock")):
-        records = _read()
+        records = _stored()
         before = records.get(reply_id)
         after = change(dict(before) if before else None)
         if after == before:
@@ -493,7 +505,7 @@ def sweep(now: float | None = None) -> float | None:
     """Start what is due; the time of the next one, or None when nothing waits."""
     now = time.time() if now is None else now
     upcoming: list[float] = []
-    for reply_id, record in _read().items():
+    for reply_id, record in _stored().items():
         if record.get("state") != WAITING:
             continue
         if float(record.get("continues_at") or 0) > now:

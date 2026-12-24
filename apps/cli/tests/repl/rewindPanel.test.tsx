@@ -5,6 +5,11 @@ import { planLines, rewoundText } from '../../src/screens/repl/panels/RewindPane
 import { workerRoutes } from '../workerRoutes.js';
 import { interactive, output, screen, temporaryState } from './interactiveClient.js';
 
+/** The conversation as the Worker answers the read after a rewind. */
+const readAgain = (emit: (frame: object) => void) => emit({ type: 'session_loaded', data: {
+  id: 'selected', active_branch_id: null, run_active: false, run_seq: 0, messages: [{ id: 'u0', role: 'user', content: 'An earlier message' }],
+} });
+
 temporaryState();
 
 const points = [
@@ -29,9 +34,18 @@ it('says why there are no snapshots, who else worked there and what is in the wa
     'POST /api/chat/rewind_plan': ({ restore_observed }) => ({
       ...plan, observed: plan.observed.map((row) => ({ ...row, selected: restore_observed.includes(row.path) })),
     }),
-    'POST /api/chat/rewind': { status: 'committed', user_text: 'Tidy the scripts', restored_paths: ['/p/x', '/p/gone.txt'], skipped: [] },
+    'POST /api/chat/rewind': () => {
+      // The head moved: the conversation is read while the rewind still holds it.
+      emit({ type: 'transcript_update', data: {
+        session_id: 'selected', view: 'selected', previous: 1, revision: 2, stamp: 'record:2', changes: [{ kind: 'window_stale', head_id: 'u0', reason: 'branch' }],
+      } });
+      emit({ type: 'session_loaded', data: {
+        id: 'selected', active_branch_id: null, messages: [], run_active: true, run_seq: 0, run_task: { op_id: 'op', op_kind: 'rewind', msg_id: 'op' },
+      } });
+      return { status: 'committed', user_text: 'Tidy the scripts', restored_paths: ['/p/x', '/p/gone.txt'], skipped: [], errors: ['b.py is in use'] };
+    },
   });
-  const { view, sendText, messages } = interactive();
+  const { view, sendText, messages, emit } = interactive();
   try {
     await sendText('/rewind');
     await view.settle();
@@ -58,8 +72,16 @@ it('says why there are no snapshots, who else worked there and what is in the wa
       session_id: 'selected', msg_id: 'u2', plan_hash: 'h2', idempotency_key: 'k', mode: 'code_and_conversation', restore_observed: ['/p/gone.txt'],
     });
     expect(output(view)).toContain('2 files were put back');
-    expect(messages('load_session').length).toBe(reads + 1);
+    expect(messages('load_session').length).toBe(reads + 2);
     await vi.waitFor(() => expect(screen(view)).toContain('Tidy the scripts'));
+    // What it did is still said once the conversation was read again, by the read that the end of the operation asks for.
+    emit({ type: 'running_task_clear', data: { session_id: 'selected', msg_id: 'op', run_seq: 0 } });
+    expect(messages('load_session').length).toBe(reads + 3);
+    readAgain(emit);
+    await view.settle();
+    const after = screen(view);
+    expect(after).toMatch(/An earlier message.*2 files were put back\..*Some files were not restored: b\.py is in use.*\/rewind can undo this/);
+    expect(after.match(/2 files were put back/g)).toHaveLength(1);
   } finally { view.unmount(); }
 });
 
@@ -84,13 +106,57 @@ it('keeps the plan on screen when the Worker refuses, and says why', async () =>
   } finally { view.unmount(); }
 });
 
+/** Rewinds to the only message, whose stored text is `text`, with the image files the Worker has. */
+async function rewound(text: string, images: Record<string, Buffer>) {
+  const worker = workerRoutes({
+    'POST /api/chat/rewind_points': { points: [{ msg_id: 'u1', user_text: text }] },
+    'POST /api/chat/rewind_marks': { marks: [] },
+    'POST /api/chat/rewind_plan': { ...plan, has_changes: false, observed: [], no_snapshots: [], beside: [] },
+    'POST /api/chat/rewind': { status: 'committed', user_text: text },
+    'GET /api/file-raw': (_body, url) => {
+      const bytes = images[url.searchParams.get('path')!];
+      return bytes ? new Response(bytes) : { status: 404 };
+    },
+  });
+  const shown = interactive();
+  await shown.sendText('/rewind');
+  await shown.view.settle();
+  await shown.view.type(KEYS.enter);
+  await shown.view.settle();
+  await shown.view.type(KEYS.enter);
+  await vi.waitFor(() => expect(output(shown.view)).toContain('Rewound.'));
+  await shown.view.settle();
+  readAgain(shown.emit);
+  await shown.view.settle();
+  return { ...shown, worker };
+}
+
+it('puts the images of the message back as images, and says which could not be read', async () => {
+  const pasted = '[attachment: image-1.png (png, 1 KB, 10x10) @json "C:/chat/files/a.png"]';
+  const lost = '[attachment: gone.png (png, 1 KB) @json "C:/chat/files/gone.png"]';
+  const report = '[attachment: report.pdf (pdf, 3 KB) @json "C:/work/report.pdf"]';
+  const { view, chats, worker } = await rewound(`What is on ${pasted} and ${lost}, see ${report}?`, { 'C:/chat/files/a.png': Buffer.from('picture') });
+  try {
+    expect(worker.of('GET /api/file-raw')[0]?.query).toEqual({ path: 'C:/chat/files/a.png', session_id: 'selected' });
+    // The input is one line that shows its end.
+    expect(screen(view)).toMatch(/#1\] and \[attachment: gone\.png .*\], see \[PDF #2\]\?/);
+    expect(screen(view)).toContain('Not attached again, its place is in the text: gone.png');
+    await view.type(KEYS.enter);
+    await view.settle();
+    expect(chats()[0]).toMatchObject({
+      text: `What is on [attachment: image-1.png (png, 1 KB)] and ${lost}, see ${report}?`,
+      attachments: [{ type: 'image', filename: 'image-1.png', media_type: 'image/png', data: Buffer.from('picture').toString('base64') }],
+    });
+  } finally { view.unmount(); }
+});
+
 it('undoes the last rewind', async () => {
   const worker = workerRoutes({
     'POST /api/chat/rewind_points': { points: [] },
     'POST /api/chat/rewind_marks': { marks: [{ edge_id: 'e', variant: 'pending', available: true }] },
     'POST /api/chat/rewind_undo': { status: 'committed', marks: [] },
   });
-  const { view, sendText } = interactive();
+  const { view, sendText, emit } = interactive();
   try {
     await sendText('/rewind');
     await view.settle();
@@ -99,6 +165,9 @@ it('undoes the last rewind', async () => {
     await view.settle();
     expect(worker.of('POST /api/chat/rewind_undo')[0]?.body).toEqual({ session_id: 'selected', edge_id: 'e' });
     expect(output(view)).toContain('The rewind was undone');
+    readAgain(emit);
+    await view.settle();
+    expect(screen(view)).toMatch(/An earlier message.*The rewind was undone/);
   } finally { view.unmount(); }
 });
 

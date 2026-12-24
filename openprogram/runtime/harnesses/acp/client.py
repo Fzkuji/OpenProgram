@@ -298,10 +298,14 @@ def forget(agent_id: str) -> None:
 
 
 def forget_kept(agent_id: str) -> None:
-    """Drop what was kept of an agent whose command changed or that was removed."""
+    """Drop what was kept of an agent whose command changed or that was removed, here and on every machine."""
+    from openprogram.runtime.harnesses.models import forget_readings
     with _models_lock:
-        for file in (_cache_file(agent_id), _cache_file(f"{agent_id}.status")):
+        # The names of ``kept_as``: an agent's id has no "@".
+        for file in (_cache_file(agent_id), _cache_file(f"{agent_id}.status"),
+                     *_cache_file(agent_id).parent.glob(f"{agent_id}@*.json")):
             file.unlink(missing_ok=True)
+    forget_readings(agent_id)
 
 
 # -- sign-in ----------------------------------------------------------------
@@ -414,7 +418,6 @@ def check(agent_id: str, machine: Any = None) -> dict:
 
 def _read_from_session(server: AcpAgentServer) -> Optional[str]:
     """Read the models from a session that is deleted again; the sign-in it shows, if any."""
-    agent_id = server.kept_as
     cwd = _probe_dir() if server.machine is None else "/tmp"
     try:
         answer = server.request("session/new", {"cwd": cwd, "mcpServers": []}, timeout=120)
@@ -424,9 +427,9 @@ def _read_from_session(server: AcpAgentServer) -> Optional[str]:
         return "unauthenticated" if exc.code == AUTH_REQUIRED else None
     session_id = answer.get("sessionId") if isinstance(answer, dict) else None
     try:
-        rows = remember(agent_id, options_of(answer), new_session=True, images=server.takes_images)
+        rows = remember(server.kept_as, options_of(answer), new_session=True, images=server.takes_images)
         from openprogram.runtime.harnesses.models import remember_models
-        remember_models(agent_id, rows)
+        remember_models(server.agent.id, rows, server.machine)
         _announce()
     finally:
         if session_id:

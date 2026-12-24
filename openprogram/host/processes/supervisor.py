@@ -180,15 +180,17 @@ def _feed(stream, data: bytes) -> None:
         pass
 
 
-def _end_there(launch: dict) -> None:
-    """End a stopped command on the machine it runs on: the end of the client here does not reach it."""
+def end_on_machine(launch: dict) -> bool:
+    """End a stopped command on the machine it runs on: the end of the client here
+    does not reach it. ``launch`` is the one of ``Backend.marked``. Whether the
+    machine carried it out."""
     launch = dict(launch)
     script = launch.pop("_stdin", "")
     try:
-        subprocess.run(**launch, input=script.encode("utf-8"), stdout=subprocess.DEVNULL,
-                       stderr=subprocess.DEVNULL, timeout=END_THERE_SECONDS)
+        return subprocess.run(**launch, input=script.encode("utf-8"), stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL, timeout=END_THERE_SECONDS).returncode == 0
     except (OSError, subprocess.SubprocessError):
-        pass  # the machine does not answer; the command ends when it finds its connection gone
+        return False  # the machine does not answer; the command ends when it finds its connection gone
 
 
 def supervise(store_path: str, process_id: str, read_launch) -> None:
@@ -308,7 +310,7 @@ def supervise(store_path: str, process_id: str, read_launch) -> None:
 
         def end_there():
             if ending is not None and not endings:
-                endings.append(threading.Thread(target=_end_there, args=(ending,), daemon=True, name="end-there"))
+                endings.append(threading.Thread(target=end_on_machine, args=(ending,), daemon=True, name="end-there"))
                 endings[0].start()
 
         def begin_stop():

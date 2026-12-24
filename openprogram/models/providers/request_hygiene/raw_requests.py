@@ -309,6 +309,6 @@ def _block(head: list[str], event: Any) -> bytes:
 
 
 __all__ = [
-    "Events", "LEFT_OUT", "hide", "mapped", "protocol_of", "restored", "restored_bytes", "restored_json", "with_note",
+    "Events", "LEFT_OUT", "hide", "mapped", "restored", "restored_bytes", "restored_json", "with_note",
     "without_secrets",
 ]

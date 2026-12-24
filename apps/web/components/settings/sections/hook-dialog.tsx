@@ -40,7 +40,11 @@ export function HookDialog({ hook, onSave, onClose }: {
   const written = (entry[field] ?? "").trim();
   const set = (part: Partial<HookEntry>) => setEntry((now) => ({ ...now, ...part }));
   // An event another program or an application added is kept as it is.
-  const events = HOOK_EVENTS.some(({ id }) => id === event) ? HOOK_EVENTS : [...HOOK_EVENTS, about];
+  const listed = HOOK_EVENTS.some(({ id }) => id === event);
+  const events = listed ? HOOK_EVENTS : [...HOOK_EVENTS, about];
+  // Nothing reads an answer there, so a rule would never be asked for.
+  const unread = listed && !about.answers;
+  const idleRule = unread && kind === "prompt";
   const wrongSeconds = seconds.trim() !== "" && !/^[1-9]\d*$/.test(seconds.trim());
   const cursor = Boolean(entry.cursor_event);
 
@@ -53,7 +57,7 @@ export function HookDialog({ hook, onSave, onClose }: {
     if (seconds.trim()) clean.timeout = Number(seconds); else delete clean.timeout;
     if (!about.tool && !cursor) delete clean.if;
     for (const key of ["matcher", "if", "cwd"] as const) if (!String(clean[key] ?? "").trim()) delete clean[key];
-    if (about.resumes) delete clean.fail_closed;
+    if (about.resumes || unread) delete clean.fail_closed;
     for (const key of ["async", "fail_closed"] as const) if (!clean[key]) delete clean[key];
     setSaving(true);
     const why = await onSave({ event, entry: clean });
@@ -76,7 +80,7 @@ export function HookDialog({ hook, onSave, onClose }: {
         <form
           id="hook-form"
           className="flex min-h-0 flex-col gap-4 overflow-y-auto px-1 py-1"
-          onSubmit={(e) => { e.preventDefault(); if (written && !wrongSeconds && !saving) void save(); }}
+          onSubmit={(e) => { e.preventDefault(); if (written && !wrongSeconds && !idleRule && !saving) void save(); }}
         >
           <div className="flex flex-col gap-2">
             <Label>{text("Runs", "运行时机")}</Label>
@@ -104,9 +108,17 @@ export function HookDialog({ hook, onSave, onClose }: {
               options={[
                 { value: "command", label: text("A command on this computer", "这台电脑上的命令") },
                 ...(cursor ? [] : [{ value: "http", label: text("A web address the event is sent to", "接收事件的网址") }]),
-                ...(about.answers ? [{ value: "prompt", label: text("A rule a model decides by", "由模型判断的规则") }] : []),
+                ...(about.answers || kind === "prompt" ? [{ value: "prompt", label: text("A rule a model decides by", "由模型判断的规则") }] : []),
               ]}
             />
+            {idleRule ? (
+              <p role="alert" className="text-fs-xs text-destructive">
+                {text(
+                  "Nothing can be refused at this event, so a rule would not be checked. Choose another event, or a command or web address.",
+                  "这个时机不能拒绝任何操作，规则不会被检查。请选择其他时机，或改用命令或网址。",
+                )}
+              </p>
+            ) : null}
           </div>
           <div className="flex flex-col gap-2">
             <Label htmlFor="hook-text">
@@ -169,7 +181,7 @@ export function HookDialog({ hook, onSave, onClose }: {
         </form>
         <DialogFooter>
           <Button variant="ghost" onClick={onClose}>{text("Cancel", "取消")}</Button>
-          <Button type="submit" form="hook-form" disabled={!written || wrongSeconds || saving}>
+          <Button type="submit" form="hook-form" disabled={!written || wrongSeconds || idleRule || saving}>
             {saving ? text("Saving…", "正在保存…") : text("Save", "保存")}
           </Button>
         </DialogFooter>

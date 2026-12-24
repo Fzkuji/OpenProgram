@@ -1138,10 +1138,12 @@ def nested_commands(command: str) -> list[str]:
 
 def ascii_host(host: str) -> str:
     """``host`` in lower case, with each label in the ASCII form a browser shows (``xn--...``)."""
+    from openprogram.host.security.url_policy import ascii_hostname
+
     labels = []
     for label in host.strip().lower().rstrip(".").split("."):
         try:
-            labels.append(label.encode("idna").decode("ascii") if not label.isascii() else label)
+            labels.append(ascii_hostname(label) if not label.isascii() else label)
         except UnicodeError:
             labels.append(label)
     return ".".join(labels)

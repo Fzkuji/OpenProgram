@@ -147,8 +147,9 @@ def persist_assistant_message(
         # "Switched to Work: Personal hit its rate limit": the chat's line
         # over this reply, still there after a reload.
         assistant_msg["credential_notices"] = list(usage["credential_notices"])
-    if switch:
-        assistant_msg["model_switch"] = list(switch["tried"])
+    # A chosen model that failed in one round and wrote the reply in a later one is not among those passed over.
+    if switch and (passed := [item for item in switch["tried"] if item["model"] != switch["answered"]]):
+        assistant_msg["model_switch"] = passed
     if not external and (choice := getattr(req, "auto_choice", None)):
         from openprogram.models.listing.auto_model import answered_choice
         assistant_msg["auto_choice"] = answered_choice(choice, switch["answered"] if switch else None)

@@ -28,6 +28,7 @@ from typing import Any, Optional
 
 from openprogram.state.store.record.database import Damaged, Deleted, NeedsNewer
 from openprogram.state.store.record.record import conversations_root, open_record
+from openprogram.state.store.session.record_nodes import ROOT
 
 from .model import agent_of
 from .reading import Wanted
@@ -135,6 +136,14 @@ def is_deleted(store: Any, session_id: str) -> bool:
     return root is not None and marked(Path(root), session_id)
 
 
+def went_on_here(store: Any, session_id: str) -> bool:
+    """Whether a message or a reply of this conversation did not come from its source."""
+    pair = store._open(session_id)
+    return pair is not None and any(
+        node.id != ROOT and (node.metadata or {}).get("source") != "import"
+        for node in pair[0].newest("n.role<>'code'"))
+
+
 @contextmanager
 def runs_in(store: Any, session_id: str, provider: str, thread: Optional[str]) -> Iterator[None]:
     """One write of a conversation whose turn runs in the session ``thread`` of ``provider``'s agent: it is
@@ -164,4 +173,4 @@ def new_id(store: Any, agent: str, source_id: str, after: Optional[str] = None) 
     return session_id
 
 
-__all__ = ["Followed", "SPACE", "is_deleted", "key", "new_id", "runs_in", "session_id_for"]
+__all__ = ["Followed", "SPACE", "is_deleted", "key", "new_id", "runs_in", "session_id_for", "went_on_here"]

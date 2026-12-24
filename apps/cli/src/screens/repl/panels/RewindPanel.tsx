@@ -15,6 +15,8 @@ import { Picker, type PickerItem } from '../../../components/Picker.js';
 import { Box, Text } from '../../../runtime/index';
 import { useColors } from '../../../theme/ThemeProvider.js';
 import { MultiSelect } from '../../../ui/MultiSelect.js';
+import { messageAgain, type PendingAttachment } from '../../../utils/attachments.js';
+import { backendBase, backendFetch } from '../../../utils/backend.js';
 import { usePanelWidth } from '../../../utils/useTerminalWidth.js';
 import { errorText, plainText, useLoaded, workerJson, WorkerRequestError } from '../../../utils/workerApi.js';
 import { PanelNote, type PanelProps } from './panel.js';
@@ -25,9 +27,21 @@ const LONG_MS = 20 * 60_000;
 /** The first look at a file, written for the model alone. */
 const PREVIEW_BLOCK = /<attachment-preview[^>]*>[\s\S]*?<\/attachment-preview>/g;
 const LISTED_FILES = 4;
+const IMAGE_READ_MS = 20_000;
 
 const post = <T,>(action: string, body: object, signal?: AbortSignal) =>
   workerJson<T>(`/api/chat/${action}`, { method: 'POST', body, timeoutMs: LONG_MS, signal });
+
+/** The bytes of an image the conversation keeps, or null when they cannot be read. */
+async function keptImage(path: string, sessionId: string): Promise<Buffer | null> {
+  try {
+    const query = new URLSearchParams({ path, session_id: sessionId });
+    const answer = await backendFetch(`${backendBase()}/api/file-raw?${query}`, { signal: AbortSignal.timeout(IMAGE_READ_MS) });
+    return answer.ok ? Buffer.from(await answer.arrayBuffer()) : null;
+  } catch {
+    return null;
+  }
+}
 
 function pointLabel(point: RewindPoint): string {
   const { mentions, text } = extractAttachmentMentions((point.user_text || point.summary || '').replace(PREVIEW_BLOCK, ''));
@@ -79,9 +93,11 @@ function failureText(error: unknown): string {
     ? blockingText(blocking, inEnglish) : applyErrorText(error.status, error.message, inEnglish, status);
 }
 
-interface Props extends PanelProps { sessionId: string; write: (text: string) => void; reload: () => void }
+export type GivesBack = (message: { text: string; attachments: PendingAttachment[] }) => void;
+export type Reloads = (notice?: string) => void;
+interface Props extends PanelProps { sessionId: string; giveBack: GivesBack; reload: Reloads }
 
-export function RewindPanel({ sessionId, say, close, write, reload }: Props) {
+export function RewindPanel({ sessionId, say, close, giveBack, reload }: Props) {
   const { data, error, loading, reload: again } = useLoaded(async (signal) => {
     const body = { session_id: sessionId };
     const [{ points }, { marks }] = await Promise.all([
@@ -97,7 +113,7 @@ export function RewindPanel({ sessionId, say, close, write, reload }: Props) {
   if (chosen) {
     return (
       <OnePoint
-        {...{ sessionId, say, close, write, reload }}
+        {...{ sessionId, say, close, giveBack, reload }}
         point={chosen}
         back={() => { setChosen(null); again(); }}
       />
@@ -115,9 +131,10 @@ export function RewindPanel({ sessionId, say, close, write, reload }: Props) {
     const action = one.variant === 'forward' ? 'redo' : 'undo';
     setSwitching(true);
     post(`rewind_${action}`, { session_id: sessionId, edge_id: one.edge_id }).then(() => {
-      say(action === 'undo' ? 'The rewind was undone. Files stay as they are.' : 'Rewound again. Files stay as they are.');
+      const done = action === 'undo' ? 'The rewind was undone. Files stay as they are.' : 'Rewound again. Files stay as they are.';
+      say(done);
       if (isOpen.current) close();
-      reload();
+      reload(done);
     }, (failure) => {
       say(failure instanceof WorkerRequestError && failure.status === 409 && failure.message
         ? failure.message : refusalText(action, undefined, inEnglish)!);
@@ -147,7 +164,7 @@ export function RewindPanel({ sessionId, say, close, write, reload }: Props) {
   );
 }
 
-function OnePoint({ sessionId, point, say, close, write, reload, back }: Omit<Props, 'client'> & { point: RewindPoint; back: () => void }) {
+function OnePoint({ sessionId, point, say, close, giveBack, reload, back }: Omit<Props, 'client'> & { point: RewindPoint; back: () => void }) {
   const [plan, setPlan] = useState<RewindPlan | null>(null);
   /** The files that commands changed and the user wants back too. */
   const [asked, setAsked] = useState<string[]>([]);
@@ -191,20 +208,26 @@ function OnePoint({ sessionId, point, say, close, write, reload, back }: Omit<Pr
     post<RewindResult & { restored_paths?: string[] }>('rewind', {
       session_id: sessionId, msg_id: point.msg_id, plan_hash: plan.plan_hashes?.[mode], idempotency_key: plan.idempotency_key, mode,
       restore_observed: asked,
-    }).then((result) => {
-      const message = (result.user_text || point.user_text || '').replace(PREVIEW_BLOCK, '').trim();
-      say(rewoundText(mode, result, isOpen.current ? '' : message));
-      if (mode !== 'code') reload();
+    }).then(async (result) => {
+      const stored = (result.user_text || point.user_text || '').replace(PREVIEW_BLOCK, '').trim();
+      const message = mode === 'code' ? null : await messageAgain(stored, (path) => keptImage(path, sessionId));
+      const done = [
+        rewoundText(mode, result, isOpen.current ? '' : stored),
+        ...(isOpen.current && message?.unread.length ? [`Not attached again, its place is in the text: ${message.unread.join(', ')}`] : []),
+      ].join('\n');
+      say(done);
+      if (message) reload(done);
       if (!isOpen.current) return;
       close();
-      if (mode !== 'code') write(message);
+      if (message) giveBack({ text: message.text, attachments: message.attachments });
     }, (failure) => {
-      if (!isOpen.current) say(failureText(failure));
+      const wasOpen = isOpen.current;
+      if (!wasOpen) say(failureText(failure));
       setRunning(false);
       setFailed(failureText(failure));
       // The refused plan is spent, and one whose answer was lost may have changed the conversation.
       setAsked((paths) => [...paths]);
-      if (failure instanceof WorkerRequestError && failure.status !== 409) reload();
+      if (failure instanceof WorkerRequestError && failure.status !== 409) reload(wasOpen ? undefined : failureText(failure));
     });
   };
   const hasFiles = outcome.kind === 'dialog' && outcome.preview.kind === 'files' && plan.has_changes;

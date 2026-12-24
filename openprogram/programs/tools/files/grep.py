@@ -334,14 +334,19 @@ def _run_rg(
                 rows.close()  # The page may be full; what rg still finds is not needed.
     if not problems:
         return out
-    code, said = problems[0]
-    if code is None and out != "No matches":
-        return f"{out}\n[{said} These are the lines found until then.]"
-    if code == 2 and (out != "No matches" or all(map(_FILE_PROBLEM_RE.search, said.splitlines()))):
+    found = out != "No matches"
+    stopped = next((said for code, said in problems if code is None), "")
+    if stopped:
+        out = f"{out}\n[{stopped} These are the lines found until then.]" if found else f"Error: {stopped}"
+    failed = next(((code, said) for code, said in problems if code is not None), None)
+    if failed is None:
+        return out
+    code, said = failed
+    if code == 2 and (found or all(map(_FILE_PROBLEM_RE.search, said.splitlines()))):
         # rg also ends with 2 when it read every file but one, which another
         # program has locked or the account may not open.
         return f"{out}\n[{_UNREADABLE}, the first: {said.partition(chr(10))[0].strip()}]"
-    return f"Error: {said}" if code is None else f"Error: rg exited {code}: {said}"
+    return f"Error: rg exited {code}: {said}"
 
 
 def _batches(names: list[str]) -> Iterator[list[str]]:

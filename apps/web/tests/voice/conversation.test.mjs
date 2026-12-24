@@ -372,6 +372,29 @@ test('a message that was not taken goes into the input box and ends the conversa
   assert.equal(talk.recorder.released, true);
 }));
 
+test('a phrase still being transcribed at the end reaches the input box, or its loss is said', async () => {
+  const ending = (outcome) => fixture(async (talk) => {
+    talk.said.push('First.');
+    talk.recorder.callbacks.onPhrase(new Blob(['a']));
+    await settle();
+    let answer;
+    const fetched = globalThis.fetch;
+    globalThis.fetch = () => new Promise((resolve) => { answer = resolve; });
+    talk.recorder.callbacks.onPhrase(new Blob(['b']));
+    endVoiceConversation();
+    await settle();
+    globalThis.fetch = fetched;
+    answer(outcome);
+    await settle();
+    globalThis.ended = talk;
+  });
+  await ending({ ok: true, json: async () => ({ text: 'Second.' }) });
+  assert.deepEqual([globalThis.ended.drafts, globalThis.ended.toasts], [['First. Second.'], []]);
+  await ending({ ok: false, json: async () => ({ error: 'the key is refused' }) });
+  assert.deepEqual(globalThis.ended.drafts, ['First.']);
+  assert.match(globalThis.ended.toasts[0][0], /could not be transcribed.*the key is refused/);
+});
+
 test('nothing is downloaded: a missing local model is named', () =>
   fixture(async (talk) => {
     assert.equal(talk.recorder, undefined);

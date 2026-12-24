@@ -318,6 +318,73 @@ def test_tokens_renewed_by_another_writer_replace_held_ones(state_dir):
     assert provider.context.current_tokens.refresh_token == "rt3"
 
 
+def _asked(provider, handler) -> httpx.Response:
+    async def _run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler), auth=provider) as cx:
+            return await cx.get("https://api.example.com/mcp")
+
+    return asyncio.run(_run())
+
+
+@pytest.mark.parametrize("status", [429, 502, 503])
+def test_a_token_endpoint_that_cannot_answer_now_ends_no_sign_in(state_dir, status):
+    """The client connects again after a while; no browser and no request without a token."""
+    from openprogram.extensions.mcp.client import MCPClient
+    from openprogram.extensions.mcp.config import parse_entry
+
+    storage = _seed_authenticated_server()
+    config = parse_entry("srv", {"type": "http", "url": "https://api.example.com/mcp", "auth": {"kind": "oauth"}})
+    answers = [httpx.Response(status), httpx.Response(200, json={
+        "access_token": "fresh", "token_type": "Bearer", "expires_in": 3600})]
+    asked: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "auth.example.com":
+            return answers.pop(0)
+        asked.append(request.headers.get("Authorization", ""))
+        return httpx.Response(200, json={"ok": True})
+
+    class Client(MCPClient):
+        async def _run_http(self):
+            async with httpx.AsyncClient(transport=httpx.MockTransport(handler), auth=_provider(storage)) as cx:
+                await cx.get("https://api.example.com/mcp")
+            self._session, self.error = object(), None
+            self._ready.set()
+            await self._shutdown.wait()
+
+    async def _run():
+        client = Client(config)
+        supervisor = asyncio.create_task(client._supervisor())
+        await asyncio.wait_for(client._ready.wait(), 10)
+        first = client.error_kind, client.error_detail, storage.has_tokens(), list(asked)
+        client._ready.clear()
+        client._reconnect_signal.set()  # Else it tries again after 15 seconds.
+        await asyncio.wait_for(client._ready.wait(), 10)
+        client._shutdown.set()
+        await asyncio.wait_for(supervisor, 10)
+        return first
+
+    kind, detail, kept, before = asyncio.run(_run())
+    assert kind == "circuit_open" and kept and before == []
+    assert detail.startswith(f"the sign-in cannot be renewed now: HTTP {status} ")
+    assert asked == ["Bearer fresh"]
+
+
+def test_a_renewal_refused_because_another_process_was_first_uses_its_tokens(state_dir):
+    storage = _seed_authenticated_server()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "auth.example.com":
+            data = storage.stored()
+            data.update(tokens={"access_token": "theirs", "token_type": "Bearer", "refresh_token": "rt2"},
+                        expires_at=time.time() + 3600)
+            storage.path().write_text(json.dumps(data), encoding="utf-8")
+            return httpx.Response(400, json={"error": "invalid_grant"})
+        return httpx.Response(200, json={"sent": request.headers.get("Authorization")})
+
+    assert _asked(_provider(storage), handler).json() == {"sent": "Bearer theirs"}
+
+
 def test_valid_token_used_directly(state_dir):
     """A still-live persisted token is sent as-is — no refresh, no
     browser."""

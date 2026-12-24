@@ -81,6 +81,13 @@ def test_a_text_that_looks_like_a_number_is_what_excel_takes_it_for(scripts, for
     assert scripts["formulas"].calculate({"C": codes, "Here": [[formula]]}).get(("Here", 1, 1)) == wanted
 
 
+@pytest.mark.parametrize("rule, count, total", [('"<>"', 3, 3), ('"="', 1, 0), ('""', 2, 0)])
+def test_a_formula_that_gives_an_empty_text_fills_its_cell(scripts, rule, count, total):
+    cells = [["a", '=IF(TRUE,"","x")'], [None, 3]]
+    results = scripts["formulas"].calculate({"S": cells, "Here": [[f"=COUNTIF(S!A1:B2,{rule})", f"=SUMIF(S!A1:B2,{rule})"]]})
+    assert (results["Here", 1, 1], results["Here", 1, 2]) == (count, total)
+
+
 def test_a_column_where_one_value_belongs_means_the_cell_beside_the_formula(scripts):
     results = scripts["formulas"].calculate({"Data": DATA, "Here": [[None], ["=Data!B1:B5+1"], ["=Data!A2:B2&1", "=Data!A2:B2&1"]]})
     assert results == {("Here", 2, 1): 1201, ("Here", 3, 1): "North1", ("Here", 3, 2): "12001"}

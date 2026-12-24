@@ -56,6 +56,9 @@ CLASSES = tuple(_CLASS)
 #: How many other models a message goes on to when the chosen one fails.
 MAX_BACKUPS = 3
 
+#: The output an answer is counted with when two models' costs are compared.
+_REPLY_TOKENS = 1_000
+
 EXCLUDE_SETTING = "auto_model.exclude"
 
 NO_MODEL = ("Auto found no model that can answer this message. Enable a model of a connected provider in "
@@ -222,14 +225,25 @@ def _input_price(model: Any) -> float:
     return float(model.cost.input) / 1000 if model.cost.input else model_class(model)[1]
 
 
+def _next_cost(model: Any, context_tokens: int, *, cached: bool) -> float:
+    """About what the next message costs on ``model``, in dollars: the conversation read, from the
+    prompt cache or anew, and a reply of :data:`_REPLY_TOKENS`."""
+    read = _input_price(model)
+    write = float(model.cost.output) / 1000 if model.cost.output else read * 5
+    if cached:
+        read = float(model.cost.cache_read) / 1000 if model.cost.cache_read else read / 10
+    return (context_tokens * read + _REPLY_TOKENS * write) / 1000
+
+
 def _stay(decision: Any, models: dict[str, Any], arms: list[Any], before: Optional[str], context_tokens: int) -> Any:
     """``decision`` moved to the model ``before``, whose prompt cache holds the conversation.
 
     Among models of one class it always moves there. To a stronger model it
-    does when the scores are close, or when reading the conversation from the
-    cache there costs no more than the chosen model takes to read it anew. To
-    a weaker one only when the message is not too demanding for it and the
-    scores are close. A model at its limit has no score here and is not kept.
+    does when the next message costs no more there, with the conversation read
+    from the cache, than on the chosen model, which reads it anew; while the
+    conversation's size is not known, when the scores are close. To a weaker
+    one only when the message is not too demanding for it and the scores are
+    close. A model at its limit has no score here and is not kept.
     """
     from dataclasses import replace
 
@@ -245,9 +259,9 @@ def _stay(decision: Any, models: dict[str, Any], arms: list[Any], before: Option
     if stronger < 0:
         stays = close and decision.complexity.score <= arm.max_complexity + 0.05
     elif stronger > 0:
-        last = models[before]
-        cached = float(last.cost.cache_read) / 1000 if last.cost.cache_read else _input_price(last) / 10
-        stays = close or (context_tokens > 0 and cached <= _input_price(models[decision.selected_arm.model]))
+        chosen = models[decision.selected_arm.model]
+        stays = close if not context_tokens else (
+            _next_cost(models[before], context_tokens, cached=True) <= _next_cost(chosen, context_tokens, cached=False))
     else:
         stays = True
     return replace(decision, selected_arm=replace(arm, model=before), score=scored["score"]) if stays else decision
@@ -283,6 +297,21 @@ def _cache_written(session_id: str, branch_id: Optional[str], provider: str, mod
     router = get_adaptive_model_router()
     for key in {_lane(session_id, branch_id), session_id}:
         router.record_prefix_affinity(key, provider, model_id, ttl_s=_cache_lifetime_s(provider))
+
+
+def _let_go(session_id: str, branch_id: Optional[str], failed: set[str]) -> None:
+    """The branch does not stay on a model that ended its turn without a reply: the next message is
+    given a model by its score alone. ``failed`` holds ``provider/model`` names."""
+    from openprogram.models.providers.streaming.routing import get_adaptive_model_router
+    from openprogram.models.usage.prefix_fingerprint import expect_break
+    router = get_adaptive_model_router()
+    held = [key for key in {_lane(session_id, branch_id), session_id}
+            if "/".join(router.get_pinned_route(key) or ()) in failed]
+    for key in held:
+        router.forget_prefix_affinity(key)
+    if held:
+        # The next message may go to another model, which reads none of this one's cache.
+        expect_break(session_id, "model_switch")
 
 
 def cache_read(session_id: str, branch_id: Optional[str], model: Any) -> None:
@@ -416,16 +445,20 @@ def learn(session_id: Optional[str], *, answered: Optional[bool], model: Optiona
     about the model. ``model`` is the ``provider/model`` that was chosen and
     ``by`` the one that answered in its place, which counts as a failure of
     the choice. The branch stays on the model whose cache the turn wrote, and
-    that cache's lifetime runs from the turn's end."""
+    that cache's lifetime runs from the turn's end; after a turn that failed
+    it stays on none."""
     with _awaiting_lock:
         decision = _awaiting.pop(_lane(session_id, branch_id), None) if session_id else None
-    if session_id and answered is not False and (by or model):
+    if session_id and (by or model):
         try:
-            provider, _, model_id = (by or model).partition("/")
-            if by:
-                from openprogram.models.providers.catalog.last_used import record_auto_choice
-                record_auto_choice(provider, model_id)
-            _cache_written(session_id, branch_id, provider, model_id)
+            if answered is False:
+                _let_go(session_id, branch_id, {ref for ref in (by, model) if ref})
+            else:
+                provider, _, model_id = (by or model).partition("/")
+                if by:
+                    from openprogram.models.providers.catalog.last_used import record_auto_choice
+                    record_auto_choice(provider, model_id)
+                _cache_written(session_id, branch_id, provider, model_id)
         except Exception:  # noqa: BLE001 - the next choice is made without it
             _log.debug("the model that answered was not recorded", exc_info=True)
     if by and answered:

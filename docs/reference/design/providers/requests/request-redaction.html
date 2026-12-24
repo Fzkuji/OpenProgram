@@ -12,7 +12,8 @@
 <p class="note">The <a href="../../integrations/model-gateway.html">model gateway</a> applies the same setting to an outside agent's request before routing it: <code translate="no">masked</code> redacts off the event loop, and the agent gets real values back through <code translate="no">restoring_stream</code>. Code: <code translate="no">openprogram/models/gateway/masking.py</code>.</p>
 <pre translate="no"><code>agent ─ /gateway/… ─ masked_json / masked_bytes ─ provider
                      restored_bytes  ◀───────────</code></pre>
-<p class="note">Bodies the gateway passes on in the provider's own protocol: a provider's native API, ChatGPT's own models for Codex (HTTP and WebSocket), a remote compaction, embeddings, rerank, images, videos, speech and decisions. Realtime masks each text frame (<code translate="no">realtime.Mask</code>). A body with nothing to hide, and the answer to it, pass byte for byte. Code: <code translate="no">request_hygiene/raw_requests.py</code>.</p>
+<p class="note">Bodies the gateway passes on in the provider's own protocol: a provider's native API, ChatGPT's own models for Codex (HTTP and WebSocket), a remote compaction, embeddings, rerank, images, videos, speech and decisions. Realtime masks each text frame (<code translate="no">realtime.Mask</code>). A body with nothing to hide, and the answer to it, pass byte for byte.</p>
+<p class="note">A body in a <code translate="no">Content-Encoding</code> other than gzip, deflate or zstd cannot be searched and is refused with status 415. Code: <code translate="no">request_hygiene/raw_requests.py</code>, <code translate="no">gateway/masking.py</code>.</p>
 
 <h2 id="redacting">Redacting</h2>
 <table class="stack">

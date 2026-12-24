@@ -277,6 +277,33 @@ def test_the_listing_is_of_that_machine(there):
     assert models.harness_model("claude-code-harness", "default", there.machine())
 
 
+def test_the_models_of_an_agent_there_are_listed_as_soon_as_it_was_asked(there):
+    from openprogram.runtime.harnesses.acp import client
+    offered = {"id": "model", "category": "model", "type": "select", "currentValue": "m1",
+               "options": [{"value": "m1", "name": "One"}, {"value": "m2", "name": "Two"}]}
+    _acp(there, "opencode", [], capabilities={"sessionCapabilities": {"delete": {}}}, session={"configOptions": [offered]})
+    machine = there.machine()
+    listed = lambda: [row["id"] for row in models.read_harness("opencode", machine=machine)["models"]]  # noqa: E731
+    assert listed() == ["default"], "nobody asked it yet"
+    client.check("opencode", machine)
+    assert listed() == ["m1", "m2"], "at once, not when the reading is old"
+
+
+def test_what_is_known_of_an_agent_there_goes_with_its_command(there):
+    """An added agent whose command changes, or that is removed, is another program on every machine."""
+    from openprogram.runtime.harnesses.acp import client
+    _acp(there, "opencode", [])
+    machine = there.machine()
+    for agent in ("opencode", "opencode-2"):
+        client._cache_file(f"{agent}@{machine.id}").write_text('[{"id": "m1"}]', encoding="utf-8")
+        client.note_status(f"{agent}@{machine.id}", state="unauthenticated", lists=False, sign_in={})
+    known = lambda: models.read_harness("opencode", machine=machine)  # noqa: E731
+    assert [row["id"] for row in known()["models"]] == ["m1"] and not known()["signedIn"]
+    client.forget_kept("opencode")
+    assert [row["id"] for row in known()["models"]] == ["default"] and known()["signedIn"]
+    assert client.saved_status(f"opencode-2@{machine.id}") and client.saved_models(f"opencode-2@{machine.id}")
+
+
 def test_a_session_kept_on_another_machine_is_not_resumed(there):
     engine, log = _claude(there, [_says("one")])
     from openprogram.runtime.harnesses import handoff

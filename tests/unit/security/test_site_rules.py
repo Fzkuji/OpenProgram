@@ -41,6 +41,8 @@ def quiet(monkeypatch):
     ("example.com/login", "example.com"),
     ("https://evil.test\\@good.test/", "evil.test"),
     ("https://例子.中国/", "xn--fsqu00a.xn--fiqs8s"),
+    ("https://faß.de/", "xn--fa-hia.de"), ("https://FAẞ。de/", "xn--fa-hia.de"), ("https://fass.de/", "fass.de"),
+    ("https://βόλος.com/", "xn--nxasmm1c.com"), ("https://نامه‌ای.com/", "xn--mgba3gch31f060k.com"),
     ("https:a.test/x", "a.test"), ("HTTPS:/a.test", "a.test"), ("http:///a.test:80/", "a.test"),
     ("https:\\\\a.test", "a.test"), ("ht\ntps:a.te\tst/", "a.test"), ("https://a%2Etest/", "a.test"),
     ("https:user@a.test", "a.test"), ("https.test:80", "https.test"),
@@ -137,6 +139,19 @@ def test_the_conversations_own_allow_rule_answers_an_ask_rule_but_not_a_block(pa
     assert _match(rules, "https://ask.test/", session_id="s1") == "allow"
     assert _match(rules, "https://ask.test/", session_id="s2") == "ask"
     assert _match(rules, "https://bad.test/", session_id="s1") == "deny"
+
+
+@pytest.mark.parametrize("rule, blocked, other", [
+    ("faß.de", "https://www.xn--fa-hia.de/x", "https://fass.de/"),
+    ("fass.de", "https://fass.de/", "https://faß.de/"),
+])
+def test_a_name_with_a_sharp_s_is_the_site_a_browser_opens(rule, blocked, other):
+    from openprogram.host.security.url_policy import normalize_url
+
+    rules = SiteRules(NAME, PermissionRules(deny=[_rule(rule)]), None)
+    assert rules.verdict(Site(blocked))[0] == "deny" and rules.verdict(Site(other)) == ("", "")
+    # What is fetched is the address the rule was asked about.
+    assert normalize_url(other).hostname == site_rules.host_of(other)
 
 
 def test_a_fetch_rule_is_still_matched_against_its_url():

@@ -196,7 +196,7 @@
 <thead class="sr"><tr><th scope="col">方面</th><th scope="col">行为</th></tr></thead>
 <tbody>
 <tr><th scope="row">找到的命令</th><td>先是 <code translate="no">.claude/launch.json</code>（Claude Code 也读这个文件）里的配置，然后是项目、它的子文件夹以及 <code translate="no">apps</code>、<code translate="no">packages</code> 下各 <code translate="no">package.json</code> 的 <code translate="no">dev</code>、<code translate="no">develop</code>、<code translate="no">start</code> 或 <code translate="no">serve</code> 脚本，再是 Django、Flask、FastAPI、Streamlit、Gradio、Rails、Laravel、Hugo、Jekyll 和普通的 <code translate="no">index.html</code> 页面</td></tr>
-<tr><th scope="row">地址</th><td>从服务器的输出读取，没有输出就用该命令的端口。端口被占用时，用 <code translate="no">PORT</code> 传入一个空闲端口；Django、Flask、FastAPI、Jekyll 等从命令里读取端口的服务器，端口写在命令里。</td></tr>
+<tr><th scope="row">地址</th><td>从服务器的输出读取，没有输出就用该命令的端口。端口被占用时，用 <code translate="no">PORT</code> 传入一个空闲端口；Django、Flask、FastAPI、Jekyll 等从命令里读取端口的服务器，端口写在命令里。脚本自己设置 <code translate="no">PORT</code> 时不能换端口，预览会说明该端口已被占用。</td></tr>
 <tr><th scope="row">缺少依赖</th><td>先询问，再安装依赖并启动服务器；也可以不安装直接启动。<code translate="no">package.json</code>：用项目的包管理器。<code translate="no">uv.lock</code> 和 <code translate="no">requirements.txt</code>：装进项目自己的环境 <code translate="no">.venv</code>，没有时会创建。<code translate="no">composer.json</code>：用 Composer。Ruby gem 和其他清单需要自己安装。</td></tr>
 <tr><th scope="row">运行期间</th><td>可以再次显示页面或停止服务器。它也列在<strong>运行记录</strong>里，带输出，可以在那里显示页面或停止。</td></tr>
 <tr><th scope="row">新对话</th><td>选定项目后，发送第一条消息之前就能使用。发送后服务器继续运行；没有发送就关闭该对话时停止。</td></tr>

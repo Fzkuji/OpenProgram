@@ -106,6 +106,7 @@ async function flow() {
   const clipboardImages = [];
   const target = new FakeWindow({ x: 0, y: 0, width: 10, height: 10 });
   const fetched = [];
+  const offered = [];
   const shots = createScreenshot({
     app: { getLocale: () => "en-US", getPath: () => "/tmp", on() {} },
     BrowserWindow: FakeWindow,
@@ -120,7 +121,8 @@ async function flow() {
       getDisplayNearestPoint: () => displays[0],
     },
     clipboard: { writeImage: (img) => clipboardImages.push(img) },
-    dialog: { showSaveDialog: async () => ({ canceled: true }) },
+    dialog: { showSaveDialog: async (options) => { offered.push(options.defaultPath); return { canceled: true }; } },
+    chinese: () => true,
     nativeImage: { createFromBuffer: (buffer) => ({ buffer, isEmpty: () => buffer.length === 0 }) },
     path,
     fs: { promises: { writeFile: async () => {} } },
@@ -167,6 +169,11 @@ async function flow() {
   assert.ok(attach, "the App window hears the screenshot");
   assert.deepEqual([...attach[1].png], [9]);
   assert.equal(target.focused, true);
+
+  // A file is named in the App's language, not the system's.
+  assert.equal(await shots.start(), true);
+  assert.equal(await handlers.get("screenshot:finish")(fromOverlay, { action: "save", png: new Uint8Array([3]) }), false);
+  assert.match(offered[0], /截图 /);
 
   // A pin opens where the selection was and answers only its own page.
   assert.equal(await shots.start(), true);

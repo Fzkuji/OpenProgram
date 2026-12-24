@@ -4,6 +4,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
+const vm = require("node:vm");
 const { createOpenPaths, describeOpenPath, parseOpenPathArg } = require("../../main/windows/open-path");
 const { LOGIN_ITEM_NAME, createWindowPins, registerWindowShellIpc } = require("../../main/windows/window-shell");
 const { createAppLanguage } = require("../../main/app-language");
@@ -142,6 +143,18 @@ function mainWiresThem() {
   assert.match(main, /initDeferredDesktopServices\(\);\n\s+void openPaths\.start\(\)/);
   assert.match(main, /openPaths\.add\(argv\);/);
   assert.match(main, /appLanguage\.onChange\(\(\) => \{ workerTray\?\.render\?\.\(\); \}\);/);
+  // The wait pages speak the chosen language, not the system's.
+  const source = /\nfunction errorPageUrl\([\s\S]*?\n\}\n/.exec(main)[0];
+  for (const [chosen, title] of [["zh", "正在恢复备份"], ["en", "Restoring the backup"]]) {
+    const appLanguage = createAppLanguage({ filePath: path.join(scratch, "page", "app-language.json"), systemLocale: "en-US" });
+    appLanguage.set(chosen);
+    const errorPageUrl = vm.runInNewContext(`${source}; errorPageUrl`, {
+      themeChrome: require("../../main/windows/theme-chrome"), currentChrome: undefined, WORKER_COMMAND: "", WEB_PORT: 1,
+      portHeldBy: null, WEB_PORT_CHOICE: {}, appLanguage, app: { getLocale: () => (chosen === "zh" ? "en-US" : "zh-CN") }, Boolean,
+    });
+    assert.ok(decodeURIComponent(errorPageUrl("restoring")).includes(title), `the wait page in ${chosen}`);
+  }
+  assert.match(main, /createScreenshot\(\{[\s\S]*?chinese: \(\) => Boolean\(appLanguage\?\.chinese\(\)\)/);
   const installer = fs.readFileSync(path.join(__dirname, "..", "..", "build", "installer.nsh"), "utf8");
   assert.ok(installer.includes(`CurrentVersion\\Run" "${LOGIN_ITEM_NAME}"`), "the uninstaller knows the value's name");
 }

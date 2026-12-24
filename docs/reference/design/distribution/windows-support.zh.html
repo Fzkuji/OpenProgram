@@ -186,6 +186,8 @@
 <tr><th scope="row">不加标签</th><td><code translate="no">protected_writes</code> 和 <code translate="no">sandbox.deny_write</code> 指定的路径；已有的 <code translate="no">.exe</code>、<code translate="no">.com</code>、<code translate="no">.scr</code> 文件，因为 Windows 按程序文件的级别运行程序；有多个硬链接的文件。文件夹带标签期间构建的程序会继承标签，在标签移除前以较低级别运行</td></tr>
 <tr><th scope="row">受保护文件上方的文件夹</th><td>得到一组访问条目，不允许沙箱令牌删除、移动和修改访问控制列表，所以 <code translate="no">.git</code> 不能被移走再重建。条目通过组 <code translate="no">S-1-5-15</code>（This Organization）识别沙箱令牌：这个组在沙箱令牌里是禁用的；用户的其他程序权限不变。令牌不带限制性 SID，因为 Windows 不给这种令牌提供 TLS 凭据</td></tr>
 <tr><th scope="row">存续时间</th><td>在写第一个标签之前，先在状态文件夹的 <code translate="no">sandbox/windows-labels</code> 里写记录。文件夹保留标签的时间是添加标签所用时间的 20 倍，最短 5 秒，最长 10 分钟，从其中最后一个程序结束时算起，然后由启动命令的进程移除。后台命令在运行期间一直计入，语言服务器计入到空闲 15 分钟为止；该进程结束时也会移除，进程被强制结束的情况由 Worker 在启动时处理。</td></tr>
+<tr><th scope="row">改名的文件夹</th><td>记录用路径以及所在的卷和文件 ID 标明文件夹，所以在同一驱动器上改名或移动过的文件夹也能找到并清除标签；驱动器没有连接时，记录保留到以后再处理</td></tr>
+<tr><th scope="row">无法移除的标签</th><td>文件夹带标签期间由另一个账户写入的受保护文件（例如在管理员终端里运行 <code translate="no">git config</code>），可能带有当前账户无权移除的标签。这时命令不运行，提示信息给出该文件</td></tr>
 <tr><th scope="row">一个文件夹在另一个之内</th><td>一个有记录的文件夹位于另一个之内时（例如仓库的 objects 之于它的 linked worktree），两者都需要的标签保留到最后一个释放为止，其中一个所保护的内容不会从另一个得到标签</td></tr>
 <tr><th scope="row">之后新建或改变的内容</th><td>每条命令之前都会重新查找受保护的 Git 路径、根文件夹本身中的受保护名称，以及 <code translate="no">sandbox.deny_write</code> 中不带通配符的路径；<code translate="no">sandbox.deny_write</code> 改变后，文件夹会重新加标签。文件夹带标签期间，在项目更深处新建的受保护名称，或通配符所指的新文件，在标签移除前可写</td></tr>
 <tr><th scope="row">第二个驱动器上的文件</th><td>所有者往往没有修改标签的权限。所有者可以修改访问列表，所以只在打开文件的那一刻把这项权限写进去</td></tr>

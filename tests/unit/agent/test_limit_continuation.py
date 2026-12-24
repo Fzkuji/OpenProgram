@@ -128,6 +128,29 @@ def test_it_continues_once_at_the_reset_with_the_failed_turns_request(world):
     assert len(world.admitted) == 1
 
 
+@pytest.mark.parametrize("held", ["for a moment", "for long"])
+def test_a_file_another_program_holds_keeps_the_other_continuations(world, monkeypatch, held):
+    from openprogram.host._platform import filesystem
+
+    first = _limit(world)
+    path, reads = limits._path(), []
+
+    class Held(type(path)):
+        def open(self, *args, **kwargs):
+            reads.append(1)
+            if held == "for long" or len(reads) < 3:
+                raise PermissionError(13, "held")
+            return super().open(*args, **kwargs)
+
+    monkeypatch.setattr(filesystem, "is_sharing_violation", lambda error: isinstance(error, PermissionError))
+    monkeypatch.setattr(filesystem, "_SHARING_RETRY_SECONDS", 0.1)
+    monkeypatch.setattr(limits, "_path", lambda: Held(path))
+    second = _limit(world, execution_id="e2", user="u2")
+    monkeypatch.setattr(limits, "_path", lambda: path)
+    assert limits.view(SID, first)["state"] == "waiting"
+    assert (limits.view(SID, second) is not None) == (held == "for a moment")
+
+
 def test_a_rate_limit_continues_after_its_retry_after(world):
     run = world.store.add("e1", "u1", "root", world.db)
     world.db.rows["u1_reply"] = {"id": "u1_reply", "error_reason": "rate_limit", "error_retry_after_s": 300}

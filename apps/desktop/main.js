@@ -923,7 +923,7 @@ function errorPageUrl(phase = "waiting") {
     port: WEB_PORT,
     holder: portHeldBy,
     setting: WEB_PORT_CHOICE.source,
-    chinese: /^zh/i.test(app.getLocale?.() || ""),
+    chinese: Boolean(appLanguage?.chinese()),
     snapshot: phase === "waiting" ? readUpdateSnapshot() : null,
   });
 }
@@ -3361,6 +3361,7 @@ function initDeferredDesktopServices() {
     requestScreenPermission,
     uiOrigin: overlayUiOrigin,
     ownsPage,
+    chinese: () => Boolean(appLanguage?.chinese()),
     fetchJson: workerJson,
     // The App window the user was last in gets a screenshot sent to its conversation.
     targetWindow: () => focusedContext()?.win

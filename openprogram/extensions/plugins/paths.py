@@ -58,6 +58,24 @@ def data_dir(name: str) -> Path:
     return root() / "plugin-data" / sanitize_name(name)
 
 
+def options_file(name: str) -> Path:
+    """A plugin's settings, which can hold a credential."""
+    return options_dir() / f"{name}.json"
+
+
+def npm_package(root: str | Path) -> str:
+    """The name npm knows the package at ``root`` by: its folder below
+    ``node_modules``, which can be a link to ``root``. The plugin's manifest
+    may name it otherwise. ``LookupError`` when no folder there is ``root``."""
+    modules, wanted = npm_modules_dir(), Path(root).resolve()
+    if modules.is_dir():
+        for folder in modules.iterdir():
+            for package in folder.iterdir() if folder.name.startswith("@") and folder.is_dir() else (folder,):
+                if package.resolve() == wanted:
+                    return package.relative_to(modules).as_posix()
+    raise LookupError(f"{root} is no package in {modules}")
+
+
 _VARIABLE = re.compile(r"\$\{(CLAUDE_PLUGIN_ROOT|CLAUDE_PLUGIN_DATA|user_config\.(\w+))\}")
 
 

@@ -151,7 +151,7 @@
 <tr><th scope="row">哪些对话</th><td>有人输入消息的对话。子代理、定时运行、check-in 和 <code translate="no">openprogram --print</code> 运行不刷新</td></tr>
 <tr><th scope="row">至少 $0.05</th><td>用户回来时省下的金额，即一次缓存写入减去一次读取和全部刷新的费用，必须达到 <code translate="no">MIN_SAVED_USD</code></td></tr>
 <tr><th scope="row">刷新次数</th><td><code translate="no">tuning.refreshes_for</code> 用用户最近 30 天的停顿重放，取省得最多的次数，从零次到六次（30 分钟）。停顿记录少于 20 次时，最多花费缓存过期代价的四分之一</td></tr>
-<tr><th scope="row">何时停止</th><td>分支上的下一个请求、压缩、对话被删除、出错、唤醒时缓存已过期。如果一次刷新从缓存读到的不足提示词的一半，在 Worker 重启前不再刷新该模型</td></tr>
+<tr><th scope="row">何时停止</th><td>分支上的下一个请求、压缩、对话被删除、出错、唤醒时缓存已过期、<a href="../providers/requests/request-redaction.zh.html">请求脱敏</a>隐去的内容有变化（只允许一个回合可见的值在回合结束后重新隐去）。如果一次刷新从缓存读到的不足提示词的一半，在 Worker 重启前不再刷新该模型</td></tr>
 <tr><th scope="row">思考预算</th><td>按 token 预算思考的模型不刷新：预算放不进一个 token，而不带预算的请求读不到已缓存的消息</td></tr>
 </tbody>
 </table>

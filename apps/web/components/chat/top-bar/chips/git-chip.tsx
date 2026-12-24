@@ -277,7 +277,7 @@ export function GitChip({
 
   const blocked = Boolean(status?.is_repo && status.code);
   const machineName = useMachines((s) => findMachine(s.items, machineId)?.name || machineId);
-  const visible = useGitRepoClaim(id, status?.is_repo ? status.root ?? null : null, order);
+  const visible = useGitRepoClaim(id, status?.is_repo ? status.root ?? null : null, order, machineId);
   const openPullList = useCallback(() => { setOpen(false); setPullsOpen("list"); }, []);
   // Until the menu is read it is not known whether there is a remote; the window then says so.
   usePullRequestsOpener(id, chatKey, order, visible && !blocked && status?.is_repo && status.has_remote !== false ? openPullList : null);

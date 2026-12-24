@@ -20,8 +20,6 @@ import tarfile
 from openprogram.host._platform.filesystem import deep_directory
 
 MAX_BYTES = 8 * 1024 * 1024
-#: A paired computer takes a command and its data in one argument.
-_MAX_ARGUMENT = 90_000
 _TIMEOUT_S = 60.0
 
 
@@ -47,8 +45,6 @@ def _packed(root: Path, files: list[str]) -> tuple[bytes, str]:
 def _run(backend, command: str, data: bytes | None = None) -> tuple[int, str, str]:
     """One command on the machine, with bytes on its standard input."""
     if hasattr(backend, "run_bytes"):
-        if data and not getattr(backend, "spawns", True) and len(data) > _MAX_ARGUMENT:
-            raise ValueError("they are too large to send to this machine")
         code, out, err = backend.run_bytes(command, data=data, timeout=_TIMEOUT_S)
         return code, out.decode("utf-8", "replace"), err.decode("utf-8", "replace")
     if data is None:

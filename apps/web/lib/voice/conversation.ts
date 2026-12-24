@@ -117,6 +117,14 @@ const HOST_GAP_MS = 1000;
 /** What was said, by phrase; `lost` is why one of them is missing. */
 type Phrases = string[] & { lost?: string };
 
+/** Says that a phrase is missing; `kept`: the others are in the input box. */
+function sayLost(reason: string, kept: boolean): void {
+  showToast(kept
+    ? translateText(`A phrase could not be transcribed: ${reason} The rest is in the input box and was not sent.`,
+      `有一句话没能转写：${reason} 其余内容已放进输入框，没有发送。`)
+    : translateText(`What you said could not be transcribed: ${reason}`, `刚才的话没能转写：${reason}`), { tone: "error", duration: 8000 });
+}
+
 let current: Conversation | null = null;
 let host: ConversationHost | null = null;
 
@@ -190,6 +198,8 @@ class Conversation {
   /** What was said and not sent yet, by phrase. */
   private phrases: Phrases = [];
   private pending = 0;
+  /** Set at the end: puts what was said into the input box, once all of it is text. */
+  private leave: (() => void) | null = null;
   private failures = 0;
   /** Frames of sound in a row, and frames since the user last talked. */
   private talking = 0;
@@ -288,9 +298,16 @@ class Conversation {
     void this.wake?.release().catch(() => {});
     this.wake = null;
     // Words meant as an answer are no message.
-    if (this.request) this.phrases = this.before;
-    const left = this.takePhrases();
-    if (left) host?.toDraft(left);
+    const phrases = this.request ? this.before : this.phrases;
+    // By then the composer takes no part any more.
+    const to = host;
+    this.leave = () => {
+      this.leave = null;
+      const said = joined(phrases);
+      if (said) to?.toDraft(said);
+      if (phrases.lost) sayLost(phrases.lost, Boolean(said));
+    };
+    if (!this.pending) this.leave();
   }
 
   /** A phone that locks its screen ends the microphone. */
@@ -465,13 +482,17 @@ class Conversation {
       phrases[at] = await transcribePhrase(wav, translateText);
       this.failures = 0;
     } catch (error) {
-      if (current !== this) return;
       const reason = error instanceof Error ? error.message : String(error);
       this.failures += 1;
       phrases.lost = reason;
-      if (this.failures >= MAX_FAILURES) this.fail(reason, VOICE_SETTINGS);
+      if (current === this && this.failures >= MAX_FAILURES) {
+        // Said here, not again with what is left.
+        delete phrases.lost;
+        this.fail(reason, VOICE_SETTINGS);
+      }
     } finally {
       this.pending -= 1;
+      if (!this.pending) this.leave?.();
     }
   }
 
@@ -527,11 +548,7 @@ class Conversation {
       if (interrupted) this.skipWritten();
       if (said) host?.toDraft(said);
     }
-    const message = !this.request && said
-      ? translateText(`A phrase could not be transcribed: ${reason} The rest is in the input box and was not sent.`,
-        `有一句话没能转写：${reason} 其余内容已放进输入框，没有发送。`)
-      : translateText(`What you said could not be transcribed: ${reason}`, `刚才的话没能转写：${reason}`);
-    showToast(message, { tone: "error", duration: 8000 });
+    sayLost(reason, !this.request && Boolean(said));
   }
 
   private async send(said: string): Promise<void> {

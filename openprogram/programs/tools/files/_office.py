@@ -600,13 +600,17 @@ def _roman(number: int) -> str:
 
 def _counted(number: int, form: str) -> str:
     """A list number in its format; one without a rule here is written in digits."""
-    if form in ("lowerLetter", "upperLetter") and number > 0:
+    if form in ("lowerLetter", "upperLetter") and 0 < number < 4000:  # Each 26 add a letter.
         text = chr(97 + (number - 1) % 26) * ((number - 1) // 26 + 1)
     elif form in ("lowerRoman", "upperRoman") and 0 < number < 4000:
         text = _roman(number)
     else:
         return f"{number:02d}" if form == "decimalZero" else str(number)
     return text.upper() if form.startswith("upper") else text
+
+
+#: A table of Word has at most this many columns. The file may name any number.
+_WORD_COLUMNS = 63
 
 
 class _Word:
@@ -780,7 +784,8 @@ class _Word:
                 merged = _child(cell, "tcPr", "vMerge")
                 below = merged is not None and _attr(merged, "val", "continue") != "restart"
                 cells.append("" if below else flat(self.blocks(cell, part)))
-                cells += [""] * (_number(_attr(_child(cell, "tcPr", "gridSpan"), "val"), 1) - 1)
+                wide = min(_number(_attr(_child(cell, "tcPr", "gridSpan"), "val"), 1), _WORD_COLUMNS)
+                cells += [""] * (wide - 1)
             rows.append(cells)
         return rows
 

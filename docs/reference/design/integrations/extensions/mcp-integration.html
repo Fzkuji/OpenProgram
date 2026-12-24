@@ -235,15 +235,15 @@
 <ul>
 <li>Delegated to the SDK's <code translate="no">OAuthClientProvider</code> through <code translate="no">PersistentOAuthProvider</code>.</li>
 <li>Persisted across restarts: tokens with absolute <code translate="no">expires_at</code>; the dynamic client registration, whose loopback port is reused so re-auth presents a registered <code translate="no">redirect_uri</code>; the discovered server metadata, so a cold-start refresh reaches the real token endpoint.</li>
-<li>An expired token renews in the background. Browser consent runs only on first auth or a rejected refresh, surfaced as <code translate="no">error_kind="needs_reauth"</code>.</li>
-<li>The browser opens for consent only when someone connects the server, from the App or the CLI. A connection nobody waits for ends at once as <code translate="no">needs_reauth</code>: the worker's start, a plugin's or an imported server (<code translate="no">oauth_flow.unattended</code>), a reconnect, and a request of a tool call or a scheduled run on a connection that is open (<code translate="no">SignInNeeded</code>).</li>
-<li>The time a user takes to sign in does not count against <code translate="no">timeout_seconds</code>; it has its own limit of 240 s. While it runs, the server's status has <code translate="no">sign_in_url</code>; <code translate="no">/api/mcp/auth/pending</code> lists the page for a worker without a browser.</li>
-<li>A sign-in that is refused or not finished ends as <code translate="no">needs_reauth</code> and is not retried, since a retry would open the browser again.</li>
-<li>While a connected server signs in anew, the token file keeps the present sign-in (<code translate="no">former</code>), which a cancel, a refusal or a restart brings back.</li>
+<li>An expired token renews in the background. Client, gateway and worker do it under one lock (<code translate="no">FileTokenStorage.renewing</code>): a refresh token may work once. A 429 or 5xx is a connection failure, tried again later; a rejected refresh is <code translate="no">error_kind="needs_reauth"</code>.</li>
+<li>The browser opens for consent only when someone connects the server in the App or CLI. A connection nobody waits for ends at once as <code translate="no">needs_reauth</code>: the worker's start, a plugin's or an imported server (<code translate="no">oauth_flow.unattended</code>), a reconnect, and a request of a tool call or a scheduled run on a connection that is open (<code translate="no">SignInNeeded</code>).</li>
+<li>Signing in does not count against <code translate="no">timeout_seconds</code>; its own limit is 240 s. While it runs, the server's status has <code translate="no">sign_in_url</code>; <code translate="no">/api/mcp/auth/pending</code> lists the page for a worker without a browser.</li>
+<li>A sign-in that is refused or not finished ends as <code translate="no">needs_reauth</code> and is not retried: that would open the browser again.</li>
+<li>While a server signs in anew, the token file keeps the present sign-in (<code translate="no">former</code>), which a cancel, refusal or restart brings back.</li>
 <li>Stored tokens belong to one address and one client ID (<code translate="no">FileTokenStorage.keep_only_for</code>); with another they are deleted.</li>
-<li>With a configured client the sign-in comes before the first request, since a server may list its tools to anybody and refuse only the calls. A configured <code translate="no">scope</code> is asked for as it is, not replaced by the server's list.</li>
+<li>With a configured client the sign-in comes before the first request, since a server may list its tools to anybody and refuse only calls. A configured <code translate="no">scope</code> is asked for as it is, not replaced by the server's list.</li>
 <li>The transport reaches the MCP server's origin alone. The sign-in's requests to an authorization server on another host leave as <code translate="no">mcp.oauth.sign_in</code>: public HTTPS addresses only.</li>
-<li>Removing a server deletes its stored sign-in and its kept tool list. Disabling it keeps both.</li>
+<li>Removing a server deletes its sign-in and kept tool list; disabling it keeps both.</li>
 </ul>
 <table class="stack">
 <thead><tr><th scope="col"><code translate="no">POST /api/mcp/servers/{name}/…</code></th><th scope="col">Effect on a waiting sign-in</th></tr></thead>

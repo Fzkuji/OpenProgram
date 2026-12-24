@@ -66,6 +66,9 @@ describe('paths typed and shown in the prompt', () => {
     try {
       mkdirSync(path.join(root, 'src', 'screens'), { recursive: true });
       writeFileSync(path.join(root, 'src', 'screens', 'REPL.tsx'), '');
+      for (const typed of ['src\\screens\\re', '.\\src\\screens\\re', './src/screens/re']) {
+        expect(await fileCompletions(typed, root)).toEqual(await fileCompletions('src/screens/re', root));
+      }
       expect(await fileCompletions('src/screens/re', root))
         .toEqual({ matches: [{ path: 'src/screens/REPL.tsx', isDir: false }] });
     } finally {

@@ -159,6 +159,30 @@ def test_a_search_that_ran_out_of_time_is_not_followed_by_another(tmp_path, monk
     assert len(started) == 1
 
 
+@needs_rg
+@pytest.mark.parametrize("found", [True, False])
+def test_a_file_that_cannot_be_read_does_not_hide_that_the_search_stopped(tmp_path, monkeypatch, found):
+    """The first run ends with an unreadable file, the one for other encodings with the time limit."""
+    (tmp_path / "a").write_text("hit\n")
+    popen, started = subprocess.Popen, []
+    first = ("import sys; sys.stdout.write('a\\0' + '1:hit\\n' if %r else ''); "
+             "sys.stderr.write('rg: held.db: in use (os error 33)\\n'); sys.exit(2)" % found)
+
+    def run(command, **options):
+        started.append(command)
+        return popen([sys.executable, "-c", first if len(started) == 1 else "import time; time.sleep(30)"], **options)
+
+    monkeypatch.setattr(grep, "_SEARCH_SECONDS", 3)
+    monkeypatch.setattr(grep.subprocess, "Popen", run)
+    said = _search(grep._run_rg, tmp_path, pattern="h.t")
+    assert len(started) == 2
+    if found:
+        assert said[0].endswith("1:hit") and said[1].startswith("[The search stopped after 3 seconds; ")
+    else:
+        assert said[0].startswith("Error: The search stopped after 3 seconds; ")
+    assert said[-1] == "[Some files could not be searched, the first: rg: held.db: in use (os error 33)]"
+
+
 @pytest.mark.parametrize("program", [pytest.param("rg", marks=needs_rg), "walk"])
 def test_the_stop_button_ends_a_search(tmp_path, monkeypatch, program):
     (tmp_path / "a").write_text("hit\n")

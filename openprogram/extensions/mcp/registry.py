@@ -364,14 +364,16 @@ def answer_sign_in(name: str, address: str) -> None:
 
 
 async def sign_in_again(name: str) -> dict[str, Any]:
-    """Sign in to ``name`` anew, also with another account. The sign-in of a
-    connected server stays valid until then, also when this is asked again while
-    the new one waits: it is used again when the new one is cancelled
-    (:func:`cancel_sign_in`) or refused, and ``sign_in_error`` says why.
+    """Sign in to ``name`` anew, also with another account. The present
+    sign-in stays valid until then, also when the server is not connected or
+    this is asked again while the new one waits: it is used again when the new
+    one is cancelled (:func:`cancel_sign_in`) or refused, and
+    ``sign_in_error`` says why, unless the server no longer accepts it.
     ``KeyError`` for an unknown server, and when it was cancelled."""
     client = _clients.get(name)
     storage = FileTokenStorage(name)
-    kept = client is not None and (client.is_ready or await asyncio.to_thread(storage.has_former))
+    kept = client is not None and (
+        client.is_ready or await asyncio.to_thread(lambda: storage.has_tokens() or storage.has_former()))
     if kept:
         await asyncio.to_thread(storage.set_aside, *sign_in_identity(client.config))
     else:
@@ -382,7 +384,10 @@ async def sign_in_again(name: str) -> dict[str, Any]:
         return status
     attended = unattended.set(True)
     try:
-        return {**await restart_server(name), "sign_in_error": refused}
+        status = await restart_server(name)
+        if status["error_kind"] == "needs_reauth":
+            return {**status, "error_detail": refused}
+        return {**status, "sign_in_error": refused}
     finally:
         unattended.reset(attended)
 

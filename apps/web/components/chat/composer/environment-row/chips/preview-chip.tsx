@@ -34,10 +34,17 @@ const RUNNING = new Set(["starting", "ready"]);
  *  conversation's with its first message.
  *  Drawn only for a project that has such a command. */
 export function PreviewChip() {
-  const { text } = useTranslation();
   const { sessionId: conversationId, chatKey } = useBoundChat();
   // A draft's key is the id its conversation gets.
   const sessionId = conversationId ?? (chatKey?.startsWith("local_") ? chatKey : null);
+  return <ChatPreviews key={sessionId} sessionId={sessionId} conversationId={conversationId} chatKey={chatKey} />;
+}
+
+/** The chip of one chat; another chat gets one of its own. */
+function ChatPreviews({ sessionId, conversationId, chatKey }: {
+  sessionId: string | null; conversationId: string | null; chatKey: string | null;
+}) {
+  const { text } = useTranslation();
   const projectId = useSessionStore((s) => (!conversationId && chatKey ? s.pendingProjectsByChat[chatKey] ?? null : null));
   const [found, setFound] = useState<FoundPreview[]>([]);
   const [previews, setPreviews] = useState<WebPreview[]>([]);
@@ -46,13 +53,17 @@ export function PreviewChip() {
   const [error, setError] = useState<string | null>(null);
   /** The preview this window started and shows once its server answers. */
   const awaited = useRef<string | null>(null);
-  const shown = useRef(sessionId);
-  shown.current = sessionId;
+  /** False once the chat was left: the menu that is drawn then is another one's. */
+  const shown = useRef(true);
+  useEffect(() => {
+    shown.current = true;
+    return () => { shown.current = false; };
+  }, []);
 
   const refresh = useCallback(async (find: boolean) => {
     if (!sessionId) return;
     const read = await readWebPreviews(sessionId, find, projectId);
-    if (shown.current !== sessionId) return;
+    if (!shown.current) return;
     if (read.found) setFound(read.found);
     setPreviews(read.previews);
     const ready = read.previews.find((item) => item.id === awaited.current && item.status !== "starting");
@@ -66,10 +77,6 @@ export function PreviewChip() {
   }, [sessionId, projectId]);
 
   useEffect(() => {
-    setFound([]);
-    setPreviews([]);
-    setError(null);
-    setBusy(null);
     awaited.current = null;
     const read = () => void refresh(true).catch(() => undefined);
     read();
@@ -108,11 +115,10 @@ export function PreviewChip() {
     try { await work(); await refresh(false); }
     catch (failure) {
       const reason = previewErrorText(failure, text);
-      // The chat was left meanwhile: the menu is another one's.
-      if (shown.current !== sessionId) return void showToast(reason, { tone: "error" });
+      if (!shown.current) return void showToast(reason, { tone: "error" });
       setError(reason);
       setOpen(true);
-    } finally { if (shown.current === sessionId) setBusy(null); }
+    } finally { if (shown.current) setBusy(null); }
   };
   const start = (item: FoundPreview) => act(item.name, async () => {
     let install = false;
@@ -130,7 +136,8 @@ export function PreviewChip() {
       install = answer === "confirm";
     }
     const { preview } = await startWebPreview(sessionId, item.name, { projectId, install });
-    if (shown.current !== sessionId) return;
+    if (!conversationId) stopWithDraft(sessionId, !shown.current);
+    if (!shown.current) return;
     awaited.current = preview.id;
     setPreviews((rows) => [preview, ...rows.filter((row) => row.id !== preview.id)]);
   });

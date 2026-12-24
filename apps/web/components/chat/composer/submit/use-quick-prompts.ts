@@ -10,10 +10,11 @@
  */
 import { useEffect, useRef, useState, type RefObject } from "react";
 
+import { addToDraft } from "@/lib/chat/add-to-draft";
 import { onComposerPrompts, queueComposerFiles, takeComposerPrompt } from "@/lib/chat/composer-inbox";
 import { isDraftSession } from "@/lib/tabs/center-tabs-store";
 import { readImageFile } from "../attach/image/image-attach";
-import { addToDraft, type RunningSendMode, type SubmitPayload } from "./use-chat-submit";
+import type { RunningSendMode, SubmitPayload } from "./use-chat-submit";
 
 export function useQuickPrompts({ activeChatKey, owner, blocked, submit, textareaRef }: {
   activeChatKey: string | null;

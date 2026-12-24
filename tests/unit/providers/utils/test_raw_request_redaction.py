@@ -200,3 +200,26 @@ def test_every_kind_has_a_name_and_the_chat_masks_the_same_tokens() -> None:
         token = prefix + (tail * 2)[:length]
         assert [secret.kind for secret in find_secrets(f"see {token} here")] == [kind], prefix
         assert any(pattern.fullmatch(token) for pattern in patterns), f"the chat does not mask {prefix}"
+
+
+def test_a_body_in_an_encoding_not_read_here_is_not_sent_unmasked(monkeypatch) -> None:
+    import gzip
+
+    from openprogram.models.gateway.conversion import GatewayError
+    body = json.dumps({"input": f"my key is {KEY}"}).encode()
+
+    def passed(data: bytes, encoding: str) -> bytes:
+        return asyncio.run(masking.masked_bytes(data, {"Content-Encoding": encoding}, "codex"))[0]
+    with pytest.raises(GatewayError, match="Content-Encoding 'br'") as refused:
+        passed(body, "br")
+    assert refused.value.status == 415 and KEY not in str(refused.value)
+    assert KEY.encode() not in passed(gzip.compress(body), "gzip")
+    # A file or a form is no conversation, and with redaction off nothing is looked at.
+    assert passed(b"\x89PNG\r\n", "") == b"\x89PNG\r\n"
+    monkeypatch.setattr(redaction, "redaction_enabled", lambda: False)
+    assert passed(body, "br") == body
+
+
+@pytest.mark.parametrize("module", [masking, raw_requests, redaction, hidden])
+def test_every_exported_name_exists(module) -> None:
+    assert [name for name in module.__all__ if not hasattr(module, name)] == []

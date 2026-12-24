@@ -197,7 +197,7 @@ _HOST_VERSION = _host_version()
 
 
 def _options(name: str) -> dict[str, Any]:
-    f = paths.options_dir() / f"{name}.json"
+    f = paths.options_file(name)
     try:
         data = json.loads(f.read_text(encoding="utf-8"))
     except Exception:

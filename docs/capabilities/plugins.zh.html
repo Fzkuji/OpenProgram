@@ -14,7 +14,7 @@
 <tr><th scope="row"><code translate="no">openprogram plugins update --all</code></th><td>重装 npm 插件，或指定一个名字</td></tr>
 <tr><th scope="row"><code translate="no">openprogram plugins enable &lt;name&gt;</code>、<code translate="no">disable &lt;name&gt;</code></th><td>开关</td></tr>
 <tr><th scope="row"><code translate="no">openprogram plugins reload &lt;name&gt;</code></th><td>重读清单和文件</td></tr>
-<tr><th scope="row"><code translate="no">openprogram plugins uninstall &lt;name&gt;</code></th><td>同时删除它的信任等级。链接的插件只删链接</td></tr>
+<tr><th scope="row"><code translate="no">openprogram plugins uninstall &lt;name&gt;</code></th><td>同时删除它的信任等级和设置，并把它的数据文件夹移到 <code translate="no">~/.openprogram/plugin-data/.removed/</code>。链接的插件只删链接，不动所链接的文件夹</td></tr>
 <tr><th scope="row"><code translate="no">openprogram plugins inspect</code></th><td>插件可包含什么、所有 hook 事件、什么被拒绝、每项的暴露级别；<code translate="no">--json</code></td></tr>
 </tbody></table>
 <table class="stack fixed">

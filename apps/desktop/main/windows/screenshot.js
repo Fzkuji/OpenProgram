@@ -75,7 +75,7 @@ function zoomedBounds(bounds, size, scale, anchor) {
 
 function createScreenshot({
   app, BrowserWindow, Menu, ipcMain, globalShortcut, desktopCapturer, screen, clipboard, dialog,
-  nativeImage, path, fs, uiOrigin, fetchJson, targetWindow, ownsPage = () => true, platform = process.platform,
+  nativeImage, path, fs, uiOrigin, fetchJson, targetWindow, ownsPage = () => true, chinese = () => false, platform = process.platform,
   systemPreferences = null, requestScreenPermission = null,
   setTimeout: later = setTimeout, setInterval: every = setInterval, clearInterval: stopEvery = clearInterval,
 }) {
@@ -243,11 +243,10 @@ function createScreenshot({
   }
 
   async function save(png) {
-    const chinese = String(app.getLocale?.() || "").toLowerCase().startsWith("zh");
     let folder;
     try { folder = app.getPath("pictures"); } catch (_error) { folder = app.getPath("home"); }
     const result = await dialog.showSaveDialog({
-      defaultPath: path.join(folder, screenshotName(new Date(), chinese)),
+      defaultPath: path.join(folder, screenshotName(new Date(), chinese())),
       filters: [{ name: "PNG", extensions: ["png"] }],
     });
     if (result.canceled || !result.filePath) return false;

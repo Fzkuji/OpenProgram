@@ -91,6 +91,17 @@ test('one pill per checkout: a second folder in the same repository hides', asyn
   await unmount();
 });
 
+test('two checkouts at the same path on different machines keep a pill each', async () => {
+  setup(() => STATUS);
+  const { host, unmount } = await mount([
+    h(GitChip, { key: 'a', path: '/repo', order: 0 }),
+    h(GitChip, { key: 'b', path: '/repo', machineId: 'nas', order: 0 }),
+    h(GitChip, { key: 'c', path: '/repo', machineId: 'nas', order: 1 }),
+  ]);
+  assert.equal(host.querySelectorAll('button.git-seg').length, 2);
+  await unmount();
+});
+
 test('folders outside git render nothing', async () => {
   setup(() => ({ is_repo: false }));
   const { host, unmount } = await mount([h(GitChip, { path: '/plain', order: 0 })]);

@@ -12,7 +12,8 @@
 <p class="note"><a href="../../integrations/model-gateway.zh.html">模型网关</a>对外部 Agent 的请求同样遵循该设置，在路由之前脱敏：<code translate="no">masked</code> 在事件循环之外脱敏，Agent 通过 <code translate="no">restoring_stream</code> 拿回真实值。代码：<code translate="no">openprogram/models/gateway/masking.py</code>。</p>
 <pre translate="no"><code>agent ─ /gateway/… ─ masked_json / masked_bytes ─ provider
                      restored_bytes  ◀───────────</code></pre>
-<p class="note">网关按提供商自己的协议转发的请求体：提供商的原生 API、Codex 使用的 ChatGPT 自有模型（HTTP 和 WebSocket）、远程压缩、嵌入、重排序、图像、视频、语音和决策。Realtime 对每个文本帧脱敏（<code translate="no">realtime.Mask</code>）。没有内容要隐去的请求体和它的回答逐字节传递。代码：<code translate="no">request_hygiene/raw_requests.py</code>。</p>
+<p class="note">网关按提供商自己的协议转发的请求体：提供商的原生 API、Codex 使用的 ChatGPT 自有模型（HTTP 和 WebSocket）、远程压缩、嵌入、重排序、图像、视频、语音和决策。Realtime 对每个文本帧脱敏（<code translate="no">realtime.Mask</code>）。没有内容要隐去的请求体和它的回答逐字节传递。</p>
+<p class="note"><code translate="no">Content-Encoding</code> 不是 gzip、deflate 或 zstd 的请求体无法检查，以状态码 415 拒绝。代码：<code translate="no">request_hygiene/raw_requests.py</code>、<code translate="no">gateway/masking.py</code>。</p>
 
 <h2 id="redacting">脱敏</h2>
 <table class="stack">

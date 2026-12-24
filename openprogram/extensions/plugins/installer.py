@@ -12,6 +12,7 @@ import os
 import re
 import shutil
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -268,11 +269,13 @@ def _install_path(abs_path: str) -> dict[str, Any]:
 
 
 def uninstall(name: str) -> dict[str, Any]:
-    """Remove a plugin and, once it is gone, its supply-chain pin and its trust level.
+    """Remove a plugin and, once it is gone, its supply-chain pin, its trust
+    level, its settings and its data folder.
 
-    A plugin that could not be removed keeps both, so enabling what is
-    left of it still checks the files against their install. The level was
-    given to this plugin: another one that takes the name starts without it.
+    A plugin that could not be removed keeps them, so enabling what is
+    left of it still checks the files against their install. They belong to
+    this plugin: another one that takes the name starts without the level, and
+    gets neither the settings, which can hold a credential, nor the data.
     """
     from openprogram.state.safeguards.extension_supply_chain import get_extension_supply_chain_store
 
@@ -283,7 +286,36 @@ def uninstall(name: str) -> dict[str, Any]:
     if result["success"]:
         get_extension_supply_chain_store().remove_pin("plugin", name)
         trust.forget(name)
+        kept = [problem for problem in (_delete_settings(name), _set_data_aside(name)) if problem]
+        if kept:
+            return {"success": False, "log": "\n".join(filter(None, (result["log"], *kept)))}
     return result
+
+
+def _delete_settings(name: str) -> str:
+    """Delete a plugin's settings. Returns why they are still there, ``""`` when they are gone."""
+    settings = paths.options_file(name)
+    try:
+        retry_sharing_violation(lambda: settings.unlink(missing_ok=True))
+    except OSError as exc:
+        return f"The plugin is removed. Its settings are not: {settings}: {exc}"
+    return ""
+
+
+def _set_data_aside(name: str) -> str:
+    """Move a plugin's data folder to ``plugin-data/.removed/``, a name no
+    plugin can have. The user can take files out of it. Returns why the folder
+    is still in place, ``""`` when it is not."""
+    data = paths.data_dir(name)
+    if not data.is_dir():
+        return ""
+    aside = data.parent / ".removed" / f"{name}-{time.time_ns()}"
+    try:
+        aside.parent.mkdir(exist_ok=True)
+        move_folder(data, aside)
+    except OSError as exc:
+        return f"The plugin is removed. Its data folder is still in place: {data}: {exc}"
+    return ""
 
 
 def _uninstall_files(name: str) -> dict[str, Any]:
@@ -295,7 +327,16 @@ def _uninstall_files(name: str) -> dict[str, Any]:
         return {"success": False, "log": f"unknown plugin: {name}"}
     src = p.manifest.source_kind
     if src == "npm":
-        ok, log = _run_npm("uninstall", package=name)
+        try:
+            package = paths.npm_package(p.manifest.root)
+        except LookupError as exc:
+            return {"success": False, "log": str(exc)}
+        ok, log = _run_npm("uninstall", package=package)
+        folder = paths.npm_modules_dir() / package
+        if ok and os.path.lexists(folder):
+            # npm ends without an error for a package that package.json does
+            # not name, and keeps one that another package depends on.
+            return {"success": False, "log": "\n".join(filter(None, (log, f"{folder} is still there")))}
         return {"success": ok, "log": log}
     if src == "link":
         for child in paths.plugins_dir().iterdir():

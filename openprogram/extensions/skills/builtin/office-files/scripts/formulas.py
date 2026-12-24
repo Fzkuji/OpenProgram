@@ -337,6 +337,9 @@ def _condition(rule: object):
     sign, wanted = "=", 0 if rule is None else rule
     if isinstance(rule, str) and (match := re.match(r"<>|<=|>=|=|<|>", rule)):
         sign, wanted = match.group(), rule[match.end():]
+    if rule in ("=", "<>"):
+        # These two ask whether the cell is empty. A formula that gives an empty text fills it.
+        return lambda value: (value is None) == (sign == "=")
     if wanted == "":
         return lambda value: (value in (None, "")) == (sign == "=")
     if sign in ("=", "<>"):

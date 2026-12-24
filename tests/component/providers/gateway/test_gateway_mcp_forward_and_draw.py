@@ -202,6 +202,33 @@ def test_a_refused_renewal_ends_the_sign_in_and_is_no_401(upstream) -> None:
     assert again.status_code == 502 and len(upstream.seen) == 1
 
 
+def test_a_renewal_another_process_made_first_is_used(upstream) -> None:
+    _sign_in("linear", expires_in=-10)
+
+    def refused(_request):
+        _sign_in("linear", "at-7", refresh="rt-7")
+        return httpx.Response(400, json={"error": "invalid_grant"})
+
+    upstream.answers += [refused, httpx.Response(200, json={"ok": True})]
+    assert _app().post("/gateway/mcp/linear", json={}).status_code == 200
+    assert upstream.to("mcp.linear.app")[0].headers["authorization"] == "Bearer at-7"
+
+
+def test_an_encrypted_sign_in_is_lent_too(upstream, monkeypatch) -> None:
+    from openprogram.extensions.mcp.token_storage import FileTokenStorage
+    from openprogram.state.secrets.envelope import is_envelope
+
+    _sign_in("linear", expires_in=30)
+    monkeypatch.setenv("OPENPROGRAM_ENCRYPT_SECRETS", "1")
+    FileTokenStorage("linear")._update(lambda data: None)
+    assert is_envelope(_tokens("linear"))
+    upstream.answers += [httpx.Response(200, json={"access_token": "at-2", "expires_in": 7200}),
+                         httpx.Response(200, json={"ok": True})]
+    assert _app().post("/gateway/mcp/linear", json={}).status_code == 200
+    assert upstream.to("mcp.linear.app")[0].headers["authorization"] == "Bearer at-2"
+    assert is_envelope(_tokens("linear"))
+
+
 def test_a_server_that_refuses_a_token_just_renewed_says_sign_in_again(upstream) -> None:
     _sign_in("linear")
     upstream.answers += [httpx.Response(401), httpx.Response(200, json={"access_token": "at-2"}),

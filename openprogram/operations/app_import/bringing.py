@@ -76,7 +76,7 @@ def bring(ids: Iterable[str], with_secrets: Iterable[str] = (), conversations: I
         run.journal.listed = frozenset(item.id for item in items)
         for item in items:
             promise(item, run.journal)
-        run.conversations = _sessions(conversations)
+        run.conversations = _sessions(conversations, run.journal)
         chosen = sorted((i for i in items if i.id in wanted), key=lambda i: _ORDER.index(i.kind))
         for item in chosen:
             row = {"id": item.id, "app": item.app, "kind": item.kind, "name": item.name}
@@ -186,14 +186,16 @@ def _contents(item: Found) -> list[Any]:
 
 # --- the imports that were made ---------------------------------------------------
 
-def _sessions(ids: Iterable[str]) -> list[dict[str, Any]]:
-    """Imported conversations with the message each ends in, which tells whether it went on here."""
+def _sessions(ids: Iterable[str], journal: Journal) -> list[dict[str, Any]]:
+    """Imported conversations with the message each ends in. One that an import lists already is left out:
+    a client whose request got no answer names it again."""
     from openprogram.state.store.current import current_store
 
+    listed = {row["id"] for run in journal.runs if not run.get("undone_at") for row in run.get("conversations") or ()}
     rows = []
     for ident in ids:
         session = current_store().get_session(ident)
-        if session is not None:
+        if session is not None and ident not in listed:
             rows.append({"id": ident, "head": session.get("head_id")})
     return rows
 
@@ -254,10 +256,15 @@ def undo(run_id: str = "") -> dict[str, Any]:
 
 
 def _unchanged(sessions: list[dict[str, Any]]) -> list[str]:
+    """The conversations that end where they did and hold only what came from their source. The end alone does
+    not tell: a client that got no answer lists a conversation later, when it may have gone on here."""
     from openprogram.state.store.current import current_store
+    from openprogram.state.store.session.external_import.followed import went_on_here
 
-    rows = ((row, current_store().get_session(row["id"])) for row in sessions)
-    return [row["id"] for row, now in rows if now is not None and now.get("head_id") == row["head"]]
+    store = current_store()
+    rows = ((row, store.get_session(row["id"])) for row in sessions)
+    return [row["id"] for row, now in rows
+            if now is not None and now.get("head_id") == row["head"] and not went_on_here(store, row["id"])]
 
 
 def last_undoable() -> Optional[str]:

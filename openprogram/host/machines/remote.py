@@ -28,7 +28,7 @@ import shlex
 import subprocess
 import threading
 from dataclasses import dataclass
-from typing import Optional
+from typing import NoReturn, Optional
 
 from openprogram.host.machines import Machine, MachineError, current_environment, get_environment
 
@@ -197,8 +197,8 @@ class RemoteFS:
             _raise_unexpected(_CHANGED, path)
 
     def _write_bytes(self, path: str, data: bytes, mode: str, expected: str | None) -> None:
-        # Write to a sibling temp file and rename, so a dropped connection
-        # never leaves a half-written target behind.
+        # Into a file beside it, which takes the name when all bytes are there. A connection that drops
+        # ends the input of ``cat`` as the last byte does, so their number tells the two apart.
         tmp = f"{path}.openprogram-tmp-{os.getpid()}-{secrets.token_hex(4)}"
         if mode and not _MODE.fullmatch(mode):
             raise ValueError(f"{mode!r} is no file mode")
@@ -208,12 +208,14 @@ class RemoteFS:
         else:
             mkdir_cmd = ""
         code, _, err = self._run(
-            f"{mkdir_cmd}p={_q(path)}; "
+            """trap 'rm -f -- "$t"' EXIT; trap 'exit 1' HUP INT TERM; """
+            f"t={_q(tmp)}; {mkdir_cmd}p={_q(path)}; "
             "if [ -L \"$p\" ]; then r=$(readlink -f -- \"$p\" 2>/dev/null) && [ -n \"$r\" ] && p=$r; fi; "
             f"if [ -f \"$p\" ]; then cp -p -- \"$p\" {_q(tmp)}"
             + (f"; else : > {_q(tmp)} && chmod {mode} {_q(tmp)}" if mode else "")
             # A file that its owner may not write is made writable for the length of the write.
             + f"; fi && op_ro= && {{ [ ! -e {_q(tmp)} ] || [ -w {_q(tmp)} ] || {{ op_ro=1; chmod u+w {_q(tmp)}; }}; }} && cat > {_q(tmp)} && "
+            + f"{{ [ \"$(($(wc -c < {_q(tmp)})))\" -eq {len(data)} ] || exit {_CUT_OFF}; }} && "
             + f"{{ [ -z \"$op_ro\" ] || chmod u-w {_q(tmp)}; }} && "
             + (f"mv -f -- {_q(tmp)} \"$p\"" if expected is None
                else f'{{ {_NEW}op_new {_q(tmp)} "$p" || {{ [ -e "$p" ] && exit {_CHANGED}; exit 1; }}; }}' if expected == ABSENT
@@ -222,6 +224,8 @@ class RemoteFS:
         if code != 0:
             self._run(f"rm -f -- {_q(tmp)}")
             _raise_unexpected(code, path)
+            if code == _CUT_OFF:
+                raise ConnectionError(f"the connection to {self.label} ended before all of {path} was there")
             raise OSError(err.decode("utf-8", "replace").strip() or f"write exited {code}")
 
     def mode(self, path: str) -> str:
@@ -266,18 +270,16 @@ class RemoteFS:
 
     def get(self, path: str, first: int | None = None, last: int | None = None) -> "Outgoing":
         """Start reading a file, whole or from byte ``first`` to byte ``last``; without ``first``, its
-        ``last`` last bytes. One command tells its size and sends the bytes.
+        ``last`` last bytes. One command tells its size and sends the bytes, or a command for each piece
+        where a machine answers only at the end of one (``Backend.answer_bytes``).
 
         Raises as :meth:`read_bytes`, but for no size.
         """
-        start = f"a={int(first)}" if first is not None else f"a=$((s - {int(last)})); [ $a -ge 0 ] || a=0" \
-            if last is not None else "a=0"
-        end = f"e={int(last)}; [ $e -lt $s ] || e=$((s - 1))" if first is not None and last is not None else "e=$((s - 1))"
+        most = getattr(self.backend, "answer_bytes", 0)
+        if most:
+            return OutgoingPieces(self, path, first, last, most)
         try:
-            client = self._feed(
-                f"p={_q(path)}; [ -d \"$p\" ] && exit 21; [ -e \"$p\" ] || exit 22; "
-                f's=$(($(wc -c < "$p"))) && [ -r "$p" ] || exit 23; {start}; {end}; echo "$s $a $e"; '
-                '[ $a -gt $e ] || tail -c +$((a + 1)) -- "$p" | head -c $((e - a + 1))')
+            client = self._feed(self._range(path, first, last))
         except (RuntimeError, OSError) as exc:
             raise ConnectionError(str(exc)) from exc
         outgoing = Outgoing(self, client)
@@ -287,6 +289,18 @@ class RemoteFS:
             outgoing.close()
             raise
         return outgoing
+
+    @staticmethod
+    def _range(path: str, first: int | None, last: int | None, most: int = 0) -> str:
+        """The command of :meth:`get`: a line with the size and the range, then its bytes, the first ``most``
+        of them where that is given."""
+        start = f"a={int(first)}" if first is not None else f"a=$((s - {int(last)})); [ $a -ge 0 ] || a=0" \
+            if last is not None else "a=0"
+        end = f"e={int(last)}; [ $e -lt $s ] || e=$((s - 1))" if first is not None and last is not None else "e=$((s - 1))"
+        count = "n=$((e - a + 1))" + (f"; [ $n -le {most} ] || n={most}" if most else "")
+        return (f"p={_q(path)}; [ -d \"$p\" ] && exit 21; [ -e \"$p\" ] || exit 22; "
+                f's=$(($(wc -c < "$p"))) && [ -r "$p" ] || exit 23; {start}; {end}; echo "$s $a $e"; '
+                f'[ $a -gt $e ] || {{ {count}; tail -c +$((a + 1)) -- "$p" | head -c $n; }}')
 
     def _feed(self, command: str) -> subprocess.Popen:
         return self.backend.feed(command)
@@ -317,14 +331,18 @@ class Outgoing:
             return
         said = self._client.stderr.read().decode("utf-8", "replace").replace("\0", "").strip()
         code = self._client.wait()
-        if code == 21:
-            raise IsADirectoryError(path)
-        if code == 22:
-            raise FileNotFoundError(path)
         if code in (255, -1, 127, 0xFFFFFFFF):
             message = f"machine {self.fs.label} cannot be reached: {said or 'connection error'}"
             self.fs._note(False, message)
             raise ConnectionError(message)
+        self._refused(code, said, path)
+
+    @staticmethod
+    def _refused(code: int, said: str, path: str) -> NoReturn:
+        if code == 21:
+            raise IsADirectoryError(path)
+        if code == 22:
+            raise FileNotFoundError(path)
         raise OSError(said or f"the read exited {code}")
 
     def read(self, most: int = 256 * 1024) -> bytes:
@@ -341,6 +359,39 @@ class Outgoing:
         for stream in (self._client.stdin, self._client.stdout, self._client.stderr):
             with contextlib.suppress(OSError, ValueError):
                 stream.close()
+
+
+class OutgoingPieces(Outgoing):
+    """:class:`Outgoing` where each command answers once, at its end: the next piece is asked for when it is read."""
+
+    def __init__(self, fs: RemoteFS, path: str, first: int | None, last: int | None, most: int) -> None:
+        self.fs, self._path, self._most = fs, path, most
+        (self.size, self.first, self.last), self._held = self._ask(first, last)
+        self._at = self.first + len(self._held)
+
+    def _ask(self, first: int | None, last: int | None) -> tuple[tuple[int, int, int], bytes]:
+        code, out, err = self.fs.run(self.fs._range(self._path, first, last, self._most), None, 120)
+        head, _, data = out.partition(b"\n")
+        numbers = head.split()
+        if code or len(numbers) != 3:
+            self._refused(code, err.decode("utf-8", "replace").strip(), self._path)
+        size, first, last = (int(number) for number in numbers)
+        return (size, first, last), data
+
+    def read(self, most: int = 256 * 1024) -> bytes:
+        if not self._held and self._at <= self.last:
+            try:
+                (size, _first, _last), self._held = self._ask(self._at, self.last)
+            except OSError:
+                return b""
+            if size != self.size:  # Another file has the name now.
+                self._held = b""
+            self._at = self._at + len(self._held) if self._held else self.last + 1
+        given, self._held = self._held[:most], self._held[most:]
+        return given
+
+    def close(self) -> None:
+        self._held, self._at = b"", self.last + 1
 
 
 class Incoming:
