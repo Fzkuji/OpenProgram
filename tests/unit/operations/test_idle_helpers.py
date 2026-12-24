@@ -86,13 +86,14 @@ def test_waiting_plan_runs_go_to_the_shelf(monkeypatch):
     monkeypatch.setattr(plan, "_idle", {})
     monkeypatch.setattr(plan, "shelve", lambda run: shelved.append(run.sid))
 
-    def run(sid, age, key):
+    def run(sid, age, *keys):
         waiting = plan.Run.__new__(plan.Run)
-        waiting.sid, waiting.ended = sid, False
-        waiting.keep_idle(key)
+        waiting.sid, waiting.ended, waiting.idle_key = sid, False, ""
+        for key in keys:
+            waiting.keep_idle(key)
         waiting.idle_since -= age
 
-    run("hour", 3600, "a")
+    run("hour", 3600, "with its reply", "a")  # given up by its caller just as the reply ended
     run("minutes", 120, "b")
     run("now", 0, "c")
     assert plan.end_idle() == ["hour"] and plan.end_idle(60.0) == ["minutes"]

@@ -1153,6 +1153,8 @@ class Run:
         with _lock:
             if self.ended:
                 return
+            if _idle.get(self.idle_key) is self:  # given up as its reply ended: it waits at one place
+                del _idle[self.idle_key]
             self.idle_key = key
             self.idle_since = time.time()
             if key in _idle:  # the same conversation, held twice
