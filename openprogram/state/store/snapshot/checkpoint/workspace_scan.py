@@ -53,6 +53,10 @@ MAX_FILES = 4096
 MAX_TRACKED_FILES = 100_000
 MAX_CONTENT_BYTES = 4 * 1024 * 1024
 
+#: Files read at once. Windows opens a file it has not seen since it was written only
+#: after a virus scanner looked at it, which takes about 9 ms, and it looks at several at once.
+_READERS = 8 if os.name == "nt" else 1
+
 #: What the Worker keeps of all workspaces together, least recently used
 #: dropped first, and for how long after the last command in one.
 MAX_KEPT_BYTES = 64 * 1024 * 1024
@@ -669,7 +673,11 @@ class Workspace:
         return ahead
 
     def _read(self, path: str, item: SeenFile) -> bytes | None:
+        """The content the file had when the scan saw it; ``None`` when it was written since."""
         content = read_seen(path, item)
+        now = seen_now(path) if content is not None else None
+        if now is None or now.signature != item.signature:
+            return None
         if not _settled(max(item.signature[0], item.signature[2]), time.time_ns()):
             self._unsettled.add(path)
         return content

@@ -17,6 +17,7 @@ every lock this process has on it is gone.
    :meth:`Database.rest` removes it, inside the lock, once it is empty.
 2. Before a write and around a read the identity of the journal is compared
    with the one that was opened. If it differs, the connection is replaced.
+   Windows replaces no file that a kept connection has open (``_Connection``).
 3. The lock file counts the folds, before and after each. A read compares the
    count before and after and runs again when it changed; the third time it
    runs inside the lock.
@@ -29,6 +30,7 @@ from __future__ import annotations
 
 import atexit
 import errno
+import io
 import logging
 import os
 import sqlite3
@@ -61,7 +63,8 @@ LONGEST_READ = 1.0   # an open read keeps the journal from being folded
 _READERS = 4         # idle read connections kept for each database
 _ENDING = 2.0        # how long the end of another process is waited for
 _STILL_MAPPED = {sqlite3.SQLITE_IOERR_TRUNCATE, sqlite3.SQLITE_IOERR_SHMOPEN, sqlite3.SQLITE_IOERR_SHMSIZE, sqlite3.SQLITE_IOERR_SHMMAP}
-_PREAD = hasattr(os, "pread")     # not on Windows, where a file that is open cannot be removed either
+_PREAD = hasattr(os, "pread")     # not on Windows, where a kept connection has the lock file open (``_Connection``)
+_WINDOWS = os.name == "nt"
 
 
 class StoreError(Exception):
@@ -155,6 +158,50 @@ class Watcher(Protocol):
         """It is about to be closed at rest, with everything on the disk. ``False``: it is still counted as in use."""
 
 
+class _Connection(sqlite3.Connection):
+    """A connection that keeps the lock file open with it, on Windows, while it is not in use.
+
+    Windows refuses to replace, rename or remove a file that is open, unless
+    all who have it open allow that, and its folder with it. Neither SQLite
+    nor Python allows it. So as long as this connection is open, the
+    database, its journal and the lock file at their paths are those it has
+    open: guard 2 holds without a look at the paths, and guard 3 reads the
+    count here. That is so only where the path leads to the files by itself
+    (``_leads_by_itself``); elsewhere there is no lock file here and the paths
+    are looked at. Only the thread that took the connection out of the kept
+    ones uses the lock file, so its position is that thread's.
+    """
+
+    lock_file: io.FileIO | None = None
+    kept_before = False
+
+    def folds(self) -> bytes | None:
+        """How often the journal was folded; nothing when that cannot be read, as with a network drive that went away."""
+        try:
+            self.lock_file.seek(0)
+            return self.lock_file.read(8)
+        except (OSError, ValueError):
+            return None
+
+    def close(self) -> None:
+        if self.lock_file is not None:
+            self.lock_file.close()
+        super().close()
+
+
+def _leads_by_itself(path: str) -> bool:
+    """Whether a path on Windows has no link, no mapped or substituted drive and no other computer in it.
+
+    A link and such a drive can lead elsewhere while a file behind them is open, and another computer
+    may replace a file that is open here.
+    """
+    try:
+        real = plain_path(os.path.realpath(path, strict=True))
+    except OSError:
+        return False
+    return not real.startswith("\\\\") and os.path.normcase(real) == os.path.normcase(plain_path(path))
+
+
 class Transaction:
     """What ``with database.write() as w`` gives: one transaction, valid until the block ends."""
 
@@ -223,7 +270,7 @@ class Database:
             raise FileNotFoundError(self.path)
 
     def _reset_locks(self) -> None:
-        self._readers: list[tuple[sqlite3.Connection, tuple[int, int]]] = []
+        self._readers: list[tuple[_Connection, tuple[int, int]]] = []
         #: The lock file, open to read how often the journal was folded (``_folds``), as long as there are readers.
         self._fold_counts: list[int] = []
         self._thread = threading.RLock()
@@ -322,8 +369,12 @@ class Database:
         began = time.monotonic()
         try:
             for _ in range(2):
-                folds = self._folds()
-                connection, journal = self._reader()
+                kept = self._kept_with_lock_file()
+                if kept is not None:
+                    connection, journal, folds = kept
+                else:
+                    folds = self._folds()
+                    connection, journal = self._reader()
                 error = None
                 try:
                     connection.execute("BEGIN")
@@ -336,7 +387,8 @@ class Database:
                     raise
                 if connection.in_transaction:
                     connection.execute("ROLLBACK")
-                if self._folds() == folds and _identity_at(self._journal) == journal:
+                if connection.folds() == folds if kept is not None else (
+                        self._folds() == folds and _identity_at(self._journal) == journal):
                     self._keep(connection, journal)
                     if error is None:
                         return result
@@ -644,7 +696,7 @@ class Database:
     def _address(self, options: str) -> str:
         return "file:" + quote(self.path) + "?" + options
 
-    def _connect(self, mode: str) -> sqlite3.Connection:
+    def _connect(self, mode: str) -> _Connection:
         end = time.monotonic() + _ENDING
         while True:
             try:
@@ -656,10 +708,10 @@ class Database:
                     raise
             time.sleep(0.01)
 
-    def _connect_once(self, mode: str) -> sqlite3.Connection:
+    def _connect_once(self, mode: str) -> _Connection:
         connection = sqlite3.connect(
             self._address(f"mode={mode}"), uri=True, isolation_level=None, check_same_thread=False,
-            timeout=10, cached_statements=256)
+            timeout=10, cached_statements=256, factory=_Connection)
         try:
             if self._keeps_journal:
                 connection.setconfig(sqlite3.SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, True)
@@ -776,7 +828,7 @@ class Database:
             raise Damaged(self.path)
         return have
 
-    def _reader(self) -> tuple[sqlite3.Connection, tuple[int, int] | None]:
+    def _reader(self) -> tuple[_Connection, tuple[int, int] | None]:
         journal = _identity_at(self._journal)
         while journal is not None:
             try:
@@ -801,11 +853,38 @@ class Database:
             raise named from (None if named is error else error)
         return connection, _identity_at(self._journal)
 
-    def _keep(self, connection: sqlite3.Connection, journal: tuple[int, int] | None) -> None:
-        if journal is not None and len(self._readers) < _READERS:
-            self._readers.append((connection, journal))
-        else:
+    def _kept_with_lock_file(self) -> tuple[_Connection, tuple[int, int], bytes] | None:
+        """On Windows, a kept connection, its journal and how often that was folded."""
+        while _WINDOWS:
+            try:
+                connection, journal = self._readers.pop()
+            except IndexError:
+                break
+            if connection.lock_file is None:
+                self._readers.append((connection, journal))
+                break
+            folds = connection.folds()
+            if folds is not None:
+                return connection, journal, folds
             connection.close()
+        return None
+
+    def _keep(self, connection: _Connection, journal: tuple[int, int] | None) -> None:
+        if journal is not None and len(self._readers) < _READERS:
+            try:
+                if _WINDOWS and not connection.kept_before:
+                    connection.kept_before = True
+                    if _leads_by_itself(self._lock_path):
+                        connection.lock_file = open(self._lock_path, "rb", buffering=0)
+                self._readers.append((connection, journal))
+                return
+            except OSError:
+                pass
+        connection.close()
+
+    def _is_held(self) -> bool:
+        """Whether a kept connection makes sure that the files are those it has open."""
+        return any(connection.lock_file is not None for connection, _journal in self._readers[-1:])
 
     def _close_readers(self) -> None:
         while self._readers:

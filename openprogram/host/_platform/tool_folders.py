@@ -7,7 +7,43 @@ afterwards gets, and some installers use a folder they add to no PATH.
 from __future__ import annotations
 
 import os
+import shutil
+from collections.abc import Iterable, Iterator
 from pathlib import Path
+
+
+def folders_with(name: str, folders: Iterable[str]) -> Iterator[str]:
+    """Those of ``folders`` that hold ``name`` with any ending or none, each once, on Windows.
+
+    A search for a program (``shutil.which``) asks for each ending of PATHEXT in each folder; this asks each
+    folder once.
+    """
+    import ctypes
+    from ctypes import wintypes
+
+    from openprogram.host._platform.filesystem import _find_calls, filesystem_path
+
+    find_first, find_close = _find_calls()
+    entry = wintypes.WIN32_FIND_DATAW()
+    looked: set[str] = set()
+    for folder in folders:
+        key = os.path.normcase(folder)
+        if not folder or key in looked:
+            continue
+        looked.add(key)
+        handle = find_first(filesystem_path(os.path.join(folder, name)) + ".*", ctypes.byref(entry))
+        if handle != wintypes.HANDLE(-1).value:
+            find_close(handle)
+        elif ctypes.get_last_error() in (2, 3):     # ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND
+            continue
+        yield folder    # also one that does not let itself be listed: a program in it may still run
+
+
+def which_windows(name: str, folders: Iterable[str]) -> str | None:
+    """What ``shutil.which`` finds in ``folders`` on Windows. It takes no more of them than it needs."""
+    if any(folders_with(name, [os.curdir])):    # Windows decides whether this one counts, and when
+        return shutil.which(name, path=os.pathsep.join(folders))
+    return next(filter(None, (shutil.which(name, path=folder) for folder in folders_with(name, folders))), None)
 
 
 def registry_path() -> list[str]:

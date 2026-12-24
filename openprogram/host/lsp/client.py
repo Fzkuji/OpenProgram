@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import atexit
 from collections import deque
+from collections.abc import Iterator
 import json
 import logging
 import os
@@ -575,10 +576,14 @@ def _new_windows_folders() -> list[str]:
 
 def _find_program(name: str) -> str | None:
     """The path of the server program ``name``, or None when it is not installed."""
-    found = shutil.which(name)
-    if found is None and (folders := _new_windows_folders()):
-        found = shutil.which(name, path=os.pathsep.join(folders))
-    return found
+    if sys.platform != "win32":
+        return shutil.which(name)
+    from openprogram.host._platform.tool_folders import which_windows
+
+    def folders() -> Iterator[str]:
+        yield from os.environ.get("PATH", os.defpath).split(os.pathsep)
+        yield from _new_windows_folders()
+    return which_windows(name, folders())
 
 
 def get_server(file_path: str) -> LanguageServer:

@@ -113,7 +113,7 @@
 <tbody>
 <tr><th scope="row">存储</th><td>每个项目文件夹一个私有 Git 仓库，放在 OpenProgram 的状态目录。项目自己的 <code translate="no">.git</code> 只读取</td><td>项目不必使用 Git。Hermes 和 Roo Code 也这样做</td></tr>
 <tr><th scope="row">时机</th><td>每条命令前后；一轮里第一次编辑之前；一轮结束时</td><td>OpenCode 在每个模型步骤前后都做；它自己项目里的一份提案要求改成这里的较窄范围</td></tr>
-<tr><th scope="row">第一次快照</th><td>由 Git 管理的文件夹，从索引（Git 的文件清单，含各文件的时间）的副本和它指明的内容的副本开始。第一条命令最多等待 5 秒；完成之前，命令由扫描覆盖</td><td>索引是最新的时候，420 毫秒，而不是 14.9 秒。不复制的话，项目里的 <code translate="no">git gc</code> 可能删掉快照需要的对象</td></tr>
+<tr><th scope="row">第一次快照</th><td>由 Git 管理的文件夹，从索引（Git 的文件清单，含各文件的时间）的副本和它指明的内容的副本开始。第一条命令最多等待 5 秒；完成之前，命令由扫描覆盖。在 Windows 上，命令先等待副本，扫描之后才读取内容；副本完整时不需要读取</td><td>索引是最新的时候，420 毫秒，而不是 14.9 秒。不复制的话，项目里的 <code translate="no">git gc</code> 可能删掉快照需要的对象</td></tr>
 <tr><th scope="row">用户让 Git 忽略其改动的文件</th><td>从磁盘读取：<code translate="no">assume-unchanged</code>、<code translate="no">skip-worktree</code> 和稀疏检出</td><td>直接使用索引时，快照存的是已提交的内容，不是用户的内容，文件被删也没有列出</td></tr>
 <tr><th scope="row">不包含</th><td>现有扫描跳过的文件夹（<code translate="no">node_modules</code>、<code translate="no">build</code>、<code translate="no">dist</code>、<code translate="no">.venv</code>、<code translate="no">.git</code> 等）和超过 10 MB 的文件；Git 跟踪的除外</td><td>10 MB 是 Hermes 的上限。OpenCode 对未跟踪文件用 2 MiB</td></tr>
 <tr><th scope="row"><code translate="no">.gitignore</code></th><td>不使用。<code translate="no">.env</code> 这类被忽略的小文件也保存</td><td>撤销对 <code translate="no">.gitignore</code> 的修改时，OpenCode 和 Cline 的用户丢过文件</td></tr>

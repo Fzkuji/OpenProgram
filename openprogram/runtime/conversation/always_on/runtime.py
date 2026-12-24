@@ -1436,10 +1436,11 @@ def recover_reports(started_at: float) -> None:
     hour old that never reached the conversation. Reports from ``started_at``
     on belong to this Worker. Run once per Worker start: a second run is safe
     once the first one's sends have finished, not while they are going."""
-    for session in _db().list_sessions(limit=sys.maxsize, include_archived=True):
-        session_id = str(session["id"])
+    agents = {str(session["id"]): str(session.get("agent_id") or "main")
+              for session in _db().list_sessions(limit=sys.maxsize, include_archived=True)}
+    for session_id in store.with_reports(agents):
         try:
-            _recover_session_reports(session_id, str(session.get("agent_id") or "main"), started_at)
+            _recover_session_reports(session_id, agents[session_id], started_at)
         except Exception as exc:  # noqa: BLE001 - one conversation never stops the others
             _log.warning("reports of %s not recovered: %s: %s", session_id, type(exc).__name__, exc)
 

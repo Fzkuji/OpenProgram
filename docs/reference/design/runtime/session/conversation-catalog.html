@@ -15,13 +15,14 @@
 <tr><th scope="row"><code translate="no">conversation</code></th><td>What a list shows: title, preview, project, agent, times, archived, pinned, unread, status, number of messages, size. Also the stamp of the record the row was made from</td></tr>
 <tr><th scope="row"><code translate="no">open</code></th><td>Conversation and process that may be writing it</td></tr>
 <tr><th scope="row"><code translate="no">unfinished</code></th><td>Rows of runs that say something is not over: an execution, an ending owed to the conversation, an admission of a Job, a reserved budget, a restart without an answer. A start reads the runs of these conversations and of those another process has open</td></tr>
-<tr><th scope="row"><code translate="no">document</code></th><td>Conversation, one of <code translate="no">jobs.json</code>, <code translate="no">notices.json</code> and <code translate="no">inbox.json</code>, and whether something in it is left to do</td></tr>
+<tr><th scope="row"><code translate="no">document</code></th><td>Conversation, one of <code translate="no">jobs.json</code>, <code translate="no">notices.json</code>, <code translate="no">inbox.json</code> and <code translate="no">always_on_reports.jsonl</code>, and whether something in it is left to do</td></tr>
 <tr><th scope="row"><code translate="no">execution</code></th><td>Which conversation an execution belongs to</td></tr>
 <tr><th scope="row"><code translate="no">source</code></th><td>What became of a conversation of another agent: followed, deleted, or left out</td></tr>
 <tr><th scope="row"><code translate="no">project</code></th><td>What each <code translate="no">project.json</code> holds</td></tr>
 </tbody>
 </table>
-<p>One function, <code translate="no">row_of</code>, makes a row from a record, so a rebuild gives the same rows. When it changes, <code translate="no">RULE</code> is raised, and the next comparison makes every row again.</p>
+<p>One function, <code translate="no">row_of</code>, makes a row from a record, so a rebuild gives the same rows. When it changes, or the list of documents above does, <code translate="no">RULE</code> is raised, and the next comparison makes every row again.</p>
+<p>A row an older rule made says nothing of an added document, so the recovery of reports at a start first compares those rows, once. It reads every conversation whose row cannot be made anew.</p>
 
 <h3 id="stamps">Which state a row has</h3>
 <table class="stack fixed">

@@ -14,7 +14,7 @@ import posixpath
 import secrets
 import re
 import subprocess
-from functools import cmp_to_key
+from functools import cached_property, cmp_to_key
 import stat
 import threading
 import time
@@ -65,6 +65,11 @@ class _QuerySnapshot:
     rows: tuple
     created_at: float
     include_ignored: bool = False
+
+    @cached_property
+    def footprint(self) -> tuple[int, int]:
+        """Items and bytes. Every new listing adds up those of all that are kept, which do not change."""
+        return _snapshot_footprint(self)
 
 
 _QUERY_SNAPSHOTS: dict[str, _QuerySnapshot] = {}
@@ -140,17 +145,11 @@ def _snapshot_footprint(snapshot: _QuerySnapshot) -> tuple[int, int]:
 
 def _snapshot_usage() -> tuple[int, int, int]:
     with _QUERY_LOCK:
-        footprints = [_snapshot_footprint(snapshot)
-                      for snapshot in _QUERY_SNAPSHOTS.values()]
-        return (
-            sum(items for items, _bytes in footprints),
-            sum(_bytes for _items, _bytes in footprints),
-            len(_QUERY_CURSORS),
-        )
+        return _snapshot_usage_locked()
 
 
 def _remember_snapshot(snapshot: _QuerySnapshot) -> None:
-    new_items, new_bytes = _snapshot_footprint(snapshot)
+    new_items, new_bytes = snapshot.footprint
     if (new_items > _setting("_QUERY_MAX_TOTAL_ITEMS")
             or new_bytes > _setting("_QUERY_MAX_TOTAL_BYTES")):
         raise _QueryLimitError
@@ -167,7 +166,7 @@ def _remember_snapshot(snapshot: _QuerySnapshot) -> None:
             evicted = next(iter(_QUERY_SNAPSHOTS))
             old = _QUERY_SNAPSHOTS.get(evicted)
             if old is not None:
-                old_items, old_bytes = _snapshot_footprint(old)
+                old_items, old_bytes = old.footprint
                 used_items -= old_items
                 used_bytes -= old_bytes
             _evict_snapshot(evicted)
@@ -181,8 +180,7 @@ def _remember_snapshot(snapshot: _QuerySnapshot) -> None:
 
 
 def _snapshot_usage_locked() -> tuple[int, int, int]:
-    footprints = [_snapshot_footprint(snapshot)
-                  for snapshot in _QUERY_SNAPSHOTS.values()]
+    footprints = [snapshot.footprint for snapshot in _QUERY_SNAPSHOTS.values()]
     return (
         sum(items for items, _bytes in footprints),
         sum(_bytes for _items, _bytes in footprints),

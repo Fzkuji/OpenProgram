@@ -19,12 +19,14 @@ import threading
 import time
 import unicodedata
 import uuid
+from collections.abc import Iterable
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
 from openprogram.host._platform.filesystem import replace_file, write_json_atomic
 from openprogram.host._platform.locking import KeyedLocks, advisory_lock
+from openprogram.state.store.record.documents import REPORTS
 
 MAX_REPORTS = 200
 # Over a week of half-hourly firings, enough for the weekly health read.
@@ -102,11 +104,23 @@ def _state_path(session_id: str):
 def _reports_path(session_id: str) -> Path | None:
     """A real file beside the conversation's record; legacy sessions fall back to SessionStateFile on read."""
     folder = directory(session_id)
-    return folder / "always_on_reports.jsonl" if folder else None
+    return folder / REPORTS if folder else None
 
 
 def _legacy_reports_path(session_id: str):
-    return _session_document(session_id, "always_on_reports.jsonl")
+    return _session_document(session_id, REPORTS)
+
+
+def with_reports(session_ids: Iterable[str]) -> list[str]:
+    """Those of the conversations that have reports, without opening the records: the reports are in a file beside
+    a record, and the catalog names the conversations that keep older ones in a document. One whose row in the
+    catalog cannot be made anew counts as having some."""
+    from openprogram.runtime.context.session_database import default_db
+
+    catalog = default_db().catalog
+    recorded = {*catalog.renew_older_rows(), *catalog.with_document(REPORTS)}
+    return [session_id for session_id in session_ids
+            if session_id in recorded or ((path := _reports_path(session_id)) is not None and path.exists())]
 
 
 def load_state(session_id: str) -> dict[str, Any]:

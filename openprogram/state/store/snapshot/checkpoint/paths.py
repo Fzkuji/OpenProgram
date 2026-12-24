@@ -101,11 +101,18 @@ def file_key(path: str, seen: dict[str, str] | None = None) -> str:
     files apart in a Windows folder set to tell names apart by case. The disk
     no longer names a file that is gone, so its paths are compared without
     case: a file renamed from ``a.py`` to ``A.py`` and then deleted is one file.
+    ``seen`` belongs to one reading, which asks the disk once for each path.
     """
     if os.name != "nt" or is_elsewhere(path):
         return path
+    asked = f"{path}\0key"     # no path has this name
+    if seen is not None and asked in seen:
+        return seen[asked]
     listed = on_disk_path(path, seen)
-    return listed if os.path.lexists(filesystem_path(listed)) else os.path.normcase(listed)
+    key = listed if os.path.lexists(filesystem_path(listed)) else os.path.normcase(listed)
+    if seen is not None:
+        seen[asked] = key
+    return key
 
 
 def names_one_file(first: str, second: str) -> bool:

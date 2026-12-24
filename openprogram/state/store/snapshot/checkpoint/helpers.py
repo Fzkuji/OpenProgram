@@ -529,7 +529,7 @@ def _snapshot_before(
         return None, False
     try:
         if _lies_in(workdir, folder) and not project_snapshots.open_store(folder).complete():
-            # The scan reads the folder first; both at once take longer.
+            # The scan lists the folder first; both at once take longer.
             return _FirstCopy(folder, shim, turn_id, sequence, tool), False
         point = project_snapshots.take(folder, shim.session_id, turn_id, wait=wait, tool=tool)
         if wait is None:
@@ -589,15 +589,27 @@ def prepare_bash_checkpoint(
                 return {"snapshot": point, "sequence": sequence}
         workspace = workspace_scan.workspace(workdir)
         scan = workspace.scan(max_files)
-        # With no copy to wait for, half the time: the next turn reads on from there.
-        workspace.keep_contents(
-            scan, max_total_bytes, None if wait is None else until if isinstance(point, _FirstCopy) else until - wait / 2)
-        state = {"snapshot": point, "scan": scan, "sequence": sequence, "max_files": max_files}
-        if isinstance(point, _FirstCopy) and (copied := point.before(until)) is not None:
-            state.update(snapshot=copied, unsure=copied.unsure or None)
+        copied, first = None, isinstance(point, _FirstCopy)
+        # On Windows a virus scanner looks at each file as it is first opened. The copy of a checkout starts from
+        # what Git has stored and opens few, so a command waits for it before it reads contents, which a complete
+        # copy makes unnecessary.
+        copy_first = first and wait is None and os.name == "nt"
+        if copy_first:
+            copied = point.before(until)
+        covered = copied is not None and not copied.unsure and project_snapshots.mode() != project_snapshots.COMPARE
+        if not covered:
+            # With no copy to wait for, half the time: the next turn reads on from there.
+            workspace.keep_contents(
+                scan, max_total_bytes, None if wait is None else until if first else until - wait / 2)
+        if first and not copy_first:
+            copied = point.before(until)
+            covered = copied is not None and not copied.unsure and project_snapshots.mode() != project_snapshots.COMPARE
+        state = {"snapshot": copied or point, "scan": scan, "sequence": sequence, "max_files": max_files}
+        if copied is not None:
+            state["unsure"] = copied.unsure or None
             if wait is None and not copied.unsure:
                 _share_with_turn(*active, copied)
-            if not copied.unsure and project_snapshots.mode() != project_snapshots.COMPARE:
+            if covered:
                 del state["scan"]
         return state
     except Exception:

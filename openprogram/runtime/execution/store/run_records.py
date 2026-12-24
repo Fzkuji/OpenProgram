@@ -54,6 +54,9 @@ class RunRecords:
         self.root = Path(root)
         self._of_profile = of_profile
         self._own: Any = None
+        #: The session store of this process that was asked last, and whether it is of this profile. The folder of a
+        #: store stays the same, and resolving two paths asks the file system for each part of them.
+        self._asked: tuple[Any, bool] = (None, False)
 
     # -- conversations -----------------------------------------------------------
 
@@ -65,7 +68,11 @@ class RunRecords:
 
         if self._of_profile:
             of_process = default_store()
-            if of_process.root_path.resolve().is_relative_to(self.root.resolve()):
+            asked, same = self._asked
+            if asked is not of_process:
+                same = of_process.root_path.resolve().is_relative_to(self.root.resolve())
+                self._asked = of_process, same
+            if same:
                 return of_process
         if self._own is None:
             self._own = SessionStore(self.root / "projects" if self._of_profile else self.root)

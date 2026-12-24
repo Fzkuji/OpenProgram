@@ -535,6 +535,49 @@ def test_without_a_snapshot_the_scan_covers_the_command(store, project, monkeypa
     assert _files(project) == {"a": b"a", "b": b"b"}
 
 
+@pytest.mark.skipif(os.name != "nt", reason="elsewhere reading a file for the first time costs no more than again")
+def test_the_first_command_in_a_checkout_reads_no_content(store, project, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(snapshots, "FIRST_SECONDS", 60)
+    _checkout(project, {f"{n}.txt": b"%d" % n for n in range(20)})
+    read = []
+    monkeypatch.setattr(helpers.workspace_scan.Workspace, "_read", lambda _self, path, _item: read.append(path))
+    with _turn(store, "u1", "a1", "ROOT"):
+        before = helpers.prepare_bash_checkpoint(str(project))
+        assert "scan" not in before and read == []
+        (project / "3.txt").unlink()
+        helpers.record_bash_mutations(str(project), before)
+    _rewind_all()
+    assert _files(project)["3.txt"] == b"3"
+
+
+def test_how_often_a_snapshot_starts_git(store, project, monkeypatch):  # noqa: F811
+    _put(project, {f"{n}.txt": b"%d\n" % n for n in range(5)})
+    _take(project)
+    own = snapshots.open_store(project)
+    ran = []
+    run = Repository.run
+    monkeypatch.setattr(Repository, "run", lambda self, *args, **named: ran.append(args[0]) or run(self, *args, **named))
+
+    def git_for(change):
+        change()
+        ran.clear()
+        point = _take(project)
+        started = list(ran)
+        # What is kept in memory is what Git says, and the snapshot is what a new look at the store gives.
+        assert own._names == own.repository.names() == _files(project).keys()
+        assert own._tree == own.repository.run("write-tree").stdout.decode().strip()
+        own._index_state = own._index_file()    # that command may have written the index
+        assert _held(project, point) == _files(project)
+        return started
+    assert git_for(lambda: _put(project, {"1.txt": b"changed"})) == ["add", "write-tree", "fast-import"]
+    assert git_for(lambda: None) in (["add"], [])       # the times of a file just written prove nothing yet
+    assert git_for(lambda: _put(project, {"new/add 'x'.txt": b"n"})) == ["add", "update-index", "write-tree", "fast-import"]
+    assert git_for(lambda: (project / "2.txt").unlink()) == ["add", "write-tree", "ls-files", "fast-import"]
+    assert git_for(lambda: (project / "3.txt").rename(project / "3b.txt"))[-2:] == ["ls-files", "fast-import"]
+    assert git_for(lambda: (project / "4.txt").rename(project / "4.TXT"))[-1] == "fast-import"
+    assert git_for(lambda: os.utime(project / "1.txt", (1, 1))) == ["add"]
+
+
 def test_a_snapshot_that_fails_afterwards_is_not_read_as_no_change(store, project, monkeypatch):  # noqa: F811
     _put(project, {"a": b"a"})
     with _turn(store, "u1", "a1", "ROOT"):

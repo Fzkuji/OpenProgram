@@ -19,8 +19,9 @@ def _project_names() -> Callable[[str], str]:
 
         @functools.cache
         def names() -> dict[str, str]:
-            named = {p.id: p.name for p in _ps.list_projects() if not p.is_default}
-            return {sid: named[pid] for pid, sids in _ps.conversations_by_project().items() if pid in named for sid in sids}
+            projects = _ps.list_projects()
+            named = {p.id: p.name for p in projects if not p.is_default}
+            return {sid: named[pid] for pid, sids in _ps.conversations_by_project(projects).items() if pid in named for sid in sids}
         return lambda session_id: names().get(session_id) or default_name
     except Exception:
         return lambda _session_id: ""

@@ -85,11 +85,12 @@ def project_roots() -> list[Path]:
     """Every registered project's Memory that exists on this machine."""
     if not load_memory_config().project_layer:
         return []
+    from openprogram.state.store.project.layout import memory_dir
     from openprogram.state.store.project.project_store import list_projects
 
     roots = []
     for project in list_projects():
-        if project.is_default:
+        if project.is_default or not memory_dir(project.id).is_dir():
             continue
         root = project_memory_root(project.id)
         if has_notes(root):

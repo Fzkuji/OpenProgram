@@ -148,6 +148,15 @@ class Repository:
         """The paths in the index."""
         return frozenset(filter(None, os.fsdecode(self.run("ls-files", "-z").stdout).split("\0")))
 
+    def entries(self) -> int | None:
+        """How many entries the index has, as its first bytes say."""
+        try:
+            with open(self.folder / "index", "rb") as stream:
+                head = stream.read(12)
+        except OSError:
+            return None
+        return int.from_bytes(head[8:], "big") if len(head) == 12 and head[:4] == b"DIRC" else None
+
     def missing(self, objects: Iterable[str]) -> set[str]:
         """Those of ``objects`` that are not there."""
         asked = list(dict.fromkeys(objects))

@@ -250,6 +250,74 @@ def test_a_read_that_is_disturbed_each_time_ends_inside_the_lock(record: Record)
     other.close()
 
 
+def test_a_fold_by_another_one_disturbs_a_read_on_a_kept_connection(record: Record) -> None:
+    user(record, "u", "x")
+    other = Record(record.folder)
+    count = "SELECT count(*) FROM node"
+    assert record.read(lambda db: db.execute(count).fetchone()[0]) == 1
+    runs = []
+
+    def look(db: sqlite3.Connection) -> int:
+        runs.append(1)
+        if len(runs) == 1:
+            user(other, "v", "y")
+            with other._locked():
+                other._writer()
+                other._fold("PASSIVE")
+        return db.execute(count).fetchone()[0]
+    assert record.read(look) == 2 and len(runs) == 2
+    other.close()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="elsewhere a file that is open can be replaced, so the paths are looked at")
+def test_a_read_on_a_kept_connection_looks_at_no_path(record: Record, monkeypatch: pytest.MonkeyPatch) -> None:
+    user(record, "u", "x")
+    count = "SELECT count(*) FROM node"
+    record.read(lambda db: db.execute(count).fetchone())
+    asked = []
+    for name in ("stat", "open"):
+        real = getattr(os, name)
+        monkeypatch.setattr(os, name, lambda path, *rest, real=real, **named: asked.append(path) or real(path, *rest, **named))
+    assert record.read(lambda db: db.execute(count).fetchone()[0]) == 1 and asked == []
+    monkeypatch.undo()
+    # What the kept connection relies on: nobody replaces, removes or moves what it has open.
+    beside = Path(record.folder).parent / "other"
+    beside.write_bytes(b"x")
+    for path in (record.path, record._journal, record._lock_path):
+        with pytest.raises(PermissionError):
+            os.replace(beside, path)
+        with pytest.raises(PermissionError):
+            os.unlink(path)
+    with pytest.raises(PermissionError):
+        os.rename(record.folder, record.folder + "-moved")
+    record.close()
+    os.rename(record.folder, record.folder + "-moved")
+
+
+@pytest.mark.skipif(os.name != "nt", reason="a junction is a folder of Windows")
+def test_a_kept_connection_does_not_outlive_the_link_that_led_to_it(record: Record, tmp_path: Path) -> None:
+    import _winapi
+
+    user(record, "u", "x")
+    other = Record(tmp_path / "another", create=True)
+    user(other, "v", "y")
+    user(other, "w", "z")
+    link, later = tmp_path / "link", tmp_path / "later"
+    _winapi.CreateJunction(record.folder, str(link))
+    _winapi.CreateJunction(other.folder, str(later))
+    through = Record(link)
+    count = "SELECT count(*) FROM node"
+    assert [through.read(lambda db: db.execute(count).fetchone()[0]) for _ in range(2)] == [1, 1]
+    os.rename(link, tmp_path / "earlier")
+    os.rename(later, link)
+    assert through.read(lambda db: db.execute(count).fetchone()[0]) == 2
+    through.close()
+    other.close()
+    # A path on another computer is never held, also not one that leads back to this one.
+    assert database_module._leads_by_itself(record.path)
+    assert not database_module._leads_by_itself("\\\\localhost\\" + record.path.replace(":", "$", 1))
+
+
 def test_a_read_cannot_write(record: Record) -> None:
     with pytest.raises(sqlite3.OperationalError, match="readonly"):
         record.read(lambda db: db.execute("DELETE FROM node"))

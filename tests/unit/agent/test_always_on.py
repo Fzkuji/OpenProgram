@@ -22,6 +22,8 @@ class FakeDb:
         self.merged: dict[str, list[str]] = {}
         # Other versions of the conversation's messages: stored, not on the open chain.
         self.off_chain: dict[str, list[dict]] = {}
+        # Reports are in files beside the conversations; none keeps older ones in a document.
+        self.catalog = SimpleNamespace(renew_older_rows=lambda: [], with_document=lambda _name: [])
 
     def get_session(self, sid):
         return self.sessions.get(sid)

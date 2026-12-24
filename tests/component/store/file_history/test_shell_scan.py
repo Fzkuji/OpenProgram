@@ -131,6 +131,32 @@ def test_many_contents_are_read_at_once_within_the_budget_and_the_time(work):
     assert sum(item.content is not None for item in small.files.values()) >= 39
 
 
+@pytest.mark.parametrize("readers", [1, 8])
+def test_contents_read_at_once_are_those_read_one_after_another(work, monkeypatch, readers):
+    monkeypatch.setattr(workspace_scan, "_READERS", readers)
+    _checkout(work, {**{f"{number}.py": f"{number}\n" * 50 for number in range(40)}, "large.py": "x" * 3000})
+    _write(work, {f"new{number}.txt": f"n{number}\n" * 50 for number in range(40)})
+    space = workspace_scan.workspace(work)
+    scan = space.scan()
+    space.keep_contents(scan, 2000)
+    held = {os.path.basename(path): item.content for path, item in scan.files.items() if item.content is not None}
+    # The last modified first, 200 bytes each: ten in the budget of all files, ten in that of those Git does not track.
+    assert held == {f"new{number}.txt": f"n{number}\n".encode() * 50 for number in range(20, 40)}
+    space = workspace_scan.Workspace(space.root)
+    scan = space.scan()
+    space.keep_contents(scan, until=time.monotonic() - 1)
+    assert not any(item.content for item in scan.files.values())
+
+
+def test_a_file_that_is_written_after_the_scan_does_not_count_as_its_earlier_content(work):
+    _write(work, {"a.py": "earlier\n", "b.py": "b\n"})
+    space = workspace_scan.workspace(work)
+    scan = space.scan()
+    (work / "a.py").write_bytes(b"later, by the user\n")
+    space.keep_contents(scan)
+    assert {os.path.basename(path): item.content for path, item in scan.files.items()} == {"a.py": None, "b.py": b"b\n"}
+
+
 def test_after_a_change_only_the_changed_file_is_read(work, counted):
     _write(work, {f"{number}.py": f"{number}\n" for number in range(50)})
     _scan_and_keep(work)

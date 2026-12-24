@@ -55,7 +55,7 @@ import uuid
 from contextlib import contextmanager
 from dataclasses import dataclass, field, asdict
 from pathlib import Path
-from typing import Optional
+from typing import Iterable, Optional
 from openprogram.host._platform.filesystem import replace_file
 from openprogram.host._platform.process_ownership import ProcessTreeOwner, run_with_deadline
 from openprogram.state.facts import host as host_facts
@@ -1165,13 +1165,15 @@ def _catalog():
     return catalog
 
 
-def conversations_by_project() -> dict[str, list[str]]:
+def conversations_by_project(projects: Optional[Iterable[Project]] = None) -> dict[str, list[str]]:
     """The ids of the conversations of every project, newest activity first, the archived ones too.
 
     One that names no project, or one that is gone, is a conversation of the
-    home project.
+    home project. ``projects`` is what :func:`list_projects` just gave, so
+    that the file of each project is looked at once.
     """
-    owned: dict[str, list[str]] = {project_id: [] for project_id in registry.rows()}
+    owned: dict[str, list[str]] = {
+        project_id: [] for project_id in (registry.rows() if projects is None else (each.id for each in projects))}
     catalog = _catalog()
     for id, project_id in (catalog.owners() if catalog is not None else {}).items():
         owned.setdefault(project_id if project_id in owned else DEFAULT_PROJECT_ID, []).append(id)

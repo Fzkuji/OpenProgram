@@ -521,16 +521,24 @@ class ProjectSnapshots:
         hidden += self._changed_unseen(files) if self._names else []
         if hidden:
             git.run("update-index", "-z", "--force-remove", "--stdin", input=_listed_z(hidden), **limit)
-        if self._names and git.run("add", "--update", "--ignore-errors", ok=(0, 1), **limit).returncode:
-            unread.update(filter(None, os.fsdecode(git.run("diff-files", "--name-only", "-z").stdout).split("\0")))
+        entries_changed = bool(hidden)
+        if self._names:
+            # It names each entry it changes or removes.
+            updated = git.run("add", "--update", "--ignore-errors", "--verbose", ok=(0, 1), **limit)
+            entries_changed = entries_changed or bool(updated.stdout or updated.returncode)
+            if updated.returncode:
+                unread.update(filter(None, os.fsdecode(git.run("diff-files", "--name-only", "-z").stdout).split("\0")))
         new = frozenset(files.keys() - (self._names.difference(hidden) if hidden else self._names))
         if new:
             unread |= self._add(new, limit)
         index = self._index_file()
-        if index != self._index_state or self._tree is None:
+        if self._tree is None or (index != self._index_state and (entries_changed or new)):
             self._tree = git.run("write-tree", **limit).stdout.decode().strip()
-            self._names = git.names()
-            self._index_state = self._index_file()
+            # Nothing else was added, so an index with as many entries has these.
+            known = self._names | new
+            self._names = known if git.entries() == len(known) else git.names()
+            index = self._index_file()
+        self._index_state = index   # Git also writes the times of the files into it.
         if self._seen is not None:
             self.grown += sum(now[0] for path, now in files.items() if self._seen.get(path) != now)
         self._seen = files

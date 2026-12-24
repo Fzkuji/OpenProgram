@@ -15,13 +15,14 @@
 <tr><th scope="row"><code translate="no">conversation</code></th><td>列表显示的内容：标题、预览、项目、智能体、时间、归档、置顶、未读、状态、消息数、大小；以及生成该行时记录的变更戳</td></tr>
 <tr><th scope="row"><code translate="no">open</code></th><td>可能正在写入的对话及其进程</td></tr>
 <tr><th scope="row"><code translate="no">unfinished</code></th><td>说明某事尚未结束的运行行：执行、欠对话的结束、Job 准入、预留的预算、没有答复的重启。启动时读取这些对话的运行，以及其他进程打开着的对话的运行</td></tr>
-<tr><th scope="row"><code translate="no">document</code></th><td>对话，<code translate="no">jobs.json</code>、<code translate="no">notices.json</code>、<code translate="no">inbox.json</code> 之一，以及其中是否还有事要做</td></tr>
+<tr><th scope="row"><code translate="no">document</code></th><td>对话，<code translate="no">jobs.json</code>、<code translate="no">notices.json</code>、<code translate="no">inbox.json</code>、<code translate="no">always_on_reports.jsonl</code> 之一，以及其中是否还有事要做</td></tr>
 <tr><th scope="row"><code translate="no">execution</code></th><td>一次执行属于哪个对话</td></tr>
 <tr><th scope="row"><code translate="no">source</code></th><td>其他智能体的对话的处理结果：已跟随、已删除或未导入</td></tr>
 <tr><th scope="row"><code translate="no">project</code></th><td>每个 <code translate="no">project.json</code> 的内容</td></tr>
 </tbody>
 </table>
-<p>只有 <code translate="no">row_of</code> 一个函数负责由记录生成行，所以重建得到相同的行。修改这个函数时要增大 <code translate="no">RULE</code>，下一次比对会重新生成所有行。</p>
+<p>只有 <code translate="no">row_of</code> 一个函数负责由记录生成行，所以重建得到相同的行。修改这个函数或上面的文档列表时要增大 <code translate="no">RULE</code>，下一次比对会重新生成所有行。</p>
+<p>旧规则生成的行没有新增文档的信息，所以启动后恢复报告时先比对这些行，只做一次。行无法重新生成的对话会被直接读取。</p>
 
 <h3 id="stamps">行对应记录的哪个状态</h3>
 <table class="stack fixed">

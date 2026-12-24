@@ -34,10 +34,22 @@ def fake_registry(tmp_path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(project_store, "get_default_project", lambda: default)
     monkeypatch.setattr(project_store, "list_projects", lambda: [default, p1])
     monkeypatch.setattr(project_store, "conversations_by_project",
-                        lambda: {"default": [], "p1": ["s-live", "s-dead", "s-live2"]})
+                        lambda _projects=None: {"default": [], "p1": ["s-live", "s-dead", "s-live2"]})
     monkeypatch.setattr(
         ws_project, "_alive_session_ids", lambda: {"s-live", "s-live2"})
     return p1
+
+
+def test_the_conversations_of_projects_that_were_just_listed_need_no_second_look(monkeypatch):
+    from openprogram.state.store.project import registry
+
+    monkeypatch.setattr(project_store, "_catalog", lambda: types.SimpleNamespace(
+        owners=lambda: {"a": "p1", "b": "gone", "c": None}))
+    listed = [types.SimpleNamespace(id="default"), types.SimpleNamespace(id="p1")]
+    monkeypatch.setattr(registry, "rows", lambda: pytest.fail("the projects were read again"))
+    assert project_store.conversations_by_project(listed) == {"default": ["b", "c"], "p1": ["a"]}
+    monkeypatch.setattr(registry, "rows", lambda: {"default": {}, "p1": {}})
+    assert project_store.conversations_by_project() == {"default": ["b", "c"], "p1": ["a"]}
 
 
 def test_projects_list_session_ids_alive_filtered(fake_registry):

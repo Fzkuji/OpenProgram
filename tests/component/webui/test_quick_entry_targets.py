@@ -36,7 +36,7 @@ def test_quick_entry_targets_lists_projects_and_top_recent_sessions(monkeypatch)
     monkeypatch.setattr(project_store, "get_default_project", lambda: proj_default)
     monkeypatch.setattr(project_store, "list_projects", lambda: [proj_app, proj_default, proj_z])
     monkeypatch.setattr(project_store, "conversations_by_project",
-                        lambda: {"default": ["s-old"], "proj-op": ["s-1", "s-2"], "proj-alpha": []})
+                        lambda _projects=None: {"default": ["s-old"], "proj-op": ["s-1", "s-2"], "proj-alpha": []})
 
     fake_rows = [
         {"id": "s-1", "title": "Fix Quick Entry", "updated_at": 300},

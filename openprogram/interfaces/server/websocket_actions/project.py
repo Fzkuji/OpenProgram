@@ -166,7 +166,7 @@ def _projects_snapshot(session_id: str | None, *, local_only: bool = False) -> d
             except Exception:
                 unarchived = alive
         registered = _projects.list_projects()
-        owned = _projects.conversations_by_project()
+        owned = _projects.conversations_by_project(registered)
         projects = [_project_dict(p, alive, unarchived, owned.get(p.id, [])) for p in registered]
         current_project_id = None
         if session_id:

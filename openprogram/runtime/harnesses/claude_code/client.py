@@ -150,7 +150,8 @@ def which_in_login_shell(name: str) -> Optional[str]:
     the folders tools are installed in, for one installed since the Worker started."""
     import sys
     if sys.platform == "win32":
-        dirs = [*_login_dirs(), *_tool_dirs()]
+        from openprogram.host._platform.tool_folders import which_windows
+        return which_windows(name, [*_login_dirs(), *_tool_dirs()])
     elif not os.environ.get("SHELL"):
         return None
     else:
@@ -242,19 +243,25 @@ def installs() -> list[str]:
     windows = sys.platform == "win32"
     home = Path.home()
     found = [*map(str, app_binaries()), str(home / ".claude" / "local" / ("claude.exe" if windows else "claude"))]
-    for folder in [str(home / ".local" / "bin"), *os.environ.get("PATH", "").split(os.pathsep),
-                   *_login_dirs(), *_tool_dirs()]:
+    folders = [str(home / ".local" / "bin"), *os.environ.get("PATH", "").split(os.pathsep),
+               *_login_dirs(), *_tool_dirs()]
+    if windows:
+        from openprogram.host._platform.tool_folders import folders_with
+        folders = folders_with("claude", folders)
+    for folder in folders:
         if folder:
             found += _in_folder(folder, windows)
     out: list[str] = []
     seen: set[str] = set()
     for path in found:
+        if not os.path.isfile(path):
+            continue    # resolving a path asks for each folder in it
         try:
             real = os.path.realpath(path)
         except OSError:
             continue
         key = os.path.normcase(real)
-        if key in seen or not os.path.isfile(real) or not os.access(real, os.X_OK):
+        if key in seen or not os.access(real, os.X_OK):
             continue
         seen.add(key)
         out.append(path)

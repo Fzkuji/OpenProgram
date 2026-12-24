@@ -139,7 +139,7 @@ def _quick_entry_targets(recent_limit: int = 5) -> dict:
 
     default_proj = _projects.get_default_project()
     raw_projects = list(_projects.list_projects() or [])
-    owned = _projects.conversations_by_project()
+    owned = _projects.conversations_by_project(raw_projects)
     projects_out = []
     session_to_project: dict[str, tuple[str, str]] = {}
 

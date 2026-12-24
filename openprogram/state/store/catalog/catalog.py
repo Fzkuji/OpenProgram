@@ -31,8 +31,9 @@ from .texts import is_drawn, said
 
 _log = logging.getLogger(__name__)
 
-#: Raised when :func:`row_of` gives another row for the same record: every row is then made again.
-RULE = 2
+#: Raised when :func:`row_of` gives another row for the same record, or ``NAMED`` names other documents: every row is
+#: then made again.
+RULE = 3
 #: The fields of a conversation a list shows or filters by, besides those with a column of their own.
 SHOWN = ("channel", "account_id", "peer_display", "peer_id", "group", "sort_at", "sort_since", "agent_trial",
          "harness", "model_override", "external_archive_sync", "private", "private_of")
@@ -561,6 +562,20 @@ CREATE INDEX document_named ON document(name, open)
         return self.ask(lambda db: [id for id, in db.execute(
             "SELECT conversation FROM document WHERE name=? AND open>=? UNION "
             "SELECT conversation FROM open WHERE process<>? ORDER BY 1", (name, int(open), this_process()))])
+
+    def renew_older_rows(self) -> list[str]:
+        """Compare the conversations whose row an older ``RULE`` made: it may say nothing of a document they have.
+
+        Returns those that still have such a row, because their record is damaged, say, or another process holds it.
+        """
+        def older() -> list[str]:
+            return self.ask(lambda db: [id for id, in db.execute(
+                "SELECT id FROM conversation WHERE gone=0 AND rule IS NOT ? ORDER BY id", (RULE,))])
+        found = older()
+        if not found:
+            return []
+        self.compare(found)
+        return older()
 
     def settled(self, record: Record, is_running: Callable[[str], bool] | None = None) -> None:
         """What a dead writer left in this conversation is settled: its row is current and it is not named again.

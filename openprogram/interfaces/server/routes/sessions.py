@@ -156,8 +156,9 @@ def _project_paths_by_session() -> dict[str, str]:
     try:
         from openprogram.state.store.project import project_store as ps
 
-        owned = ps.conversations_by_project()
-        for proj in ps.list_projects() or ():
+        projects = ps.list_projects()
+        owned = ps.conversations_by_project(projects)
+        for proj in projects:
             if getattr(proj, "is_default", False) or not getattr(proj, "path", None):
                 continue
             for sid in owned.get(proj.id, ()):
