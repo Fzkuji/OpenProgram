@@ -185,6 +185,7 @@ def test_full_access_runs_it_with_force_and_other_modes_without(cursor_agent):
     assert "--force" not in cursor_agent.turns()[-1]["argv"]
     [result] = [e for e in events if e["type"] == "tool_result"]
     assert result["is_error"] and result["result"].startswith("Cursor did not run this")
+    assert (result["outcome"], result["stored_details"]["layer"]) == ("not_started", "mode")
 
 
 def test_stop_ends_the_run(cursor_agent):

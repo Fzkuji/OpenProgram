@@ -137,6 +137,11 @@
 </ul>
 <p>An active Goal reaches the agent as a note after each message (<code translate="no">handoff.with_outside_notes</code>, the <code translate="no">outside_notes</code> turn moment). The agent has no Goal tools and reports on the last line of its reply.</p>
 <p>An approval card shows the agent's reason above what it asks. For a Codex patch it also names the folder that allowing it for the chat opens for writing. When the agent stops, or settles a request itself (an interrupt in the Codex app, a request Claude Code withdraws), the card is taken back.</p>
+<p>A request names its call: <code translate="no">itemId</code> of Codex, <code translate="no">toolCallId</code> over ACP, <code translate="no">tool_use_id</code> of Claude Code. The call then has the same <a href="../runtime/session/conversation-record.html">state</a> as one of OpenProgram's own:</p>
+<ul>
+<li><code translate="no">live.py</code> records that it waits before the card opens, and that it runs once the card is settled.</li>
+<li>A refused call ends with the outcome <code translate="no">not_started</code> and the details of its <a href="../runtime/security/permission-decision.html#refusal-contract">refusal</a>, whatever word the agent has for it. The chat says <em>Declined</em> where the person refused it, and <em>Not allowed</em> where a mode, a rule or the agent itself did.</li>
+</ul>
 
 <h2 id="threads">Threads, machines and switching</h2>
 <table class="stack fixed">
@@ -414,7 +419,8 @@
 
 <h2 id="status">Implementation status</h2>
 <p>Codex runs chats, natively or through OpenProgram's models, and the Codex app's conversations are synced both ways. DeepSeek Harness runs chats over ACP and its app's conversations continue in their sessions. Gemini CLI runs chats over ACP with its own sign-in or a Model Services key; checked against a stand-in ACP server, not yet against a signed-in Gemini CLI.</p>
-<p>Claude Code runs chats with the person's own sign-in, and the Claude app's and terminal's conversations continue in their sessions.</p>
+<p>Claude Code runs chats with the person's own sign-in, and the Claude app's and terminal's conversations continue in their sessions. That a permission request carries <code translate="no">tool_use_id</code> is taken from the Agent SDK's protocol and not yet seen in a real request; without it the call reads as running while the person is asked.</p>
+<p>A call of <a href="#host-tools">OpenProgram's own tools</a> that an outside agent makes reads as running while its command waits for approval, and as failed when it is refused.</p>
 <p>Antigravity runs chats in the person's own app, checked against the signed-in app, and in agy headless, checked against a stand-in <code translate="no">agy</code>: agy is not installed on the test computer.</p>
 <p>Cursor's CLI and Hermes run chats, checked against stand-ins: <code translate="no">cursor-agent</code> is not signed in on the test computer and Hermes is not installed.</p>
 <p>Agents on another machine are checked with stand-ins for <code translate="no">wsl.exe</code>, <code translate="no">ssh</code> and the agents, not yet with a real distribution, host or sign-in.</p>

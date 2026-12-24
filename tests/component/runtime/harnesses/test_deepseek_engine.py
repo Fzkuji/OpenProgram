@@ -183,8 +183,10 @@ def test_a_permission_request_waits_for_the_person(dsh, monkeypatch, outcome, op
     monkeypatch.setattr(live, "ask_live_approval", ask)
     monkeypatch.setattr(live, "live_owner_from", lambda *_a: object())
     dsh.script([[STREAM[1], {"permission": "c1"}, STREAM[2]]])
-    _run(_request(mode="ask"))
+    (_, _, calls), *_ = _run(_request(mode="ask"))
     assert asked[0]["tool"] == "bash" and asked[0]["arguments"] == {"command": "ls"}
+    assert asked[0]["call"] == ("m1_reply", "c1")
+    assert calls[0]["outcome"] == ("completed" if outcome == "allow" else "not_started")
     [answer] = [row for row in dsh.log("in") if "result" in row and row.get("id", 0) >= 900]
     assert answer["result"]["outcome"]["optionId"] == option
 

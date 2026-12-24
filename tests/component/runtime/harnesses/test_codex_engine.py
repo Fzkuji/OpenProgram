@@ -237,6 +237,7 @@ def test_an_approval_request_waits_for_the_person(codex, monkeypatch, outcome, s
     assert asked[0]["detail"] == "needs write"
     answer = next(row for row in codex.log("in") if row.get("id") == 1000)
     assert answer["result"] == {"decision": decision}
+    assert asked[0]["call"] == ("m1_reply", "c1")
     start = codex.log("in", "thread/start")[0]["params"]
     assert start["approvalPolicy"] == "untrusted" and start["sandbox"] == "read-only"
 

@@ -342,6 +342,7 @@ class CodexTurn:
         self.items: dict[str, dict] = {}
         self.resolved_requests: set[str] = set()  # Codex settled them itself (``serverRequest/resolved``)
         self.open_cards: dict[str, dict] = {}
+        self.refused: dict[str, Any] = {}  # why a call was not let run, by its id (``permissions.refusal``)
         self.streamed: set[str] = set()
         self.text_item: Optional[str] = None
         self.plan_updates = 0
@@ -418,7 +419,13 @@ class CodexTurn:
                 return
             self._start_card(item_id, card)
             block = self.open_cards.pop(item_id)
-        from openprogram.runtime.conversation.event_parsing import shorten
+        from openprogram.runtime.conversation.event_parsing import STORED_DETAILS_KEY, STORED_RESULT_KEY, shorten
+        refused = self.refused.pop(item_id, None)
+        if refused is None and outcome == "not_started":
+            from openprogram.runtime.permissions.refusal import outside_agent
+            refused = outside_agent(block["tool"], json.loads(block["input"]), "AGENT_DENIED")
+        if refused is not None:
+            result, is_error, outcome = result or refused.text, True, "not_started"
         shown = shorten(result)
         event = {"type": "tool_result", "tool": block["tool"], "result": shown, "is_error": is_error,
                  "outcome": outcome, "tool_call_id": item_id}
@@ -429,8 +436,10 @@ class CodexTurn:
             event.update(provider_executed=True, input=block["input"])
         else:
             if shown != result:
-                from openprogram.runtime.conversation.event_parsing import STORED_RESULT_KEY
                 event[STORED_RESULT_KEY] = result
+            if refused is not None:
+                from openprogram.runtime.permissions.refusal import details
+                event[STORED_DETAILS_KEY] = details(refused)
             self.tool_calls.append({
                 "id": item_id, "tool_call_id": item_id, "tool": block["tool"], "input": block["input"],
                 "result": shown, "is_error": is_error, "outcome": outcome,
@@ -965,12 +974,15 @@ class CodexTurn:
             allowed_scopes=("once", "session"), risk_level="high" if tool == "bash" else "medium",
             publish=self.on_event, cancel_event=self.cancel_event, ended=self._gone(message["id"]),
             allowed_now=allowed_now(self.req, tool=tool, arguments=arguments),
+            call=(self.assistant_msg_id, item_id),
         )
         if str(message["id"]) in self.resolved_requests:
             return  # Codex settled it itself
         if decision.allowed:
             answer = "acceptForSession" if decision.scope in ("session", "always") else "accept"
         elif decision.outcome == "deny":
+            from openprogram.runtime.permissions.refusal import declined
+            self.refused[item_id] = declined(tool, arguments, note=decision.note)
             answer = "decline"
         else:
             answer = "cancel"
@@ -1035,6 +1047,7 @@ class CodexTurn:
             detail=str(params.get("reason") or ""), allowed_scopes=("once", "session"), risk_level="high",
             publish=self.on_event, cancel_event=self.cancel_event, ended=self._gone(request_id),
             allowed_now=allowed_now(self.req, tool="permissions", arguments=wanted),
+            call=(self.assistant_msg_id, str(params.get("itemId") or "")),
         )
         if str(request_id) in self.resolved_requests:
             return  # Codex settled it itself

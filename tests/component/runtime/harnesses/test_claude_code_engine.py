@@ -227,8 +227,10 @@ def test_a_permission_prompt_waits_for_the_person(claude, monkeypatch, outcome, 
 
     monkeypatch.setattr(live, "ask_live_approval", ask)
     monkeypatch.setattr(live, "live_owner_from", lambda *_a: object())
-    claude.script([[{"ask": {"subtype": "can_use_tool", "tool_name": "Bash", "input": {"command": "rm x"}}}]])
+    claude.script([[{"ask": {"subtype": "can_use_tool", "tool_name": "Bash", "input": {"command": "rm x"},
+                             "tool_use_id": "t1"}}]])
     _run(_request(mode="ask"))
+    assert asked[0]["call"] == ("m1_reply", "t1")
     assert asked[0]["tool"] == "bash" and asked[0]["arguments"] == {"command": "rm x"}
     [answer] = [m for m in claude.inputs() if m.get("type") == "control_response"]
     assert answer["response"]["response"]["behavior"] == behavior

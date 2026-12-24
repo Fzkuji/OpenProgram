@@ -350,6 +350,13 @@ def declined(name: str, args: Any, *, layer: Layer = "mode", note: str | None = 
     return Refusal(layer, "APPROVAL_DENIED", describe(name, args), why, "ask again, or change the mode", note)
 
 
+def outside_agent(name: str, args: Any, code: str) -> Refusal:
+    """A call of an outside agent that was refused without a person: by a rule or the mode here, because
+    nobody could be asked, or by the agent itself (``AGENT_DENIED``)."""
+    return Refusal("rule" if code == "RULE_DENY" else "mode", code, describe(name, args),
+                   "the permissions of this conversation do not allow it", _SELECTOR)
+
+
 def auto(name: str, args: Any, code: str, reason: str, *, standalone_mcp: bool = False) -> Refusal:
     state = "blocked" if code == "AUTO_CLASSIFIER_DENY" else "could not run"
     change = (
