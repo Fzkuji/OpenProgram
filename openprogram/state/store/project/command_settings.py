@@ -154,6 +154,15 @@ def runs_below(folder: str | os.PathLike) -> list[str]:
             for row in (kept.get("last") or {}).values() if isinstance(row, dict) and row.get("id")]
 
 
+def last_below(folder: str | os.PathLike, name: str) -> dict[str, str] | None:
+    """The process that ran the command ``name`` last in a folder inside ``folder``."""
+    top = _key(folder).rstrip(os.sep) + os.sep
+    # The folder used last stands last.
+    return next((dict(row) for key, kept in reversed(_document.read()["runs"].items())
+                 if key.startswith(top) and isinstance(kept, dict)
+                 and isinstance(row := (kept.get("last") or {}).get(name), dict)), None)
+
+
 def ran(folder: str | os.PathLike, name: str, process_id: str, session_id: str) -> None:
     """``process_id`` is now the last run of the command ``name`` in ``folder``."""
     place = Path(folder).expanduser().resolve()

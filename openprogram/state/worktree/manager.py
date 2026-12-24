@@ -138,6 +138,13 @@ def _is_git_repo(path: str) -> bool:
     return rc == 0
 
 
+def _checkout_top(folder: str) -> str:
+    """The top of the checkout ``folder`` is in; ``folder`` itself when it is that, or a repository without files."""
+    rc, out, _ = _run_git("rev-parse", "--show-toplevel", "--show-prefix", cwd=folder)
+    top, _, prefix = out.partition("\n")
+    return os.path.normpath(top) if rc == 0 and top and prefix.strip() else folder
+
+
 def has_commit(repository: str) -> bool:
     """Whether the repository has a commit a worktree can start from; a new one has none."""
     try:
@@ -248,6 +255,8 @@ class WorktreeManager:
             raise WorktreeError(
                 f"not_a_git_repo: {source_repo!r} is not a git repo"
             )
+        # A project can be a folder of its repository; ``.worktreeinclude`` and the merge are the repository's.
+        source_repo = _checkout_top(source_repo)
         if _is_inside_sessions_dir(Path(source_repo)):
             raise WorktreeError(
                 "worktree_in_sessions_dir: source_repo must not be under "

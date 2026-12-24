@@ -512,11 +512,12 @@ def _open(project: Any, board: ProjectWorkBoard, item: WorkItem, *, feedback: st
                 raise BoardError("worktree", f"No git worktree could be made for it: {exc}. It can also work in the "
                                              "project folder itself (Edit).",
                                  f"无法为它创建 git 工作树：{exc}。也可以让它直接在项目文件夹中工作（编辑）。") from exc
-            from openprogram.host.project_commands import prepare_new
+            from openprogram.host.project_commands import folder_in_worktree, prepare_new
             from openprogram.runtime.execution.run_control import as_conversation
 
             # The prompt of the task's turns says that it runs (``project_commands.standing_note``).
-            as_conversation(session_id, lambda: prepare_new(made.worktree_path))
+            as_conversation(session_id, lambda: prepare_new(
+                folder_in_worktree(made.worktree_path, made.source_repo, project.path)))
         if worktree is not None:
             run["worktree_id"] = worktree.id
             inside = _folder_in(worktree.source_repo, project)

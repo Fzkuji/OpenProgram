@@ -245,8 +245,8 @@ def _isolated_worktree(session_id: str, label: str, job_id: str):
     except WorktreeError as exc:
         return None, f"[agent error] {exc}"
     # The sub-agent's prompt says that it runs (``project_commands.standing_note``).
-    from openprogram.host.project_commands import prepare_new
-    prepare_new(wt.worktree_path)
+    from openprogram.host.project_commands import folder_in_worktree, prepare_new
+    prepare_new(folder_in_worktree(wt.worktree_path, wt.source_repo, project_workdir_for(session_id)))
     return wt, None
 
 

@@ -1,6 +1,8 @@
 """``openprogram worktrees <verb>`` CLI commands."""
 from __future__ import annotations
 
+import os
+
 from openprogram.interfaces.cli.commands._output import emit_error, emit_json, format_table
 
 
@@ -76,12 +78,14 @@ def _cmd_add(
         )
     except (WorktreeError, ValueError) as exc:
         return emit_error(str(exc), as_json=as_json)
+    from openprogram.host.project_commands import folder_in_worktree
     from openprogram.interfaces.cli.commands.conversations.project_folder import prepare_made_worktree
+    folder = folder_in_worktree(wt.worktree_path, wt.source_repo, os.path.abspath(os.path.expanduser(repo_path)))
     if as_json:
-        emit_json({**wt.to_dict(), "prepare": prepare_made_worktree(wt.worktree_path, follow_output=False)})
+        emit_json({**wt.to_dict(), "prepare": prepare_made_worktree(folder, follow_output=False)})
     else:
         print(f"Created worktree {wt.id} on branch {wt.branch_name} ({wt.worktree_path})", flush=True)
-        prepare_made_worktree(wt.worktree_path, follow_output=True)
+        prepare_made_worktree(folder, follow_output=True)
     return 0
 
 

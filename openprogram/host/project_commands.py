@@ -503,10 +503,13 @@ def folder_owner(folder: str | os.PathLike) -> str:
 
 def folder_in_worktree(worktree: str | os.PathLike, source_repo: str | os.PathLike,
                        project: str | os.PathLike | None) -> str:
-    """The project's folder in ``worktree``: the same place below it as in ``source_repo``."""
+    """The project's folder in ``worktree``: the same place below it as in ``source_repo``, also when that is a
+    worktree of the project's repository itself."""
+    from openprogram.state.store.project.folder_trust import main_place
+
     if project:
         try:
-            place = Path(worktree) / Path(project).resolve().relative_to(Path(source_repo).resolve())
+            place = Path(worktree) / main_place(Path(project).resolve()).relative_to(main_place(Path(source_repo).resolve()))
         except (OSError, ValueError):
             return str(worktree)
         if place.is_dir():
@@ -546,7 +549,8 @@ def note_about(state: dict[str, Any] | None, folder: str | os.PathLike) -> str:
 def standing_note(folder: str | os.PathLike) -> str:
     """One line for the prompt of the turns in a worktree that was prepared, or ``""``. It says the same while the
     command runs and afterwards, so that the prompt does not change with it."""
-    row = command_settings.runs(folder).get(PREPARE)
+    # A project can be a folder of its repository; it is prepared there, and the turns begin at the top of the worktree.
+    row = command_settings.runs(folder).get(PREPARE) or command_settings.last_below(folder, PREPARE)
     if row is None:
         return ""
     from openprogram.host.processes import ProcessStore
