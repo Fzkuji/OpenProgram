@@ -29,6 +29,7 @@ from fastapi import HTTPException
 from fastapi.responses import JSONResponse, Response
 
 from openprogram.host._platform.filesystem import filesystem_path
+from openprogram.host._platform.language import tr
 from openprogram.state import attachments as _attach
 
 #: Entries returned by one listing; a larger archive says it was cut.
@@ -65,14 +66,14 @@ def _target(path: str, session_id: str, project_id: str) -> Path:
             allow_missing=True,
         )
         if found is None:
-            raise HTTPException(status_code=403, detail="path not allowed")
+            raise HTTPException(status_code=403, detail=tr("path not allowed", "不允许访问这个路径"))
         target = found
     if not target.is_file():
-        raise HTTPException(status_code=404, detail="not a file")
+        raise HTTPException(status_code=404, detail=tr("not a file", "不是文件"))
     if archive_format(target.name) is None:
-        raise HTTPException(status_code=415, detail="not a zip or tar archive")
+        raise HTTPException(status_code=415, detail=tr("not a zip or tar archive", "不是 zip 或 tar 压缩包"))
     if target.stat().st_size > ARCHIVE_MAX_BYTES:
-        raise HTTPException(status_code=413, detail="archive too large to read")
+        raise HTTPException(status_code=413, detail=tr("archive too large to read", "压缩包太大，无法读取"))
     return target
 
 
@@ -124,7 +125,7 @@ def list_archive(target: Path) -> dict:
                         add(member.name, member.size, member.isdir())
             fmt = "tar"
     except (zipfile.BadZipFile, tarfile.TarError, EOFError, OSError) as error:
-        raise HTTPException(status_code=422, detail=f"cannot read archive: {error}")
+        raise HTTPException(status_code=422, detail=tr(f"cannot read archive: {error}", f"无法读取压缩包：{error}"))
     # ``total`` counts files, so a card can say "11 files" for the whole archive.
     return {"format": fmt, "entries": list(entries.values()), "total": total,
             "truncated": dropped}
@@ -139,9 +140,9 @@ def read_member(target: Path, member: str) -> bytes:
                 info = next((item for item in archive.infolist()
                              if _clean(item.filename) == wanted and not item.is_dir()), None)
                 if info is None:
-                    raise HTTPException(status_code=404, detail="no such member")
+                    raise HTTPException(status_code=404, detail=tr("no such member", "压缩包中没有这个文件"))
                 if info.file_size > MEMBER_MAX_BYTES:
-                    raise HTTPException(status_code=413, detail="member too large to preview")
+                    raise HTTPException(status_code=413, detail=tr("member too large to preview", "压缩包中的这个文件太大，无法预览"))
                 with archive.open(info) as stream:
                     data = stream.read(MEMBER_MAX_BYTES + 1)
         else:
@@ -149,17 +150,17 @@ def read_member(target: Path, member: str) -> bytes:
                 found = next((item for item in archive
                               if item.isfile() and _clean(item.name) == wanted), None)
                 if found is None:
-                    raise HTTPException(status_code=404, detail="no such member")
+                    raise HTTPException(status_code=404, detail=tr("no such member", "压缩包中没有这个文件"))
                 if found.size > MEMBER_MAX_BYTES:
-                    raise HTTPException(status_code=413, detail="member too large to preview")
+                    raise HTTPException(status_code=413, detail=tr("member too large to preview", "压缩包中的这个文件太大，无法预览"))
                 stream = archive.extractfile(found)
                 data = stream.read(MEMBER_MAX_BYTES + 1) if stream else b""
     except (zipfile.BadZipFile, tarfile.TarError, EOFError, OSError, RuntimeError) as error:
         # RuntimeError: an encrypted zip member without a password.
-        raise HTTPException(status_code=422, detail=f"cannot read member: {error}")
+        raise HTTPException(status_code=422, detail=tr(f"cannot read member: {error}", f"无法读取压缩包中的文件：{error}"))
     # A lying size header (zip bomb) is cut at the same limit.
     if len(data) > MEMBER_MAX_BYTES:
-        raise HTTPException(status_code=413, detail="member too large to preview")
+        raise HTTPException(status_code=413, detail=tr("member too large to preview", "压缩包中的这个文件太大，无法预览"))
     return data
 
 

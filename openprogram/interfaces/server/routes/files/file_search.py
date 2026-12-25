@@ -64,6 +64,7 @@ from fastapi import HTTPException, Query, Request
 from fastapi.responses import FileResponse, JSONResponse, Response
 
 from openprogram.host._platform.filesystem import drive_path, filesystem_path, renamed_by_windows
+from openprogram.host._platform.language import tr
 from openprogram.state import attachments as _attach
 
 _log = logging.getLogger(__name__)
@@ -134,7 +135,7 @@ def register(app) -> None:
                 allow_missing=True,
             )
             if target is None:
-                raise HTTPException(status_code=403, detail="path not allowed")
+                raise HTTPException(status_code=403, detail=tr("path not allowed", "不允许访问这个路径"))
             rel = str(target)
         else:
             cwd = _resolve_root(root)
@@ -145,12 +146,12 @@ def register(app) -> None:
                 # quirks where ``target`` is on a different drive on Win32.
                 if not target.is_relative_to(cwd):
                     raise HTTPException(status_code=400,
-                                        detail="path escapes root")
+                                        detail=tr("path escapes root", "路径超出了根目录"))
             except ValueError:
-                raise HTTPException(status_code=400, detail="path escapes root")
+                raise HTTPException(status_code=400, detail=tr("path escapes root", "路径超出了根目录"))
             rel = target.relative_to(cwd).as_posix()
         if not target.is_file():
-            raise HTTPException(status_code=404, detail="not a file")
+            raise HTTPException(status_code=404, detail=tr("not a file", "不是文件"))
         try:
             size = target.stat().st_size
         except OSError as e:
@@ -196,9 +197,9 @@ def register(app) -> None:
             allow_missing=True,
         )
         if target is None:
-            raise HTTPException(status_code=403, detail="path not allowed")
+            raise HTTPException(status_code=403, detail=tr("path not allowed", "不允许访问这个路径"))
         if not target.is_file():
-            raise HTTPException(status_code=404, detail="not a file")
+            raise HTTPException(status_code=404, detail=tr("not a file", "不是文件"))
         from .documents import disk_version
         headers = {"X-Content-Type-Options": "nosniff",
                    "Content-Security-Policy": "sandbox",
@@ -244,7 +245,7 @@ def register(app) -> None:
             try:
                 return Response(content(remote, path)[0], media_type="text/html", headers=headers)
             except (OSError, ConnectionError) as e:
-                raise HTTPException(status_code=404, detail=str(e) or "not a file")
+                raise HTTPException(status_code=404, detail=str(e) or tr("not a file", "不是文件"))
         if project_id:
             from openprogram.interfaces.server.websocket_actions.files import _resolve
             resolved, error = _resolve(project_id, path)
@@ -261,11 +262,11 @@ def register(app) -> None:
                 allow_missing=True,
             )
             if target is None:
-                raise HTTPException(status_code=403, detail="path not allowed")
+                raise HTTPException(status_code=403, detail=tr("path not allowed", "不允许访问这个路径"))
         if not target.is_file():
-            raise HTTPException(status_code=404, detail="not a file")
+            raise HTTPException(status_code=404, detail=tr("not a file", "不是文件"))
         if target.suffix.lower() not in {".html", ".htm"}:
-            raise HTTPException(status_code=415, detail="not an HTML file")
+            raise HTTPException(status_code=415, detail=tr("not an HTML file", "不是 HTML 文件"))
         return FileResponse(target, media_type="text/html", headers=headers)
 
     @app.post("/api/file-reveal")
@@ -280,13 +281,14 @@ def register(app) -> None:
             allow_missing=True,
         )
         if target is None:
-            raise HTTPException(status_code=403, detail="path not allowed")
+            raise HTTPException(status_code=403, detail=tr("path not allowed", "不允许访问这个路径"))
         if not target.exists():
             raise HTTPException(status_code=404, detail="not found")
         from openprogram.interfaces.server.websocket_actions.files.mutations import reveal_in_file_manager
+        from openprogram.interfaces.server.websocket_actions.files.reasons import in_reader_language
         result = reveal_in_file_manager(str(target))
         if result.get("error"):
-            raise HTTPException(status_code=500, detail=result["error"])
+            raise HTTPException(status_code=500, detail=in_reader_language(result["error"]))
         return JSONResponse(content={"ok": True})
 
     @app.get("/api/file-paths")
@@ -324,7 +326,7 @@ def register(app) -> None:
         path = body.get("path")
         kept = opened_files.remember(path) if isinstance(path, str) else None
         if kept is None:
-            raise HTTPException(status_code=404, detail="not a file")
+            raise HTTPException(status_code=404, detail=tr("not a file", "不是文件"))
         return JSONResponse(content={"path": str(kept)})
 
     @app.get("/api/file-resolve")
@@ -357,11 +359,11 @@ def register(app) -> None:
             try:
                 if not target.is_relative_to(cwd) and target not in opened_files.readable():
                     raise HTTPException(status_code=400,
-                                        detail="path escapes root")
+                                        detail=tr("path escapes root", "路径超出了根目录"))
             except ValueError:
-                raise HTTPException(status_code=400, detail="path escapes root")
+                raise HTTPException(status_code=400, detail=tr("path escapes root", "路径超出了根目录"))
             if not target.is_file():
-                raise HTTPException(status_code=404, detail="not a file")
+                raise HTTPException(status_code=404, detail=tr("not a file", "不是文件"))
             try:
                 size = target.stat().st_size
             except OSError as e:
@@ -422,10 +424,10 @@ def _reference_file(path: str) -> dict | None:
     from openprogram.state.directory_references import resolve_mention
     resolved = resolve_mention(path)
     if resolved is None:
-        raise HTTPException(status_code=400, detail="path escapes the reference")
+        raise HTTPException(status_code=400, detail=tr("path escapes the reference", "路径超出了所引用的目录"))
     target = resolved[1]
     if not target.is_file():
-        raise HTTPException(status_code=404, detail="not a file")
+        raise HTTPException(status_code=404, detail=tr("not a file", "不是文件"))
     try:
         size = target.stat().st_size
     except OSError as e:
@@ -510,14 +512,14 @@ def _remote_file(remote, path: str) -> dict:
     from openprogram.interfaces.server.websocket_actions.files.remote import relative
     rel, error = relative(path)
     if error or not rel:
-        raise HTTPException(status_code=400, detail="path escapes root")
+        raise HTTPException(status_code=400, detail=tr("path escapes root", "路径超出了根目录"))
     target = remote.full(rel)
     try:
         info = remote.fs.stat(target)
     except ConnectionError as e:
         raise HTTPException(status_code=502, detail=str(e))
     if not info.exists or info.is_dir:
-        raise HTTPException(status_code=404, detail="not a file")
+        raise HTTPException(status_code=404, detail=tr("not a file", "不是文件"))
     return {"path": target, "size": info.size}
 
 
@@ -539,10 +541,10 @@ def _resolve_root(root: str | None, session_id: str = "",
         allowed = _allowed_roots()
         if not any(p == a or p.is_relative_to(a) for a in allowed):
             raise HTTPException(status_code=400,
-                                detail=f"root not allowed: {root}")
+                                detail=tr(f"root not allowed: {root}", f"不允许访问根目录：{root}"))
         if not p.is_dir():
             raise HTTPException(status_code=400,
-                                detail=f"root not a directory: {root}")
+                                detail=tr(f"root not a directory: {root}", f"根目录不是目录：{root}"))
         return p
     return _chat_root(session_id, project_id) or _default_root()
 

@@ -29,6 +29,7 @@ import functools
 from pathlib import Path
 import shutil
 
+from openprogram.host._platform.language import chinese_of
 from openprogram.operations.self_update.versions import build as builder
 from openprogram.operations.self_update.versions import store
 from openprogram.operations.self_update.versions.build import (
@@ -261,7 +262,7 @@ def replay_update(
         return _apply(layout, Release(update.channel.name, commit), lifecycle, result,
                       update_id=update_id, parent=parent, ready=ready)
     except (ReleaseError, BuildError, store.SealError, OSError) as exc:
-        return _finish(result, ABORTED, str(exc), getattr(exc, "zh", ""))
+        return _finish(result, ABORTED, str(exc), chinese_of(exc))
 
 
 def _apply(

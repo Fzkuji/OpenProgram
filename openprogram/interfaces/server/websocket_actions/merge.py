@@ -27,6 +27,8 @@ import logging
 import asyncio
 import json
 
+from openprogram.host._platform.language import said, tr
+
 _log = logging.getLogger(__name__)
 
 
@@ -157,7 +159,7 @@ async def handle_merge_branches(ws, cmd: dict) -> None:
             "merged_from": [],
             "final_text": "",
             "failed": True,
-            "error": "session_id and at least one peer required",
+            "error": tr("session_id and at least one peer required", "需要 session_id 和至少一个要合并的分支"),
         }
     elif _busy:
         payload = {
@@ -167,7 +169,7 @@ async def handle_merge_branches(ws, cmd: dict) -> None:
             "final_text": "",
             "failed": True,
             "code": "run_active",
-            "error": _s.RUN_ACTIVE_ERROR,
+            "error": said(_s.RUN_ACTIVE_ERROR),
         }
     else:
         # The merge belongs to the branch selected when it was asked for.

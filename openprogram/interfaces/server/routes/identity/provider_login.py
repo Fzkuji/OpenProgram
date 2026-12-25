@@ -40,7 +40,7 @@ from typing import Any
 from fastapi import Body, Request
 from fastapi.responses import JSONResponse
 
-from openprogram.host._platform.language import said, tr
+from openprogram.host._platform.language import chinese_of, said, tr
 from openprogram.interfaces.server.rbac import require_owner_route
 
 _log = logging.getLogger(__name__)
@@ -289,7 +289,7 @@ def register(app):
                 sess.error_code = e.category if isinstance(e, OAuthExchangeError) else None
                 plain = isinstance(e, (AuthConfigError, OAuthExchangeError, TimeoutError, ValueError))
                 english = str(e) if plain else f"{e.__class__.__name__}: {e}"
-                sess.error = tr(english, getattr(e, "zh", "") or english)
+                sess.error = tr(english, chinese_of(e) or english)
             finally:
                 if not sess.done:
                     sess.done = True

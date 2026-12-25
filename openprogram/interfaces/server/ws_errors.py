@@ -9,6 +9,7 @@ import math
 import re
 from typing import Any
 
+from openprogram.host._platform.language import Both, said
 from openprogram.interfaces.server.user_errors import UserErrorRecord, UserErrorStore
 
 
@@ -36,14 +37,17 @@ _WIRE_FIELDS = frozenset({
     "occurred_at",
 })
 _MESSAGES = {
-    "handler_error": "Action failed",
-    "disk_full": "The disk is full, so this could not be saved. Free some space, then try again",
-    "invalid_request": "Invalid request",
-    "cursor_not_on_branch": "That part of the conversation is no longer on this branch",
-    "unknown_action": "Unknown action",
-    "machine_unreachable": "That computer is not connected",
-    "machine_connection_lost": "The connection to that computer ended while the command was being sent",
+    "handler_error": Both("Action failed", "操作失败"),
+    "disk_full": Both("The disk is full, so this could not be saved. Free some space, then try again",
+                      "磁盘已满，未能保存。请先释放空间，然后重试"),
+    "invalid_request": Both("Invalid request", "请求无效"),
+    "cursor_not_on_branch": Both("That part of the conversation is no longer on this branch", "对话的这一部分已不在这个分支上"),
+    "unknown_action": Both("Unknown action", "未知操作"),
+    "machine_unreachable": Both("That computer is not connected", "那台电脑没有连接"),
+    "machine_connection_lost": Both("The connection to that computer ended while the command was being sent",
+                                    "发送命令时，与那台电脑的连接断开了"),
 }
+_FAILED = Both("Operation failed", "操作失败")
 
 _ACTION_SCOPES = {
     "list_agents": "agent",
@@ -183,7 +187,7 @@ def operation_error_frame(
             "request_id": safe_operation_metadata(cmd.get("request_id")),
             "scope": resolved_scope,
             "code": code,
-            "message": message or _MESSAGES.get(code, "Operation failed"),
+            "message": message or _MESSAGES.get(code, _FAILED),
             "action": action,
             "session_id": session_id,
             "operation_id": safe_operation_metadata(cmd.get("operation_id")),
@@ -193,6 +197,14 @@ def operation_error_frame(
             "occurred_at": utc_timestamp(epoch),
         },
     }
+
+
+def in_reader_language(data: dict[str, object]) -> dict[str, object]:
+    """The fields of an error as they are sent: the notice is kept in English,
+    and one read back finds its Chinese by its code."""
+    message = data["message"]
+    known = _MESSAGES.get(str(data["code"]), _FAILED)
+    return {**data, "message": said(known if message == known else message)}
 
 
 def is_error_id(value: object) -> bool:

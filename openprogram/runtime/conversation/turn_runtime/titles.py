@@ -42,6 +42,7 @@ import re
 import threading
 from typing import Optional
 
+from openprogram.host._platform.language import Both
 from openprogram.runtime.conversation import side_work
 from openprogram.runtime.conversation.turn_runtime.types import EventCallback, _noop
 from openprogram.runtime.agent.turns.request import TurnRequest
@@ -721,7 +722,7 @@ def trigger_compaction(session_id: str, agent_id: str = "main",
     db = default_db()
     sess = db.get_session(session_id)
     if sess is None:
-        raise ValueError(f"Unknown conversation {session_id!r}")
+        raise ValueError(Both(f"Unknown conversation {session_id!r}", f"没有对话 {session_id!r}"))
     head_id = sess.get("head_id")
     from openprogram.runtime.context.compaction.persistence import rendered_history
     history = rendered_history(db, session_id, head_id)

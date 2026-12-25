@@ -39,7 +39,7 @@ import time
 from dataclasses import dataclass, field
 from urllib.parse import urlencode, urlparse, parse_qs
 
-from openprogram.host._platform.language import explained, said, tr
+from openprogram.host._platform.language import Both, said, tr
 
 from ..types import (
     Credential,
@@ -232,7 +232,7 @@ class PkceLoginMethod(LoginMethod):
             )).strip()
             code = raw.split("#", 1)[0].strip()
             if not code:
-                raise explained(ValueError("no authorization code pasted"), "没有粘贴授权码")
+                raise ValueError(Both("no authorization code pasted", "没有粘贴授权码"))
             tokens = await _exchange_code_for_tokens(
                 cfg=self._cfg, code=code, verifier=verifier,
                 redirect_uri=redirect_uri, state=state, challenge=challenge,
@@ -266,12 +266,11 @@ class PkceLoginMethod(LoginMethod):
                     try:
                         code = await asyncio.wait_for(code_future, timeout=self._cfg.timeout_seconds)
                     except asyncio.TimeoutError:
-                        raise explained(TimeoutError(f"OAuth flow timed out after {self._cfg.timeout_seconds}s. "
+                        raise TimeoutError(Both(f"OAuth flow timed out after {self._cfg.timeout_seconds}s. "
                                                      "Browser didn't redirect back to the local callback. "
                                                      "If you're on SSH, forward the port with "
-                                                     f"`ssh -L {actual_port}:{self._cfg.callback_host}:{actual_port} <host>` and retry."),
-                                        f"登录在 {self._cfg.timeout_seconds} 秒内没有完成：浏览器没有返回本地回调地址。如果通过 SSH 连接，请用 "
-                                        f"ssh -L {actual_port}:{self._cfg.callback_host}:{actual_port} <host> 转发该端口，然后重试。")
+                                                     f"`ssh -L {actual_port}:{self._cfg.callback_host}:{actual_port} <host>` and retry.", f"登录在 {self._cfg.timeout_seconds} 秒内没有完成：浏览器没有返回本地回调地址。如果通过 SSH 连接，请用 "
+                                        f"ssh -L {actual_port}:{self._cfg.callback_host}:{actual_port} <host> 转发该端口，然后重试。"))
             finally:
                 await runner.cleanup()
 
@@ -342,7 +341,7 @@ async def _race_future_and_manual_paste(
                 t.cancel()
 
     if not done:
-        raise explained(TimeoutError(f"OAuth flow timed out after {cfg.timeout_seconds}s"), f"登录在 {cfg.timeout_seconds} 秒内没有完成")
+        raise TimeoutError(Both(f"OAuth flow timed out after {cfg.timeout_seconds}s", f"登录在 {cfg.timeout_seconds} 秒内没有完成"))
     return done.pop().result()
 
 
@@ -353,9 +352,8 @@ async def _start_callback_server(
     try:
         from aiohttp import web  # type: ignore[import]
     except ImportError as e:
-        raise explained(RuntimeError("aiohttp is required for the OAuth callback server. "
-                                     "Reinstall the complete OpenProgram release."),
-                        "登录回调服务器需要 aiohttp。请重新安装完整的 OpenProgram 发行版。") from e
+        raise RuntimeError(Both("aiohttp is required for the OAuth callback server. "
+                                     "Reinstall the complete OpenProgram release.", "登录回调服务器需要 aiohttp。请重新安装完整的 OpenProgram 发行版。")) from e
 
     code_future: asyncio.Future[str] = asyncio.get_event_loop().create_future()
 
@@ -366,7 +364,7 @@ async def _start_callback_server(
         if got_state != expected_state:
             if not code_future.done():
                 code_future.set_exception(
-                    explained(RuntimeError("OAuth state mismatch — possible CSRF"), "OAuth state 不一致，可能是 CSRF")
+                    RuntimeError(Both("OAuth state mismatch — possible CSRF", "OAuth state 不一致，可能是 CSRF"))
                 )
             return web.Response(
                 status=400,
@@ -377,7 +375,7 @@ async def _start_callback_server(
             err = qs.get("error") or "missing_code"
             if not code_future.done():
                 code_future.set_exception(
-                    explained(RuntimeError(f"OAuth flow failed: {err}"), f"登录失败：{err}")
+                    RuntimeError(Both(f"OAuth flow failed: {err}", f"登录失败：{err}"))
                 )
             return web.Response(
                 status=400,
@@ -406,9 +404,8 @@ async def _start_callback_server(
         # why the callback won't fire.
         await runner.cleanup()
         reason, reason_zh = await asyncio.to_thread(_port_refused_reason, cfg.callback_port, e)
-        raise explained(RuntimeError(f"Can't bind {cfg.callback_bind_ip}:{cfg.callback_port} for the OAuth "
-                                     f"callback ({e.__class__.__name__}: {e}). {reason}"),
-                        f"无法在 {cfg.callback_bind_ip}:{cfg.callback_port} 监听登录回调（{e.__class__.__name__}: {e}）。{reason_zh}") from e
+        raise RuntimeError(Both(f"Can't bind {cfg.callback_bind_ip}:{cfg.callback_port} for the OAuth "
+                                     f"callback ({e.__class__.__name__}: {e}). {reason}", f"无法在 {cfg.callback_bind_ip}:{cfg.callback_port} 监听登录回调（{e.__class__.__name__}: {e}）。{reason_zh}")) from e
     actual_port = cfg.callback_port
     if actual_port == 0 and getattr(site, "_server", None) is not None:
         sockets = getattr(site._server, "sockets", None) or ()
@@ -476,22 +473,20 @@ async def _ask_manual_paste(ui: LoginUi, expected_state: str) -> str:
     )
     raw = raw.strip()
     if not raw:
-        raise explained(ValueError("no redirect URL supplied"), "没有提供重定向后的 URL")
+        raise ValueError(Both("no redirect URL supplied", "没有提供重定向后的 URL"))
     if raw.startswith("http"):
         parsed = urlparse(raw)
         qs = parse_qs(parsed.query)
         if qs.get("state", [""])[0] != expected_state:
-            raise explained(ValueError("This callback belongs to a different sign-in. Use the current sign-in URL."),
-                            "这个回调属于另一次登录。请使用本次登录的 URL。")
+            raise ValueError(Both("This callback belongs to a different sign-in. Use the current sign-in URL.", "这个回调属于另一次登录。请使用本次登录的 URL。"))
         code_values = qs.get("code") or []
         if not code_values:
-            raise explained(ValueError("No authorization code in the pasted callback URL."), "粘贴的回调 URL 中没有授权码。")
+            raise ValueError(Both("No authorization code in the pasted callback URL.", "粘贴的回调 URL 中没有授权码。"))
         return code_values[0]
     if "code=" in raw:
         qs = parse_qs(raw)
         if qs.get("state", [""])[0] != expected_state:
-            raise explained(ValueError("This callback belongs to a different sign-in. Use the current sign-in URL."),
-                            "这个回调属于另一次登录。请使用本次登录的 URL。")
+            raise ValueError(Both("This callback belongs to a different sign-in. Use the current sign-in URL.", "这个回调属于另一次登录。请使用本次登录的 URL。"))
         code_values = qs.get("code") or []
         if code_values:
             return code_values[0]
@@ -558,7 +553,7 @@ async def _exchange_code_for_tokens(
 
     for key in ("access_token", "refresh_token", "expires_in"):
         if key not in data:
-            raise explained(RuntimeError(f"token response missing {key!r}"), f"令牌响应缺少 {key}")
+            raise RuntimeError(Both(f"token response missing {key!r}", f"令牌响应缺少 {key}"))
     return PkceTokens(
         access_token=data["access_token"],
         refresh_token=data["refresh_token"],

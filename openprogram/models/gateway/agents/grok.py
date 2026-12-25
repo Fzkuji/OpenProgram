@@ -69,7 +69,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Optional
 
-from openprogram.host._platform.language import tr
+from openprogram.host._platform.language import chinese_of, tr
 
 from .base import Agent, Field, Pick, Wiring, Write
 from .model_rows import (PROVIDER_ID, choice, dotted, efforts, fixed, name, native_api, read_doc, window,
@@ -535,7 +535,7 @@ def set_default(path: Path, value: str) -> None:
             path.parent.mkdir(parents=True, exist_ok=True)
             text.write(new)
     except (OSError, edit.ConfigUnreadable) as exc:
-        raise AgentConfigError(f"{exc}; it was left unchanged", zh=f"{getattr(exc, 'zh', '') or exc}；保持原样") from exc
+        raise AgentConfigError(f"{exc}; it was left unchanged", zh=f"{chinese_of(exc) or exc}；保持原样") from exc
 
 
 

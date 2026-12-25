@@ -29,6 +29,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from openprogram.host._platform.language import chinese_of
 from openprogram.host._platform.disk_space import is_disk_full
 from openprogram.host._platform.filesystem import plain_path, read_json_or_none, write_json_atomic
 from openprogram.operations import backup
@@ -392,7 +393,7 @@ def apply_requested_restore() -> dict[str, Any] | None:
     except Exception as exc:  # noqa: BLE001 - the worker starts with the state that is there, and the page says why.
         _log.warning("the requested restore failed", exc_info=True)
         result["error"] = f"{type(exc).__name__}: {exc}"
-        if zh := getattr(exc, "zh", ""):
+        if zh := chinese_of(exc):
             result["error_zh"] = zh
         # The journal goes once everything it names is back, and none exists before a file is replaced.
         result["previous_state"] = not backup.restore_journal_path(state).exists()

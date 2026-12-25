@@ -52,7 +52,7 @@ from pathlib import Path
 from typing import Any, Optional
 from urllib.parse import urlsplit, urlunsplit
 
-from openprogram.host._platform.language import explained, tr
+from openprogram.host._platform.language import Both, tr
 
 from . import wsl_net
 
@@ -235,9 +235,8 @@ class Distro:
             return Path(local)
         to = self.links[best]
         if not to:
-            raise explained(ValueError(f"~/{best} in WSL {self.name} is a link OpenProgram couldn't follow (readlink -f there "
-                                       "failed), so nothing is written through it; check where it points from a shell there"),
-                            f"WSL {self.name} 中的 ~/{best} 是 OpenProgram 无法跟随的链接（在其中运行 readlink -f 失败），因此不通过它写入任何内容；请在那里的 Shell 中检查它指向哪里")
+            raise ValueError(Both(f"~/{best} in WSL {self.name} is a link OpenProgram couldn't follow (readlink -f there "
+                                       "failed), so nothing is written through it; check where it points from a shell there", f"WSL {self.name} 中的 ~/{best} 是 OpenProgram 无法跟随的链接（在其中运行 readlink -f 失败），因此不通过它写入任何内容；请在那里的 Shell 中检查它指向哪里"))
         return Path(str(self.where(to)) + rest)
 
     def join(self, *parts: str) -> Path:

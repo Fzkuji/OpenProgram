@@ -25,7 +25,7 @@ from dataclasses import dataclass
 import importlib.metadata
 from pathlib import Path
 
-from openprogram.host._platform.language import read
+from openprogram.host._platform.language import chinese_of, read
 from openprogram.host._platform.runtime_layout import Layout, current_runtime, preparing_for_restart
 
 from . import assemble, replay
@@ -213,7 +213,7 @@ def update(
         plan.shell_local.clear()
     except (OSError, ReleaseError) as exc:
         raise ReleaseError(f"The new App could not be assembled: {exc}. Nothing was changed.",
-                           f"无法组装新 App：{getattr(exc, 'zh', exc)}。没有任何更改。") from exc
+                           f"无法组装新 App：{chinese_of(exc) or exc}。没有任何更改。") from exc
     if plan.shell_only or (plan.needs_swap and not hold):
         return replay.ReplayResult(outcome=SHELL_READY, release=plan.channel.name,
                                    message=f"The new App of {plan.channel.name} is ready; restart to update.",

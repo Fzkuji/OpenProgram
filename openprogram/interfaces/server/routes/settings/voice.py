@@ -20,7 +20,7 @@ from fastapi import Request
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
 
-from openprogram.host._platform.language import said
+from openprogram.host._platform.language import said, tr
 
 
 class SpeakRequest(BaseModel):
@@ -50,7 +50,7 @@ def register(app):
         from openprogram.interfaces.speech import speech_to_text as voice
         audio = await request.body()
         if len(audio) > voice.MAX_AUDIO_BYTES:
-            return JSONResponse({"error": "The recording is too long to transcribe in one piece.",
+            return JSONResponse({"error": tr("The recording is too long to transcribe in one piece.", "录音太长，无法一次转写。"),
                                  "code": "too_long", "service": ""}, status_code=413)
         try:
             result = await asyncio.to_thread(voice.transcribe, audio)

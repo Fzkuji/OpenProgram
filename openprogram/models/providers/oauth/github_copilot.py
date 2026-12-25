@@ -12,7 +12,7 @@ import asyncio
 import time
 from urllib.parse import urlparse
 
-from openprogram.host._platform.language import explained, tr
+from openprogram.host._platform.language import Both, tr
 from openprogram.models.providers.oauth.types import OAuthAuthInfo, OAuthCredentials, OAuthLoginCallbacks
 from openprogram.host.security.safe_http import safe_async_client
 
@@ -90,18 +90,17 @@ async def login_github_copilot(callbacks: OAuthLoginCallbacks) -> OAuthCredentia
                 interval += 5
                 continue
             elif error in ("access_denied", "expired_token"):
-                raise explained(RuntimeError(f"GitHub login failed: {error}"), f"GitHub 登录失败：{error}")
+                raise RuntimeError(Both(f"GitHub login failed: {error}", f"GitHub 登录失败：{error}"))
             else:
                 # Unrecognized error / malformed body — don't busy-loop forever.
-                raise explained(RuntimeError("GitHub login failed: malformed response"), "GitHub 登录失败：响应格式不正确")
-        raise explained(TimeoutError("GitHub device-code login timed out — the code expired before approval."),
-                        "GitHub 设备代码登录超时：代码在批准之前已过期。")
+                raise RuntimeError(Both("GitHub login failed: malformed response", "GitHub 登录失败：响应格式不正确"))
+        raise TimeoutError(Both("GitHub device-code login timed out — the code expired before approval.", "GitHub 设备代码登录超时：代码在批准之前已过期。"))
 
 
 async def refresh_github_copilot_token(credentials: OAuthCredentials) -> OAuthCredentials:
     """Validate and refresh GitHub Copilot token expiry against GitHub API."""
     if not credentials.access:
-        raise explained(RuntimeError("GitHub Copilot token is missing; please sign in again."), "没有 GitHub Copilot 令牌；请重新登录。")
+        raise RuntimeError(Both("GitHub Copilot token is missing; please sign in again.", "没有 GitHub Copilot 令牌；请重新登录。"))
     headers = {
         "Authorization": f"token {credentials.access}",
         "Accept": "application/json",
@@ -115,8 +114,7 @@ async def refresh_github_copilot_token(credentials: OAuthCredentials) -> OAuthCr
             headers=headers,
         )
         if resp.status_code in (401, 403):
-            raise explained(RuntimeError("GitHub Copilot token is invalid or revoked; please sign in again."),
-                            "GitHub Copilot 令牌无效或已被撤销；请重新登录。")
+            raise RuntimeError(Both("GitHub Copilot token is invalid or revoked; please sign in again.", "GitHub Copilot 令牌无效或已被撤销；请重新登录。"))
         if resp.status_code == 200:
             try:
                 data = resp.json()
@@ -128,8 +126,7 @@ async def refresh_github_copilot_token(credentials: OAuthCredentials) -> OAuthCr
         elif resp.status_code == 404 or resp.status_code >= 400:
             user_resp = await client.get(f"{_DEFAULT_BASE_URL}/user", headers=headers)
             if user_resp.status_code in (401, 403):
-                raise explained(RuntimeError("GitHub Copilot token is invalid or revoked; please sign in again."),
-                                "GitHub Copilot 令牌无效或已被撤销；请重新登录。")
+                raise RuntimeError(Both("GitHub Copilot token is invalid or revoked; please sign in again.", "GitHub Copilot 令牌无效或已被撤销；请重新登录。"))
             user_resp.raise_for_status()
     return OAuthCredentials(
         refresh=credentials.refresh,

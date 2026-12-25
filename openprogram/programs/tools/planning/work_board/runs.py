@@ -22,6 +22,7 @@ import time
 import uuid
 from typing import Any, Iterable
 
+from openprogram.host._platform.language import chinese_of
 from openprogram.programs.tools.planning.work_board import tasks
 from openprogram.programs.tools.planning.work_board.tasks import RUN_OWNER, BoardError
 from openprogram.state.store.project.work_board import ProjectWorkBoard, WorkItem
@@ -522,7 +523,7 @@ def _open(project: Any, board: ProjectWorkBoard, item: WorkItem, *, feedback: st
         if isinstance(exc, BoardError) and exc.code == "stopped":
             _fail(board, item_id, "stopped", "")
         else:
-            _fail(board, item_id, "not_started", str(exc) or type(exc).__name__, getattr(exc, "zh", ""))
+            _fail(board, item_id, "not_started", str(exc) or type(exc).__name__, chinese_of(exc))
         if feedback:
             board.edit_item(item_id, metadata={"feedback": feedback})
         _not_begun(project.id, item_id)

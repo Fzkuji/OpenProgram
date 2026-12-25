@@ -29,7 +29,7 @@ from pathlib import Path
 
 import openprogram
 
-from openprogram.host._platform.language import explained
+from openprogram.host._platform.language import Both, chinese_of
 from openprogram.host._platform.process_ownership import run_with_deadline
 
 _TEST_TIMEOUT = 600
@@ -195,8 +195,7 @@ def _commit(directory: Path, message: str) -> tuple[str, bool]:
                                     "--allow-empty", "-m", message],
                                    encoding="utf-8", errors="replace", text=True, timeout=60)
         if result.returncode != 0:
-            raise explained(RuntimeError("git commit failed: " + (result.stderr or result.stdout).strip()),
-                            f"git commit 失败：{(result.stderr or result.stdout).strip()}")
+            raise RuntimeError(Both("git commit failed: " + (result.stderr or result.stdout).strip(), f"git commit 失败：{(result.stderr or result.stdout).strip()}"))
         committed = True
     head = _git(directory, "rev-parse", "HEAD").stdout.strip()
     return head, committed
@@ -236,7 +235,7 @@ def check_program(directory: str | os.PathLike, *, message: str = "", commit: bo
         try:
             report["application"] = _check_application(path)
         except (OSError, ValueError) as exc:
-            raise _failed(report, (f"application.json: {exc}", f"application.json：{getattr(exc, 'zh', '') or exc}")) from None
+            raise _failed(report, (f"application.json: {exc}", f"application.json：{chinese_of(exc) or exc}")) from None
     if "package" not in kinds:
         report["ok"] = True
         return report

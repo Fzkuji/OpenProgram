@@ -32,7 +32,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Literal
 
-from openprogram.host._platform.language import explained, tr
+from openprogram.host._platform.language import Both, chinese_of, tr
 
 from ..types import (
     AuthCredentialProcessError,
@@ -95,9 +95,9 @@ class CredentialProcessMethod(LoginMethod):
         try:
             output = await _run_helper(self._cfg)
         except Exception as e:
-            raise explained(RuntimeError(f"helper failed during login smoke test: {e}"), f"登录时测试辅助命令失败：{getattr(e, 'zh', '') or e}") from e
+            raise RuntimeError(Both(f"helper failed during login smoke test: {e}", f"登录时测试辅助命令失败：{chinese_of(e) or e}")) from e
         if not output.strip():
-            raise explained(RuntimeError("helper returned empty output during login smoke test"), "登录时测试辅助命令，它的输出为空")
+            raise RuntimeError(Both("helper returned empty output during login smoke test", "登录时测试辅助命令，它的输出为空"))
 
         return Credential(
             provider_id=self.provider_id,
@@ -191,7 +191,7 @@ def token_for_payload(data: dict, *, scope: str = "") -> str:
     except AuthCredentialProcessError:
         raise
     except Exception as e:  # noqa: BLE001 — normalize to our error type
-        raise AuthCredentialProcessError(str(e), zh=getattr(e, "zh", "")) from e
+        raise AuthCredentialProcessError(str(e), zh=chinese_of(e)) from e
     token = _parse_output(cfg, output)
     if cfg.cache_seconds > 0:
         with _cache_lock:
@@ -285,15 +285,14 @@ async def _run_helper(cfg: CredentialProcessConfig) -> str:
         )
     except asyncio.TimeoutError:
         await end()
-        raise explained(RuntimeError(f"helper timed out after {cfg.timeout_seconds}s"), f"辅助命令在 {cfg.timeout_seconds} 秒内没有完成")
+        raise RuntimeError(Both(f"helper timed out after {cfg.timeout_seconds}s", f"辅助命令在 {cfg.timeout_seconds} 秒内没有完成"))
     except asyncio.CancelledError:
         await end()
         raise
     if tree is not None:
         tree.release()
     if proc.returncode != 0:
-        raise explained(RuntimeError(f"helper exited {proc.returncode}: {_redacted_stderr(stderr)}"),
-                        f"辅助命令以退出码 {proc.returncode} 结束：{_redacted_stderr(stderr)}")
+        raise RuntimeError(Both(f"helper exited {proc.returncode}: {_redacted_stderr(stderr)}", f"辅助命令以退出码 {proc.returncode} 结束：{_redacted_stderr(stderr)}"))
     try:
         return stdout.decode("utf-8-sig")
     except UnicodeDecodeError:

@@ -24,6 +24,7 @@ import uuid
 
 from fastapi import Request
 from fastapi.responses import JSONResponse
+from openprogram.host._platform.language import said, tr
 from openprogram.runtime.conversation.session_settings.workdir import project_workdir_for
 from openprogram.state.paths import get_default_workdir
 
@@ -355,7 +356,7 @@ def register(app):
             lambda: bool((default_db().get_session(session_id) or {}).get("archived")))
         if not await run_for_conversation(session_id, default_db().set_archived,
                                           session_id, archived):
-            return JSONResponse(content={"error": "unknown session"}, status_code=404)
+            return JSONResponse(content={"error": tr("unknown session", "没有这个对话")}, status_code=404)
         if archived != was_archived:
             from openprogram.runtime.conversation.always_on.runtime import archive_changed
             from openprogram.runtime.harnesses.archive_sync import schedule_sync
@@ -454,7 +455,7 @@ def register(app):
         if not ok_sess:
             return JSONResponse(content={"error": "forbidden"}, status_code=403)
         if not await run_for_conversation(sid, lambda: default_db().is_there(sid)):
-            return JSONResponse(content={"error": "unknown session"}, status_code=404)
+            return JSONResponse(content={"error": tr("unknown session", "没有这个对话")}, status_code=404)
         try:
             await delete_session_now(sid)
         except Exception as exc:  # noqa: BLE001 — the caller is told, the row stays listed
@@ -585,7 +586,7 @@ def register(app):
                 return JSONResponse(
                     status_code=400,
                     content={
-                        "error": "Structured output request is invalid",
+                        "error": tr("Structured output request is invalid", "结构化输出的请求无效"),
                         "code": exc.code,
                         "issues": exc.issues,
                     },
@@ -653,7 +654,7 @@ def register(app):
             return JSONResponse(
                 status_code=400,
                 content={
-                    "error": "surface belongs to another desktop window",
+                    "error": tr("surface belongs to another desktop window", "这个界面属于另一个桌面窗口"),
                     "code": "surface_window_mismatch",
                 },
             )
@@ -689,16 +690,15 @@ def register(app):
         return JSONResponse(content=result)
 
 
-_SESSION_DELETED = {
-    "error": "This conversation was deleted.", "code": "session_deleted", "status_code": 410,
-}
+def _session_deleted_result() -> dict:
+    return {"error": tr("This conversation was deleted.", "这个对话已删除。"), "code": "session_deleted", "status_code": 410}
 
 
 def _function_refusal(refusal: dict, session_id: str) -> dict:
     from openprogram.interfaces.server.websocket_actions.chat.turn_request import request_receipt_fields
 
     return {
-        "error": refusal["error"],
+        "error": said(refusal["error"]),
         "code": refusal.get("code") or "run_active",
         "kind": refusal.get("kind"),
         **request_receipt_fields(refusal),
@@ -759,7 +759,7 @@ def run_agent_method_call(
     from openprogram.interfaces.server.websocket_actions.chat.turn_repeat import repeated_send
 
     if session_id and _s._session_deleted(session_id):
-        return dict(_SESSION_DELETED)
+        return _session_deleted_result()
     # The caller has authorized the session and project. A receipt describes
     # a prior command even if the model or tool is no longer available.
     kwargs = dict(kwargs or {})
@@ -786,7 +786,7 @@ def run_agent_method_call(
         from openprogram.interfaces.server.routes.execution.goal import goal_limits
 
         if not isinstance(kwargs.get("prompt"), str) or not kwargs["prompt"].strip():
-            return {"error": "Goal objective is required", "status_code": 400}
+            return {"error": tr("Goal objective is required", "目标需要内容"), "status_code": 400}
         try:
             goal_options = goal_limits({k: v for k, v in kwargs.items() if k != "prompt"})
             if "max_tokens" in goal_options:
@@ -876,12 +876,12 @@ def run_agent_method_call(
             fingerprint=fingerprint, label=name,
         )
     if refusal is not None:
-        return dict(_SESSION_DELETED) if _s._session_deleted(session_id) else _function_refusal(refusal, session_id)
+        return _session_deleted_result() if _s._session_deleted(session_id) else _function_refusal(refusal, session_id)
     # Waiting for the previous turn can outlast the deletion's scan of
     # active executions. Do not start a Goal or write a call node afterward.
     if _s._session_deleted(session_id):
         claim.release()
-        return dict(_SESSION_DELETED)
+        return _session_deleted_result()
     if name == "goal":
         # A Goal starts with a chat turn, but its form submission shares the
         # function request key. Reserve before creating or changing the Goal.
@@ -892,7 +892,7 @@ def run_agent_method_call(
             goal = chat.create(session_id, kwargs["prompt"], **goal_options)
             if _s._session_deleted(session_id):
                 claim.release()
-                return dict(_SESSION_DELETED)
+                return _session_deleted_result()
             options = {"msg_id": msg_id}
             if client_request_id:
                 options.update(client_request_id=client_request_id, client_request_fingerprint=fingerprint)
@@ -1085,7 +1085,7 @@ def run_agent_method_call(
     if _precreate_error is not None:
         claim.release()
         return {
-            "error": "failed to persist the execution record",
+            "error": tr("failed to persist the execution record", "无法保存执行记录"),
             "code": "execution_record_failed",
             "status_code": 500,
         }
@@ -1147,7 +1147,7 @@ def run_agent_method_call(
             _adapter.fail_admission(_admission, reason_code="cancel.session")
         finally:
             claim.release()
-        return dict(_SESSION_DELETED)
+        return _session_deleted_result()
 
     def _terminalize_pending_node(reason: str, detail: str = "") -> None:
         """Close the card of a run that ended without closing it.

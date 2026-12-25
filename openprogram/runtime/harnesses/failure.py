@@ -9,6 +9,8 @@ from __future__ import annotations
 import time
 from typing import TYPE_CHECKING, Optional
 
+from openprogram.host._platform.language import chinese_of
+
 if TYPE_CHECKING:
     from openprogram.host.machines import Machine
     from openprogram.models.providers.failures.errors import ErrorReason, LLMError
@@ -48,7 +50,7 @@ def runs_here_only(label: str, machine: "Machine") -> dict[str, str]:
 
 def not_started(label: str, why: object = "") -> dict[str, str]:
     """``why`` is what the agent said last, or the error that kept it from starting."""
-    zh = getattr(why, "zh", "") or str(why)
+    zh = chinese_of(why) or str(why)
     return {"message": f"{label} did not start" + (f": {why}" if str(why) else ""),
             "zh": f"{label} 没有启动" + (f"：{zh}" if zh else "")}
 
@@ -86,7 +88,7 @@ def agent_failed(label: str, harness_id: str, provider: str, said: object = "", 
         Entry, ErrorReason, LLMError, failure_cause, read_failure,
     )
     from openprogram.models.providers.failures.limit_reset import reset_from_text
-    text, zh = str(said), getattr(said, "zh", "")
+    text, zh = str(said), chinese_of(said)
     reason = ErrorReason.RATE_LIMIT if spent else reason
     entry = Entry("", reason or ErrorReason.UNKNOWN) if reason or zh else read_failure(RuntimeError(text))
     reason = ErrorReason.RATE_LIMIT if entry.name == "quota" else entry.reason

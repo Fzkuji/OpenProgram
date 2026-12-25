@@ -10,6 +10,8 @@ from fastapi import APIRouter, Request
 from starlette.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, Response
 
+from openprogram.host._platform.language import said, tr
+
 #: The answer while the Office editor application is not loaded.
 OFFICE_EDITOR_DISABLED = {"available": False, "reason": "office_editor_disabled"}
 
@@ -35,7 +37,7 @@ def register(app, office=office_editor) -> None:
     async def office_install(request: Request):
         service = office()
         if service is None:
-            return JSONResponse({"error": "The Office editor is turned off.", "code": "office_editor_disabled"},
+            return JSONResponse({"error": tr("The Office editor is turned off.", "Office 编辑器已关闭。"), "code": "office_editor_disabled"},
                                 status_code=404)
         rejection = service.install_rejection(request)
         if rejection:
@@ -47,13 +49,13 @@ def register(app, office=office_editor) -> None:
             await run_in_threadpool(optional_features.install_and_wait, "office")
         except service.UNPUBLISHED_ERRORS as error:
             # Retrying cannot help: no release this version reads carries the files.
-            return JSONResponse({"error": str(error), "code": "office_release_missing",
+            return JSONResponse({"error": said(error), "code": "office_release_missing",
                                  "version": error.version, "updateTo": error.update_to}, status_code=503)
         except Exception:  # noqa: BLE001 - any other failure can be retried
-            return JSONResponse({"error": "Office installation failed. Please retry.", "code": "office_install_failed"}, status_code=503)
+            return JSONResponse({"error": tr("Office installation failed. Please retry.", "Office 安装失败，请重试。"), "code": "office_install_failed"}, status_code=503)
         if not (await run_in_threadpool(service.load)).available:
             # Cancelled on the Features page: the document offers the install again.
-            return JSONResponse({"error": "The Office download was cancelled.", "code": "office_install_cancelled"},
+            return JSONResponse({"error": tr("The Office download was cancelled.", "Office 下载已取消。"), "code": "office_install_cancelled"},
                                 status_code=409)
         return JSONResponse({"installed": True})
 

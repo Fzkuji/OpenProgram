@@ -49,7 +49,7 @@ import traceback
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from openprogram.host._platform.language import explained
+from openprogram.host._platform.language import Both, chinese_of
 from openprogram.host._platform.filesystem import (
     is_directory_link,
     make_staging_directory,
@@ -243,7 +243,7 @@ def register_entries(module, *, owner: str = "") -> list[str]:
     from openprogram.runtime.agent.methods import register_agent_method, wrap_agent_method
     problems = entry_findings(module)
     if problems:
-        raise explained(ImportError("; ".join(en for en, _zh in problems)), "；".join(zh for _en, zh in problems))
+        raise ImportError(Both("; ".join(en for en, _zh in problems), "；".join(zh for _en, zh in problems)))
     options_by_name = dict(getattr(module, "ENTRY_OPTIONS", {}) or {})
     from openprogram.programs._host.runtime import get
     taken = []
@@ -254,7 +254,7 @@ def register_entries(module, *, owner: str = "") -> list[str]:
         if existing is not None and getattr(existing, "_package_owner", None) != owner:
             taken.append(name)
     if taken:
-        raise explained(ImportError("Tool names already in use: " + ", ".join(taken)), f"工具名称已被使用：{'、'.join(taken)}")
+        raise ImportError(Both("Tool names already in use: " + ", ".join(taken), f"工具名称已被使用：{'、'.join(taken)}"))
     registered = []
     replacements = {}
     for entry in module.PROGRAM_ENTRIES:
@@ -538,7 +538,7 @@ def _error_text(exc: BaseException) -> tuple[str, str]:
     where = next((f"{frame.filename}:{frame.lineno}" for frame in reversed(frames)
                   if frame.filename.startswith(roots)), "")
     message = f"{type(exc).__name__}: {exc}"
-    message_zh = f"{type(exc).__name__}: {getattr(exc, 'zh', '') or exc}"
+    message_zh = f"{type(exc).__name__}: {chinese_of(exc) or exc}"
     return (f"{message} ({where})", f"{message_zh}（{where}）") if where else (message, message_zh)
 
 
@@ -554,11 +554,11 @@ def _materialize(directory: Path, cache: Path, commit: str) -> Path:
                                     timeout=120)
         if archive.returncode != 0:
             why = archive.stderr.decode(errors="replace").strip()
-            raise explained(RuntimeError("git archive failed: " + why), f"git archive 失败：{why}")
+            raise RuntimeError(Both("git archive failed: " + why, f"git archive 失败：{why}"))
         with tarfile.open(fileobj=io.BytesIO(archive.stdout)) as tar:
             tar.extractall(scratch, filter="data")
         if not (scratch / "__init__.py").is_file():
-            raise explained(RuntimeError(f"Commit {commit[:7]} has no __init__.py."), f"提交 {commit[:7]} 中没有 __init__.py。")
+            raise RuntimeError(Both(f"Commit {commit[:7]} has no __init__.py.", f"提交 {commit[:7]} 中没有 __init__.py。"))
         try:
             move_folder(scratch, target)
         except OSError:
@@ -637,7 +637,7 @@ def _replace(name: str, directory: Path, status: PackageStatus, new: str, note: 
     try:
         target = _materialize(directory, cache, new)
     except (OSError, RuntimeError, subprocess.SubprocessError, tarfile.TarError) as exc:
-        reason = f"{type(exc).__name__}: {exc}", f"{type(exc).__name__}: {getattr(exc, 'zh', '') or exc}"
+        reason = f"{type(exc).__name__}: {exc}", f"{type(exc).__name__}: {chinese_of(exc) or exc}"
     if loaded and not reason and not _wait_for_calls(name):
         _fingerprints.pop(name, None)
         _retries += 1

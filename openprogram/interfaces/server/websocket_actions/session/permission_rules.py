@@ -5,6 +5,8 @@ import asyncio
 import json
 import re
 
+from openprogram.host._platform.language import said, tr
+
 
 _GLOBAL_SCOPE_ID = "__global__"
 _RULE_TOOL_PATTERN_RE = re.compile(r"[\w.*:?\-\[\]]+")
@@ -99,16 +101,16 @@ async def _reply_permission_rules(ws, cmd: dict, *, add: bool | None = None):
     }
     try:
         if not is_global and (not pid or _projects.get_project(pid) is None):
-            raise ValueError("Project not found")
+            raise ValueError(tr("Project not found", "没有这个项目"))
         if add is not None:
             behavior, raw = cmd.get("behavior"), cmd.get("rule")
             if behavior not in ("allow", "deny", "ask") or not isinstance(raw, str):
-                raise ValueError("Invalid permission rule")
+                raise ValueError(tr("Invalid permission rule", "权限规则无效"))
             rule = raw.strip()
             if not rule or len(rule) > 8192:
-                raise ValueError("Invalid permission rule")
+                raise ValueError(tr("Invalid permission rule", "权限规则无效"))
             if add and not _RULE_TOOL_PATTERN_RE.fullmatch(parse_rule(rule).tool_name):
-                raise ValueError("Use ToolName or ToolName(pattern)")
+                raise ValueError(tr("Use ToolName or ToolName(pattern)", "请使用 ToolName 或 ToolName(pattern)"))
             rules = _global_rules() if is_global else _project_rules(pid)
             entries = rules[behavior]
             if add and rule not in entries:
@@ -118,21 +120,21 @@ async def _reply_permission_rules(ws, cmd: dict, *, add: bool | None = None):
             if is_global:
                 saved = _save_global_rules(rules)
                 if saved != rules:
-                    raise OSError("Permission rules could not be saved")
+                    raise OSError(tr("Permission rules could not be saved", "无法保存权限规则"))
                 _broadcast_permission_rules(_GLOBAL_SCOPE_ID, is_global=True)
             else:
                 settings = _projects.load_project_settings(pid)
                 settings["permission_rules"] = rules
                 _projects.save_project_settings(pid, settings)
                 if _project_rules(pid) != rules:
-                    raise OSError("Permission rules could not be saved")
+                    raise OSError(tr("Permission rules could not be saved", "无法保存权限规则"))
                 _broadcast_permission_rules(pid)
         current = _global_rules() if is_global else _project_rules(pid)
         response.update(current)
         if not is_global:
             response["global_rules"] = _global_rules()
     except (ValueError, OSError, TypeError) as exc:
-        response.update(status="error", error=str(exc))
+        response.update(status="error", error=said(exc))
     await ws.send_text(json.dumps({"type": "permission_rules", "data": response}))
 
 
@@ -168,11 +170,11 @@ async def handle_set_site_rule(ws, cmd: dict):
                                        str(cmd.get("behavior") or "") or None)
         if changed != rules:
             if _save_global_rules(changed) != changed:
-                raise OSError("Permission rules could not be saved")
+                raise OSError(tr("Permission rules could not be saved", "无法保存权限规则"))
             _broadcast_permission_rules(_GLOBAL_SCOPE_ID, is_global=True)
         response.update(changed)
     except (ValueError, OSError, TypeError) as exc:
-        response.update(status="error", error=str(exc))
+        response.update(status="error", error=said(exc))
     await ws.send_text(json.dumps({"type": "permission_rules", "data": response}))
 
 
@@ -204,27 +206,27 @@ async def handle_apply_permission_preset(ws, cmd: dict):
     }
     try:
         if not is_global and (not pid or _projects.get_project(pid) is None):
-            raise ValueError("Project not found")
+            raise ValueError(tr("Project not found", "没有这个项目"))
         current = _global_rules() if is_global else _project_rules(pid)
         merged, added_count = merge_preset_rules(current, preset_id)
         if is_global:
             saved = _save_global_rules(merged)
             if saved != merged:
-                raise OSError("Permission rules could not be saved")
+                raise OSError(tr("Permission rules could not be saved", "无法保存权限规则"))
             _broadcast_permission_rules(_GLOBAL_SCOPE_ID, is_global=True)
         else:
             settings = _projects.load_project_settings(pid)
             settings["permission_rules"] = merged
             _projects.save_project_settings(pid, settings)
             if _project_rules(pid) != merged:
-                raise OSError("Permission rules could not be saved")
+                raise OSError(tr("Permission rules could not be saved", "无法保存权限规则"))
             _broadcast_permission_rules(pid)
         response.update(merged)
         response["added_count"] = added_count
         if not is_global:
             response["global_rules"] = _global_rules()
     except (ValueError, OSError, TypeError) as exc:
-        response.update(status="error", error=str(exc))
+        response.update(status="error", error=said(exc))
     await ws.send_text(json.dumps({"type": "permission_rules", "data": response}))
 
 
@@ -247,12 +249,12 @@ async def handle_test_permission_rule(ws, cmd: dict):
     }
     try:
         if not tool_name:
-            raise ValueError("Tool name is required")
+            raise ValueError(tr("Tool name is required", "需要工具名称"))
         global_rules = _global_rules()
         proj_rules = {"allow": [], "deny": [], "ask": []}
         if not is_global and pid:
             if _projects.get_project(pid) is None:
-                raise ValueError("Project not found")
+                raise ValueError(tr("Project not found", "没有这个项目"))
             proj_rules = _project_rules(pid)
         combined = PermissionRules(
             allow=[*global_rules["allow"], *proj_rules["allow"]],
@@ -268,7 +270,7 @@ async def handle_test_permission_rule(ws, cmd: dict):
             item["source"] = "project" if (in_proj and not in_glob) else ("both" if (in_proj and in_glob) else "global")
         response.update(explained)
     except (ValueError, OSError, TypeError) as exc:
-        response.update(status="error", error=str(exc))
+        response.update(status="error", error=said(exc))
     await ws.send_text(json.dumps({"type": "permission_rule_test", "data": response}))
 
 
@@ -283,7 +285,7 @@ async def handle_get_security_posture(ws, cmd: dict):
     try:
         response.update(await asyncio.to_thread(security_posture_summary))
     except (ValueError, OSError, TypeError) as exc:
-        response.update(status="error", error=str(exc))
+        response.update(status="error", error=said(exc))
     await ws.send_text(json.dumps({"type": "security_posture", "data": response}))
 
 
@@ -303,5 +305,5 @@ async def handle_list_security_audit_events(ws, cmd: dict):
         response["events"] = await asyncio.to_thread(
             read_security_audit_events, limit=limit, session_id=sid)
     except (ValueError, OSError, TypeError) as exc:
-        response.update(status="error", error=str(exc))
+        response.update(status="error", error=said(exc))
     await ws.send_text(json.dumps({"type": "security_audit_events", "data": response}))

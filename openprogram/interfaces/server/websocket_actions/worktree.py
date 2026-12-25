@@ -41,8 +41,15 @@ import asyncio
 import json
 from typing import Any
 
+from openprogram.host._platform.language import Both, said
 from openprogram.interfaces.server.websocket_actions.replies import request_reference
 from .git_reads import run_git, shared_git_read
+
+
+def _why(result: dict[str, Any]) -> str | None:
+    """The refusal in ``result`` for the client. Its thread knows no reader, so it is worded where it is sent."""
+    error = result.get("error")
+    return said(error) if error else None
 
 
 def _serialise(wt) -> dict[str, Any]:
@@ -130,7 +137,7 @@ async def handle_merge_worktree(ws, cmd: dict) -> None:
             return {"worktree": wt, "error": None}
         except WorktreeError as e:
             cur = mgr.get_worktree(worktree_id)
-            return {"worktree": cur, "error": str(e)}
+            return {"worktree": cur, "error": Both.of(e)}
 
     result = await run_git(worktree_id, _merge)
     wt = result.get("worktree")
@@ -141,7 +148,7 @@ async def handle_merge_worktree(ws, cmd: dict) -> None:
             "worktree_id": worktree_id,
             "status": (wt.status.value if wt else None),
             "merge_sha": (getattr(wt, "merge_sha", None) if wt else None),
-            "error": result.get("error"),
+            "error": _why(result),
         },
     }, default=str))
 
@@ -172,7 +179,7 @@ async def handle_discard_worktree(ws, cmd: dict) -> None:
             return {"worktree": wt, "error": None}
         except WorktreeError as e:
             cur = mgr.get_worktree(worktree_id)
-            return {"worktree": cur, "error": str(e)}
+            return {"worktree": cur, "error": Both.of(e)}
 
     result = await run_git(worktree_id, _discard)
     wt = result.get("worktree")
@@ -182,7 +189,7 @@ async def handle_discard_worktree(ws, cmd: dict) -> None:
             **request_reference(cmd, "discard_worktree"),
             "worktree_id": worktree_id,
             "status": (wt.status.value if wt else None),
-            "error": result.get("error"),
+            "error": _why(result),
         },
     }, default=str))
 
@@ -205,7 +212,7 @@ async def handle_keep_worktree(ws, cmd: dict) -> None:
             return {"worktree": wt, "error": None}
         except WorktreeError as e:
             cur = mgr.get_worktree(worktree_id)
-            return {"worktree": cur, "error": str(e)}
+            return {"worktree": cur, "error": Both.of(e)}
 
     loop = asyncio.get_event_loop()
     result = await loop.run_in_executor(None, _keep)
@@ -216,7 +223,7 @@ async def handle_keep_worktree(ws, cmd: dict) -> None:
             **request_reference(cmd, "keep_worktree"),
             "worktree_id": worktree_id,
             "status": (wt.status.value if wt else None),
-            "error": result.get("error"),
+            "error": _why(result),
         },
     }, default=str))
 
@@ -281,14 +288,15 @@ def create_branch_worktree(session_id: str, branch_id: str | None, label: str = 
     repo = _source_repo_for(session_id)
     if not repo:
         return {"worktree": None,
-                "error": "not_a_git_repo: this conversation's folder is not in a git repository"}
+                "error": Both("not_a_git_repo: this conversation's folder is not in a git repository",
+                              "not_a_git_repo: 这个对话的文件夹不在 git 仓库中")}
     try:
         wt = mgr.create_worktree(
             repo, label=label or "branch", parent_session=session_id,
             parent_branch=branch_id or None,
         )
     except WorktreeError as exc:
-        return {"worktree": None, "error": str(exc)}
+        return {"worktree": None, "error": Both.of(exc)}
     from openprogram.host.project_commands import folder_in_worktree
     from openprogram.interfaces.server.routes.project_folder import prepare_worktree
     from openprogram.runtime.conversation.session_settings.workdir import project_workdir_for
@@ -309,7 +317,7 @@ async def handle_create_branch_worktree(ws, cmd: dict) -> None:
         result = await run_git(f"{session_id}\x00change", create_branch_worktree, session_id, branch_id, label)
     await ws.send_text(json.dumps({
         "type": "create_branch_worktree_result",
-        "data": {"session_id": session_id, "branch_id": branch_id, **result},
+        "data": {"session_id": session_id, "branch_id": branch_id, **result, "error": _why(result)},
     }, default=str))
 
 

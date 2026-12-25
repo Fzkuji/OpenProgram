@@ -14,7 +14,7 @@ import logging
 import sys
 from typing import Optional
 
-from openprogram.host._platform.language import read, said, tr
+from openprogram.host._platform.language import chinese_of, read, said, tr
 from openprogram.interfaces.cli.terminal import cells, fit, is_tty, read_all, read_secret
 from openprogram.models.listing import manage
 from openprogram.models.auth.account.aliases import resolve as _canonical
@@ -264,7 +264,7 @@ def _cmd_add(provider: str, *, name: str = "", method: Optional[str] = None,
     except AuthError as exc:
         return _err(tr(f"Sign-in failed: {exc}", f"登录失败：{said(exc)}"))
     except Exception as exc:
-        return _err(tr(f"Sign-in failed: {exc.__class__.__name__}: {exc}", f"登录失败：{getattr(exc, 'zh', '') or f'{exc.__class__.__name__}: {exc}'}"))
+        return _err(tr(f"Sign-in failed: {exc.__class__.__name__}: {exc}", f"登录失败：{chinese_of(exc) or f'{exc.__class__.__name__}: {exc}'}"))
     from openprogram.models.auth.login.login_driver import persist
     kept = persist(cred)
     if name:

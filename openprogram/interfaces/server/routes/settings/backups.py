@@ -28,7 +28,7 @@ from fastapi import Request
 from fastapi.responses import FileResponse, JSONResponse, Response
 from pydantic import BaseModel
 
-from openprogram.host._platform.language import said
+from openprogram.host._platform.language import said, tr
 from openprogram.host._platform.lean_imports import on_use
 from openprogram.interfaces.server.routes.self_updates import require_owner
 from openprogram.operations.self_update.control.projection import ProjectionAccessError
@@ -52,7 +52,7 @@ def _not_owner(request: Request) -> JSONResponse | None:
     try:
         require_owner(request)
     except ProjectionAccessError:
-        return _refusal(403, "Only the owner can do this.", "forbidden")
+        return _refusal(403, tr("Only the owner can do this.", "只有所有者可以执行这个操作。"), "forbidden")
     return None
 
 

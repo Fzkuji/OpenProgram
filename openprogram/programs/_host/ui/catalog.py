@@ -24,7 +24,7 @@ import sys
 import threading
 import uuid
 
-from openprogram.host._platform.language import explained
+from openprogram.host._platform.language import Both
 
 from . import catalog_store
 from openprogram.host._platform.filesystem import is_directory_link, renamed_by_windows, replace_file
@@ -57,12 +57,12 @@ def contained(root: Path, relative: str) -> Path:
     """``relative`` resolved inside ``root``; ``ValueError`` when it leads out of it
     or Windows would open another file by that name (``a`` for ``a.``)."""
     if not isinstance(relative, str) or not relative or "\\" in relative or Path(relative).is_absolute():
-        raise explained(ValueError("expected a relative package path"), "需要包内的相对路径")
+        raise ValueError(Both("expected a relative package path", "需要包内的相对路径"))
     if renamed := renamed_by_windows(relative):
         raise ValueError(renamed)
     path = (root / relative).resolve()
     if not path.is_relative_to(root.resolve()):
-        raise explained(ValueError("path escapes application directory"), "路径超出应用目录")
+        raise ValueError(Both("path escapes application directory", "路径超出应用目录"))
     return path
 
 
@@ -101,82 +101,79 @@ def write_project_file(project: str | Path, relative: str, content: str | bytes)
 def manifest(root: Path) -> dict:
     raw = json.loads((root / "application.json").read_text(encoding="utf-8"))
     if not isinstance(raw, dict) or not ID.fullmatch(str(raw.get("id", ""))):
-        raise explained(ValueError("invalid application id"), "应用 ID 无效")
+        raise ValueError(Both("invalid application id", "应用 ID 无效"))
     for key in ("title", "version"):
         if not isinstance(raw.get(key), str) or not 0 < len(raw[key]) <= 160:
-            raise explained(ValueError(f"invalid {key}"), f"{key} 无效")
+            raise ValueError(Both(f"invalid {key}", f"{key} 无效"))
     # A glyph name the host draws from its own icon set; packages never
     # ship image files for it. Unknown names fall back to the generic glyph.
     if "icon" in raw and not (isinstance(raw["icon"], str) and ICON.fullmatch(raw["icon"])):
-        raise explained(ValueError("icon must be a lowercase glyph name such as 'calculator'"), "icon 必须是小写的图标名称，例如 'calculator'")
+        raise ValueError(Both("icon must be a lowercase glyph name such as 'calculator'", "icon 必须是小写的图标名称，例如 'calculator'"))
     # One plain sentence the Launchpad, Applications page and Abilities show.
     if "description" in raw and not (
             isinstance(raw["description"], str) and 0 < len(raw["description"].strip()) <= 300
             and "\n" not in raw["description"]):
-        raise explained(ValueError("description must be one line of 1–300 characters"), "description 必须是一行 1–300 个字符的文字")
+        raise ValueError(Both("description must be one line of 1–300 characters", "description 必须是一行 1–300 个字符的文字"))
     # The same two in Chinese, shown on a page in Chinese.
     if "title_zh" in raw and not (isinstance(raw["title_zh"], str) and 0 < len(raw["title_zh"]) <= 160):
-        raise explained(ValueError("invalid title_zh"), "title_zh 无效")
+        raise ValueError(Both("invalid title_zh", "title_zh 无效"))
     if "description_zh" in raw and not (
             isinstance(raw["description_zh"], str) and 0 < len(raw["description_zh"].strip()) <= 300
             and "\n" not in raw["description_zh"]):
-        raise explained(ValueError("description_zh must be one line of 1–300 characters"), "description_zh 必须是一行 1–300 个字符的文字")
+        raise ValueError(Both("description_zh must be one line of 1–300 characters", "description_zh 必须是一行 1–300 个字符的文字"))
     raw.setdefault("scope", "global")
     raw.setdefault("capabilities", [])
     raw.setdefault("dataSchema", 1)
     raw.setdefault("operations", {})
     if raw["scope"] not in {"global", "project"}:
-        raise explained(ValueError("scope must be global or project"), "scope 必须是 global 或 project")
+        raise ValueError(Both("scope must be global or project", "scope 必须是 global 或 project"))
     if not isinstance(raw["capabilities"], list) or any(not isinstance(x, str) or x not in CAPABILITIES for x in raw["capabilities"]):
-        raise explained(ValueError("unsupported application capability"), "不支持的应用能力")
+        raise ValueError(Both("unsupported application capability", "不支持的应用能力"))
     if type(raw["dataSchema"]) is not int or raw["dataSchema"] < 1:
-        raise explained(ValueError("invalid dataSchema"), "dataSchema 无效")
+        raise ValueError(Both("invalid dataSchema", "dataSchema 无效"))
     ui = raw.setdefault("ui", {})
     if not isinstance(ui, dict):
-        raise explained(ValueError("ui must be an object"), "ui 必须是对象")
+        raise ValueError(Both("ui must be an object", "ui 必须是对象"))
     ui.setdefault("root", ".")
     ui.setdefault("entry", "index.html")
     entry = contained(contained(root, ui.get("root", ".")), ui.get("entry", "index.html"))
     if not entry.is_file() or entry.suffix.lower() != ".html":
-        raise explained(ValueError("ui.entry must be an existing HTML file"), "ui.entry 必须是存在的 HTML 文件")
+        raise ValueError(Both("ui.entry must be an existing HTML file", "ui.entry 必须是存在的 HTML 文件"))
     if not isinstance(raw["operations"], dict):
-        raise explained(ValueError("operations must be an object"), "operations 必须是对象")
+        raise ValueError(Both("operations must be an object", "operations 必须是对象"))
     from jsonschema import Draft202012Validator
     for name, operation in raw["operations"].items():
         if not ID.fullmatch(name) or not isinstance(operation, dict):
-            raise explained(ValueError("invalid operation"), "操作无效")
+            raise ValueError(Both("invalid operation", "操作无效"))
         for field in ("input", "output"):
             Draft202012Validator.check_schema(operation.get(field, {}))
     backend = raw.get("backend")
     if backend:
         if not isinstance(backend, dict):
-            raise explained(ValueError("backend must be an object"), "backend 必须是对象")
+            raise ValueError(Both("backend must be an object", "backend 必须是对象"))
         if backend.get("kind") != "python":
-            raise explained(ValueError("only Python backends are supported"), "只支持 Python 后端")
+            raise ValueError(Both("only Python backends are supported", "只支持 Python 后端"))
         entrypoint = backend.get("entry", "")
         if not re.fullmatch(r"[a-zA-Z_]\w*(?:\.[a-zA-Z_]\w*)*:[a-zA-Z_]\w*", entrypoint):
-            raise explained(ValueError("backend.entry must be module:object"), "backend.entry 必须是 module:object 的形式")
+            raise ValueError(Both("backend.entry must be module:object", "backend.entry 必须是 module:object 的形式"))
         module = entrypoint.split(":")[0].replace(".", "/")
         if not (contained(root, module + ".py").is_file() or contained(root, module + "/__init__.py").is_file()):
-            raise explained(ValueError("backend module is missing"), "找不到后端模块")
+            raise ValueError(Both("backend module is missing", "找不到后端模块"))
         deps = backend.get("dependencies", [])
         if not isinstance(deps, list) or any(not isinstance(d, str) or not re.fullmatch(r"[A-Za-z0-9_.-]+(?:\[[A-Za-z0-9_,.-]+\])?==[A-Za-z0-9_.+-]+", d) for d in deps):
-            raise explained(ValueError("backend dependencies must be exact name==version requirements"),
-                            "后端的依赖必须写成确定的 name==version")
+            raise ValueError(Both("backend dependencies must be exact name==version requirements", "后端的依赖必须写成确定的 name==version"))
     elif raw["operations"]:
-        raise explained(ValueError("operations require a backend"), "operations 需要后端")
+        raise ValueError(Both("operations require a backend", "operations 需要后端"))
     elif TRUSTED_CAPABILITIES & set(raw["capabilities"]):
-        raise explained(ValueError("files.project.write requires a Python backend"), "files.project.write 需要 Python 后端")
+        raise ValueError(Both("files.project.write requires a Python backend", "files.project.write 需要 Python 后端"))
     if {"speech", "audio.record"} & set(raw["capabilities"]) and "storage.files" not in raw["capabilities"]:
-        raise explained(ValueError("speech and audio.record work on the application's files; declare storage.files"),
-                        "speech 和 audio.record 处理应用自己的文件；请声明 storage.files")
+        raise ValueError(Both("speech and audio.record work on the application's files; declare storage.files", "speech 和 audio.record 处理应用自己的文件；请声明 storage.files"))
     if "audio.record" in raw["capabilities"]:
         recording = raw.get("recording")
         if not isinstance(recording, dict) or not isinstance(recording.get("ingest"), str) \
                 or recording["ingest"] not in raw["operations"] \
                 or ("finish" in recording and recording["finish"] not in raw["operations"]):
-            raise explained(ValueError("audio.record needs recording.ingest (and optional recording.finish) naming operations"),
-                            "audio.record 需要 recording.ingest（以及可选的 recording.finish）指定操作")
+            raise ValueError(Both("audio.record needs recording.ingest (and optional recording.finish) naming operations", "audio.record 需要 recording.ingest（以及可选的 recording.finish）指定操作"))
     return raw
 
 
@@ -199,7 +196,7 @@ def _walk(root: Path):
         dirs[:] = sorted(d for d in dirs if d not in IGNORED_DIRS)
         for name in dirs + files:
             if is_directory_link(os.path.join(folder, name)):
-                raise explained(ValueError("application packages cannot contain symlinks"), "应用包中不能有符号链接")
+                raise ValueError(Both("application packages cannot contain symlinks", "应用包中不能有符号链接"))
         for name in sorted(files):
             if name.endswith((".pyc", ".pyo")):
                 continue
@@ -211,10 +208,10 @@ def check_tree(root: Path) -> None:
     size = 0
     for path in _walk(root):
         if not path.is_file():
-            raise explained(ValueError("application package contains a non-regular file"), "应用包中有不是普通文件的项目")
+            raise ValueError(Both("application package contains a non-regular file", "应用包中有不是普通文件的项目"))
         size += path.stat().st_size
         if size > 100 * 1024 * 1024:
-            raise explained(ValueError("application package exceeds 100 MiB"), "应用包超过 100 MiB")
+            raise ValueError(Both("application package exceeds 100 MiB", "应用包超过 100 MiB"))
 
 
 def package_digest(root: Path) -> str:
@@ -252,7 +249,7 @@ def _stamp_folder(folder: str, prefix: str, rows: list) -> None:
             if is_folder and entry.name in IGNORED_DIRS:
                 continue
             if entry.is_symlink() or (is_folder and is_directory_link(entry.path)):
-                raise explained(ValueError("application packages cannot contain symlinks"), "应用包中不能有符号链接")
+                raise ValueError(Both("application packages cannot contain symlinks", "应用包中不能有符号链接"))
             (folders if is_folder else files).append(entry)
     for entry in sorted(files, key=lambda item: item.name):
         if entry.name.endswith((".pyc", ".pyo")):
@@ -295,8 +292,7 @@ def source_root(row: dict) -> Path:
             continue
     if found:
         return found[0]
-    raise explained(FileNotFoundError(f"application source {source or row.get('path')} is missing"),
-                    f"找不到应用的来源 {source or row.get('path')}")
+    raise FileNotFoundError(Both(f"application source {source or row.get('path')} is missing", f"找不到应用的来源 {source or row.get('path')}"))
 
 
 def trusted(row: dict) -> bool:
@@ -316,14 +312,11 @@ def resolve(root: Path, row: dict | None = None) -> dict:
     if row is not None:
         reviewed = row["application"]
         if definition["id"] != reviewed.get("id"):
-            raise explained(ValueError("application id changed in its source; install it as a new application"),
-                            "来源中应用的 ID 已变化；请作为新应用安装")
+            raise ValueError(Both("application id changed in its source; install it as a new application", "来源中应用的 ID 已变化；请作为新应用安装"))
         if definition["dataSchema"] != reviewed.get("dataSchema", 1) or definition["scope"] != reviewed.get("scope", "global"):
-            raise explained(ValueError("dataSchema/scope changes require an explicit migration; not loaded"),
-                            "dataSchema 或 scope 的变化需要明确迁移；没有加载")
+            raise ValueError(Both("dataSchema/scope changes require an explicit migration; not loaded", "dataSchema 或 scope 的变化需要明确迁移；没有加载"))
         if needs_trust(definition) and not trusted(row):
-            raise explained(ValueError("the source now needs trust (" + trust_prompt(definition) + "); reinstall it"),
-                            "来源现在需要信任，因为它包含在本机运行的受信任代码；请检查后重新安装")
+            raise ValueError(Both("the source now needs trust (" + trust_prompt(definition) + "); reinstall it", "来源现在需要信任，因为它包含在本机运行的受信任代码；请检查后重新安装"))
     check_tree(root)
     return {**definition, "digest": package_digest(root), "path": str(root)}
 
@@ -390,7 +383,7 @@ def get(app_id: str, *, enabled: bool = True) -> dict:
             return _with_settings(definition, row)
         if not enabled:
             return _with_settings({**row["application"], "path": row.get("path", "")}, row)
-    raise explained(FileNotFoundError("application is not installed or enabled"), "应用没有安装或启用")
+    raise FileNotFoundError(Both("application is not installed or enabled", "应用没有安装或启用"))
 
 
 # Python environments
@@ -562,7 +555,7 @@ def ensure_environment(definition: dict) -> Path:
                 check=True, capture_output=True, timeout=300,
             )
         except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
-            raise explained(ValueError("application Python environment creation failed"), "无法创建应用的 Python 环境") from exc
+            raise ValueError(Both("application Python environment creation failed", "无法创建应用的 Python 环境")) from exc
         # Inherit the host framework's dependency locations after this
         # application's own site-packages, including a host virtualenv.
         _sync_host_path_files(environment)

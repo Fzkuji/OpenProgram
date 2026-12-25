@@ -29,7 +29,7 @@ import threading
 import wave
 from pathlib import Path
 from typing import Callable, Iterable
-from openprogram.host._platform.language import explained
+from openprogram.host._platform.language import Both, chinese_of
 from openprogram.host._platform.filesystem import replace_file
 from openprogram.state.extra_packages import NUMPY, ExtraPackages
 
@@ -98,7 +98,7 @@ def install_package() -> None:
         finally:
             _announce_download()
         if not installed():
-            raise explained(RuntimeError("sherpa-onnx was installed but cannot be imported"), "已安装 sherpa-onnx，但无法导入")
+            raise RuntimeError(Both("sherpa-onnx was installed but cannot be imported", "已安装 sherpa-onnx，但无法导入"))
 
 
 # ---------------------------------------------------------------------- models
@@ -133,11 +133,9 @@ def _fetch(url: str, target: Path, progress: Callable[[float], None] | None = No
                     if progress is not None and total:
                         progress(written / total)
         if written == 0 or (expected and expected.isdigit() and written != int(expected)):
-            raise explained(RuntimeError(f"incomplete download ({written} of {expected or '?'} bytes)"),
-                            f"下载不完整（{written} / {expected or '?'} 字节）")
+            raise RuntimeError(Both(f"incomplete download ({written} of {expected or '?'} bytes)", f"下载不完整（{written} / {expected or '?'} 字节）"))
         if sha256 and digest.hexdigest() != sha256:
-            raise explained(RuntimeError(f"{target.name} is not the file this version was checked with"),
-                            f"{target.name} 不是这个版本检查过的文件")
+            raise RuntimeError(Both(f"{target.name} is not the file this version was checked with", f"{target.name} 不是这个版本检查过的文件"))
         replace_file(partial, target)
     finally:
         partial.unlink(missing_ok=True)
@@ -152,7 +150,7 @@ def _fetch_segmentation(target: Path, progress: Callable[[float], None] | None =
             member = next((m for m in tar.getmembers()
                            if m.isfile() and m.name.endswith("/model.onnx")), None)
             if member is None:
-                raise explained(RuntimeError("the segmentation archive has no model.onnx"), "分段模型的压缩包中没有 model.onnx")
+                raise RuntimeError(Both("the segmentation archive has no model.onnx", "分段模型的压缩包中没有 model.onnx"))
             source = tar.extractfile(member)
             assert source is not None
             partial = target.with_name(target.name + ".part")
@@ -216,7 +214,7 @@ def download(directory: Path | None = None,
                     earlier.unlink(missing_ok=True)
         except Exception as exc:
             raise Unavailable("no_model", f"The speaker models could not be downloaded: {exc}",
-                              zh=f"无法下载说话人模型：{getattr(exc, 'zh', '') or exc}") from exc
+                              zh=f"无法下载说话人模型：{chinese_of(exc) or exc}") from exc
         finally:
             _fraction[0] = None
             _announce_download()
@@ -313,7 +311,7 @@ def run(chunks: Iterable[tuple[int, bytes]]) -> list[Turn]:
         install_package()
     except Exception as exc:
         raise Unavailable("not_installed", f"sherpa-onnx could not be installed: {exc}",
-                          zh=f"无法安装 sherpa-onnx：{getattr(exc, 'zh', '') or exc}") from exc
+                          zh=f"无法安装 sherpa-onnx：{chinese_of(exc) or exc}") from exc
     segmentation, embedding = download()
     import numpy
 

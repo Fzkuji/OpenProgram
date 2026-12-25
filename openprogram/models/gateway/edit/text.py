@@ -15,6 +15,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterator, Optional
 
+from openprogram.host._platform.language import chinese_of
+
 
 class Explained(Exception):
     """An error said to a person: its text in English, and the same in Chinese as ``zh``
@@ -28,7 +30,7 @@ class Explained(Exception):
     @property
     def zh(self) -> str:
         cause = self.__cause__
-        return self._zh or (getattr(cause, "zh", "") if cause is not None and str(cause) == str(self) else "")
+        return self._zh or (chinese_of(cause) if cause is not None and str(cause) == str(self) else "")
 
 
 class ConfigUnreadable(Explained):

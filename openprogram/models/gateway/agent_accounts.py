@@ -29,7 +29,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 from typing import Any, Iterator
 
-from openprogram.host._platform.language import explained
+from openprogram.host._platform.language import Both
 from openprogram.models.auth.held_accounts import OWN_AGENT, PICKS_KEY as KEY, credential_ref, picks
 
 
@@ -78,14 +78,14 @@ def set_agent_account(provider: str, agent: str, ref: str) -> dict[str, str]:
     agent = (agent or "").strip().lower()
     provider = (provider or "").strip()
     if not agent:
-        raise explained(AgentAccountError("which agent?"), "请指定 Agent")
+        raise AgentAccountError(Both("which agent?", "请指定 Agent"))
     if not provider:
-        raise explained(AgentAccountError("which provider?"), "请指定服务商")
+        raise AgentAccountError(Both("which provider?", "请指定服务商"))
     ref = (ref or "").strip()
     if ref:
         found = _ref(provider, ref)
         if not found:
-            raise explained(AgentAccountError(f"{provider} has no account or key {ref!r}"), f"{provider} 没有账号或密钥 {ref!r}")
+            raise AgentAccountError(Both(f"{provider} has no account or key {ref!r}", f"{provider} 没有账号或密钥 {ref!r}"))
         ref = found
     from openprogram.state.user.config import update_config
 

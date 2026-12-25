@@ -21,7 +21,7 @@ import time
 from pathlib import Path
 from typing import Any, Optional
 
-from openprogram.host._platform.language import explained
+from openprogram.host._platform.language import Both
 from openprogram.host._platform.filesystem import replace_file, restrict_descriptor_to_user
 from openprogram.models.auth.credential_provider import (
     ProviderAuthConfig,
@@ -185,12 +185,12 @@ def _gemini_refresh(cred: Credential) -> Credential:
                 provider_id=PROVIDER_ID,
                 zh="Google 登录已过期或已被撤销。请重新登录。",
             )
-        raise explained(RuntimeError(f"OAuth refresh failed {response.status_code}"), f"续期登录失败：{response.status_code}")
+        raise RuntimeError(Both(f"OAuth refresh failed {response.status_code}", f"续期登录失败：{response.status_code}"))
     if response.status_code != 200:
-        raise explained(RuntimeError(f"OAuth refresh failed {response.status_code}"), f"续期登录失败：{response.status_code}")
+        raise RuntimeError(Both(f"OAuth refresh failed {response.status_code}", f"续期登录失败：{response.status_code}"))
     data = response.json()
     if "access_token" not in data:
-        raise explained(RuntimeError("OAuth refresh response missing 'access_token'"), "续期登录的响应缺少 access_token")
+        raise RuntimeError(Both("OAuth refresh response missing 'access_token'", "续期登录的响应缺少 access_token"))
 
     expires_at_ms = int(time.time() * 1000) + int(data.get("expires_in") or 3600) * 1000
     new_refresh = data.get("refresh_token") or refresh_token

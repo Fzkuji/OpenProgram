@@ -39,6 +39,7 @@ import re
 from typing import Any
 import urllib.parse
 
+from openprogram.host._platform.language import Both
 from openprogram.runtime.permissions import tool_profiles
 
 _log = logging.getLogger(__name__)
@@ -399,7 +400,7 @@ def rule_host(text: Any) -> str:
             typed = ""
     typed = typed.rstrip(".").removeprefix("*.")
     if not typed or len(typed) > 253 or not _HOST_RE.match(typed):
-        raise ValueError("Enter a website such as example.com")
+        raise ValueError(Both("Enter a website such as example.com", "请输入网站，例如 example.com"))
     return typed
 
 
@@ -407,7 +408,7 @@ def with_site(rules: Mapping[str, Iterable[str]], host: str, behavior: str | Non
     """``rules`` with ``host`` in the list ``behavior`` names and in no other; ``None`` only takes it out."""
     out = {key: list(rules.get(key) or ()) for key in ("allow", "deny", "ask")}
     if behavior is not None and behavior not in out:
-        raise ValueError("Invalid permission rule")
+        raise ValueError(Both("Invalid permission rule", "权限规则无效"))
     texts = [rule_for(tool, host) for tool in TOOLS]
     for key, entries in out.items():
         out[key] = [rule for rule in entries if rule not in texts]

@@ -43,7 +43,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Optional
 
-from openprogram.host._platform.language import explained, tr
+from openprogram.host._platform.language import Both, tr
 
 from .agy_accounts import SwitchRefused, TurnUnderWay
 
@@ -299,13 +299,12 @@ def _mac_quit() -> Callable[[], None]:
     done = subprocess.run(["osascript", "-e", f'tell application id "{APP.bundle_id}" to quit'],
                           capture_output=True, timeout=30)
     if done.returncode != 0:
-        raise explained(OSError("the Antigravity app didn't take the request to quit"), "Antigravity 应用没有接受退出请求")
+        raise OSError(Both("the Antigravity app didn't take the request to quit", "Antigravity 应用没有接受退出请求"))
     pattern = re.escape(str(run.bundle) + "/Contents/")
     deadline = time.monotonic() + APP_QUIT_WAIT
     while app_procs(list_running(pattern), str(run.exe)):
         if time.monotonic() > deadline:
-            raise explained(OSError("the Antigravity app is still open; it may be asking something in its window"),
-                            "Antigravity 应用仍在运行，可能在窗口中等待回答")
+            raise OSError(Both("the Antigravity app is still open; it may be asking something in its window", "Antigravity 应用仍在运行，可能在窗口中等待回答"))
         time.sleep(POLL)
     bundle = run.bundle
 
@@ -337,14 +336,13 @@ def _win_quit() -> Callable[[], None]:
         if time.monotonic() >= deadline:
             left = _win_app()
             if running.win_shown([p.pid for p in left]):
-                raise explained(OSError("the Antigravity app is still open; it may be asking something in its window"),
-                                "Antigravity 应用仍在运行，可能在窗口中等待回答")
+                raise OSError(Both("the Antigravity app is still open; it may be asking something in its window", "Antigravity 应用仍在运行，可能在窗口中等待回答"))
             # in the tray: its windows closed, the app kept running
             running.win_end(main.pid)
             end = time.monotonic() + running.CLOSE_WAIT
             while _win_app():
                 if time.monotonic() >= end:
-                    raise explained(OSError("the Antigravity app is still running"), "Antigravity 应用仍在运行")
+                    raise OSError(Both("the Antigravity app is still running", "Antigravity 应用仍在运行"))
                 time.sleep(running.WIN_POLL)
             break
         time.sleep(running.WIN_POLL)
@@ -354,7 +352,7 @@ def _win_quit() -> Callable[[], None]:
         end = time.monotonic() + APP_BACK_WAIT
         while not _win_app():
             if time.monotonic() >= end:
-                raise explained(OSError("the Antigravity app didn't open again"), "Antigravity 应用没有重新打开")
+                raise OSError(Both("the Antigravity app didn't open again", "Antigravity 应用没有重新打开"))
             time.sleep(running.WIN_POLL)
     return reopen
 

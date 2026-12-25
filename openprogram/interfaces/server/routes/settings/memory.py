@@ -30,6 +30,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
 
 from openprogram.host._platform import json_codec
+from openprogram.host._platform.language import said, tr
 from openprogram.host._platform.process_ownership import run_with_deadline
 from openprogram.state.memory.markdown.parser import read_topic_text
 
@@ -52,7 +53,7 @@ async def _project_scope(request: Request):
 
     project = get_project(project_id)
     if project is None or project.is_default:
-        raise HTTPException(status_code=404, detail="unknown project")
+        raise HTTPException(status_code=404, detail=tr("unknown project", "没有这个项目"))
     with project_layer.use(project_layer.project_memory_root(project.id)):
         yield
 
@@ -63,7 +64,7 @@ def _require_memory_enabled(request: Request) -> None:
     if not is_enabled():
         raise HTTPException(
             status_code=503,
-            detail={"code": "MEMORY_DISABLED", "message": DISABLED_MESSAGE},
+            detail={"code": "MEMORY_DISABLED", "message": tr(DISABLED_MESSAGE, "记忆已停用（memory.backend=none）")},
         )
     if (
         request.method == "GET"
@@ -79,7 +80,7 @@ def _require_memory_enabled(request: Request) -> None:
     except TransactionError as exc:
         raise HTTPException(
             status_code=503,
-            detail={"code": exc.code, "message": exc.message},
+            detail={"code": exc.code, "message": said(exc)},
         ) from exc
 
 
@@ -224,7 +225,7 @@ def register(app):
         if not installed:
             return JSONResponse(content={
                 "embedding_available": False,
-                "error": "Embedding model download could not be verified",
+                "error": tr("Embedding model download could not be verified", "无法验证下载的嵌入模型"),
             }, status_code=502)
         return JSONResponse(content={
             "embedding_available": True,
@@ -352,7 +353,7 @@ def register(app):
                 entries.append({"revision": commit, "timestamp": timestamp, "message": message})
             return JSONResponse(content={"entries": entries, "has_more": len(rows) > 50})
         except (subprocess.SubprocessError, OSError) as exc:
-            return JSONResponse(content={"error": f"Could not read Git history: {exc}"}, status_code=503)
+            return JSONResponse(content={"error": tr(f"Could not read Git history: {exc}", f"无法读取 Git 历史：{exc}")}, status_code=503)
 
     def save_document(root, relative, payload, *, fallback=None, restoring=False):
         from openprogram.state.memory.management.transaction import workspace_write_lock, TransactionError
@@ -377,7 +378,7 @@ def register(app):
                     if current is not None and current.is_file() and is_saved_form(payload["content"], current_text):
                         # A save repeated because its answer was lost: it is in place.
                         return JSONResponse(content={"ok": True, "content": current_text})
-                    return JSONResponse(content={"error": "This memory changed elsewhere. Your draft is retained; review the latest version before retrying."}, status_code=409)
+                    return JSONResponse(content={"error": tr("This memory changed elsewhere. Your draft is retained; review the latest version before retrying.", "这条记忆已在其他地方更改。你的草稿已保留；重试之前请先查看最新版本。")}, status_code=409)
 
                 def write(stage):
                     staged = stage / "topics" / relative
@@ -399,18 +400,18 @@ def register(app):
                     before_install=before_install,
                 )
                 if not ok:
-                    return JSONResponse(content={"error": message}, status_code=400)
+                    return JSONResponse(content={"error": said(message)}, status_code=400)
                 # What a person saves stays, a Topic with headings only
                 # included: memory keeps a person's file as a file.
                 result = {"ok": True, "content": read_topic_text(target)}
                 if message:
-                    result["warning"] = message
+                    result["warning"] = said(message)
                 return JSONResponse(content=result)
         except TransactionError as exc:
             # Another write holds the lock: nothing is wrong with this one, and
             # the editor sends it again.
             status = 503 if exc.code == "CONCURRENT_UPDATE" else 400
-            return JSONResponse(content={"error": exc.message, "code": exc.code}, status_code=status)
+            return JSONResponse(content={"error": said(exc), "code": exc.code}, status_code=status)
 
     @router.post("/api/memory/restore")
     def restore_memory(payload: dict):
@@ -434,7 +435,7 @@ def register(app):
                 encoding="utf-8", errors="replace", text=True, check=True, timeout=15,
             ).stdout
         except (subprocess.SubprocessError, OSError):
-            return JSONResponse(content={"error": "This version has no readable document"}, status_code=404)
+            return JSONResponse(content={"error": tr("This version has no readable document", "这个版本没有可以读取的文档")}, status_code=404)
         return save_document(root, target.relative_to(store.topics_dir().resolve()), {
             "content": content, "base_content": payload["base_content"],
         }, restoring=True)
@@ -445,11 +446,11 @@ def register(app):
         from openprogram.state.memory import chat_references
         cited = chat_references.from_target(ref)
         if cited is None:
-            return JSONResponse(content={"error": "not a chat citation"}, status_code=400)
+            return JSONResponse(content={"error": tr("not a chat citation", "不是对话引用")}, status_code=400)
         excerpt = chat_references.ChatLookup().excerpt(cited)
         if excerpt.get("deleted"):
             return JSONResponse(content={
-                "error": "Original session deleted", "deleted": True,
+                "error": tr("Original session deleted", "原来的对话已删除"), "deleted": True,
                 "session_id": excerpt["session_id"],
             }, status_code=410)
         return JSONResponse(content=excerpt)
@@ -532,10 +533,10 @@ def register(app):
             commit_message=f"memory: delete topics/{relative.as_posix()}",
         )
         if not ok:
-            return JSONResponse(content={"error": message}, status_code=400)
+            return JSONResponse(content={"error": said(message)}, status_code=400)
         content = {"ok": True}
         if message:
-            content["warning"] = message
+            content["warning"] = said(message)
         return JSONResponse(content=content)
 
     # -- timeline ----------------------------------------------------------

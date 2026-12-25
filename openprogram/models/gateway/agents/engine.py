@@ -46,7 +46,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Optional
 
-from openprogram.host._platform.language import said, tr
+from openprogram.host._platform.language import chinese_of, said, tr
 
 from .. import edit, stash
 from ..edit import ConfigText, ConfigUnreadable, Explained, get_path
@@ -594,7 +594,7 @@ def _apply(agent: Agent, plans: list[_Plan], *, stamp: bool = True) -> bool:
             stash.put(agent.id, before)
         except (OSError, stash.StashUnreadable):
             pass
-        raise AgentConfigError(f"{exc}; nothing was changed", zh=f"{getattr(exc, 'zh', '') or exc}；未作更改") from exc
+        raise AgentConfigError(f"{exc}; nothing was changed", zh=f"{chinese_of(exc) or exc}；未作更改") from exc
     if written and stamp:
         stash.update(agent.id, at=time.time())
     return bool(written)
@@ -660,7 +660,7 @@ def connect(agent_id: str, values: dict[str, str], *, options: Optional[dict[str
         from . import marks
         marks.forget_disconnected(agent.id)  # its off-state advice goes with the change
     except (ConfigUnreadable, stash.StashUnreadable) as exc:
-        raise AgentConfigError(f"{exc}; it was left unchanged", zh=f"{getattr(exc, 'zh', '') or exc}；保持原样") from exc
+        raise AgentConfigError(f"{exc}; it was left unchanged", zh=f"{chinese_of(exc) or exc}；保持原样") from exc
     if not was and agent.on_route is not None:
         try:
             agent.on_route(agent.path().parent, True, stash.entry(agent.id) or {})
@@ -733,7 +733,7 @@ def sync(agent_id: str, *, options: Optional[dict[str, Any]] = None) -> bool:
             # models it has had once it restarts)
             stash.update(agent.id, **context.record)
     except (ConfigUnreadable, stash.StashUnreadable) as exc:
-        raise AgentConfigError(f"{exc}; it was left unchanged", zh=f"{getattr(exc, 'zh', '') or exc}；保持原样") from exc
+        raise AgentConfigError(f"{exc}; it was left unchanged", zh=f"{chinese_of(exc) or exc}；保持原样") from exc
     if changed and agent.after is not None:
         agent.after(True, stash.entry(agent.id) or {})
     return changed
@@ -1053,7 +1053,7 @@ def disconnect(agent_id: str, *, mark: bool = True) -> dict[str, Any]:
             marks.mark_disconnected(agent.id, time.time())
     except (ConfigUnreadable, stash.StashUnreadable) as exc:
         raise AgentConfigError(f"{exc}; the original settings are kept to restore later",
-                               zh=f"{getattr(exc, 'zh', '') or exc}；原设置已保留，可以稍后恢复") from exc
+                               zh=f"{chinese_of(exc) or exc}；原设置已保留，可以稍后恢复") from exc
     if agent.on_route is not None:
         agent.on_route(agent.path().parent, False, record)
     if agent.after is not None:

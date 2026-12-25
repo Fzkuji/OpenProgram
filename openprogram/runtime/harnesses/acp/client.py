@@ -32,6 +32,7 @@ import time
 from pathlib import Path
 from typing import Any, Optional
 
+from openprogram.host._platform.language import chinese_of
 from openprogram.runtime.harnesses.acp import agents
 from openprogram.runtime.harnesses.acp.agents import AcpAgent
 from openprogram.runtime.harnesses.codex.client import REQUEST_TIMEOUT_SECONDS, AppServerError, ProcessPool
@@ -226,7 +227,7 @@ def start_acp_server(agent: AcpAgent, extra_args: Optional[list[str]] = None,
             argv = [machines.binary(machine, agent.id, agent.label), *agent.args, *(extra_args or [])]
             program = machines.program(machine, argv, cwd=cwd or machines.tools(machine).home, env=own, chat=chat)
         except (machines.MachineAgentError, ConnectionError) as exc:
-            raise AppServerError(str(exc)) from exc
+            raise AppServerError(str(exc), zh=chinese_of(exc)) from exc
         server = AcpAgentServer(agent, argv, env=own, program=program, machine=machine)
     else:
         binary = binary_path(agent)
@@ -354,19 +355,20 @@ def sign_in_argv(agent: AcpAgent) -> tuple[list[str], dict[str, str]]:
             import shutil
             found = shutil.which(name, path=env.get("PATH") or os.environ.get("PATH"))
             if found is None:
-                raise AppServerError(f"`{name}` was not found on this computer.")
+                raise AppServerError(f"`{name}` was not found on this computer.", zh=f"在这台电脑上没有找到 `{name}`。")
             binary = found
         argv = [*launch.command(binary), *args]
     else:
         kept = saved_status(agent.id).get("sign_in")
         args = kept.get("args") if isinstance(kept, dict) else None
         if not args:
-            raise AppServerError(f"{agent.label} does not say how it signs in; see its documentation.")
+            raise AppServerError(f"{agent.label} does not say how it signs in; see its documentation.",
+                                 zh=f"{agent.label} 没有说明如何登录；请查看它的文档。")
         argv = [*launch.command(binary), *agent.args, *map(str, args)]
     try:
         return launch.start_argv(argv, {**os.environ, **env}), env
     except launch.CommandLineError as exc:
-        raise AppServerError(f"{agent.label} could not be started: {exc}") from exc
+        raise AppServerError(f"{agent.label} could not be started: {exc}", zh=f"无法启动 {agent.label}：{exc}") from exc
 
 
 _check_locks: dict[str, threading.Lock] = {}

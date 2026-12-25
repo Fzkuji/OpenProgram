@@ -31,6 +31,7 @@ import time
 import uuid
 from typing import Any
 
+from openprogram.host._platform.language import Both
 from openprogram.state.backend_adapter import (
     distributed_coordination_enabled,
     get_state_backend_adapter,
@@ -435,11 +436,12 @@ def busy_refusal(kind: str | None, *, branch_id: str | None = None,
                  op_id: str | None = None, other_branch: bool = False) -> dict[str, Any]:
     """The answer to an operation refused because the branch is taken; it names the kind."""
     kind = kind or "reply"
-    where = "in this conversation" if other_branch else "on this branch"
+    where, where_zh = ("in this conversation", "这个对话") if other_branch else ("on this branch", "这个分支")
     refusal: dict[str, Any] = {
         "code": "run_active",
         "kind": kind,
-        "error": f"{kind_text(kind)[0].upper()}{kind_text(kind)[1:]} {where}; try again after it ends.",
+        "error": Both(f"{kind_text(kind)[0].upper()}{kind_text(kind)[1:]} {where}; try again after it ends.",
+                      f"{where_zh}{kind_text(kind, zh=True)}，请在结束后重试。"),
     }
     if branch_id:
         refusal["branch_id"] = branch_id
@@ -459,8 +461,8 @@ def locked_refusal(waited: float | None = None, holder: str | None = None) -> di
         "code": "conversation_locked",
         "kind": None,
         "retryable": True,
-        "error": "This conversation's history is still being written; nothing was started. "
-                 "Try again in a moment.",
+        "error": Both("This conversation's history is still being written; nothing was started. "
+                      "Try again in a moment.", "这个对话的历史仍在写入，没有开始任何操作。请稍后重试。"),
     }
     if waited is not None:
         refusal["waited_seconds"] = round(waited, 1)
@@ -478,15 +480,16 @@ def branch_running_refusal(blockers: list[dict]) -> dict[str, Any]:
     name = first.get("branch_name")
     waiting = first.get("reason_code") in {"wait_open", "system_access_required"}
     if first.get("selected"):
-        label = "A turn on this branch"
-        doing = "is waiting for an approval" if waiting else "is paused"
+        label, label_zh = "A turn on this branch", "这个分支上的一轮"
+        doing, doing_zh = ("is waiting for an approval", "正在等待审批") if waiting else ("is paused", "已暂停")
     else:
-        label = f"Branch “{name}”" if name else "Another branch"
-        doing = "is waiting for an approval" if waiting else "is running"
+        label, label_zh = (f"Branch “{name}”", f"分支“{name}”") if name else ("Another branch", "另一个分支")
+        doing, doing_zh = ("is waiting for an approval", "正在等待审批") if waiting else ("is running", "正在运行")
     return {
         "code": "branch_running",
         "kind": first.get("op_kind") or "reply",
-        "error": f"{label} {doing}. Rewinding files now could undo its work; stop it, then rewind.",
+        "error": Both(f"{label} {doing}. Rewinding files now could undo its work; stop it, then rewind.",
+                      f"{label_zh}{doing_zh}。现在回退文件可能会撤销它的工作；请先停止它，再回退。"),
         "blocking": first,
         "blocking_all": blockers,
     }
@@ -500,7 +503,7 @@ def repeat_refusal(claim: Claim) -> dict[str, Any]:
     refusal: dict[str, Any] = {
         "code": "request_admitted",
         "kind": claim.kind,
-        "error": "This request is already running; it is not started twice.",
+        "error": Both("This request is already running; it is not started twice.", "这次请求已在运行，不会再次开始。"),
         "msg_id": claim.owner,
         "op_id": claim.op_id,
     }

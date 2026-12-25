@@ -26,6 +26,7 @@ from dataclasses import asdict, dataclass
 from typing import Any, Optional
 from urllib.parse import urlparse
 
+from openprogram.host._platform.language import chinese_of
 from openprogram.models.usage.probe_log import KIND_CREDENTIAL, probe
 
 _log = logging.getLogger(__name__)
@@ -671,7 +672,7 @@ def check_credential(provider_id: str, cred, *, timeout: float = 15.0) -> Creden
         conn = resolve_connection(cred)
     except Exception as exc:
         return _result(provider_id, INVALID_CREDENTIAL, kind=_kind_for(provider_id),
-                       detail=str(exc)[:200], zh=getattr(exc, "zh", "")[:200])
+                       detail=str(exc)[:200], zh=chinese_of(exc)[:200])
     if conn is None:
         return _result(provider_id, MISSING, kind=_kind_for(provider_id),
                        detail="This credential has no key to send.",

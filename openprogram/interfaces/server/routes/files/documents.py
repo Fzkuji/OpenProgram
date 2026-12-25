@@ -13,6 +13,7 @@ from urllib.parse import quote
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse, Response
 
+from openprogram.host._platform.language import said, tr
 from openprogram.host.file_changes import follow
 from openprogram.host._platform.filesystem import filesystem_path
 from openprogram.state.files.text_encoding import UNKNOWN, as_utf8, fitting, for_powershell, holds_text, shown_text
@@ -28,7 +29,7 @@ def _error(exc: DocumentHistoryError) -> JSONResponse:
     status = {"CONFLICT": 409, "PAYLOAD_TOO_LARGE": 413, "NOT_FOUND": 404,
               "INVALID_REQUEST": 400, "NOT_STORABLE": 422, "NOT_IN_ENCODING": 422, "HISTORY_CORRUPT": 503,
               "PROJECT_LOCATION_UNAVAILABLE": 409, "RECOVERY_REQUIRED": 503}.get(exc.code, 500)
-    return JSONResponse({"error": exc.code, "message": str(exc)}, status_code=status)
+    return JSONResponse({"error": exc.code, "message": said(exc)}, status_code=status)
 
 
 def _result(project_id: str, path: str, value: dict) -> JSONResponse:
@@ -69,30 +70,30 @@ def _files_write_refusal(request: Request) -> JSONResponse | None:
         return None
     if authority_has_scope(authority, "files:write"):
         return None
-    return JSONResponse({"error": "FORBIDDEN", "message": "the files:write scope is required"}, status_code=403)
+    return JSONResponse({"error": "FORBIDDEN", "message": tr("the files:write scope is required", "需要 files:write 权限")}, status_code=403)
 
 
 def _baseline(value) -> str:
     if not isinstance(value, str) or (value != "absent" and not re.fullmatch(r"[a-f0-9]{64}", value)):
-        raise DocumentHistoryError("a valid baseline revision is required", "INVALID_REQUEST")
+        raise DocumentHistoryError(tr("a valid baseline revision is required", "需要有效的基准版本"), "INVALID_REQUEST")
     return value
 
 
 def _key(value) -> str:
     if not isinstance(value, str) or not value or len(value) > 128:
-        raise DocumentHistoryError("idempotency key is required", "INVALID_REQUEST")
+        raise DocumentHistoryError(tr("idempotency key is required", "需要幂等键"), "INVALID_REQUEST")
     return value
 
 
 async def _raw_body(request: Request, maximum: int = MAX_BYTES) -> bytes:
     length = request.headers.get("content-length")
     if length and (not length.isdigit() or int(length) > maximum):
-        raise DocumentHistoryError("request body exceeds size limit", "PAYLOAD_TOO_LARGE")
+        raise DocumentHistoryError(tr("request body exceeds size limit", "请求内容超出大小限制"), "PAYLOAD_TOO_LARGE")
     chunks, total = [], 0
     async for chunk in request.stream():
         total += len(chunk)
         if total > maximum:
-            raise DocumentHistoryError("request body exceeds size limit", "PAYLOAD_TOO_LARGE")
+            raise DocumentHistoryError(tr("request body exceeds size limit", "请求内容超出大小限制"), "PAYLOAD_TOO_LARGE")
         chunks.append(chunk)
     return b"".join(chunks)
 
@@ -200,7 +201,7 @@ def register(app):
         except DocumentHistoryError as exc:
             return _error(exc)
         except FileNotFoundError:
-            return _error(DocumentHistoryError("document not found", "NOT_FOUND"))
+            return _error(DocumentHistoryError(tr("document not found", "没有这个文档"), "NOT_FOUND"))
 
     @router.get("/api/documents/stat")
     async def get_stat(path: str, project_id: str = "", session_id: str = ""):
@@ -220,9 +221,9 @@ def register(app):
                     allow_missing=True,
                 )
                 if target is None:
-                    raise HTTPException(status_code=403, detail="path not allowed")
+                    raise HTTPException(status_code=403, detail=tr("path not allowed", "不允许访问这个路径"))
             if not os.path.isfile(filesystem_path(target)):
-                raise HTTPException(status_code=404, detail="not a file")
+                raise HTTPException(status_code=404, detail=tr("not a file", "不是文件"))
             # From now on a change to the file is told under this key, instead of the window asking again.
             watch = follow(target)
             return {"version": disk_version(target), "watch": watch}
@@ -231,7 +232,7 @@ def register(app):
         except DocumentHistoryError as exc:
             return _error(exc)
         except OSError:
-            raise HTTPException(status_code=404, detail="file metadata unavailable")
+            raise HTTPException(status_code=404, detail=tr("file metadata unavailable", "无法读取文件的元数据"))
 
     @router.put("/api/documents/content")
     async def put_content(request: Request, project_id: str, path: str):
@@ -247,7 +248,7 @@ def register(app):
                 try:
                     content = content.decode("utf-8")
                 except UnicodeDecodeError as exc:
-                    raise DocumentHistoryError("the text is not UTF-8", "INVALID_REQUEST") from exc
+                    raise DocumentHistoryError(tr("the text is not UTF-8", "文本不是 UTF-8 编码"), "INVALID_REQUEST") from exc
                 if text_form == "utf-8":
                     content = await asyncio.to_thread(_in_utf8, project_id, path, content)
             there = await asyncio.to_thread(_remote_save, project_id, path, content, baseline)
@@ -262,7 +263,7 @@ def register(app):
         except DocumentHistoryError as exc:
             return _error(exc)
         except (OSError, RuntimeError, ValueError):
-            return _error(DocumentHistoryError("document publication could not be confirmed", "RECOVERY_REQUIRED"))
+            return _error(DocumentHistoryError(tr("document publication could not be confirmed", "无法确认文档是否已写入"), "RECOVERY_REQUIRED"))
 
     @router.get("/api/documents/history")
     async def get_history(project_id: str, path: str, limit: int = 50, cursor: str = "0"):
@@ -302,9 +303,9 @@ def register(app):
         except DocumentHistoryError as exc:
             return _error(exc)
         except (ValueError, TypeError, AttributeError):
-            return _error(DocumentHistoryError("invalid restore request", "INVALID_REQUEST"))
+            return _error(DocumentHistoryError(tr("invalid restore request", "恢复请求无效"), "INVALID_REQUEST"))
         except (OSError, RuntimeError):
-            return _error(DocumentHistoryError("document restore could not be confirmed", "RECOVERY_REQUIRED"))
+            return _error(DocumentHistoryError(tr("document restore could not be confirmed", "无法确认文档是否已恢复"), "RECOVERY_REQUIRED"))
 
     @router.get("/api/documents/office-preview")
     async def get_office_preview(path: str, project_id: str = "", session_id: str = "", looks: bool = False):
@@ -325,7 +326,7 @@ def register(app):
             allow_missing=True,
         )
         if target is None:
-            raise HTTPException(status_code=403, detail="path not allowed")
+            raise HTTPException(status_code=403, detail=tr("path not allowed", "不允许访问这个路径"))
         return target
 
     @router.post("/api/documents/office-place")
@@ -338,7 +339,7 @@ def register(app):
         except DocumentHistoryError as exc:
             return _error(exc)
         except ValueError:
-            return _error(DocumentHistoryError("invalid selection", "INVALID_REQUEST"))
+            return _error(DocumentHistoryError(tr("invalid selection", "选区无效"), "INVALID_REQUEST"))
 
         def look_up():
             from .office_fallback import find_office_place
@@ -366,7 +367,7 @@ def register(app):
         except Exception as exc:
             from .office_fallback import OfficeFallbackError
             if isinstance(exc, OfficeFallbackError):
-                return JSONResponse({"error": str(exc), "code": exc.code}, status_code=exc.status_code)
+                return JSONResponse({"error": said(exc), "code": exc.code}, status_code=exc.status_code)
             raise
 
     app.include_router(router)

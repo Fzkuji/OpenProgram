@@ -11,7 +11,7 @@ import sys
 from dataclasses import dataclass, field
 from typing import Any, Iterable
 
-from openprogram.host._platform.language import tr
+from openprogram.host._platform.language import said, tr
 from openprogram.interfaces.cli import terminal
 from openprogram.interfaces.cli.commands._output import emit_error
 
@@ -196,8 +196,8 @@ _NAMES_NONE_OR_MANY = ("not found", "no session", "multiple sessions", "no conve
 def missing(typed: str, error: str, *, as_json: bool = False, partial: bool = False) -> int:
     """The error of a command that looked ``typed`` up itself: the near
     conversations when nothing has that name, else ``error`` as it is."""
-    if any(said in error.lower() for said in _NAMES_NONE_OR_MANY):
+    if any(words in error.lower() for words in _NAMES_NONE_OR_MANY):
         found = find(typed, partial=partial)
         if not found.session_id:
             return refuse(found, as_json=as_json)
-    return emit_error(error, as_json=as_json)
+    return emit_error(said(error), as_json=as_json)

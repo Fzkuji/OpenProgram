@@ -44,7 +44,7 @@ from typing import Any
 from fastapi import Body
 from fastapi.responses import JSONResponse
 
-from openprogram.host._platform.language import said
+from openprogram.host._platform.language import said, tr
 
 
 def _agents():
@@ -137,14 +137,14 @@ def _register_agy_accounts(app) -> None:
     def api_agy_sign_in_status(flow_id: str):
         from openprogram.models.gateway.agents import agy_signin
         found = agy_signin.status(flow_id)
-        return JSONResponse(found) if found is not None else JSONResponse({"error": "no such sign-in"}, status_code=404)
+        return JSONResponse(found) if found is not None else JSONResponse({"error": tr("no such sign-in", "没有这次登录")}, status_code=404)
 
     @app.post("/api/harnesses/agy/sign-in/{flow_id}/paste")
     def api_agy_sign_in_paste(flow_id: str, body: Any = Body(default=None)):
         from openprogram.models.gateway.agents import agy_accounts, agy_signin
         address = body.get("url") if isinstance(body, dict) else None
         if not isinstance(address, str):
-            return JSONResponse({"error": "url must be the address the browser ended on"}, status_code=400)
+            return JSONResponse({"error": tr("url must be the address the browser ended on", "url 必须是浏览器最后停留的地址")}, status_code=400)
         try:
             return JSONResponse(agy_signin.paste(flow_id, address))
         except agy_accounts.SwitchRefused as exc:
@@ -154,7 +154,7 @@ def _register_agy_accounts(app) -> None:
     def api_agy_sign_in_cancel(flow_id: str):
         from openprogram.models.gateway.agents import agy_signin
         found = agy_signin.cancel(flow_id)
-        return JSONResponse(found) if found is not None else JSONResponse({"error": "no such sign-in"}, status_code=404)
+        return JSONResponse(found) if found is not None else JSONResponse({"error": tr("no such sign-in", "没有这次登录")}, status_code=404)
 
     @app.delete("/api/harnesses/agy/accounts")
     def api_agy_forget_account(body: Any = Body(default=None)):
@@ -163,7 +163,7 @@ def _register_agy_accounts(app) -> None:
         if not isinstance(email, str) or not email.strip():
             return JSONResponse({"error": "email must name one of Antigravity CLI's accounts"}, status_code=400)
         if not agy_accounts.forget(email):
-            return JSONResponse({"error": f"no Antigravity CLI account {email}"}, status_code=404)
+            return JSONResponse({"error": tr(f"no Antigravity CLI account {email}", f"没有 Antigravity CLI 账号 {email}")}, status_code=404)
         return JSONResponse(_row(find("agy")))
 
 
@@ -194,12 +194,12 @@ def register(app) -> None:
         if agent is None:
             return JSONResponse({"error": "harness must be one of the agents listed"}, status_code=400)
         if agent.link is not None:
-            return JSONResponse({"error": f"{agent.name} takes OpenProgram through its own import link"},
+            return JSONResponse({"error": tr(f"{agent.name} takes OpenProgram through its own import link", f"{agent.name} 通过它自己的导入链接使用 OpenProgram")},
                                 status_code=400)
         if "follow_cli_enabled" in body:
             from openprogram.models.gateway.agents import cli_follow
             if agent.id not in cli_follow.FOLLOWERS:
-                return JSONResponse({"error": "this client cannot follow a CLI"}, status_code=400)
+                return JSONResponse({"error": tr("this client cannot follow a CLI", "这个客户端不能跟随 CLI")}, status_code=400)
             enabled = body.get("follow_cli_enabled")
             if not isinstance(enabled, bool):
                 return JSONResponse({"error": "follow_cli_enabled must be true or false"}, status_code=400)
@@ -213,7 +213,7 @@ def register(app) -> None:
         from openprogram.models.gateway.agents import cli_follow
         if body.get("restore_sign_in") is True:
             if not agent.sign_in:
-                return JSONResponse({"error": f"{agent.name} keeps its own sign-in"}, status_code=400)
+                return JSONResponse({"error": tr(f"{agent.name} keeps its own sign-in", f"{agent.name} 保留它自己的登录")}, status_code=400)
             try:
                 cli_follow.leave(agent.id)
                 disconnect(agent.id)
@@ -224,7 +224,7 @@ def register(app) -> None:
         current = _row(agent)
         following_cli = agent.id in cli_follow.FOLLOWERS and cli_follow._setting(agent.id)
         if following_cli and ("model" in body or "terminal" in body):
-            return JSONResponse({"error": "This desktop follows its CLI model source; turn off following before changing it."},
+            return JSONResponse({"error": tr("This desktop follows its CLI model source; turn off following before changing it.", "这个桌面端跟随它的 CLI 的模型来源；更改之前请先关闭跟随。")},
                                 status_code=409)
         tier_keys = {f.key for f in agent.fields if f.quiet}
         model = body.get("model", current["model"])
@@ -286,7 +286,7 @@ def register(app) -> None:
         from openprogram.models.gateway.agents.running import RESTART_APPS, restart_app
         agent = find(body.get("harness", "")) if isinstance(body, dict) and isinstance(body.get("harness"), str) else None
         if agent is None or agent.id not in RESTART_APPS:
-            return JSONResponse({"error": "this agent has no app to restart"}, status_code=400)
+            return JSONResponse({"error": tr("this agent has no app to restart", "这个 Agent 没有可以重启的 App")}, status_code=400)
         try:
             at = changed_at(agent.id)
         except stash.StashUnreadable as exc:
@@ -316,7 +316,7 @@ def register(app) -> None:
         from openprogram.models.gateway.agents.engine import AgentConfigError, import_link
         agent = find(body.get("harness", "")) if isinstance(body, dict) and isinstance(body.get("harness"), str) else None
         if agent is None or agent.link is None:
-            return JSONResponse({"error": "this agent takes no import link"}, status_code=400)
+            return JSONResponse({"error": tr("this agent takes no import link", "这个 Agent 不支持导入链接")}, status_code=400)
 
         def opener(link: str) -> None:
             applink.open_app_link(link, applink.system_open)

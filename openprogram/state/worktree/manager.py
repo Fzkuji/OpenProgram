@@ -24,6 +24,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Optional
 
+from openprogram.host._platform.language import Both, chinese_of
 from openprogram.host._platform.process_ownership import run_with_deadline
 from openprogram.state import paths as state_paths
 from openprogram.state.facts import host as host_facts
@@ -95,7 +96,12 @@ def set_owner_check(check: Optional[Callable[["Worktree"], Optional[str]]]) -> N
 class WorktreeError(Exception):
     """Wrapper for git failures so callers can distinguish them from
     Python-side errors. The string is suitable for surfacing to the
-    LLM (it includes git's stderr)."""
+    LLM (it includes git's stderr); its Chinese, for a person, comes with
+    it (``Both``) and keeps the code in front."""
+
+
+def _unknown(worktree_id: str) -> WorktreeError:
+    return WorktreeError(Both(f"unknown worktree {worktree_id!r}", f"没有工作树 {worktree_id!r}"))
 
 
 def _run_git(*args: str, cwd: str) -> tuple[int, str, str]:
@@ -113,7 +119,7 @@ def _run_git(*args: str, cwd: str) -> tuple[int, str, str]:
         )
         return proc.returncode, proc.stdout, proc.stderr
     except FileNotFoundError as e:
-        raise WorktreeError(f"git binary not found: {e}") from e
+        raise WorktreeError(Both(f"git binary not found: {e}", f"找不到 git 程序：{e}")) from e
     except subprocess.TimeoutExpired:
         return _TIMED_OUT, "", f"git {' '.join(args)} timed out after {_GIT_TIMEOUT_SECS}s"
 
@@ -253,15 +259,18 @@ class WorktreeManager:
         source_repo = os.path.abspath(os.path.expanduser(source_repo))
         if not _is_git_repo(source_repo):
             raise WorktreeError(
-                f"not_a_git_repo: {source_repo!r} is not a git repo"
+                Both(f"not_a_git_repo: {source_repo!r} is not a git repo",
+                     f"not_a_git_repo: {source_repo!r} 不是 git 仓库")
             )
         # A project can be a folder of its repository; ``.worktreeinclude`` and the merge are the repository's.
         source_repo = _checkout_top(source_repo)
         if _is_inside_sessions_dir(Path(source_repo)):
             raise WorktreeError(
-                "worktree_in_sessions_dir: source_repo must not be under "
-                f"{state_paths.get_state_dir()}/conversations or /projects; they belong to "
-                "OpenProgram's own storage."
+                Both("worktree_in_sessions_dir: source_repo must not be under "
+                     f"{state_paths.get_state_dir()}/conversations or /projects; they belong to "
+                     "OpenProgram's own storage.",
+                     f"worktree_in_sessions_dir: 仓库不能位于 {state_paths.get_state_dir()} 的 conversations 或 projects 中，"
+                     "它们是 OpenProgram 自己的存储位置。")
             )
 
         pr_number: Optional[int] = None
@@ -269,13 +278,15 @@ class WorktreeManager:
             try:
                 pr_number = parse_pr_ref(str(pr))
             except PrRefError as e:
-                raise WorktreeError(f"pr_ref_error: {e}") from e
+                raise WorktreeError(Both(f"pr_ref_error: {e}", f"pr_ref_error: {chinese_of(e) or e}")) from e
             existing = self.find_for_pr(pr_number)
             if existing is not None:
                 raise WorktreeError(
-                    f"pr_worktree_exists: PR #{pr_number} already has worktree "
-                    f"{existing.id} at {existing.worktree_path} "
-                    f"(status={existing.status.value})."
+                    Both(f"pr_worktree_exists: PR #{pr_number} already has worktree "
+                         f"{existing.id} at {existing.worktree_path} "
+                         f"(status={existing.status.value}).",
+                         f"pr_worktree_exists: PR #{pr_number} 已有工作树 {existing.id}，位于 {existing.worktree_path}"
+                         f"（status={existing.status.value}）。")
                 )
 
         # Reject ref names that could be misparsed as git CLI options.
@@ -289,8 +300,9 @@ class WorktreeManager:
         def _validate_ref(name: str, kind: str) -> None:
             if not name or "\x00" in name or name.startswith("-"):
                 raise WorktreeError(
-                    f"invalid_{kind}: {name!r} is not a valid git ref name "
-                    f"(must not be empty, start with '-', or contain NUL)."
+                    Both(f"invalid_{kind}: {name!r} is not a valid git ref name "
+                         f"(must not be empty, start with '-', or contain NUL).",
+                         f"invalid_{kind}: {name!r} 不是有效的 git 引用名（不能为空，不能以 - 开头，不能包含 NUL）。")
                 )
 
         wt_id = mint_worktree_id()
@@ -314,7 +326,7 @@ class WorktreeManager:
                     pr_number, source_repo=source_repo, local_branch=fetch_ref,
                 )
             except PrRefError as e:
-                raise WorktreeError(f"pr_ref_error: {e}") from e
+                raise WorktreeError(Both(f"pr_ref_error: {e}", f"pr_ref_error: {chinese_of(e) or e}")) from e
             base_ref = fetch_ref
         worktree_added = False
         branch_created = False
@@ -326,14 +338,16 @@ class WorktreeManager:
             path = Path(destination) if destination else worktrees_root() / f"{wt_id}-{slug}"
             if _is_inside_sessions_dir(path):
                 raise WorktreeError(
-                    "worktree_in_sessions_dir: worktree path would land in "
-                    "OpenProgram's own storage"
+                    Both("worktree_in_sessions_dir: worktree path would land in "
+                         "OpenProgram's own storage",
+                         "worktree_in_sessions_dir: 工作树的路径会位于 OpenProgram 自己的存储位置")
                 )
             path.parent.mkdir(parents=True, exist_ok=True)
             if path.exists():
                 raise WorktreeError(
-                    f"worktree_exists: path {path} already exists; "
-                    "pass a different label or remove the directory first."
+                    Both(f"worktree_exists: path {path} already exists; "
+                         "pass a different label or remove the directory first.",
+                         f"worktree_exists: 路径 {path} 已存在，请使用其他名称，或先删除这个文件夹。")
                 )
 
             # Reject duplicate branch refs on the source_repo — git would
@@ -344,8 +358,9 @@ class WorktreeManager:
             )
             if rc == 0:
                 raise WorktreeError(
-                    f"worktree_exists: branch {branch!r} already exists in "
-                    f"{source_repo}; pass a unique branch_name."
+                    Both(f"worktree_exists: branch {branch!r} already exists in "
+                         f"{source_repo}; pass a unique branch_name.",
+                         f"worktree_exists: {source_repo} 中已有分支 {branch!r}，请使用其他分支名。")
                 )
 
             rc, out, err = _run_git(
@@ -354,7 +369,8 @@ class WorktreeManager:
             )
             if rc != 0:
                 raise WorktreeError(
-                    f"git worktree add failed (rc={rc}): {err.strip() or out.strip()}"
+                    Both(f"git worktree add failed (rc={rc}): {err.strip() or out.strip()}",
+                         f"git worktree add 失败（rc={rc}）：{err.strip() or out.strip()}")
                 )
             worktree_added = True
             branch_created = True
@@ -515,8 +531,9 @@ class WorktreeManager:
         running = self.running_owner(wt)
         if running is not None:
             raise WorktreeError(
-                f"owner_running: the helper {running} still works in worktree {wt.id}; "
-                f"{action} it once that helper has finished, or stop the helper first."
+                Both(f"owner_running: the helper {running} still works in worktree {wt.id}; "
+                     f"{action} it once that helper has finished, or stop the helper first.",
+                     f"owner_running: 子 Agent {running} 仍在工作树 {wt.id} 中工作，请等它结束，或先停止它。")
             )
 
     def merge_worktree(
@@ -558,11 +575,12 @@ class WorktreeManager:
         """
         wt = load_worktree(worktree_id)
         if wt is None:
-            raise WorktreeError(f"unknown worktree {worktree_id!r}")
+            raise _unknown(worktree_id)
         if wt.status != WorktreeStatus.ACTIVE:
             raise WorktreeError(
-                f"worktree {worktree_id} is in status {wt.status.value}; "
-                "merge only allowed from active."
+                Both(f"worktree {worktree_id} is in status {wt.status.value}; "
+                     "merge only allowed from active.",
+                     f"工作树 {worktree_id} 的状态是 {wt.status.value}，只有 active 状态可以合并。")
             )
         if not owner_done:
             self._refuse_while_owner_runs(wt, "merge")
@@ -579,14 +597,17 @@ class WorktreeManager:
             )
             if rc_c != 0:
                 raise WorktreeError(
-                    f"commit_failed: {err_c.strip() or out_c.strip()}"
+                    Both(f"commit_failed: {err_c.strip() or out_c.strip()}",
+                         f"commit_failed: 提交失败：{err_c.strip() or out_c.strip()}")
                 )
             rc, out, _ = _run_git("status", "--porcelain", cwd=wt.worktree_path)
         if rc == 0 and out.strip():
             raise WorktreeError(
-                "worktree_dirty: uncommitted or untracked changes in "
-                f"{wt.worktree_path}; commit or stash first.\n"
-                f"--- git status --porcelain ---\n{out.rstrip()}"
+                Both("worktree_dirty: uncommitted or untracked changes in "
+                     f"{wt.worktree_path}; commit or stash first.\n"
+                     f"--- git status --porcelain ---\n{out.rstrip()}",
+                     f"worktree_dirty: {wt.worktree_path} 中有未提交或未跟踪的更改，请先提交或储藏。\n"
+                     f"--- git status --porcelain ---\n{out.rstrip()}")
             )
 
         # The agent may have switched to another branch in its worktree: merging the
@@ -595,8 +616,10 @@ class WorktreeManager:
         if rc == 0 and (out.strip() or "0") != "0":
             _, head, _ = _run_git("rev-parse", "--abbrev-ref", "HEAD", cwd=wt.worktree_path)
             raise WorktreeError(
-                f"other_branch: the worktree has {head.strip() or 'another commit'} checked out, whose commits are "
-                f"not on its branch {wt.branch_name}. Bring them to that branch, then merge."
+                Both(f"other_branch: the worktree has {head.strip() or 'another commit'} checked out, whose commits are "
+                     f"not on its branch {wt.branch_name}. Bring them to that branch, then merge.",
+                     f"other_branch: 工作树当前检出的是 {head.strip() or '另一个提交'}，它的提交不在工作树的分支 {wt.branch_name} 上。"
+                     "请先把这些提交移到该分支，再合并。")
             )
 
         # A merge the person has begun in the checkout is theirs to finish: Git
@@ -604,7 +627,8 @@ class WorktreeManager:
         rc, _, _ = _run_git("rev-parse", "--verify", "--quiet", "MERGE_HEAD", cwd=wt.source_repo)
         if rc == 0:
             raise WorktreeError(
-                f"merge_in_progress: a merge is not finished in {wt.source_repo}. Commit or abort it, then merge again."
+                Both(f"merge_in_progress: a merge is not finished in {wt.source_repo}. Commit or abort it, then merge again.",
+                     f"merge_in_progress: {wt.source_repo} 中有未完成的合并。请提交或中止它，然后重新合并。")
             )
 
         # Move to committing — gates concurrent merge attempts.
@@ -628,8 +652,9 @@ class WorktreeManager:
                         f"merge worktree {wt.id} ({wt.branch_name})")
             else:
                 raise WorktreeError(
-                    f"unknown merge strategy {strategy!r}; "
-                    "expected ff-only / squash / no-ff."
+                    Both(f"unknown merge strategy {strategy!r}; "
+                         "expected ff-only / squash / no-ff.",
+                         f"没有合并方式 {strategy!r}，可用：ff-only、squash、no-ff。")
                 )
             own = () if strategy == "ff-only" else _identity(wt.source_repo)
             rc, out, err = _run_git(*own, *args, cwd=wt.source_repo)
@@ -661,7 +686,8 @@ class WorktreeManager:
                 # Move back to active so the caller can retry / discard.
                 wt.error = f"{code}: {msg}"
                 self._transition(wt, WorktreeStatus.ACTIVE)
-                raise WorktreeError(wt.error)
+                why = {"merge_conflict": "更改与检出目录冲突，工作树保持不变", "not_fast_forward": "检出目录已有新的提交，无法快进合并"}
+                raise WorktreeError(Both(wt.error, f"{code}: {why.get(code, '合并失败')}：{msg}"))
 
             # Capture the merge sha + diff size for audit.
             rc_head, head_out, _ = _run_git(
@@ -707,7 +733,7 @@ class WorktreeManager:
         except Exception as e:  # noqa: BLE001
             wt.error = f"unexpected_failure: {type(e).__name__}: {e}"
             self._transition(wt, WorktreeStatus.ACTIVE)
-            raise WorktreeError(wt.error) from e
+            raise WorktreeError(Both(wt.error, f"unexpected_failure: 合并时出现意外错误：{type(e).__name__}: {e}")) from e
         finally:
             self._merging.discard(wt.id)
 
@@ -737,7 +763,7 @@ class WorktreeManager:
         """
         wt = load_worktree(worktree_id)
         if wt is None:
-            raise WorktreeError(f"unknown worktree {worktree_id!r}")
+            raise _unknown(worktree_id)
         if is_terminal(wt.status):
             # Idempotent — already discarded / merged / kept. Just
             # return the current row.
@@ -751,8 +777,9 @@ class WorktreeManager:
             )
             if rc == 0 and out.strip():
                 raise WorktreeError(
-                    "worktree_dirty: uncommitted changes in "
-                    f"{wt.worktree_path}; pass force=True to drop them."
+                    Both("worktree_dirty: uncommitted changes in "
+                         f"{wt.worktree_path}; pass force=True to drop them.",
+                         f"worktree_dirty: {wt.worktree_path} 中有未提交的更改；要丢弃它们，请强制丢弃这个工作树。")
                 )
 
         _stop_commands_in(wt.worktree_path)
@@ -783,7 +810,7 @@ class WorktreeManager:
         """
         wt = load_worktree(worktree_id)
         if wt is None:
-            raise WorktreeError(f"unknown worktree {worktree_id!r}")
+            raise _unknown(worktree_id)
         if is_terminal(wt.status):
             return wt
         self._transition(wt, WorktreeStatus.KEPT)
@@ -846,14 +873,16 @@ class WorktreeManager:
         or a merge request where ``origin`` is on a GitLab server."""
         wt = load_worktree(worktree_id)
         if wt is None:
-            raise WorktreeError(f"unknown worktree {worktree_id!r}")
+            raise _unknown(worktree_id)
         if wt.status != WorktreeStatus.ACTIVE:
             raise WorktreeError(
-                f"worktree {worktree_id!r} must be active to open PR (got {wt.status.value})"
+                Both(f"worktree {worktree_id!r} must be active to open PR (got {wt.status.value})",
+                     f"工作树 {worktree_id!r} 必须处于 active 状态才能创建 PR（当前是 {wt.status.value}）")
             )
         wt_dir = Path(wt.worktree_path)
         if not wt_dir.is_dir():
-            raise WorktreeError(f"worktree directory missing: {wt.worktree_path!r}")
+            raise WorktreeError(Both(f"worktree directory missing: {wt.worktree_path!r}",
+                                     f"工作树的文件夹不存在：{wt.worktree_path!r}"))
 
         if preflight_gate is not None:
             gate_res = preflight_gate(wt)
@@ -886,22 +915,23 @@ class WorktreeManager:
 
         rc, st_out, st_err = _run_git("status", "--porcelain", cwd=wt.worktree_path)
         if rc != 0:
-            raise WorktreeError(f"git status failed: {st_err or st_out}")
+            raise WorktreeError(Both(f"git status failed: {st_err or st_out}", f"git status 失败：{st_err or st_out}"))
         if st_out.strip():
             if commit_message:
                 add_rc, _, add_err = _run_git("add", "--all", cwd=wt.worktree_path)
                 if add_rc != 0:
-                    raise WorktreeError(f"git add failed: {add_err}")
+                    raise WorktreeError(Both(f"git add failed: {add_err}", f"git add 失败：{add_err}"))
                 cm_rc, _, cm_err = _run_git("commit", "-m", str(commit_message), cwd=wt.worktree_path)
                 if cm_rc != 0:
-                    raise WorktreeError(f"git commit failed: {cm_err}")
+                    raise WorktreeError(Both(f"git commit failed: {cm_err}", f"git commit 失败：{cm_err}"))
             elif not allow_dirty:
-                raise WorktreeError("worktree has uncommitted changes and commit_message was not provided")
+                raise WorktreeError(Both("worktree has uncommitted changes and commit_message was not provided",
+                                         "工作树中有未提交的更改，但没有提供提交说明"))
 
         if push:
             push_rc, _, push_err = _run_git("push", "-u", "origin", "--", wt.branch_name, cwd=wt.worktree_path)
             if push_rc != 0:
-                raise WorktreeError(f"git push failed: {push_err}")
+                raise WorktreeError(Both(f"git push failed: {push_err}", f"git push 失败：{push_err}"))
 
         opened = {"opened": True, "blocked_by_gate": False, "worktree_id": wt.id, "branch": wt.branch_name,
                   "base_branch": base_branch or wt.base_ref, "gate": gate_dict, "body": pr_body}
@@ -915,7 +945,8 @@ class WorktreeManager:
                 made = merge_requests.open_from_branch(
                     place, wt.worktree_path, wt.branch_name, base=base_branch, title=title, body=pr_body, draft=draft)
             except folder_git.FolderGitError as exc:
-                raise WorktreeError(f"the merge request was not created: {exc}") from exc
+                raise WorktreeError(Both(f"the merge request was not created: {exc}",
+                                         f"没有创建合并请求：{chinese_of(exc) or exc}")) from exc
             return {**opened, "pr_url": made["url"]}
 
         cmd = ["gh", "pr", "create", "--title", str(title), "--body", pr_body, "--head", wt.branch_name]
@@ -937,11 +968,10 @@ class WorktreeManager:
                 creationflags=no_window_creation_flags(),
             )
         except FileNotFoundError as exc:
-            raise WorktreeError(f"gh CLI not found: {exc}") from exc
+            raise WorktreeError(Both(f"gh CLI not found: {exc}", f"找不到 gh 命令：{exc}")) from exc
         if getattr(proc, "returncode", 1) != 0:
-            raise WorktreeError(
-                f"gh pr create failed: {(getattr(proc, 'stderr', '') or getattr(proc, 'stdout', '')).strip()}"
-            )
+            why = (getattr(proc, "stderr", "") or getattr(proc, "stdout", "")).strip()
+            raise WorktreeError(Both(f"gh pr create failed: {why}", f"gh pr create 失败：{why}"))
         pr_url = (getattr(proc, "stdout", "") or "").strip().splitlines()[-1].strip() if getattr(proc, "stdout", "").strip() else ""
         return {**opened, "pr_url": pr_url}
 
@@ -960,8 +990,9 @@ class WorktreeManager:
             if changed:
                 if not can_transition(current_status, new_status):
                     raise WorktreeError(
-                        f"illegal worktree transition {current_status.value} → "
-                        f"{new_status.value} (worktree {wt.id})"
+                        Both(f"illegal worktree transition {current_status.value} → "
+                             f"{new_status.value} (worktree {wt.id})",
+                             f"工作树 {wt.id} 不能从 {current_status.value} 状态变为 {new_status.value}")
                     )
                 wt.status = new_status
                 if is_terminal(new_status) and wt.completed_at is None:

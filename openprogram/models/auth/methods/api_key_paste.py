@@ -15,7 +15,7 @@ the API itself is authoritative.
 """
 from __future__ import annotations
 
-from openprogram.host._platform.language import explained, tr
+from openprogram.host._platform.language import Both, tr
 
 from ..types import (
     Credential,
@@ -59,7 +59,7 @@ class ApiKeyPasteMethod(LoginMethod):
             # Caller decides whether this is fatal. Returning a stub
             # credential with an empty key would silently mask the
             # mistake and confuse later 401s.
-            raise explained(ValueError("empty API key"), "API 密钥为空")
+            raise ValueError(Both("empty API key", "API 密钥为空"))
         return Credential(
             provider_id=self.provider_id,
             kind="api_key",

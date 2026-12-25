@@ -548,7 +548,7 @@ class CodexTurn(HarnessTurn):
             })
             thread_id = ((answer or {}).get("thread") or {}).get("id")
             if not thread_id:
-                raise AppServerError("Codex did not start a thread", zh="Codex 没有开始会话")
+                raise AppServerError("Codex did not start a thread", zh="Codex 没有开始对话")
         if thread_id not in loaded:
             loaded_at[thread_id] = time.time()
         loaded.add(thread_id)

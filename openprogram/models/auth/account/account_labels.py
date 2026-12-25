@@ -5,7 +5,7 @@ import base64
 import json
 import unicodedata
 
-from openprogram.host._platform.language import explained
+from openprogram.host._platform.language import Both
 from openprogram.state.files.text_encoding import read_text
 
 from ..types import Credential
@@ -15,15 +15,14 @@ MAX_ACCOUNT_LABEL_CHARS = 120
 
 def normalize_account_label(value: object, *, allow_empty: bool = False) -> str:
     if not isinstance(value, str):
-        raise explained(ValueError("account label must be a string"), "账号名称必须是文本")
+        raise ValueError(Both("account label must be a string", "账号名称必须是文本"))
     label = unicodedata.normalize("NFC", value).strip()
     if not label:
         if allow_empty:
             return ""
-        raise explained(ValueError("account label is required"), "请填写账号名称")
+        raise ValueError(Both("account label is required", "请填写账号名称"))
     if len(label) > MAX_ACCOUNT_LABEL_CHARS or any(not ch.isprintable() for ch in label):
-        raise explained(ValueError(f"account label must be printable and at most {MAX_ACCOUNT_LABEL_CHARS} characters"),
-                        f"账号名称必须由可显示的字符组成，最多 {MAX_ACCOUNT_LABEL_CHARS} 个字符")
+        raise ValueError(Both(f"account label must be printable and at most {MAX_ACCOUNT_LABEL_CHARS} characters", f"账号名称必须由可显示的字符组成，最多 {MAX_ACCOUNT_LABEL_CHARS} 个字符"))
     return label
 
 

@@ -7,6 +7,7 @@ from collections import Counter
 from collections.abc import Iterator
 from contextlib import contextmanager
 
+from openprogram.host._platform.language import Both
 from openprogram.state.store.record.old_form import StillOld
 
 from openprogram.runtime.execution import branch_holder
@@ -477,8 +478,9 @@ def reserve_branch_operation(session_id: str, owner: str, *, target_head: str | 
     refusal = busy_refusal(blocker.get("op_kind") or "reply", branch_id=blocker.get("branch_id"),
                            op_id=blocker.get("op_id"), other_branch=True)
     name = blocker.get("branch_name")
-    label = f"Branch “{name}”" if name else "Another branch"
-    refusal["error"] = f"{label} is running there; stop it first or wait for it to end."
+    label, label_zh = (f"Branch “{name}”", f"分支“{name}”") if name else ("Another branch", "另一个分支")
+    refusal["error"] = Both(f"{label} is running there; stop it first or wait for it to end.",
+                            f"{label_zh}正在那里运行；请先停止它，或等它结束。")
     refusal["blocking"] = blocker
     return refusal, None
 
@@ -536,9 +538,10 @@ def _branches_refusal(blocker: dict) -> dict:
     refusal = busy_refusal(blocker.get("op_kind") or "reply", branch_id=blocker.get("branch_id"),
                            op_id=blocker.get("op_id"), other_branch=not blocker.get("selected"))
     name = blocker.get("branch_name")
-    label = ("This branch" if blocker.get("selected")
-             else f"Branch “{name}”" if name else "Another branch")
-    refusal["error"] = f"{label} is running; stop it first or wait for it to end."
+    label, label_zh = (("This branch", "这个分支") if blocker.get("selected")
+                       else (f"Branch “{name}”", f"分支“{name}”") if name else ("Another branch", "另一个分支"))
+    refusal["error"] = Both(f"{label} is running; stop it first or wait for it to end.",
+                            f"{label_zh}正在运行；请先停止它，或等它结束。")
     refusal["blocking"] = blocker
     return refusal
 
@@ -754,7 +757,7 @@ def side_branch_target(session_id: str | None, body: dict) -> str | None:
         return None
     ref = (row.get("branch_refs") or {}).get(branch_id)
     if not isinstance(ref, dict) or ref.get("status") == "aborted" or not ref.get("head_id"):
-        raise BranchConfigConflict("The branch no longer exists; reload the conversation.",
+        raise BranchConfigConflict(Both("The branch no longer exists; reload the conversation.", "这个分支已不存在，请重新加载对话。"),
                                    code="branch_gone")
     return branch_id
 
@@ -783,7 +786,7 @@ def switch_branch(session_id: str, head_id: str, *, branch_id: str | None = None
     if not state._set_active_head(session_id, head_id, expected_head_id=previous_head,
                                   branch_id=branch_id, meta_update=meta_update):
         return {"ok": False, "code": "head_changed", "previous_head_id": previous_head,
-                "error": "conversation head changed during checkout"}
+                "error": Both("conversation head changed during checkout", "切换期间对话有了新内容")}
     entered = _selected_branch(session_id)
     now_shown = _task_on(session_id)
     if left and left != entered:

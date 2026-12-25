@@ -64,7 +64,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Optional
 
-from openprogram.host._platform.language import tr
+from openprogram.host._platform.language import chinese_of, tr
 
 from ..edit import Explained
 from . import agy_keyring
@@ -462,7 +462,7 @@ def agy_on() -> tuple[str, str]:
     try:
         keyring = agy_keyring.keyring_here()
     except KeyringError as exc:
-        raise KeyringError(f"agy's keyring: {exc}", zh=f"agy 的密钥环：{getattr(exc, 'zh', '') or exc}") from exc
+        raise KeyringError(f"agy's keyring: {exc}", zh=f"agy 的密钥环：{chinese_of(exc) or exc}") from exc
     try:
         live = keyring.read()
     except NoEntry:
@@ -470,7 +470,7 @@ def agy_on() -> tuple[str, str]:
             _note_seen("")
         return "", keyring.where()
     except KeyringError as exc:
-        raise KeyringError(f"{keyring.where()}: {exc}", zh=f"{keyring.where()}：{getattr(exc, 'zh', '') or exc}") from exc
+        raise KeyringError(f"{keyring.where()}: {exc}", zh=f"{keyring.where()}：{chinese_of(exc) or exc}") from exc
     try:
         stored = parse(live)
     except ValueError as exc:
@@ -628,7 +628,7 @@ def switch(user: str) -> None:
         except KeyringError as exc:
             raise SwitchRefused(f"OpenProgram couldn't read agy's sign-in ({exc}), so it doesn't know who agy is "
                                 "signed in to; nothing was changed",
-                                zh=f"OpenProgram 无法读取 agy 的登录信息（{getattr(exc, 'zh', '') or exc}），因此不知道 agy 登录了哪个账号；未作更改") from exc
+                                zh=f"OpenProgram 无法读取 agy 的登录信息（{chinese_of(exc) or exc}），因此不知道 agy 登录了哪个账号；未作更改") from exc
         want = entry.email or user
         if on and not _same(on, want):
             raise SwitchRefused(f"agy is signed in to {on}, not {want}: it was signed in outside OpenProgram, which "
@@ -653,7 +653,7 @@ def switch(user: str) -> None:
     except KeyringError as exc:
         raise SwitchRefused(f"OpenProgram couldn't read agy's sign-in in {keyring.where()}, so it doesn't know who "
                             f"agy is signed in to; nothing was changed ({exc})",
-                            zh=f"OpenProgram 无法读取 {keyring.where()} 中 agy 的登录信息，因此不知道 agy 登录了哪个账号；未作更改（{getattr(exc, 'zh', '') or exc}）") from exc
+                            zh=f"OpenProgram 无法读取 {keyring.where()} 中 agy 的登录信息，因此不知道 agy 登录了哪个账号；未作更改（{chinese_of(exc) or exc}）") from exc
     old: Optional[Stored] = None
     if live:
         try:
@@ -710,7 +710,7 @@ def switch(user: str) -> None:
     except KeyringError as exc:
         put_back()
         raise SwitchRefused(f"{keyring.where()} didn't take {user}'s sign-in: {exc}",
-                            zh=f"{keyring.where()} 没有接受 {user} 的登录信息：{getattr(exc, 'zh', '') or exc}") from exc
+                            zh=f"{keyring.where()} 没有接受 {user} 的登录信息：{chinese_of(exc) or exc}") from exc
     try:
         got = parse(keyring.read())
     except (NoEntry, KeyringError, ValueError):
@@ -726,7 +726,7 @@ def switch(user: str) -> None:
             put_back()
             was = old.email if old is not None and old.email else "the account agy had"
             raise SwitchRefused(f"OpenProgram couldn't keep {was}'s sign-in, so agy is left on it: {exc}",
-                                zh=f"OpenProgram 无法保存 {old.email if old is not None and old.email else 'agy 原账号'} 的登录信息，因此 agy 仍使用它：{getattr(exc, 'zh', '') or exc}") from exc
+                                zh=f"OpenProgram 无法保存 {old.email if old is not None and old.email else 'agy 原账号'} 的登录信息，因此 agy 仍使用它：{chinese_of(exc) or exc}") from exc
     try:
         _swap(entry.slot, want.email, old.email if old is not None else "", entry.home)
     except (OSError, SwitchRefused) as exc:

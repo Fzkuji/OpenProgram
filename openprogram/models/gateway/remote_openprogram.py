@@ -69,7 +69,7 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 from urllib.parse import urlencode, urlparse
 
-from openprogram.host._platform.language import said, tr
+from openprogram.host._platform.language import chinese_of, said, tr
 from openprogram.models.providers.catalog import remote_port
 
 _log = logging.getLogger(__name__)
@@ -982,7 +982,7 @@ def use_library(pid: str) -> dict[str, Any]:
     except (OSError, ValueError) as exc:
         _tags.pop(pid, None)
         _notes[pid] = (f"the other OpenProgram's Library isn't readable: {exc}",
-                       f"无法读取另一台电脑上 OpenProgram 的 Library：{getattr(exc, 'zh', '') or exc}")
+                       f"无法读取另一台电脑上 OpenProgram 的 Library：{chinese_of(exc) or exc}")
         return {"ok": False, "error": library_note(pid)}
     _tags[pid] = now
     notes = (("kept as yours: ", "保留你自己的：", result.get("kept")),

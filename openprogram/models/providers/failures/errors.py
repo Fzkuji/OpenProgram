@@ -31,6 +31,7 @@ import time
 from dataclasses import dataclass
 from typing import Any, Callable, NamedTuple, Optional
 
+from openprogram.host._platform.language import chinese_of
 from openprogram.host.cancellation import Cancelled, check_cancelled
 from openprogram.host.errors import OpenProgramError
 from openprogram.models.providers.failures.limit_reset import (
@@ -485,7 +486,7 @@ def _is_own(exc: BaseException) -> bool:
     words name a key, a file or a setting and say nothing about the provider."""
     return (isinstance(exc, (LookupError, TypeError, AttributeError, ImportError, AssertionError, ArithmeticError))
             or isinstance(exc, OSError) and (exc.errno == errno.ENOSPC or bool(exc.errno and exc.filename))
-            or type(exc).__name__ == "MemoryPolicyError" or bool(getattr(exc, "zh", "")))
+            or type(exc).__name__ == "MemoryPolicyError" or bool(chinese_of(exc)))
 
 
 def _text_of(chain: list[BaseException]) -> str:
@@ -679,7 +680,7 @@ def failure_cause(exc: BaseException, *, now: Optional[float] = None) -> Optiona
     chain = _chain(exc)
     said: dict = {}
     for error in chain:
-        known, zh = getattr(error, "failure", None), getattr(error, "zh", None)
+        known, zh = getattr(error, "failure", None), chinese_of(error) or None
         if isinstance(known, dict) or zh and isinstance(zh, str):
             said = {"message": getattr(error, "message", None) or str(error), "message_zh": zh} if zh else {}
             if isinstance(known, dict) or not isinstance(error, AuthError):

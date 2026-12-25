@@ -26,7 +26,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from openprogram.host._platform.language import explained
+from openprogram.host._platform.language import Both
 
 from ..types import (
     Credential,
@@ -67,9 +67,8 @@ class SsoStubMethod(LoginMethod):
         self._cfg = config or SsoConfig()
 
     async def run(self, ui: LoginUi) -> Credential:
-        raise explained(NotImplementedError("Enterprise SSO login is not implemented yet. "
+        raise NotImplementedError(Both("Enterprise SSO login is not implemented yet. "
                                             "If you need this, please open an issue describing your "
                                             "IdP (Okta / Azure AD / Auth0 / …) and broker. "
                                             "The type system already accepts `kind='sso'` credentials, "
-                                            "so the remaining work is the protocol-specific flow."),
-                        "尚未实现企业 SSO 登录。如果需要，请提交 issue，说明你的 IdP（Okta、Azure AD、Auth0 等）和代理。")
+                                            "so the remaining work is the protocol-specific flow.", "尚未实现企业 SSO 登录。如果需要，请提交 issue，说明你的 IdP（Okta、Azure AD、Auth0 等）和代理。"))

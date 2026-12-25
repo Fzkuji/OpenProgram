@@ -16,7 +16,7 @@ import time
 import uuid
 from typing import Any
 
-from openprogram.host._platform.language import read, said, tr
+from openprogram.host._platform.language import Both, read, said, tr
 from openprogram.interfaces.cli import terminal
 from openprogram.interfaces.cli.commands._output import emit_error, emit_json
 
@@ -371,12 +371,9 @@ def _run(worker: _Worker, args) -> int:
     if args.take is not None:
         return emit_error(tr("--take needs the conversation: --session ID", "--take 需要指定对话：--session ID"), as_json=as_json, code=2)
     try:
-        text = resolve_prompt(args.message)
+        text = resolve_prompt(args.message, missing=Both("compare needs a message", "compare 需要一条消息"))
     except PromptInputError as exc:
-        # What misses is a message here, not the prompt of --print.
-        chinese = "compare 需要一条消息：请直接写出，或通过管道传入" if "--print" in str(exc) else said(exc)
-        return emit_error(tr(str(exc).replace("--print needs a prompt", "compare needs a message"), chinese),
-                          as_json=as_json, code=2)
+        return emit_error(said(exc), as_json=as_json, code=2)
     if resolve_worker() is None:
         return emit_error(tr("OpenProgram is not running.", "OpenProgram 未运行。"), as_json=as_json, hint="openprogram restart")
 

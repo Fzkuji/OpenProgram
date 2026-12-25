@@ -161,7 +161,7 @@ def dispatch(args) -> int:
         if verb == "test":
             from openprogram.host.machines.check import check_machine
             ok, message = check_machine(get_machine(args.id))
-            print((tr("ok: ", "正常：") if ok else tr("failed: ", "失败：")) + message)
+            print((tr("ok: ", "正常：") if ok else tr("failed: ", "失败：")) + said(message))
             return 0 if ok else 1
     except MachineError as exc:
         print(tr("[error] ", "[错误] ") + said(exc))

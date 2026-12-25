@@ -21,6 +21,7 @@ from typing import Any, Callable, Optional
 # Names imported only to be read as ``server.<name>`` (``from ... import
 # server as state`` / ``_s``) by the sibling Server modules, or patched here by
 # tests, carry ``# noqa: F401 -- server namespace, read as server.<name>``.
+from openprogram.host._platform.language import Both
 from openprogram.runtime.agent.questions import set_ask_user  # noqa: F401 -- server namespace, read as server.<name>
 
 # Stop / cancel primitives live in openprogram.runtime.conversation.run_control
@@ -390,9 +391,9 @@ from openprogram.interfaces.server.function_catalog import (  # noqa: F401 -- se
 # One wording for every "you can't move HEAD right now" rejection, so
 # retry / edit / fn-dispatch / checkout / delete / attach / merge /
 # rewind all read identically in the UI.
-RUN_ACTIVE_ERROR = (
+RUN_ACTIVE_ERROR = Both(
     "a run is currently active in this session — wait for it to finish "
-    "or stop it first"
+    "or stop it first", "这个对话中有正在进行的运行，请等它结束，或先停止它",
 )
 
 

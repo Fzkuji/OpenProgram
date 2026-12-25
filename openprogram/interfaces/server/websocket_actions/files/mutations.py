@@ -10,6 +10,7 @@ from openprogram.host._platform.filesystem import (
     copy_junction, copy_tree, filesystem_path, is_directory_link, remove_file, remove_tree, resolved_path,
 )
 
+from openprogram.host._platform.language import chinese_of
 from openprogram.host.file_changes import follow
 from openprogram.state.files.text_encoding import HEAD_BYTES, holds_text, shown_text
 
@@ -221,7 +222,7 @@ def reveal_in_file_manager(target: str) -> dict:
         # executor thread. No shell.
         subprocess.Popen(file_manager.reveal_command(target))
     except file_manager.NoFileManager as e:
-        return {"error": Refusal(str(e), system_code(e))}
+        return {"error": Refusal(str(e), system_code(e), chinese_of(e))}
     except OSError as e:
         return {"error": failed(e)}
     return {"ok": True}

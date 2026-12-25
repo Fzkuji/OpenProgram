@@ -6,7 +6,7 @@ import re as _re
 import subprocess as _subprocess
 import sys as _sys
 from openprogram.host._platform import processes
-from openprogram.host._platform.language import tr
+from openprogram.host._platform.language import Both, tr
 
 
 #: The variables Windows gives every program: where the system, the installed
@@ -183,7 +183,7 @@ def _windows_default_wsl2_distribution() -> tuple[str | None, str | None]:
     """
 
     if _sys.platform != "win32":
-        return None, "WSL2 delegation is only available on Windows"
+        return None, Both("WSL2 delegation is only available on Windows", "只有 Windows 可以使用 WSL2")
     try:
         import winreg
 
@@ -197,14 +197,15 @@ def _windows_default_wsl2_distribution() -> tuple[str | None, str | None]:
             name, _ = winreg.QueryValueEx(distro, "DistributionName")
             version, _ = winreg.QueryValueEx(distro, "Version")
     except (OSError, ValueError, TypeError):
-        return None, (
+        return None, Both(
             "Windows sandbox needs a default WSL2 distribution with "
-            "bubblewrap installed"
+            "bubblewrap installed",
+            "Windows 沙箱需要一个默认的 WSL2 发行版，并在其中安装 bubblewrap",
         )
     if int(version) != 2:
-        return None, f"default WSL distribution {name!r} is not WSL2"
+        return None, Both(f"default WSL distribution {name!r} is not WSL2", f"默认的 WSL 发行版 {name!r} 不是 WSL2")
     if not str(name).strip():
-        return None, "default WSL2 distribution has no name"
+        return None, Both("default WSL2 distribution has no name", "默认的 WSL2 发行版没有名称")
     return str(name), None
 
 
@@ -263,9 +264,10 @@ def windows_wsl_exec_prefix() -> list[str]:
     executable = _windows_wsl_executable()
     distribution, reason = _windows_default_wsl2_distribution()
     if executable is None:
-        raise RuntimeError("Windows sandbox needs wsl.exe")
+        raise RuntimeError(Both("Windows sandbox needs wsl.exe", "Windows 沙箱需要 wsl.exe"))
     if reason is not None or distribution is None:
-        raise RuntimeError(reason or "Windows sandbox needs a default WSL2 distribution")
+        raise RuntimeError(reason or Both("Windows sandbox needs a default WSL2 distribution",
+                                          "Windows 沙箱需要一个默认的 WSL2 发行版"))
     return [executable, "--distribution", distribution, "--exec"]
 
 
@@ -275,13 +277,13 @@ def windows_native_sandbox_off() -> bool:
 
 
 @_functools.cache
-def windows_wsl_sandbox_reason() -> str | None:
+def windows_wsl_sandbox_reason() -> Both | None:
     """Why WSL2+bubblewrap cannot enforce the Windows sandbox, if any."""
 
     try:
         prefix = windows_wsl_exec_prefix()
     except RuntimeError as exc:
-        return str(exc)
+        return Both.of(exc)
     probe = (
         "command -v bwrap >/dev/null 2>&1 || exit 21; "
         "command -v bash >/dev/null 2>&1 || exit 22; "
@@ -301,18 +303,21 @@ def windows_wsl_sandbox_reason() -> str | None:
             creationflags=flags,
         )
     except _subprocess.TimeoutExpired:
-        return "Windows WSL2 sandbox probe timed out"
+        return Both("Windows WSL2 sandbox probe timed out", "检查 Windows WSL2 沙箱超时")
     except OSError as exc:
-        return f"Windows WSL2 sandbox probe failed: {exc}"
+        return Both(f"Windows WSL2 sandbox probe failed: {exc}", f"检查 Windows WSL2 沙箱失败：{exc}")
     if result.returncode == 0:
         return None
     if result.returncode == 21:
-        return "Windows sandbox needs bubblewrap in the default WSL2 distribution"
+        return Both("Windows sandbox needs bubblewrap in the default WSL2 distribution",
+                    "Windows 沙箱需要在默认的 WSL2 发行版中安装 bubblewrap")
     if result.returncode == 22:
-        return "Windows sandbox needs /bin/bash in the default WSL2 distribution"
+        return Both("Windows sandbox needs /bin/bash in the default WSL2 distribution",
+                    "Windows 沙箱需要默认的 WSL2 发行版中有 /bin/bash")
     lines = (result.stderr or result.stdout).strip().splitlines()
     detail = f": {lines[-1]}" if lines else ""
-    return "WSL2 bubblewrap cannot create the required namespaces" + detail
+    return Both("WSL2 bubblewrap cannot create the required namespaces" + detail,
+                "WSL2 中的 bubblewrap 无法创建所需的命名空间" + detail)
 
 
 _WIN_DRIVE_RE = _re.compile(r"^([A-Za-z]):[\\/](.*)$")

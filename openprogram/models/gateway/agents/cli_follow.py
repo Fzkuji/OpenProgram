@@ -8,7 +8,7 @@ from __future__ import annotations
 import threading
 from typing import Any
 
-from openprogram.host._platform.language import speaking
+from openprogram.host._platform.language import chinese_of, speaking
 
 from ..edit import Explained
 from .engine import AgentConfigError
@@ -177,7 +177,7 @@ def set_follow(desktop: str, enabled: bool) -> None:
                 _set_setting(desktop, True)
                 _sync(desktop)
             except Exception as exc:
-                _ERRORS[desktop] = str(exc), getattr(exc, "zh", "")
+                _ERRORS[desktop] = str(exc), chinese_of(exc)
                 if not was_enabled:
                     try:
                         _restore(desktop)
@@ -195,7 +195,7 @@ def set_follow(desktop: str, enabled: bool) -> None:
                 _restore(desktop)
                 _set_setting(desktop, False)
             except Exception as exc:
-                _ERRORS[desktop] = str(exc), getattr(exc, "zh", "")
+                _ERRORS[desktop] = str(exc), chinese_of(exc)
                 raise
         _save_backup(desktop, None)
         _ERRORS.pop(desktop, None)
@@ -224,7 +224,7 @@ def sync_source(source: str) -> list[str]:
                 _sync(desktop, release_followed_gateway=True)
                 refreshed.append(desktop)
             except (AgentConfigError, OSError, ValueError) as exc:
-                _ERRORS[desktop] = str(exc), getattr(exc, "zh", "")
+                _ERRORS[desktop] = str(exc), chinese_of(exc)
     return refreshed
 
 
@@ -239,12 +239,12 @@ def reconcile() -> None:
                         _save_backup(desktop, None)
                         _ERRORS.pop(desktop, None)
                     except (AgentConfigError, OSError, ValueError) as exc:
-                        _ERRORS[desktop] = str(exc), getattr(exc, "zh", "")
+                        _ERRORS[desktop] = str(exc), chinese_of(exc)
                 continue
             try:
                 _sync(desktop, release_followed_gateway=True)
             except (AgentConfigError, OSError, ValueError) as exc:
-                _ERRORS[desktop] = str(exc), getattr(exc, "zh", "")
+                _ERRORS[desktop] = str(exc), chinese_of(exc)
 
 
 def row_fields(desktop: str) -> dict[str, Any]:

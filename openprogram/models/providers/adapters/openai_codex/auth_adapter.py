@@ -33,7 +33,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 
-from openprogram.host._platform.language import explained
+from openprogram.host._platform.language import Both
 from openprogram.models.auth.credential_provider import (
     ProviderAuthConfig,
     register_provider_config,
@@ -119,8 +119,7 @@ def extract_account_id(access_token: str) -> str:
     auth = payload.get(JWT_CLAIM_PATH) or {}
     account_id = auth.get("chatgpt_account_id")
     if not isinstance(account_id, str) or not account_id.strip():
-        raise explained(RuntimeError("JWT has no chatgpt_account_id — re-run `codex login --device-auth`"),
-                        "JWT 中没有 chatgpt_account_id；请重新运行 codex login --device-auth")
+        raise RuntimeError(Both("JWT has no chatgpt_account_id — re-run `codex login --device-auth`", "JWT 中没有 chatgpt_account_id；请重新运行 codex login --device-auth"))
     return account_id.strip()
 
 
@@ -253,12 +252,11 @@ def _post_refresh(refresh_token: str) -> dict[str, Any]:
     if response.status_code != 200:
         # 400 invalid_grant when the refresh token was already spent; the
         # caller's permanent-failure check marks the login for sign-in.
-        raise explained(RuntimeError(f"OAuth refresh failed {response.status_code}{_refusal_code(response)}"),
-                        f"续期登录失败：{response.status_code}{_refusal_code(response)}")
+        raise RuntimeError(Both(f"OAuth refresh failed {response.status_code}{_refusal_code(response)}", f"续期登录失败：{response.status_code}{_refusal_code(response)}"))
     data = response.json()
     for k in ("access_token", "refresh_token", "expires_in"):
         if k not in data:
-            raise explained(RuntimeError(f"OAuth refresh response missing {k!r}"), f"续期登录的响应缺少 {k}")
+            raise RuntimeError(Both(f"OAuth refresh response missing {k!r}", f"续期登录的响应缺少 {k}"))
     return data
 
 
@@ -352,7 +350,7 @@ def _codex_refresh(cred: Credential) -> Credential:
         )
     refresh_token = payload.data.get("refresh_token", "")
     if not refresh_token:
-        raise explained(RuntimeError("codex credential has no refresh_token"), "Codex 凭据中没有刷新令牌")
+        raise RuntimeError(Both("codex credential has no refresh_token", "Codex 凭据中没有刷新令牌"))
 
     path = codex_auth_path()
     with refresh_lock.held(path):

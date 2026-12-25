@@ -49,7 +49,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from openprogram.host._platform.language import tr
+from openprogram.host._platform.language import chinese_of, tr
 
 from .base import Agent, Field, Wiring, Write
 from .model_rows import PROVIDER_ID, PROVIDER_NAME, efforts, images, name, read_doc, window, write_now
@@ -305,7 +305,7 @@ def _set_route(value: str) -> None:
             path.parent.mkdir(parents=True, exist_ok=True)
             text.write(new)
     except (OSError, edit.ConfigUnreadable) as exc:
-        raise AgentConfigError(f"{exc}; it was left unchanged", zh=f"{getattr(exc, 'zh', '') or exc}；保持原样") from exc
+        raise AgentConfigError(f"{exc}; it was left unchanged", zh=f"{chinese_of(exc) or exc}；保持原样") from exc
 
 
 def agent() -> Agent:

@@ -17,6 +17,8 @@ import threading
 from pathlib import Path
 from typing import Any, Callable
 
+from openprogram.host._platform.language import chinese_of
+
 from .base import Field, Write
 
 #: The kept field's key.
@@ -119,7 +121,7 @@ def switch(agent_id: str, writes: Callable[[], list[Write]]) -> dict[str, Any]:
             except (ConfigUnreadable, OSError) as exc:
                 from .engine import AgentConfigError
                 raise AgentConfigError(f"{exc}; telemetry was left as it was",
-                                       zh=f"{getattr(exc, 'zh', '') or exc}；遥测设置保持不变") from exc
+                                       zh=f"{chinese_of(exc) or exc}；遥测设置保持不变") from exc
 
     def after(written: bool, record: dict[str, Any]) -> None:
         if written:

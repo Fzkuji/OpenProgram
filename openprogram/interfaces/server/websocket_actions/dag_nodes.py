@@ -24,6 +24,7 @@ from __future__ import annotations
 import json
 import uuid
 
+from openprogram.host._platform.language import said
 from openprogram.state.store.session.conversation_work import run_for_conversation
 
 
@@ -61,17 +62,17 @@ async def _run(ws, cmd: dict, reply_type: str, op, node_ids=None) -> None:
         data["error"] = "session_id required"
     elif refusal is not None:
         # The turn on that branch may be writing under the nodes we'd remove.
-        data.update(error=refusal["error"], code=refusal.get("code"),
+        data.update(error=said(refusal["error"]), code=refusal.get("code"),
                     blocking=refusal.get("blocking"))
     elif node_ids is None and await run_for_conversation(session_id, _s._is_run_active, session_id):
-        data["error"] = _s.RUN_ACTIVE_ERROR
+        data["error"] = said(_s.RUN_ACTIVE_ERROR)
     else:
         try:
             journal = await run_for_conversation(session_id, _apply, session_id, op)
             data.update(ok=True, op_id=journal.get("op_id"),
                         deleted=len(journal.get("deleted") or []), copies=journal["copies"])
         except NodeDeletionError as e:
-            data["error"] = str(e)
+            data["error"] = said(e)
         except Exception as e:  # noqa: BLE001
             data["error"] = f"{type(e).__name__}: {e}"
     if held:

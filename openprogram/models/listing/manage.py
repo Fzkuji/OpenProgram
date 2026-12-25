@@ -18,6 +18,7 @@ import logging
 import time
 from typing import Any, Optional
 
+from openprogram.host._platform.language import chinese_of
 from openprogram.models.auth.types import AuthConfigError, Credential
 
 _log = logging.getLogger(__name__)
@@ -234,7 +235,7 @@ def check_key(provider: str, key: str, *, replace: Optional[str] = None) -> dict
     try:
         require_api_key(key)
     except Exception as exc:
-        raise CredentialEditError(str(exc), provider_id=provider, zh=getattr(exc, "zh", "")) from None
+        raise CredentialEditError(str(exc), provider_id=provider, zh=chinese_of(exc)) from None
     probe = _probe_or_none(provider, key, base_url)
     if probe is not None:
         _checked[_check_key_id(provider, key, base_url)] = (time.monotonic(), probe)
@@ -274,7 +275,7 @@ def _label(value: str) -> str:
     try:
         return normalize_account_label(value, allow_empty=True)
     except ValueError as exc:
-        raise CredentialEditError(str(exc), zh=getattr(exc, "zh", "")) from None
+        raise CredentialEditError(str(exc), zh=chinese_of(exc)) from None
 
 
 def add_api_key(provider: str, key: str, *, label: str = "", validate: bool = True,
@@ -299,7 +300,7 @@ def add_api_key(provider: str, key: str, *, label: str = "", validate: bool = Tr
     except CredentialEditError:
         raise
     except AuthConfigError as exc:
-        raise CredentialEditError(str(exc), provider_id=provider, zh=getattr(exc, "zh", "")) from None
+        raise CredentialEditError(str(exc), provider_id=provider, zh=chinese_of(exc)) from None
     cred.label = _label(label)
     store = get_store()
     first = not store.stored(provider).credentials
@@ -374,7 +375,7 @@ def replace(provider: str, cid: str, key: str) -> dict:
     try:
         require_api_key(key)
     except Exception as exc:
-        raise CredentialEditError(str(exc), provider_id=provider, zh=getattr(exc, "zh", "")) from None
+        raise CredentialEditError(str(exc), provider_id=provider, zh=chinese_of(exc)) from None
     probe = _probe_or_none(cred.provider_id, key, cred.payload.base_url or None)
     _refuse_rejected(cred.provider_id, probe)
 

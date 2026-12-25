@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any, Iterable, Optional
 
 from openprogram.host._platform.filesystem import walk
+from openprogram.host._platform.language import Both
 from openprogram.state.files.frontmatter import parse_frontmatter
 from openprogram.state.files.text_encoding import text_or_none
 from openprogram.state.store.project import folder_trust
@@ -135,7 +136,7 @@ def choose(project_id: str, paths: Iterable[str], used: bool) -> list[str]:
         del settings[SETTING]
     project_store.save_project_settings(project_id, settings)
     if chosen_paths(project_id) != settings.get(SETTING, []):
-        raise OSError("the project's settings could not be saved")
+        raise OSError(Both("the project's settings could not be saved", "无法保存项目的设置"))
     if used:
         from openprogram.state.store.project.current import folder_of
 

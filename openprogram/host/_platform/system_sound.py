@@ -36,6 +36,7 @@ import threading
 from typing import Callable, Protocol
 
 from openprogram.host._platform import screen_capture_audio as _sck
+from openprogram.host._platform.language import Both
 
 _log = logging.getLogger(__name__)
 
@@ -90,7 +91,8 @@ def classify(exc: BaseException, allowed: Callable[[], bool | None] = _screen_ca
     return "permission" if allowed() is False else "error"
 
 
-_UNSUPPORTED = "The computer's sound is recorded on macOS and on Windows 10 version 2004 or later."
+_UNSUPPORTED = Both("The computer's sound is recorded on macOS and on Windows 10 version 2004 or later.",
+                    "只有 macOS 和 Windows 10 2004 或更高版本可以录制电脑的声音。")
 #: The first Windows build with process loopback (version 2004).
 WINDOWS_BUILD = 19041
 
@@ -117,16 +119,19 @@ def support(platform: str | None = None) -> dict:
     platform = sys.platform if platform is None else platform
     if platform == "win32" and _windows_build() >= WINDOWS_BUILD:
         if not _installed("comtypes"):
-            return {"available": False, "reason": "The computer's sound needs comtypes, which is not installed."}
+            return {"available": False, "reason": Both("The computer's sound needs comtypes, which is not installed.",
+                                                       "录制电脑的声音需要 comtypes，但没有安装。")}
         return {"available": True, "reason": ""}
     if platform != "darwin":
         return {"available": False, "reason": _UNSUPPORTED}
     if not _installed("ScreenCaptureKit"):
-        return {"available": False, "reason": "ScreenCaptureKit for Python (PyObjC) is not installed."}
+        return {"available": False, "reason": Both("ScreenCaptureKit for Python (PyObjC) is not installed.",
+                                                   "没有安装 Python 的 ScreenCaptureKit（PyObjC）。")}
     return {"available": True, "reason": ""}
 
 
-ONE_PROGRAM_UNSUPPORTED = "The sound of one program alone is recorded on Windows 10 version 2004 or later."
+ONE_PROGRAM_UNSUPPORTED = Both("The sound of one program alone is recorded on Windows 10 version 2004 or later.",
+                               "只有 Windows 10 2004 或更高版本可以单独录制一个程序的声音。")
 
 
 def programs() -> dict:
@@ -159,12 +164,14 @@ class ScreenCaptureSource:
         try:
             sc, _cm, _appkit = _sck.frameworks()
         except ImportError as exc:
-            raise Unavailable("unsupported", f"ScreenCaptureKit for Python (PyObjC) is not installed: {exc}") from exc
+            raise Unavailable("unsupported", Both(f"ScreenCaptureKit for Python (PyObjC) is not installed: {exc}",
+                                                  f"没有安装 Python 的 ScreenCaptureKit（PyObjC）：{exc}")) from exc
         try:
             content = _sck.shareable_content()
             displays = list(content.displays())
             if not displays:
-                raise Unavailable("error", "There is no display to record the computer's sound from.")
+                raise Unavailable("error", Both("There is no display to record the computer's sound from.",
+                                                "没有可用于录制电脑声音的显示器。"))
             content_filter = sc.SCContentFilter.alloc().initWithDisplay_excludingWindows_(displays[0], [])
             self._stream = _sck.open_audio(content_filter, sink)
         except Unavailable:
@@ -196,7 +203,7 @@ class ProcessLoopbackSource:
             pid = running(self._program)
             if pid is None:
                 # Never the whole computer instead: the choice was to leave the rest out.
-                raise Unavailable("program", "The chosen program is no longer running.")
+                raise Unavailable("program", Both("The chosen program is no longer running.", "所选的程序已不在运行。"))
         stream = ProcessLoopback(pid, sink, self.on_failure)
         stream.start()
         self._stream = stream

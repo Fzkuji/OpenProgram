@@ -29,6 +29,8 @@ from pathlib import Path
 from typing import Any, Iterable
 from urllib.parse import urlsplit
 
+from openprogram.host._platform.language import Both
+
 _log = logging.getLogger(__name__)
 
 #: The window topic signalled, keyed by conversation, when a preview starts, answers or stops.
@@ -513,13 +515,14 @@ def listed(session_id: str) -> list[dict[str, Any]]:
 
 
 class NotStarted(RuntimeError):
-    """The preview could not be started; the message is for a person, and ``zh`` is the same in Chinese.
+    """The preview could not be started; the message is for a person.
 
-    ``code`` names the reason and ``detail`` its port, folder or cause, for a page that has words of its own."""
+    ``code`` names the reason and ``detail`` its port, folder or cause, for a page in another language; the
+    message brings its Chinese for the command line (``Both``)."""
 
-    def __init__(self, message: str, code: str = "not_started", detail: str = "", *, zh: str = ""):
+    def __init__(self, message: str, code: str = "not_started", detail: str = ""):
         super().__init__(message)
-        self.code, self.detail, self.zh = code, detail, zh
+        self.code, self.detail = code, detail
 
 
 def _in_turn(first: str, then: str) -> str:
@@ -550,14 +553,13 @@ def start(found: Found, *, run_command: str | None = None, folder: str | None = 
     from openprogram.host.processes.store import LIVE
 
     if get_active_backend().backend_id != "local":
-        raise NotStarted("A preview runs on this computer, and this conversation's commands run on another machine.",
-                         "other_machine",
-                         zh="预览在本机运行，而这个对话的命令在另一台机器上运行。")
+        raise NotStarted(Both("A preview runs on this computer, and this conversation's commands run on another machine.",
+                              "预览在这台电脑上运行，而这个对话的命令在另一台机器上运行。"), "other_machine")
     session_id, _execution, _call = current_owner()
     installs = install and bool(found.install)
     command, folder = run_command or (installs and found.installed_command) or found.command, folder or found.folder
     if not os.path.isdir(folder):
-        raise NotStarted(f"The folder {folder} does not exist.", "folder_missing", folder, zh=f"文件夹 {folder} 不存在。")
+        raise NotStarted(Both(f"The folder {folder} does not exist.", f"文件夹 {folder} 不存在。"), "folder_missing", folder)
     with _starting:
         store = ProcessStore()
         for record in _records(store, session_id):
@@ -570,9 +572,9 @@ def start(found: Found, *, run_command: str | None = None, folder: str | None = 
         if port and (_answers(port) or (found.auto_port is not False and _about_to_serve(port))):
             if found.auto_port is False:
                 raise NotStarted(
-                    f"Port {port} is in use by another program, and this configuration allows no other port.",
-                    "port_taken", str(port),
-                    zh=f"端口 {port} 正由另一个程序使用，而这项配置不允许使用其他端口。")
+                    Both(f"Port {port} is in use by another program, and this configuration allows no other port.",
+                         f"端口 {port} 已被其他程序占用，而这个配置不允许使用其他端口。"),
+                    "port_taken", str(port))
             # Most servers take PORT or move to the next free port themselves; the address they print says
             # which. The others are told in their own way, unless another command was approved than the one found.
             port = _free_port()
@@ -584,8 +586,8 @@ def start(found: Found, *, run_command: str | None = None, folder: str | None = 
         try:
             record = start_process(_in_turn(found.install, line) if installs else line, folder, store=store, env=env)
         except (OSError, ValueError, RuntimeError) as exc:
-            raise NotStarted(f"The command could not be started: {exc}", "command_failed", str(exc),
-                             zh=f"无法启动命令：{getattr(exc, 'zh', '') or exc}") from exc
+            raise NotStarted(Both(f"The command could not be started: {exc}", f"无法启动命令：{exc}"),
+                             "command_failed", str(exc)) from exc
         record = store.update(record["id"], background=True, title=f"Web preview: {found.name}"[:120],
                               **({} if report_exit else {"reported": True}),
                               preview={"name": found.name, "folder": folder, "port": port,
@@ -612,7 +614,7 @@ def wait(preview_id: str, seconds: float) -> dict[str, Any]:
     while True:
         record = store.get(preview_id)
         if record is None:
-            raise NotStarted("The preview's process record is gone.", zh="预览的进程记录已不存在。")
+            raise NotStarted(Both("The preview's process record is gone.", "预览的进程记录已不存在。"))
         state = describe(store, record)
         if state["status"] != "starting" or time.monotonic() >= deadline:
             return state

@@ -35,6 +35,8 @@ from .types import (
 )
 import logging
 
+from openprogram.host._platform.language import chinese_of
+
 _log = logging.getLogger(__name__)
 
 
@@ -303,7 +305,7 @@ class CredentialProvider:
                 if permanent:
                     from .selection import mark
                     mark(cred.provider_id, cred.id, "needs_login", message=str(e)[:200],
-                         message_zh=getattr(e, "zh", "")[:200])
+                         message_zh=chinese_of(e)[:200])
                 self.store.emit(AuthEvent(type=AuthEventType.REFRESH_FAILED,
                                            provider_id=cred.provider_id, credential_id=cred.id,
                                            detail={"error": str(e)[:200]}))
@@ -311,8 +313,8 @@ class CredentialProvider:
                     raise
                 message = str(e) or f"{type(e).__name__} while refreshing {cred.provider_id} sign-in"
                 if permanent:
-                    raise AuthNeedsReauthError(message, provider_id=cred.provider_id, zh=getattr(e, "zh", "")) from e
-                raise AuthRefreshError(message, provider_id=cred.provider_id, zh=getattr(e, "zh", "")) from e
+                    raise AuthNeedsReauthError(message, provider_id=cred.provider_id, zh=chinese_of(e)) from e
+                raise AuthRefreshError(message, provider_id=cred.provider_id, zh=chinese_of(e)) from e
 
             def _save(row: Credential) -> None:
                 row.payload = refreshed.payload

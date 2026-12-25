@@ -31,6 +31,7 @@ from fastapi import APIRouter, Request
 from starlette.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
 
+from openprogram.host._platform.language import Both, chinese_of, said, tr
 from openprogram.interfaces.server.rbac import (
     authorize_session_tenant,
     require_route_scope,
@@ -94,11 +95,15 @@ def _refused(refusal: dict) -> dict:
             **request_receipt_fields(refusal)}
 
 
+def _not_started(what: str, exc: BaseException) -> Both:
+    return Both(f"{what}: {type(exc).__name__}: {exc}", f"无法开始重试：{type(exc).__name__}: {chinese_of(exc) or exc}")
+
+
 def _deleted_fork(session_id: str) -> dict:
     from openprogram.interfaces.server import server as _srv
 
     _srv._remove_deleted_session_files(session_id)
-    return {"__error__": ("This conversation was deleted.", 410), "code": "session_deleted"}
+    return {"__error__": (Both("This conversation was deleted.", "这个对话已删除。"), 410), "code": "session_deleted"}
 
 
 def _fork_response(result: dict) -> JSONResponse:
@@ -107,7 +112,7 @@ def _fork_response(result: dict) -> JSONResponse:
         return JSONResponse(content=result)
     content = dict(result)
     msg, status = content.pop("__error__")
-    return JSONResponse(status_code=status, content={"error": msg, **content})
+    return JSONResponse(status_code=status, content={"error": said(msg), **content})
 
 
 def _fork_user_turn_and_run(
@@ -154,7 +159,7 @@ def _fork_user_turn_and_run(
     with _srv._sessions_lock:
         conv = _srv._sessions.get(session_id)
     if conv is None:
-        return {"__error__": ("unknown conv", 404)}
+        return {"__error__": (Both("unknown conv", "没有这个对话"), 404)}
     # Take the selected branch before anything of it is read or written:
     # forking mid-run would orphan the in-flight reply against a HEAD that is
     # about to move. A turn on another branch keeps running beside the retry.
@@ -197,7 +202,7 @@ def _fork_on(claim, conv: dict, session_id: str, pivot_id: str, new_content: str
             plan = plan_fork(rows_of_fork(_db_for_retry(), session_id, pivot_id), pivot_id, new_content,
                              authority=turn_authority)
         except ForkError as exc:
-            return {"__error__": (str(exc), exc.status)}
+            return {"__error__": (Both.of(exc), exc.status)}
         src_user, new_user, new_msg_id = plan.source, plan.message, plan.msg_id
         has_assistant_child = plan.new_branch and new_content is None
 
@@ -285,11 +290,11 @@ def _fork_on(claim, conv: dict, session_id: str, pivot_id: str, new_content: str
         if _srv._session_deleted(session_id):
             return _deleted_fork(session_id)
         if getattr(exc, "code", None) == "attachment_refused":
-            return {"__error__": (str(exc), 400)}
+            return {"__error__": (Both.of(exc), 400)}
         from openprogram.state import disk_room
         if disk_room.refused_write(exc):
-            return {"__error__": (disk_room.NOT_SENT, 507), "code": disk_room.CODE}
-        return {"__error__": (f"retry admission failed: {type(exc).__name__}: {exc}", 500)}
+            return {"__error__": (Both(disk_room.NOT_SENT, disk_room.NOT_SENT_ZH), 507), "code": disk_room.CODE}
+        return {"__error__": (_not_started("retry admission failed", exc), 500)}
 
     if _srv._session_deleted(session_id):
         # The deletion listed the work to stop before this was admitted.
@@ -300,7 +305,7 @@ def _fork_on(claim, conv: dict, session_id: str, pivot_id: str, new_content: str
         _srv._save_session(session_id)
     except BaseException as exc:
         adapter.fail_admission(admission, reason_code="user_persist_failed", failure_text=f"{type(exc).__name__}: {exc}")
-        return {"__error__": (f"retry persistence failed: {type(exc).__name__}: {exc}", 500)}
+        return {"__error__": (_not_started("retry persistence failed", exc), 500)}
 
     if plan.replaces:
         # The turn being retried left only an error. The new turn is written
@@ -317,7 +322,7 @@ def _fork_on(claim, conv: dict, session_id: str, pivot_id: str, new_content: str
         # The claim moves to the branch the new turn writes on: the one it left is free.
         start_turn(adapter, admission, claim, name="retried turn")
     except Exception as exc:
-        return {"__error__": (f"retry activation failed: {type(exc).__name__}: {exc}", 500)}
+        return {"__error__": (_not_started("retry activation failed", exc), 500)}
 
     return {
         "session_id": session_id,
@@ -392,8 +397,8 @@ def _rewind_plan(session_id: str, msg_id: str, mode: str, restore_observed: list
         "observed", "shell_gaps", "no_snapshots", "snapshot_limits", "beside",
         "code_available", "code_unavailable_reason", "checkpoint", "conflicts",
         "unavailable", "plan_hash", "plan_hashes", "idempotency_key", "user_text",
-        "attachments", "linked_impacts", "turns_reverted", "error", "error_code",
-    )}
+        "attachments", "linked_impacts", "turns_reverted", "error_code",
+    )} | {"error": said(plan["error"]) if plan.get("error") else plan.get("error")}
 
 
 def _with_reserved_run(session_id: str, action, *, scope: str = "branch",
@@ -437,9 +442,10 @@ def _apply_rewind(
         )
         if result.get("status") != "committed":
             if result.get("error") == "stale_plan":
-                return {"__error__": ("Files changed since you asked to rewind. Rewind again.", 409)}
+                return {"__error__": (Both("Files changed since you asked to rewind. Rewind again.",
+                                           "请求回退之后文件有变化，请重新回退。"), 409)}
             return {
-                "__error__": (result.get("error") or "Could not restore the files", 409),
+                "__error__": (result.get("error") or Both("Could not restore the files", "无法恢复文件"), 409),
                 "status": result.get("status"),
             }
         result["marks"] = list_rewind_marks(session_id)
@@ -567,7 +573,7 @@ async def post_chat_rewind(request: Request = None, body: dict = None):
         # A refusal names what runs (``kind``) and, for a rewind that
         # restores files, the branch in the way with the ids to stop it.
         return JSONResponse(content={
-            "error": message, "status": result.get("status"),
+            "error": said(message), "status": result.get("status"),
             **{key: result[key] for key in ("code", "kind", "blocking") if key in result},
         }, status_code=code)
     return JSONResponse(content={
@@ -601,7 +607,9 @@ async def _switch_response(request: Request | dict | None, body: dict | None, un
     )
     if "__error__" in result:
         message, code = result["__error__"]
-        return JSONResponse(content={"error": message}, status_code=code)
+        return JSONResponse(content={"error": said(message)}, status_code=code)
+    if result.get("error"):
+        result = {**result, "error": said(result["error"])}
     return JSONResponse(content=result, status_code=200 if result.get("status") == "committed" else 409)
 
 
@@ -647,9 +655,10 @@ async def post_chat_edit(request: Request = None, body: dict = None):
         or any(not isinstance(item, dict) or not isinstance(item.get("data"), str)
                or item.get("type") not in ("image", "document") for item in attachments)
     ):
-        return JSONResponse(content={"error": "Invalid attachment payload (maximum 20 files)"}, status_code=400)
+        return JSONResponse(content={"error": tr("Invalid attachment payload (maximum 20 files)",
+                                                 "附件无效（最多 20 个文件）")}, status_code=400)
     if not isinstance(new_content, str) or (not new_content.strip() and not attachments):
-        return JSONResponse(content={"error": "Message content or attachments required"}, status_code=400)
+        return JSONResponse(content={"error": tr("Message content or attachments required", "需要消息内容或附件")}, status_code=400)
     # File persistence and admission perform blocking disk IO. Keep the event
     # loop available for other sessions while this edit has its branch.
     return await _fork_once(body, session_id, pivot_id,
@@ -697,7 +706,7 @@ def _checkout(_srv, session_id: str, target_id: str, body: dict):
     # Validate target_id against the FULL DAG, not the current linear
     # chain — that's the whole point of checkout.
     if not db.message_exists(session_id, target_id):
-        return JSONResponse(content={"error": "unknown msg"}, status_code=404)
+        return JSONResponse(content={"error": tr("unknown msg", "没有这条消息")}, status_code=404)
     # Reject checkout to function-internal nodes — a node whose
     # ``caller`` is another call lives inside an Agent method's
     # execution subtree (LLM exec rows, nested code calls). Those are
@@ -719,7 +728,7 @@ def _checkout(_srv, session_id: str, target_id: str, body: dict):
         return JSONResponse(content={"error": "This version was withdrawn by Rewind; use Undo rewind to recover it."}, status_code=409)
     switched = _srv.switch_branch(session_id, target_id, branch_id=body.get("branch_id"))
     if not switched["ok"]:
-        return JSONResponse(content={"error": switched["error"], "code": switched["code"]}, status_code=409)
+        return JSONResponse(content={"error": said(switched["error"]), "code": switched["code"]}, status_code=409)
     _srv._save_session(session_id)
     return JSONResponse(content={
         "session_id": session_id,

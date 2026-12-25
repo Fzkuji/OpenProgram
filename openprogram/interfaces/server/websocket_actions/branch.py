@@ -6,6 +6,7 @@ import logging
 import json
 import uuid
 
+from openprogram.host._platform.language import Both, chinese_of, said, tr
 from openprogram.interfaces.server.websocket_actions.replies import request_reference
 from openprogram.state.store.session.conversation_work import run_for_conversation
 from openprogram.state.store.session.graph.branches import (  # noqa: F401
@@ -64,7 +65,7 @@ async def handle_checkout_branch(ws, cmd: dict):
     await ws.send_text(json.dumps({
         "type": "branch_checked_out",
         "data": {**request_reference(cmd, "checkout_branch"), "session_id": session_id, "head_msg_id": head_msg_id,
-                  "ok": ok, "error": err, "workspace_alignment": alignment,
+                  "ok": ok, "error": err and said(err), "workspace_alignment": alignment,
                   **({"active_branch_id": active_branch_id} if active_branch_id else {})},
     }, default=str))
 
@@ -76,9 +77,10 @@ def _checkout_branch(_s, cmd: dict, session_id: str, head_msg_id: str):
         from openprogram.runtime.context.session_database import default_db
         db = default_db()
         if head_msg_id in db.withdrawn(session_id):
-            err = "This version was withdrawn by Rewind; use Undo rewind to recover it."
+            err = Both("This version was withdrawn by Rewind; use Undo rewind to recover it.",
+                       "这个版本已被回退撤下；请用“撤销回退”恢复它。")
         elif not db.message_exists(session_id, head_msg_id):
-            err = f"unknown message {head_msg_id!r}"
+            err = Both(f"unknown message {head_msg_id!r}", f"没有消息 {head_msg_id!r}")
         else:
             alignment = {"status": "aligned", "decision": "shared_workspace"}
             from openprogram.runtime.conversation.rewinds.rewind_marks import forget_read_baselines
@@ -112,7 +114,7 @@ async def handle_resolve_workspace_alignment(ws, cmd: dict):
     if not session_id:
         error = "session_id is required"
     elif await run_for_conversation(session_id, _s._is_run_active, session_id):
-        error = _s.RUN_ACTIVE_ERROR
+        error = said(_s.RUN_ACTIVE_ERROR)
     elif decision == "keep_current_files":
         # Compatibility for an already-open client displaying the retired banner.
         alignment = {"status": "aligned", "decision": "shared_workspace"}
@@ -121,7 +123,8 @@ async def handle_resolve_workspace_alignment(ws, cmd: dict):
             session_id, workspace_alignment=alignment))
         ok = True
     elif decision == "restore_branch_code":
-        error = "Use Rewind to preview and confirm a file restore. Switching versions keeps current files."
+        error = tr("Use Rewind to preview and confirm a file restore. Switching versions keeps current files.",
+                   "请用“回退”预览并确认要恢复的文件。切换版本不会改变当前的文件。")
     else:
         error = "unknown workspace alignment decision"
     await ws.send_text(json.dumps({
@@ -310,7 +313,7 @@ async def handle_delete_branch(ws, cmd: dict):
         "type": "branch_deleted",
         "data": {**request_reference(cmd, "delete_branch"), "session_id": session_id, "head_msg_id": head_msg_id,
                   "ok": ok, "deleted": deleted,
-                  "new_head": new_head, "error": err,
+                  "new_head": new_head, "error": err and said(err),
                   **({key: refusal[key] for key in ("code", "kind", "branch_id", "blocking")
                       if key in refusal} if refusal else {})},
     }, default=str))
@@ -335,11 +338,12 @@ def _delete_held_branch(_s, session_id: str, head_msg_id: str, claim):
             new_head = next((lf["head_msg_id"] for lf in db.list_branches(session_id)
                              if lf["head_msg_id"] not in doomed), tail["fork"])
             if not _s._set_active_head(session_id, new_head):
-                raise RuntimeError("the branch changed while it was being deleted; try again")
+                raise RuntimeError(Both("the branch changed while it was being deleted; try again",
+                                        "分支在删除期间发生了变化，请重试"))
         deleted = db.delete_branch_tail(session_id, tail["start"])
         ok = True
     except Exception as e:
-        err = f"{type(e).__name__}: {e}"
+        err = Both(f"{type(e).__name__}: {e}", chinese_of(e))
     finally:
         claim.release()
     return ok, err, deleted, new_head
@@ -369,7 +373,7 @@ def _attach_branch(session_id: str, target_head: str, anchor_arg: str | None,
             "target_head_msg_id": target_head,
             "ok": False,
             "code": "run_active",
-            "error": _s.RUN_ACTIVE_ERROR,
+            "error": said(_s.RUN_ACTIVE_ERROR),
         }
 
     ok = False
@@ -607,10 +611,10 @@ def run_branch_session(session_id: str | None, msg_id: str | None,
                                 title=(title or "").strip() or None, forked=forked,
                                 **({"branch_id": branch_id} if branch_id is not None else {}))
     except BranchSessionError as e:
-        data.update(error=str(e), code=e.code)
+        data.update(error=said(e), code=e.code)
         return data
     except Exception as e:  # noqa: BLE001 — reported to the caller
-        data.update(error=f"{type(e).__name__}: {e}", code="internal")
+        data.update(error=f"{type(e).__name__}: {said(e)}", code="internal")
         return data
     data.update(ok=True, new_session_id=new_id)
     try:
