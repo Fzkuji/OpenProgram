@@ -41,7 +41,7 @@ test("naming the shown conversation again still closes a function's form", () =>
 });
 
 for (const [name, forget] of [["deleted", forgetSessionAndRefocus], ["unknown to the server", forgetMissingSession]]) {
-  test(`a conversation ${name} takes its branches and its side questions with it`, () => {
+  test(`a conversation ${name} takes its branches with it, and its side questions only when it was deleted`, () => {
     setBranchRows("one", [{ head_msg_id: "a" }], "a");
     setBranchRows("two", [{ head_msg_id: "b" }], "b");
     useSideQuestions.setState({ drafts: { one: "And why?", two: "How?" } });
@@ -49,6 +49,6 @@ for (const [name, forget] of [["deleted", forgetSessionAndRefocus], ["unknown to
     assert.deepEqual(Object.keys(useBranchLists.getState().lists), ["two"]);
     assert.deepEqual(currentBranchLists(), ["two"]);
     assert.deepEqual(branchRows("one"), []);
-    assert.deepEqual(useSideQuestions.getState().drafts, { two: "How?" });
+    assert.deepEqual(useSideQuestions.getState().drafts, name === "deleted" ? { two: "How?" } : { one: "And why?", two: "How?" });
   });
 }

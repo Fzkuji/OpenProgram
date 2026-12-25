@@ -45,6 +45,7 @@
 <tr><th scope="row">The window has no connection</th><td>Sent when the connection is back</td></tr>
 <tr><th scope="row">The terminal leaves it, or ends</th><td>Sent at once for a chat started there, also when the program gets a signal. Without an answer it says that the Worker deletes the chat later</td></tr>
 <tr><th scope="row">A <code translate="no">--print --private</code> call has written its output</th><td>Deleted by the Worker that ran the turn, or by the calling process when it ran the turn itself (<code translate="no">print_mode/print_private.py</code>). While the call waits it says that it has the chat open, also after a Worker restart</td></tr>
+<tr><th scope="row"><code translate="no">openprogram sessions delete</code></th><td>Deleted by the Worker, or by the calling process when none runs. Either way its traces and the chats started from it go too</td></tr>
 <tr><th scope="row">The Worker starts</th><td>Windows and terminals connect again and name what they show; those chats go on. The others are deleted 5 minutes after the start</td></tr>
 <tr><th scope="row">24 hours without a turn</th><td>Deleted, unless a turn is running or a window has it open</td></tr>
 <tr><th scope="row">On a touch phone</th><td>Its tab stays after Back. Projects lists it under Open private chats, where it is opened again or ended (<code translate="no">components/phone/phone-private-chats.tsx</code>)</td></tr>

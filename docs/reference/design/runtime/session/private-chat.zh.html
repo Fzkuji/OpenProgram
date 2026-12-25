@@ -45,6 +45,7 @@
 <tr><th scope="row">窗口没有连接</th><td>连接恢复后发送</td></tr>
 <tr><th scope="row">终端离开它，或退出</th><td>对在终端里新建的对话立即发送，程序收到信号时也发送。没有答复时说明 Worker 稍后会删除</td></tr>
 <tr><th scope="row"><code translate="no">--print --private</code> 调用写出了输出</th><td>由运行该轮次的 Worker 删除；轮次在调用进程里运行时由该进程删除（<code translate="no">print_mode/print_private.py</code>）。调用等待期间告知自己开着它，Worker 重启后也是如此</td></tr>
+<tr><th scope="row"><code translate="no">openprogram sessions delete</code></th><td>由 Worker 删除；没有 Worker 运行时由调用进程删除。两种情况下，它的痕迹和从它开始的对话都一起移除</td></tr>
 <tr><th scope="row">Worker 启动</th><td>窗口和终端重新连接并告知正在显示哪些，这些对话接着进行。其余的在启动 5 分钟后删除</td></tr>
 <tr><th scope="row">24 小时没有轮次</th><td>删除，有轮次在运行或有窗口开着它时除外</td></tr>
 <tr><th scope="row">触屏手机</th><td>返回后标签页仍在。项目页在“打开的私密对话”里列出它，可以重新打开或结束（<code translate="no">components/phone/phone-private-chats.tsx</code>）</td></tr>

@@ -189,6 +189,20 @@ def test_everything_of_a_deleted_conversation_goes_whoever_deleted_it(world, mon
     assert [row["session_id"] for row in session_aliases.list_all()] == ["kept"]
 
 
+def test_one_that_is_not_there_now_but_was_not_deleted_keeps_what_belongs_to_it(world, monkeypatch):
+    """The row of a conversation goes too while its folder is not found, and comes back with it."""
+    from openprogram.host import machines
+    from openprogram.runtime.agent_registry import session_aliases
+
+    removed: list[str] = []
+    monkeypatch.setattr(machines, "remove_instances", lambda *, conversation: removed.append(conversation))
+    world.create_session("chat", "main", title="chat")
+    session_aliases.attach(channel="wechat", account_id="a", peer_kind="direct", peer_id="p", agent_id="main", session_id="chat")
+    world.catalog.forget("chat")
+    deletion.after_deletion(world.catalog.changes(0).gone)
+    assert removed == [] and [row["session_id"] for row in session_aliases.list_all()] == ["chat"]
+
+
 def test_a_look_that_failed_is_told_by_the_next_one(world, monkeypatch):
     world.create_session("chat", "main", title="Trip")
 

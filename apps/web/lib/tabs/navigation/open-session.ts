@@ -113,15 +113,13 @@ export function reopenActiveSessionRoute(): boolean {
   return true;
 }
 
-/** What the page keeps beside the store for a conversation it shows. */
+/** What the page read of a conversation and keeps beside the store. */
 function forgetViews(sessionId: string): void {
   dropHistoryWindow(sessionId);
   forgetConversationDetails(sessionId);
   forgetBranchList(sessionId);
   forgetSessionGoal(sessionId);
   forgetSessionResearch(sessionId);
-  forgetSideQuestions(sessionId);
-  forgetComparisons(sessionId);
 }
 
 /** Drop a conversation that no longer exists from every tab and focus what
@@ -131,6 +129,9 @@ function forgetViews(sessionId: string): void {
 export function forgetSessionAndRefocus(sessionId: string): void {
   // The first whole read can still be in flight before a window or rows exist.
   forgetViews(sessionId);
+  // What the user asked and chose in it: no other place has that.
+  forgetSideQuestions(sessionId);
+  forgetComparisons(sessionId);
   // Before the store changes, so nothing queued is sent to it. The chat may
   // be missing from the loaded part of the list and still have state here.
   forgetQueuedSends([sessionId]);
@@ -163,7 +164,7 @@ function leaveSession(sessionId: string): void {
  *  is expected to be unknown until its first message, so it stays. */
 export function forgetMissingSession(sessionId: string): void {
   if (isDraftSession(sessionId)) return;
-  // Not a deletion: what the user typed for it stays.
+  // Not a deletion: what the user typed, asked and chose for it stays.
   parkQueuedSends(sessionId);
   forgetViews(sessionId);
   const store = useSessionStore.getState();

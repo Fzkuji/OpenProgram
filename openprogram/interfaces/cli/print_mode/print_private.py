@@ -37,7 +37,7 @@ def end(run) -> None:
         elif run.left_running:
             raise RuntimeError("its turn has not ended")
         else:
-            _here(run.session_id)
+            delete_here(run.session_id)
     except Exception as exc:  # noqa: BLE001 - the reply is already out
         _log.warning("private conversation %s was not deleted", run.session_id, exc_info=True)
         print(f"[warning] the deletion of the private conversation was not confirmed ({exc}). OpenProgram deletes it "
@@ -55,7 +55,8 @@ def _on_worker(session_id: str) -> None:
     _session_http(endpoint, "POST", "/api/sessions/delete", {"session_id": session_id}, target=session_id, timeout=30.0)
 
 
-def _here(session_id: str) -> None:
+def delete_here(session_id: str) -> None:
+    """Delete a private conversation without a Worker, with its traces and the conversations started from it."""
     from openprogram.interfaces.server.server_runtime import private_chats
     from openprogram.runtime.context.session_database import default_db
 
@@ -67,7 +68,7 @@ def _here(session_id: str) -> None:
     db.delete_session(session_id)
     private_chats.forget_traces(session_id, sessions)
     for child in children:
-        _here(child)
+        delete_here(child)
 
 
-__all__ = ["end", "session_fields"]
+__all__ = ["delete_here", "end", "session_fields"]

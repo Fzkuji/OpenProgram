@@ -17,6 +17,8 @@ from openprogram.state.store.session.conversation_work import run_for_conversati
 from openprogram.state.store.session.session_store.index import ROWS_TOPIC
 
 _log = logging.getLogger(__name__)
+#: The instances of one conversation are removed after those of another, however many are deleted at a time.
+_removing_instances = threading.Lock()
 
 
 async def delete_sessions(session_ids: Iterable[str]) -> dict[str, Exception | None]:
@@ -60,11 +62,15 @@ def _delete(session_id: str) -> list[str]:
 
 def after_deletion(session_ids: Sequence[str]) -> None:
     """Let go of everything in this Worker and beside it that belongs to deleted conversations; a second time does
-    nothing. It waits for locks, the App and Docker: run it on a thread of its own."""
+    nothing. It waits for locks, the App and Docker: run it on a thread of its own.
+
+    One without a delete mark keeps everything: its row is gone as long as its folder is not found.
+    """
     from openprogram.interfaces.server import server as _s
     from openprogram.operations.pull_request_repair import end_for_sessions
     from openprogram.runtime.agent_registry.session_aliases import detach_session
 
+    session_ids = [session_id for session_id in session_ids if _s._session_deleted(session_id)]
     each = (_s._cleanup_session_resources, detach_session, _close_browser_tabs, _remove_instances)
     for let_go, of in [(_end_shared_links, session_ids), (end_for_sessions, session_ids),
                        *((one, session_id) for one in each for session_id in session_ids)]:
@@ -96,7 +102,8 @@ def _close_browser_tabs(session_id: str) -> None:
 def _remove_instances(session_id: str) -> None:
     """Its own machine instances (a Docker container), found by label: also when this Worker never loaded it."""
     from openprogram.host.machines import remove_instances
-    remove_instances(conversation=session_id)
+    with _removing_instances:
+        remove_instances(conversation=session_id)
 
 
 __all__ = ["after_deletion", "delete_sessions"]
