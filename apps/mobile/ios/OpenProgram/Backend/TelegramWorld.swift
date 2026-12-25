@@ -108,6 +108,23 @@ final class TelegramWorld {
         }
     }
 
+    /// Why a reply failed: the computer's sentence, which ends the words of
+    /// the reply, and the raw error, which only the reply's page shows, folded.
+    struct ReplyFailure {
+        let text: String
+        let detail: String
+
+        /// `said` is nil for an error that has only its raw text, and for every one of a computer up to 1.16.1.
+        init(_ said: String?, detail: String) {
+            self.text = "⚠️ " + (said ?? (AppLanguage.isChinese ? Wire.unsaidFailure.messageZh : Wire.unsaidFailure.message))
+            self.detail = detail.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+
+        var block: [String: Any] {
+            return ["type": "failure", "text": self.text, "detail": self.detail]
+        }
+    }
+
     final class Chat {
         /// The computer it is on.
         let world: TelegramWorld
@@ -267,7 +284,7 @@ final class TelegramWorld {
             let isOut: Bool
 
             init?(_ item: [String: Any]?) {
-                guard let item, let text = (AppLanguage.isChinese ? item["text_zh"] as? String : nil) ?? item["text"] as? String, !text.isEmpty else {
+                guard let item, let text = AppLanguage.read(item, "text") else {
                     return nil
                 }
                 self.text = text
@@ -276,7 +293,7 @@ final class TelegramWorld {
         }
 
         /// Why a turn failed, shown while the computer has no reply for it.
-        var lastError: (turn: Int, text: String, date: Int32)?
+        var lastError: (turn: Int, failure: ReplyFailure, date: Int32)?
         /// What the last read gave beside the turns, for the page kept.
         var head: [String: Any] = [:]
 
@@ -2312,13 +2329,7 @@ final class TelegramWorld {
         guard let error = chat.lastError, error.turn == place, !rows.contains(where: { $0.role == "assistant" && !($0.content.isEmpty && $0.blocks.isEmpty) }) else {
             return rows
         }
-        return rows + [Row(id: "error", role: "assistant", kind: "assistant", content: Self.failure(error.text), date: error.date, blocks: [], running: false)]
-    }
-
-    /// Why a turn failed, as a reply says it.
-    private static func failure(_ detail: String) -> String {
-        let mark = "[error] "
-        return "⚠️ " + (detail.hasPrefix(mark) ? String(detail.dropFirst(mark.count)) : detail)
+        return rows + [Row(id: "error", role: "assistant", kind: "assistant", content: error.failure.text, date: error.date, blocks: [error.failure.block], running: false)]
     }
 
     /// A row as Telegram is given it. The passage a reply is at is in its draft
@@ -2348,14 +2359,15 @@ final class TelegramWorld {
             return item
         }
         var text = written.text
-        // The computer says why a reply failed beside what it says; where it has no sentence for it, the error is shown.
-        if row.role == "assistant", row.fields["status"] as? String == "error", let detail = row.fields["errorDetail"] as? String, !detail.isEmpty {
-            let said = row.fields[AppLanguage.isChinese ? "errorHeadlineZh" : "errorHeadline"] as? String
-            let failure = Self.failure(said ?? detail)
-            text = text.isEmpty ? failure : text + "\n\n" + failure
-            if shown.contains(where: { $0["type"] as? String == "text" }) {
-                shown.append(["type": "text", "text": failure])
+        // The computer says why a reply failed beside what it says.
+        if row.role == "assistant", row.fields["status"] as? String == "error" {
+            let failure = ReplyFailure(AppLanguage.read(row.fields, "errorHeadline"), detail: row.fields["errorDetail"] as? String ?? "")
+            // A page is made of the blocks, or of the words where no block has any.
+            if !text.isEmpty, !shown.contains(where: { $0["type"] as? String == "text" && ($0["text"] as? String)?.isEmpty == false }) {
+                shown.append(["type": "text", "text": text])
             }
+            shown.append(failure.block)
+            text = text.isEmpty ? failure.text : text + "\n\n" + failure.text
         }
         return Row(id: row.id, role: row.role, kind: kind, content: text, date: Int32((row.fields["timestamp"] as? Double) ?? 0), blocks: shown, running: runs && row.fields["status"] as? String != "paused", files: written.files, source: source)
     }
@@ -2514,7 +2526,7 @@ final class TelegramWorld {
         }
         self.requestByType(["action": "update_project", "project_id": project, "patch": ["same_as_choice": choice]], expecting: "project_updated") { data in
             let answer = data as? [String: Any]
-            completion(answer?["ok"] as? Bool == true ? nil : (answer?["error"] as? String) ?? "")
+            completion(answer?["ok"] as? Bool == true ? nil : answer.flatMap { AppLanguage.reason($0) } ?? "")
         }
     }
 
@@ -2948,20 +2960,10 @@ final class TelegramWorld {
         self.catalogue.changed?(.updates(.init(updates: [.updateServiceNotification(.init(flags: bits(0), inboxDate: nil, type: "MESSAGE_NOT_SENT", message: text, media: .messageMediaEmpty, entities: []))], users: [], chats: [], date: TelegramWorld.now, seq: 0)))
     }
 
-    /// `Wire.sendRefusals`, which is English.
-    private static let sendRefusalsInChinese = [
-        "forbidden": "消息未发送：这台手机没有在这个对话中发送消息的权限。",
-        "invalid_request": "消息未发送：电脑无法读取这条请求。",
-        "machine_unreachable": "消息未发送：保存这个对话的电脑没有连接。",
-        "ui_verification_active": "消息未发送：OpenProgram 正在检查更新，检查结束后请重新发送。",
-        "unknown_action": "消息未发送：电脑上的 OpenProgram 不接收消息。",
-        "worker_stopping": "消息未发送：OpenProgram 正在重启，重新连接后请再次发送。",
-    ]
-
     func reasonNotSent(code: String, detail: String) -> String {
         let zh = AppLanguage.isChinese
         if let refusal = Wire.sendRefusals[code] {
-            return (zh ? Self.sendRefusalsInChinese[code] : nil) ?? refusal.message
+            return zh ? refusal.messageZh : refusal.message
         }
         let reason: String
         switch code {
@@ -3674,12 +3676,12 @@ final class TelegramWorld {
             guard !self.hasInFlightSend(for: chat), data["code"] as? String != "run_active" else {
                 return
             }
-            let detail = ((data[AppLanguage.isChinese ? "error_headline_zh" : "error_headline"] as? String) ?? (data["content"] as? String) ?? (data["error"] as? String) ?? (data["message"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !detail.isEmpty, chat.total != nil else {
+            guard chat.total != nil else {
                 return
             }
+            let detail = ["error_detail", "content", "error", "message"].compactMap { data[$0] as? String }.first(where: { !$0.isEmpty }) ?? ""
             let turn = chat.live ?? max(0, chat.transcript.end - 1)
-            chat.lastError = (turn: turn, text: detail, date: TelegramWorld.now)
+            chat.lastError = (turn: turn, failure: ReplyFailure(AppLanguage.read(data, "error_headline"), detail: detail), date: TelegramWorld.now)
             if let rows = chat.turns[turn], turn >= chat.transcript.end {
                 chat.turns[turn] = self.withError(rows, at: turn, of: chat)
             } else {

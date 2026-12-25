@@ -358,8 +358,7 @@ final class ComputerConnection: NSObject, URLSessionWebSocketDelegate {
         guard let wsURL = components.url else {
             return
         }
-        var request = URLRequest(url: wsURL, timeoutInterval: ComputerReach.isLocal(target.base) ? 5 : 15)
-        request.setValue("Bearer \(target.token)", forHTTPHeaderField: "Authorization")
+        let request = ComputerReach.request(wsURL, token: target.token, timeout: ComputerReach.isLocal(target.base) ? 5 : 15)
         let socket = self.session.webSocketTask(with: request)
         socket.maximumMessageSize = 64 << 20
         self.socket = socket
@@ -586,8 +585,7 @@ final class ComputerConnection: NSObject, URLSessionWebSocketDelegate {
             completion(nil)
             return
         }
-        var request = URLRequest(url: url, timeoutInterval: 30)
-        request.setValue("Bearer \(target.token)", forHTTPHeaderField: "Authorization")
+        var request = ComputerReach.request(url, token: target.token, timeout: 30)
         request.setValue("bytes=\(offset)-\(offset + Int64(limit) - 1)", forHTTPHeaderField: "Range")
         let queue = self.queue
         ComputerReach.session.dataTask(with: request) { data, response, _ in
@@ -627,26 +625,19 @@ final class ComputerConnection: NSObject, URLSessionWebSocketDelegate {
     }
 
     private static func rawFile(projectId: String, path: String, at target: ComputerRoute?, completion: @escaping (Result<Data, Error>) -> Void) {
-        guard let target, var components = URLComponents(string: target.base + "/files/raw") else {
-            DispatchQueue.main.async {
-                completion(.failure(NSError(domain: "ComputerConnection", code: -1, userInfo: [NSLocalizedDescriptionKey: "Not connected"])))
-            }
-            return
-        }
-        components.queryItems = [
+        var components = target.flatMap { URLComponents(string: $0.base + "/files/raw") }
+        components?.queryItems = [
             URLQueryItem(name: "project_id", value: projectId),
             URLQueryItem(name: "path", value: path),
         ]
-        components.percentEncodedQuery = components.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
-        guard let url = components.url else {
+        components?.percentEncodedQuery = components?.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
+        guard let target, let url = components?.url else {
             DispatchQueue.main.async {
-                completion(.failure(NSError(domain: "ComputerConnection", code: -2, userInfo: [NSLocalizedDescriptionKey: "Invalid URL"])))
+                completion(.failure(NSError(domain: "ComputerConnection", code: -1, userInfo: [NSLocalizedDescriptionKey: Self.unreached])))
             }
             return
         }
-        var request = URLRequest(url: url, timeoutInterval: 30)
-        request.setValue("Bearer \(target.token)", forHTTPHeaderField: "Authorization")
-        ComputerReach.session.dataTask(with: request) { data, response, error in
+        ComputerReach.session.dataTask(with: ComputerReach.request(url, token: target.token, timeout: 30)) { data, response, error in
             if let error {
                 DispatchQueue.main.async {
                     completion(.failure(error))
@@ -666,23 +657,24 @@ final class ComputerConnection: NSObject, URLSessionWebSocketDelegate {
         }.resume()
     }
 
+    private static var unreached: String {
+        return AppLanguage.isChinese ? "没有连接到电脑。" : "Not connected to the computer."
+    }
+
     /// A file the computer makes for a call, with the name it gives it; nil with the reason when it makes none.
     func file(_ path: String, timeout: TimeInterval, completion: @escaping (Data?, String) -> Void) {
-        let zh = AppLanguage.isChinese
         self.reach { [weak self] target in
             guard let self, let target, let url = URL(string: target.base + path) else {
-                completion(nil, zh ? "没有连接到电脑。" : "Not connected to the computer.")
+                completion(nil, Self.unreached)
                 return
             }
-            self.file(at: url, token: target.token, timeout: timeout, zh: zh, completion: completion)
+            self.file(at: url, token: target.token, timeout: timeout, completion: completion)
         }
     }
 
-    private func file(at url: URL, token: String, timeout: TimeInterval, zh: Bool, completion: @escaping (Data?, String) -> Void) {
-        var request = URLRequest(url: url, timeoutInterval: timeout)
-        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+    private func file(at url: URL, token: String, timeout: TimeInterval, completion: @escaping (Data?, String) -> Void) {
         let queue = self.queue
-        ComputerReach.session.dataTask(with: request) { data, response, error in
+        ComputerReach.session.dataTask(with: ComputerReach.request(url, token: token, timeout: timeout)) { data, response, error in
             let http = response as? HTTPURLResponse
             let content = http.map { (200 ..< 300).contains($0.statusCode) } == true ? data : nil
             var said = error?.localizedDescription ?? "HTTP \(http?.statusCode ?? 0)"
@@ -690,7 +682,7 @@ final class ComputerConnection: NSObject, URLSessionWebSocketDelegate {
                 let named = (http?.value(forHTTPHeaderField: "Content-Disposition") ?? "").components(separatedBy: "filename*=UTF-8''")
                 said = named.count > 1 ? (named[1].components(separatedBy: ";")[0].removingPercentEncoding ?? "").replacingOccurrences(of: "/", with: " ") : ""
             } else if let reply = data.flatMap({ try? JSONSerialization.jsonObject(with: $0) }) as? [String: Any] {
-                said = (zh ? reply["message_zh"] as? String : nil) ?? reply["error"] as? String ?? reply["detail"] as? String ?? said
+                said = AppLanguage.reason(reply) ?? said
             }
             let answer = said
             queue.async {
@@ -711,8 +703,7 @@ final class ComputerConnection: NSObject, URLSessionWebSocketDelegate {
             completion(nil)
             return
         }
-        var request = URLRequest(url: url, timeoutInterval: timeout)
-        request.setValue("Bearer \(target.token)", forHTTPHeaderField: "Authorization")
+        var request = ComputerReach.request(url, token: target.token, timeout: timeout)
         if let body {
             request.httpMethod = "POST"
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")

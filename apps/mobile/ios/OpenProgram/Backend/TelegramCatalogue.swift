@@ -207,6 +207,15 @@ final class TelegramCatalogue {
         }
     }
 
+    /// The app is read in another language now. A connection names it when it
+    /// is opened: each that was opened, or is being opened, is told.
+    func languageChanged() {
+        for world in self.worlds where !world.isDemo {
+            world.connection.send(["action": "client_language", "language": AppLanguage.name])
+        }
+        self.remark()
+    }
+
     /// A computer's state, with what the phone kept of it.
     @discardableResult
     func add(_ computer: Computer) -> TelegramWorld {

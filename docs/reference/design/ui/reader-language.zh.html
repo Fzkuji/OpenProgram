@@ -10,7 +10,8 @@
 <tbody>
 <tr><th scope="row">网页、桌面 App</th><td>Cookie <code translate="no">agentic_locale</code>，由页头脚本在每次加载时写入，切换语言时更新；WebSocket 第一帧的 <code translate="no">language</code>，切换后的 <code translate="no">client_language</code></td></tr>
 <tr><th scope="row">终端界面</th><td>每个请求和 WebSocket 握手的 <code translate="no">Accept-Language</code>；切换后第一条命令的 <code translate="no">language</code></td></tr>
-<tr><th scope="row">手机 App、任意 HTTP 客户端</th><td><code translate="no">Accept-Language</code></td></tr>
+<tr><th scope="row">手机 App</th><td>每个请求和 WebSocket 握手都带 <code translate="no">Accept-Language</code>，值是 App 设置的语言（<code translate="no">ComputerReach.request</code>）；更改语言后发送 <code translate="no">client_language</code></td></tr>
+<tr><th scope="row">其他 HTTP 客户端</th><td><code translate="no">Accept-Language</code></td></tr>
 <tr><th scope="row">命令行</th><td>启动时确定一次：标准输出不是能显示中文的终端，或要求输出 JSON 时使用英文；否则依次看 <code translate="no">OPENPROGRAM_LANG</code>、设置 <code translate="no">interface.language</code>、系统语言</td></tr>
 <tr><th scope="row">聊天渠道</th><td>消息的文字。命令或一两个词沿用该聊天最近的语言；重启后由会话标题判断；再其次使用设置</td></tr>
 <tr><th scope="row">另一台电脑</th><td>随请求转发的同一请求头或字段</td></tr>
@@ -100,4 +101,3 @@
 
 <h2>实现状态</h2>
 <p>已按上述设计实现。客户端代码中抛出的错误不在检查范围内，其中一些会以英文显示。只有英文的部分：日志、给模型的文字、JSON、纯文本聊天、<code translate="no">openprogram setup</code>，以及<a href="../../../interfaces/cli.zh.html#language">命令行页面</a>没有列出的命令的回答。</p>
-<p>尚未实现：手机 App 仍用 <code translate="no">TelegramWorld.swift</code> 中自己的中文对照表显示被拒绝的消息，没有使用生成的 <code translate="no">messageZh</code>。</p>

@@ -22,15 +22,15 @@ enum SecureFormAlert {
             }
         }
         if let reason = form.reason {
-            lines.append(zh ? "agent 给出的原因：\(reason)" : "The agent's reason: \(reason)")
+            lines.append(zh ? "Agent 给出的原因：\(reason)" : "The agent's reason: \(reason)")
         }
         if form.local == true {
-            lines.append(zh ? "这个页面由电脑上的程序提供，不是网站。你输入的内容会交给该程序，即使它是 agent 启动的。" : "A program on the computer serves this page, not a website. It gets what you enter, also if the agent started it.")
+            lines.append(zh ? "这个页面由电脑上的程序提供，不是网站。你输入的内容会交给该程序，即使它是 Agent 启动的。" : "A program on the computer serves this page, not a website. It gets what you enter, also if the agent started it.")
         }
         if form.insecure == true {
             lines.append(zh ? "这个页面没有加密（http），同一网络中的其他人可能读到你输入的内容。" : "This page is not encrypted (http). Others on the network can read what you enter.")
         }
-        lines.append(zh ? "内容只会填入这里，agent 和本对话都不会得到它，也不会保存。" : "It goes only there. The agent and this conversation do not get it, and it is not saved.")
+        lines.append(zh ? "内容只会填入这里，Agent 和本对话都不会得到它，也不会保存。" : "It goes only there. The agent and this conversation do not get it, and it is not saved.")
         let site = form.site ?? ""
         let title: String
         if command {

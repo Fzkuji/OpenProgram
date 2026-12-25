@@ -74,7 +74,7 @@
 <tr><th scope="row"><code translate="no">runtime/agent/loop/driver.py</code></th><td>Agent boundary; sets <code translate="no">error_reason</code>, <code translate="no">error_retryable</code>, <code translate="no">error_retry_after_s</code> on the message. A refusal the provider states outright (no credit or quota, a rejected or expired sign-in, a plan or region it does not serve) is logged as one warning line with the provider and the reason; any other failure keeps its traceback on stderr</td></tr>
 <tr><th scope="row"><code translate="no">runtime/conversation/turn_runtime/error_path.py</code></th><td>Chat turn; classifies, stores <code translate="no">error_metadata</code>, fills <code translate="no">TurnResult</code></td></tr>
 <tr><th scope="row"><code translate="no">interfaces/server/transcript/rows.py</code></th><td>Projects the fields from a stored message, with <code translate="no">errorHeadline</code> and <code translate="no">errorHeadlineZh</code></td></tr>
-<tr><th scope="row">Phone App</th><td>Draws the sentence, and the raw text only where there is none</td></tr>
+<tr><th scope="row">Phone App</th><td>Draws the sentence, or the general line where there is none, and the raw text folded as its details. The general line is generated from <code translate="no">UNSAID</code> of <code translate="no">failure_text.py</code></td></tr>
 <tr><th scope="row">Web, terminal</th><td>Draw the row: the sentence, the raw text below. The web page hides the raw text of a rejected tool definition where it stands in the reply as well</td></tr>
 <tr><th scope="row">Chat channels, <code translate="no">openprogram -p</code> in a terminal</th><td>Say the sentence in the language of the person</td></tr>
 </tbody>

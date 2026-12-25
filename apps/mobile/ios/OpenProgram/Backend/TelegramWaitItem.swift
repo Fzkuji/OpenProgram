@@ -52,7 +52,7 @@ final class TelegramWaitItem {
     var tool: String?
     /// What the tool is given, as the lines its message shows.
     let asked: [TelegramApproval.Field]
-    private let toolTitle: String
+    private let approvalTitle: String
     var riskLevel: String?
     var reason: String?
     var writeRoot: String?
@@ -91,16 +91,15 @@ final class TelegramWaitItem {
         self.waitGeneration = (dict["wait_generation"] as? Int) ?? 0
         self.expectedVersion = (dict["expected_version"] as? Int) ?? 0
         self.allowedScopes = (dict["allowed_scopes"] as? [String]) ?? ["once"]
-        // A computer words an approval in both languages.
-        let zh = Self.isChinese
-        self.prompt = (zh ? dict["prompt_zh"] as? String : nil) ?? (dict["prompt"] as? String) ?? ""
+        self.prompt = AppLanguage.read(dict, "prompt") ?? ""
         self.detail = (dict["detail"] as? String) ?? ""
         self.tool = dict["tool"] as? String
-        let approval = TelegramApproval(tool: self.tool, args: dict["args"])
-        self.toolTitle = approval.title
+        // A computer words an approval in both languages; one up to 1.16.1 gives its cards an English line alone.
+        let approval = TelegramApproval(tool: self.tool, args: dict["args"], question: dict["prompt_zh"] is String ? self.prompt : "")
+        self.approvalTitle = approval.title
         self.asked = approval.fields
         self.riskLevel = dict["risk_level"] as? String
-        self.reason = (zh ? dict["reason_zh"] as? String : nil) ?? dict["reason"] as? String
+        self.reason = AppLanguage.read(dict, "reason")
         self.writeRoot = dict["write_root"] as? String
         self.askedBy = dict["asked_by"] as? String
         self.steps = Self.steps(of: dict, kind: (dict["kind"] as? String) ?? "question")
@@ -326,7 +325,7 @@ final class TelegramWaitItem {
         case "secure_input_not_text":
             reason = zh ? "每一项只能是一行文字" : "an entry is one line of text"
         case "secure_input_busy":
-            reason = zh ? "agent 正在操作这个页面，请稍后再试" : "the agent is using this page right now, try again in a moment"
+            reason = zh ? "Agent 正在操作这个页面，请稍后再试" : "the agent is using this page right now, try again in a moment"
         case "secure_input_moved_on":
             reason = zh ? "提问之后页面或命令已经变化，没有填入任何内容" : "the page or the command has changed since the question, so nothing was filled in"
         case "secure_input_failed":
@@ -355,7 +354,7 @@ final class TelegramWaitItem {
         case "once":
             return zh ? "允许一次" : "Allow Once"
         case "session":
-            return zh ? "本对话允许" : "Allow for Chat"
+            return zh ? "允许此对话" : "Allow for Chat"
         case "always":
             return zh ? "始终允许" : "Always Allow"
         default:
@@ -487,7 +486,7 @@ final class TelegramWaitItem {
     /// What is allowed is shown as it is: read as Markdown, a command could
     /// hide a part of itself.
     private func describeApproval(in content: inout Content, zh: Bool) {
-        content.parts.append(.title(self.toolTitle))
+        content.parts.append(.title(self.approvalTitle))
         if let askedBy = self.askedBy, !askedBy.isEmpty {
             content.parts.append(.text(zh ? "来自：\(askedBy)" : "From: \(askedBy)"))
         }
@@ -537,7 +536,11 @@ final class TelegramWaitItem {
     /// The lines of what is asked for, without a reason that is said already.
     private var unsaid: [TelegramApproval.Field] {
         let said = self.approvalWords
-        return self.asked.filter { !($0.isReason && said.contains($0.value)) }
+        return self.asked.filter { field in
+            // The computer's reason can hold that of the call among others.
+            let words = field.value.trimmingCharacters(in: .whitespacesAndNewlines)
+            return !field.isReason || !said.contains(where: { $0.contains(words) })
+        }
     }
 
     private func offerApproval(in content: inout Content, zh: Bool) {
@@ -606,7 +609,7 @@ final class TelegramWaitItem {
         let name = "opw:\(self.id)"
         let decline = Content.Button(title: zh ? "拒绝回答" : "Decline", payload: "\(name):decline")
         if self.secureForm != nil {
-            content.parts.append(.hint(zh ? "请用下面的按钮填写。发到聊天里的文字会交给 agent。" : "Use the button below. Text sent to the chat goes to the agent."))
+            content.parts.append(.hint(zh ? "请用下面的按钮填写。发到聊天里的文字会交给 Agent。" : "Use the button below. Text sent to the chat goes to the agent."))
             content.rows.append([Content.Button(title: zh ? "填写" : "Fill In", payload: "\(name):form")])
             content.rows.append([decline])
             return
