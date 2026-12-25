@@ -491,8 +491,11 @@ export function loadSessionData(data: LegacyConv): void {
   if (!isDraftSession(id)) {
     const held = useSessionStore.getState().conversations[id];
     const row: Record<string, unknown> = { ...held, id };
-    for (const given of [data.summary as Record<string, unknown> | null | undefined, data]) {
-      for (const [field, value] of Object.entries(given ?? {})) if (value !== undefined) row[field] = value;
+    // `summary` is the row as the list has it: only it knows that the conversation waits for the person.
+    // The conversation's own fields stand where it says nothing, or an older linked computer sends none.
+    for (const [field, value] of Object.entries(data)) if (value !== undefined) row[field] = value;
+    for (const [field, value] of Object.entries((data.summary as object | null | undefined) ?? {})) {
+      if (value !== undefined && value !== null) row[field] = value;
     }
     // The computer that keeps the chat answers, with its own id of the project;
     // the row of the list has the id the project has here.

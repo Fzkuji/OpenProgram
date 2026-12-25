@@ -125,7 +125,7 @@ export function TasksInbox({
         {items.length === 0 ? (
           <ManageEmptyState
             icon={<InboxIcon size={20} />}
-            title={text("Nothing waiting", "没有等你处理的事")}
+            title={text("Nothing waiting", "没有需要你处理的事")}
             description={text(
               "Decisions and findings from always-on Agents and scheduled tasks show up here until you deal with them.",
               "常驻 Agent 和定时任务要你决定的事和新发现会列在这里，处理完或看过就消失。",

@@ -48,7 +48,7 @@ def _rows(port: int | None) -> list[tuple[str, str]]:
     if source.live:
         running, attention = source.data["totals"]["running"], source.data["totals"]["attention"]
         now = [tr(f"{running} running", f"{running} 个正在运行")] if running else []
-        now += [tr(f"{attention} need{'s' if attention == 1 else ''} you", f"{attention} 个等待你处理")] if attention else []
+        now += [tr(f"{attention} need{'s' if attention == 1 else ''} you", f"{attention} 个需要你处理")] if attention else []
         rows.append((tr("Now", "当前"), tr(", ", "，").join(now) or tr("nothing is running", "没有正在运行的对话")))
         machines = source.data.get("machines")
         if machines:

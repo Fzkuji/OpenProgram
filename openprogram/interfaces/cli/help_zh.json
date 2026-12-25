@@ -669,7 +669,7 @@
 "One-shot prompt; send, print reply, exit. '-' or no value reads the prompt from stdin; text with piped stdin appends it as a <stdin> block": "单次提示词：发送、打印回复后退出。'-' 或不带值时从标准输入读取提示词；同时给出文字和管道输入时，标准输入作为 <stdin> 块追加在后面",
 "Only conversations active in the last DAYS days": "只导入最近 DAYS 天内有活动的对话",
 "Only conversations that run now": "只列正在运行的对话",
-"Only conversations that wait for you or failed unseen": "只列等待你处理或失败后还没看过的对话",
+"Only conversations that wait for you or failed unseen": "只列需要你处理或失败后还没看过的对话",
 "Only events after this sequence number": "仅显示此序号之后的事件",
 "Only files with these names, for example '*.pdf, *.docx'": "只匹配这些文件名，例如 '*.pdf, *.docx'",
 "Only from these senders (words separated by commas)": "只匹配这些发送者（词语用逗号分隔）",

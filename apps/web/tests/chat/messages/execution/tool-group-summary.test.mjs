@@ -224,7 +224,7 @@ test('spawned agents say where they stand, in place of a separate card', () => {
   assert.equal(one('cancelled'), 'Ran sub-agent scout · cancelled');
   assert.equal(
     summarizeToolGroup([], { text: zh, spawnNames: ['scout'], spawnStates: ['completed'] }).label,
-    '运行了子代理 scout · 已完成');
+    '运行了子 Agent scout · 已完成');
   assert.equal(
     summarizeToolGroup([], { text: en, spawnNames: ['A', 'B', 'C'], spawnStates: ['completed', 'completed', 'running'] }).label,
     'Ran 3 sub-agents · 2 done, 1 running');

@@ -827,7 +827,7 @@
   "Only check; don't apply any update.": "只检查，不应用更新。",
   "Only conversations active in the last DAYS days": "只导入最近 DAYS 天内有活动的对话",
   "Only conversations that run now": "只列正在运行的对话",
-  "Only conversations that wait for you or failed unseen": "只列等待你处理或失败后还没看过的对话",
+  "Only conversations that wait for you or failed unseen": "只列需要你处理或失败后还没看过的对话",
   "Only events after this sequence number": "仅显示此序号之后的事件",
   "Only matters when you use Anthropic models. Between messages, Anthropic can keep your conversation ready so the next message costs less. 5 minutes suits back-and-forth chats. 1 hour costs more up front and is worth it if you often return to a conversation after a break of more than five minutes.": "只在使用 Anthropic 模型时有用。两条消息之间，Anthropic 可以把对话保留备用，下一条消息就更便宜。5 分钟适合连续来回的对话。1 小时前期花费更高，如果你常隔五分钟以上才回到对话，就值得开。",
   "Only report whether a stable update is available.": "只报告是否有稳定版更新。",

@@ -600,6 +600,8 @@ export function useWsEvents(ctx: WsEventsCtx) {
       if (c.listOpen) {
         c.setConversations((list) => applyListFrame(list, ev));
         if (ev.type === 'sessions_list' && ev.broadcast) refreshConversations(client);
+        // These frames speak of one branch only: the Worker says which conversations still have a run on any.
+        if (/^(?:branch_running_task|(?:branch_)?running_task_clear)$/.test(ev.type)) client.send({ action: 'get_running_sessions' });
       }
       const markSessionLive = (convId?: string) => {
         if (!convId) return;
