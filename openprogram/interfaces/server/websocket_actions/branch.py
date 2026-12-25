@@ -93,10 +93,6 @@ def _checkout_branch(_s, cmd: dict, session_id: str, head_msg_id: str):
             if ok:
                 active_branch_id = switched["active_branch_id"]
                 forget_read_baselines(session_id)
-                # A different branch is a different context. The last
-                # measurement belonged to the branch we just left, so
-                # re-estimate against the new one.
-                _s.refresh_context_stats(session_id)
             else:
                 alignment = None
                 err = switched["error"]
@@ -341,7 +337,6 @@ def _delete_held_branch(_s, session_id: str, head_msg_id: str, claim):
             if not _s._set_active_head(session_id, new_head):
                 raise RuntimeError("the branch changed while it was being deleted; try again")
         deleted = db.delete_branch_tail(session_id, tail["start"])
-        _s.refresh_context_stats(session_id)
         ok = True
     except Exception as e:
         err = f"{type(e).__name__}: {e}"

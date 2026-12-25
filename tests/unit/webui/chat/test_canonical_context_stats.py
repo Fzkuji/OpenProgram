@@ -1,10 +1,6 @@
 from __future__ import annotations
 
-from types import SimpleNamespace
-
-from openprogram.interfaces.server.websocket_actions.chat import (
-    _record_canonical_context_stats, _record_context_usage,
-)
+from openprogram.interfaces.server.websocket_actions.chat import _record_context_usage
 
 
 def test_canonical_ws_turn_publishes_measured_context_and_saves(monkeypatch):
@@ -20,10 +16,9 @@ def test_canonical_ws_turn_publishes_measured_context_and_saves(monkeypatch):
                         sent.append((_sid, _mid, chat_runtime)))
     monkeypatch.setattr(srv, "_save_session", saved.append)
     try:
-        _record_canonical_context_stats(sid, "user-id", conv, SimpleNamespace(
-            usage={"input_tokens": 250, "cache_read_tokens": 750,
-                   "output_tokens": 50, "context_tokens": 1000},
-        ))
+        _record_context_usage(sid, "user-id", conv, {
+            "input_tokens": 250, "cache_read_tokens": 750, "output_tokens": 50, "context_tokens": 1000,
+        }, turn_ended=True)
         assert sent[0][:2] == (sid, "user-id")
         assert sent[0][2].last_usage["context_tokens"] == 1000
         assert sent[0][2].running_turn is False

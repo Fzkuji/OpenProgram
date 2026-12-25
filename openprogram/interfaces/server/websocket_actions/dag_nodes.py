@@ -16,7 +16,7 @@ The same ``idempotency_key`` again deletes nothing more and gets the first answe
 
 The store does the splice and keeps what undoes it for a day
 (``session_store/node_deletion.py``); this layer only refuses while a
-turn runs and measures the context again. The transcript publisher tells
+turn runs. The transcript publisher tells
 every open view its window went stale, so transcript and graph both redraw.
 """
 from __future__ import annotations
@@ -28,17 +28,14 @@ from openprogram.state.store.session.conversation_work import run_for_conversati
 
 
 def _apply(session_id: str, op) -> dict:
-    """Run ``op`` and measure the changed context again."""
-    from openprogram.interfaces.server import server as _s
+    """Run ``op`` and name the other conversations that hold a copy."""
     from openprogram.runtime.context.session_database import default_db
 
     db = default_db()
     journal = op(session_id)
     copies = [{"session_id": other, "title": (db.get_session_meta(other) or {}).get("title") or ""}
               for other in journal.get("copies") or ()]
-    journal = {**journal, "copies": [copy for copy in copies if db.is_created(copy["session_id"])]}
-    _s.refresh_context_stats(session_id)
-    return journal
+    return {**journal, "copies": [copy for copy in copies if db.is_created(copy["session_id"])]}
 
 
 async def _run(ws, cmd: dict, reply_type: str, op, node_ids=None) -> None:

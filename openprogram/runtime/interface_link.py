@@ -36,6 +36,9 @@ class InterfaceLink(Protocol):
     def refresh_context_stats(self, session_id: str, msg_id: str = "") -> None:
         """Re-estimate and send the context ring after the graph moved."""
 
+    def context_used(self, session_id: str, branch_id: str, usage: dict, **report: Any) -> None:
+        """Keep what a turn on ``branch_id`` reports of its requests' size."""
+
     def branches_changed(self, session_id: str) -> None:
         """Send the session's current branch list to every client."""
 
@@ -90,6 +93,15 @@ def broadcast_chat_response(session_id: str, msg_id: str, response: dict) -> Non
 def refresh_context_stats(session_id: str, msg_id: str = "") -> None:
     if _link is not None:
         _link.refresh_context_stats(session_id, msg_id)
+
+
+def context_used(session_id: str, branch_id: str, usage: dict, *, msg_id: str = "", model: str | None = None,
+                 context_window: int | None = None, ended: bool = False) -> None:
+    """A turn that writes on ``branch_id`` measured a request (``usage``), answered by
+    ``model`` in its ``context_window``. ``ended``: the usage of the whole turn, at its end."""
+    if _link is not None:
+        _link.context_used(session_id, branch_id, usage, msg_id=msg_id, model=model,
+                           context_window=context_window, ended=ended)
 
 
 def branches_changed(session_id: str) -> None:

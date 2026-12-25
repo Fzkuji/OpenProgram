@@ -442,8 +442,6 @@ def _apply_rewind(
                 "__error__": (result.get("error") or "Could not restore the files", 409),
                 "status": result.get("status"),
             }
-        if result.get("head_changed"):
-            _srv.refresh_context_stats(session_id)
         result["marks"] = list_rewind_marks(session_id)
         return result
 
@@ -459,12 +457,9 @@ def _switch_rewind(session_id: str, edge_id, expected_head_id, undo: bool) -> di
     from openprogram.runtime.conversation.rewinds.rewind_marks import redo_rewind, undo_rewind
 
     def apply() -> dict:
-        result = (undo_rewind if undo else redo_rewind)(
+        return (undo_rewind if undo else redo_rewind)(
             session_id, edge_id=edge_id, expected_head_id=expected_head_id,
         )
-        if result.get("head_changed"):
-            _srv.refresh_context_stats(session_id)
-        return result
 
     return _with_reserved_run(session_id, apply)
 
@@ -726,10 +721,6 @@ def _checkout(_srv, session_id: str, target_id: str, body: dict):
     if not switched["ok"]:
         return JSONResponse(content={"error": switched["error"], "code": switched["code"]}, status_code=409)
     _srv._save_session(session_id)
-    # HEAD moved to another chain, so the context the next request carries
-    # is a different set of nodes — re-estimate rather than keep showing the
-    # measurement taken on the branch we left.
-    _srv.refresh_context_stats(session_id)
     return JSONResponse(content={
         "session_id": session_id,
         "head_id": target_id,

@@ -126,9 +126,6 @@ async def handle_rewind(ws, cmd: dict):
                 },
             }))
             return
-        # The transaction moves HEAD only after every file action verifies.
-        if result.get("head_changed"):
-            await asyncio.to_thread(_s.refresh_context_stats, session_id)
         await ws.send_text(json.dumps({
             "type": "rewind_result",
             "data": {**result, "session_id": session_id},

@@ -138,6 +138,8 @@ def at_head(session_id: str, head_id: Optional[str], *, db=None) -> Optional[dic
         breakdown["history_by_turn"] = costs.by_turn
     window = int(breakdown.get("context_window") or 0)
     used = int(breakdown.get("input_used") or 0) + tokens
+    if breakdown.get("total_used"):  # what was shown for the stored head
+        breakdown["total_used"] = int(breakdown["total_used"]) + tokens
     breakdown.update({
         "messages": int(breakdown.get("messages") or 0) + tokens,
         "input_used": used,

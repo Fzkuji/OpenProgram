@@ -10,12 +10,7 @@ import asyncio
 from dataclasses import dataclass
 from typing import Any, Callable
 
-from .context_usage import _record_canonical_context_stats
-
 _log = logging.getLogger(__name__)
-
-# Turn failures keep logging under the ``chat`` action's own module.
-_TURN_LOGGER = f"{__package__}.turn"
 
 
 @dataclass
@@ -73,25 +68,11 @@ def _launch(_s, turn: _AdmittedTurn) -> None:
     """Tell every client that the turn runs, then start it."""
     from openprogram.runtime.conversation.turn_admission.start_turn import start_turn
 
-    def last_work(activated: Any, _error: Exception | None) -> None:
-        # Context stats are the selected branch's, shown on its mirror. They are
-        # a derived projection; a failure here does not change the turn's outcome.
-        if activated is not None and _on_selected_branch(_s, turn):
-            try:
-                _record_canonical_context_stats(turn.session_id, turn.msg_id, turn.conv, activated[1])
-            except Exception:
-                logging.getLogger(_TURN_LOGGER).exception(
-                    "failed to record context stats for %s", turn.session_id)
-        _release_surface(turn)
-
     try:
-        start_turn(turn.adapter, turn.admission, turn.claim, name="chat turn", last_work=last_work)
+        start_turn(turn.adapter, turn.admission, turn.claim, name="chat turn",
+                   last_work=lambda _activated, _error: _release_surface(turn))
     except BaseException:
         _release_surface(turn)
         raise
     if not turn.side_branch_id:
         _unarchive(_s, turn.session_id)
-
-
-def _on_selected_branch(_s, turn: _AdmittedTurn) -> bool:
-    return not turn.side_branch_id and _s._selected_branch(turn.session_id) in (None, turn.claim.branch_id)
