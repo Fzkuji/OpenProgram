@@ -17,7 +17,7 @@ import orjson
 import pytest
 
 from openprogram.host._platform import json_codec
-from openprogram.host._platform.json_codec import dumps, dumps_text, loads
+from openprogram.host._platform.json_codec import dumps, dumps_text, loads, members
 
 ROOT = Path(__file__).resolve().parents[3]
 
@@ -151,6 +151,23 @@ def test_bytes_that_are_not_utf8(library) -> None:
 def test_a_damaged_text_raises_value_error(library, raw) -> None:
     with pytest.raises(ValueError):
         loads(raw)
+
+
+@pytest.mark.parametrize("text", [
+    "{}", " { } ", '{"a": 1}', ' {"a" :1 ,\n"b":[{"c":"}"}], "a":123456789012345678901234, "\\u00e9": NaN}\n', '{"\\ud83d": "\U0001f600"}'])
+def test_members_are_what_loads_gives(text) -> None:
+    for raw in (text, text.encode(), b"\xef\xbb\xbf" + text.encode()):
+        assert repr(dict(members(raw))) == repr(loads(raw))
+
+
+def test_an_object_that_is_not_whole_raises_value_error() -> None:
+    whole = '{"a":{"x":[1]},"b":"2"}'
+    damaged = [whole[:end] for end in range(len(whole))]
+    damaged += [whole + "x", "[]", '"a"', '{"a":1,}', "{,}", "{1:2}", '{"a" 1}', '{"a":1 "b":2}', '{"a":' + "[" * 200_000, b"\xff"]
+    for raw in damaged:
+        with pytest.raises(ValueError):
+            dict(members(raw))
+    assert next(members(whole[:-1])) == ("a", {"x": [1]})  # Each is read when it is asked for.
 
 
 def test_a_value_that_contains_itself_is_refused(library) -> None:

@@ -1,9 +1,9 @@
 """Shared index machinery for the semble tool family.
 
 Wraps the `semble` Python library (tree-sitter chunking + Model2Vec
-static embeddings + BM25, fused with reciprocal rank fusion). Each repo
-path gets one SembleIndex, built on first call (seconds) and cached for
-the worker's lifetime (subsequent calls are millisecond-level).
+static embeddings + BM25, fused with reciprocal rank fusion). A repo path
+gets one SembleIndex, built on its first call (seconds). The two used last
+are kept (a call with a kept one takes milliseconds).
 
 The packaged runtime does not carry semble (with its tree-sitter grammars,
 tokenizers and Hugging Face client, about 53 MB unpacked) nor its code
@@ -12,6 +12,7 @@ Settings > Features, where they are the "Code search" row.
 """
 from __future__ import annotations
 
+from collections import OrderedDict
 import os
 from pathlib import Path
 import threading
@@ -171,13 +172,12 @@ def remove() -> None:
         remove_huggingface_model(model_folder())
 
 
-# Per-repo SembleIndex cache. Building an index is O(seconds) for a
-# medium repo (tree-sitter parse + embed every chunk); cache amortises
-# that across calls. Per-path lock prevents two concurrent first-calls
-# on the same repo from each building their own index.
-_index_cache: dict[str, Any] = {}
-_index_locks: dict[str, threading.Lock] = {}
-_cache_master_lock = threading.Lock()
+# The SembleIndex of each repo searched lately, the one used last at the end.
+# An index holds the text and embeddings of its whole repo, and building one
+# takes seconds for a medium repo; one is built at a time.
+_INDEXES_KEPT = 2
+_index_cache: "OrderedDict[str, Any]" = OrderedDict()
+_build_lock = threading.Lock()
 
 
 def _resolve_path(path: Optional[str]) -> str:
@@ -191,6 +191,15 @@ def _resolve_path(path: Optional[str]) -> str:
         return os.getcwd()
 
 
+def _kept_index(path: str) -> Any | None:
+    """The index kept for ``path``, from now on the one used last."""
+    try:
+        _index_cache.move_to_end(path)
+        return _index_cache[path]
+    except KeyError:
+        return None
+
+
 def _get_or_build_index(path: str) -> Any:
     # The first search downloads semble and its model.
     try:
@@ -202,19 +211,19 @@ def _get_or_build_index(path: str) -> Any:
         ) from exc
     from semble import SembleIndex
 
-    cached = _index_cache.get(path)
+    cached = _kept_index(path)
     if cached is not None:
         return cached
-    with _cache_master_lock:
-        lk = _index_locks.setdefault(path, threading.Lock())
-    with lk:
-        cached = _index_cache.get(path)
+    with _build_lock:
+        cached = _kept_index(path)
         if cached is not None:
             return cached
         # The pinned revision's folder: semble would otherwise load whatever
         # the repository's main is when it is online.
         idx = SembleIndex.from_path(path, model_path=str(model_snapshot()) if _pinned() else None)
         _index_cache[path] = idx
+        if len(_index_cache) > _INDEXES_KEPT:
+            _index_cache.popitem(last=False)
         return idx
 
 

@@ -1572,6 +1572,7 @@ class DockerWarmPool:
     def drain_idle(
         self,
         *,
+        at_most: float | None = None,
         force_all: bool = False,
         destroyer: Callable[[list[str]], Any] | None = None,
     ) -> list[str]:
@@ -1580,6 +1581,8 @@ class DockerWarmPool:
         with self._lock:
             for k in list(self._idle.keys()):
                 ttl = self._profile_ttl_locked(k)
+                if at_most is not None:
+                    ttl = min(ttl, at_most)
                 kept: list[tuple[str, float]] = []
                 for cid, ts in self._idle[k]:
                     if force_all or (now - ts) >= ttl:
@@ -1613,3 +1616,9 @@ def reset_docker_warm_pool() -> None:
         _WARM_POOL = None
     if pool is not None:
         pool.drain_idle(force_all=True)
+
+
+def end_idle(at_most: float | None = None) -> list[str]:
+    """Remove the containers unused for their time. ``at_most`` shortens it for warm ones
+    alone: one a conversation uses may hold its files."""
+    return [*get_docker_warm_pool().drain_idle(at_most=at_most), *reap_idle_containers()]

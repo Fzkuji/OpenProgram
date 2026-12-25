@@ -1,6 +1,6 @@
 <title>Idle work</title>
 <meta name="description" content="What a Worker does while nobody uses it: when the mesh, the control plane, helper processes and monitors run, what wakes them, and the counts a test holds them to.">
-<meta name="covers" content="openprogram/state/mesh_use.py openprogram/operations/mesh/use.py openprogram/operations/mesh/transport.py openprogram/operations/mesh/continuity.py openprogram/operations/mesh/lan_discovery.py openprogram/operations/worker/control_plane_daemons.py openprogram/operations/worker/fleet.py openprogram/operations/worker/config_reloader.py openprogram/state/work.py openprogram/interfaces/server/ws_protocol.py openprogram/programs/_host/ui/windows.py openprogram/programs/_host/ui/service.py openprogram/models/gateway/agents/lifecycle.py openprogram/models/gateway/codex/app.py tests/component/worker/test_idle_worker_limits.py">
+<meta name="covers" content="openprogram/state/mesh_use.py openprogram/operations/mesh/use.py openprogram/operations/mesh/transport.py openprogram/operations/mesh/continuity.py openprogram/operations/mesh/lan_discovery.py openprogram/operations/worker/control_plane_daemons.py openprogram/operations/worker/fleet.py openprogram/operations/worker/config_reloader.py openprogram/operations/worker/idle_reaper.py openprogram/state/work.py openprogram/interfaces/server/ws_protocol.py openprogram/programs/_host/ui/windows.py openprogram/programs/_host/ui/service.py openprogram/models/gateway/agents/lifecycle.py openprogram/models/gateway/codex/app.py tests/component/worker/test_idle_worker_limits.py">
 <h1>Idle work</h1>
 
 <p>A Worker runs all day and is used for minutes of it. A part of it that costs something at rest (a socket, a timer, a helper process, a write) needs a stated condition for running, and stops when the condition ends. That a file or a table exists is not such a condition.</p>
@@ -86,8 +86,18 @@
 <tr><th scope="row">Playwright's process of the <a href="../../integrations/browser/tab-driver.html#connection">tab driver</a></th><td>30 minutes after the last action, or after an action once it holds more than 768 MB. A held tab, a waiting file chooser, a recording and a running script keep it. The next action starts it again</td></tr>
 <tr><th scope="row">Ready runners of an <a href="../programs/application-runtime.html">application</a></th><td>5 minutes after the last window that shows the application closed, or after an Agent's last operation without a window. At most 2 per application and 6 in all</td></tr>
 <tr><th scope="row">The <a href="worker-processes.html#utility-host">utility host</a></th><td>60 s after its last job</td></tr>
+<tr><th scope="row"><a href="../../../../capabilities/lsp.html">Language servers</a></th><td>15 minutes after their last use. At most four are kept: of more, those unused longest end once they are unused for a minute</td></tr>
+<tr><th scope="row"><a href="../../integrations/extensions/mcp-integration.html#startup">Local MCP servers</a></th><td>30 minutes after their last request, or at the <code translate="no">idle_minutes</code> of their entry; <code translate="no">keep_running</code> keeps one</td></tr>
+<tr><th scope="row">Containers</th><td>30 minutes after the last command in them; a warm one that no conversation has used, after 15 minutes</td></tr>
+<tr><th scope="row">Waiting <a href="../../integrations/model-gateway.html">Claude plan runs</a></th><td>An hour after their reply. At most six wait; the session of one that goes earlier stays on disk for the rest of the hour, and the next turn resumes it</td></tr>
 </tbody>
 </table>
+
+<p>The first three end by a timer of their owner. The last four are kept for longer, so the idle reaper ends them (<code translate="no">operations/worker/idle_reaper.py</code>). It looks every 5 minutes and calls <code translate="no">end_idle()</code> of each owner, which knows the time; a helper therefore ends at most 5 minutes late.</p>
+
+<p>The reaper alone asks whether memory is short: less than a tenth of the computer's memory is free, and less than 2 GB. It then ends language servers, waiting plan runs and warm containers after a minute without use, because they can be made again without loss.</p>
+
+<p>MCP servers and used containers keep their time: a page, a login or files in them would not come back.</p>
 
 <p>A window names all applications it shows, on each change and each time its socket opens (<code translate="no">application_windows</code>); the end of its connection takes them back.</p>
 
@@ -100,6 +110,7 @@
 <tr><th scope="row">Not findable by default</th><td>Announcing every Worker on every network it joins tells others of it for a function most never use. Whoever pairs has the page open</td></tr>
 <tr><th scope="row">A follower for each queue, not one loop</th><td>One loop has to wait for the longest piece of work before it hears of the next</td></tr>
 <tr><th scope="row">A listener without uvicorn's timer</th><td>uvicorn wakes ten times a second to see <code translate="no">should_exit</code> and to write down the time for the Date header. Setting <code translate="no">should_exit</code> wakes it instead, and an answer takes the time when it is made (<code translate="no">ws_protocol.listener</code>)</td></tr>
+<tr><th scope="row">No register for all helper processes</th><td>The timers of the first three work, and the runners' timer belongs to an event loop. Only the four kinds that are kept for long need one place that looks</td></tr>
 <tr><th scope="row">Limits in counts</th><td>Processor time depends on the computer and its load. One loop that looks every second adds ten turns to each window of the test</td></tr>
 </tbody>
 </table>

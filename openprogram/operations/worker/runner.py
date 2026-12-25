@@ -1375,7 +1375,7 @@ def run_foreground() -> int:
             install_approval_wait_hooks()
             start_idle_reaper()
             subsystems.record("idle_reaper", subsystems.RUNNING)
-            worker_print("idle reaper running (LSP/MCP/Docker/worktrees)")
+            worker_print("idle reaper running")
         except Exception as exc:  # noqa: BLE001
             subsystems.record("idle_reaper", subsystems.FAILED, f"{type(exc).__name__}: {exc}")
             worker_print(f"idle reaper failed to start: {exc}")

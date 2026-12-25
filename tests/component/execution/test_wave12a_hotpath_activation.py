@@ -39,7 +39,7 @@ from openprogram.operations.telemetry.trace_store import (
     TraceAnalyticsStore,
     get_trace_analytics_store,
 )
-from openprogram.operations.worker.idle_reaper import IdleResourceReaper
+from openprogram.operations.worker import idle_reaper
 from openprogram.runtime.context.prompt_assembly import components as prompt_components
 from openprogram.runtime.conversation.peer_agents.team_coordinator import TeamCoordinator
 from openprogram.runtime.events import create_event_bus, make_event
@@ -177,7 +177,7 @@ def test_approval_wait_registers_escalates_in_reaper_and_syncs_resolution(tmp_pa
     assert rec_after["status"] == "resolved"
     assert rec_after["resolution"] == "approve"
 
-    # Second approval wait that expires triggers auto-deny via IdleResourceReaper.
+    # Second approval wait that expires is denied by the idle reaper's pass.
     wait_timeout = waits.open_wait(
         execution_id=ex.execution_id,
         attempt_id=attempt.attempt_id,
@@ -201,15 +201,7 @@ def test_approval_wait_registers_escalates_in_reaper_and_syncs_resolution(tmp_pa
         )
         router._conn.commit()
 
-    reaper = IdleResourceReaper(
-        lsp_reaper=lambda _idle: [],
-        mcp_reaper=lambda _idle: [],
-        docker_reaper=lambda **_kw: [],
-        worktree_reaper=lambda **_kw: [],
-    )
-    report = reaper.run_once()
-    assert report.errors == ()
-    assert report.approvals_escalated >= 1
+    assert idle_reaper.PASSES["due approvals"]() >= 1
     rec_timeout = router.get_escalation(wait_timeout.wait_id)
     assert rec_timeout is not None
     assert rec_timeout["status"] == "timed_out"

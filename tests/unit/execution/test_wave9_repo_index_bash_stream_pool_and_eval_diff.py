@@ -8,6 +8,7 @@ from fastapi import FastAPI, Request
 import httpx
 
 import openprogram.runtime.execution as exec_pkg
+from openprogram.host.backend import docker
 from openprogram.host.backend.docker import (
     DockerWarmPool,
     get_docker_warm_pool,
@@ -20,7 +21,6 @@ from openprogram.interfaces.cli.commands.conversations.execution import (
 from openprogram.interfaces.cli.parser import build_parser
 from openprogram.interfaces.sdk.client import AsyncOpenProgram
 from openprogram.interfaces.server.routes.execution import evals as eval_routes
-from openprogram.operations.worker.idle_reaper import IdleResourceReaper
 from openprogram.programs.tools.code.semble.shared import get_repo_code_index
 from openprogram.programs.tools.files.bash import session as bash_session
 from openprogram.runtime.evals import (
@@ -161,7 +161,7 @@ def test_bash_session_collect_streams_coalesced_updates(monkeypatch):
     assert "".join(emitted) == "line-1\nline-2\n"
 
 
-def test_docker_warm_pool_reuse_capacity_and_idle_reaper(monkeypatch):
+def test_docker_warm_pool_reuse_capacity_and_end_idle(monkeypatch):
     monkeypatch.setenv("OPENPROGRAM_DOCKER_WARM_POOL_SIZE", "2")
     reset_docker_warm_pool()
     now = [100.0]
@@ -191,21 +191,19 @@ def test_docker_warm_pool_reuse_capacity_and_idle_reaper(monkeypatch):
         assert destroyed == [["c1"]]
         assert pool.warm_count == 2
 
-        # TTL expiration via drain_idle + IdleResourceReaper wiring
+        # TTL expiration via drain_idle
         now[0] = 200.0
         assert sorted(pool.drain_idle(destroyer=destroyed.append)) == ["c2", "c3"]
         assert pool.warm_count == 0
     finally:
         reset_docker_warm_pool()
 
-    # Check IdleResourceReaper calls warm pool drain_idle cleanly
-    global_pool = get_docker_warm_pool()
-    assert global_pool.max_warm == 2
-    reaper = IdleResourceReaper()
-    monkeypatch.setattr("openprogram.host.backend.docker.reap_idle_containers", lambda **kw: [])
-    monkeypatch.setattr(global_pool, "drain_idle", lambda **kw: ["warm-1"])
-    stats = reaper.run_once()
-    assert stats.containers_reaped == 1
+    # While memory is short, warm containers end sooner; used ones keep their time.
+    asked = []
+    monkeypatch.setattr(docker, "reap_idle_containers", lambda **kw: asked.append(kw) or ["used-1"])
+    monkeypatch.setattr(get_docker_warm_pool(), "drain_idle", lambda **kw: asked.append(kw) or ["warm-1"])
+    assert docker.end_idle(60.0) == ["warm-1", "used-1"]
+    assert asked == [{"at_most": 60.0}, {}]
     reset_docker_warm_pool()
 
 

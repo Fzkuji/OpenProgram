@@ -72,7 +72,7 @@ def test_community_provider_names_are_declared(monkeypatch):
     }
     now = time.time()
     monkeypatch.setattr(models_dev, "_cache", {
-        "data": models_dev._slim(published), "fetched_at": now, "last_attempt_at": now, "refreshing": False})
+        "data": models_dev._slim(published.items()), "fetched_at": now, "last_attempt_at": now, "refreshing": False})
 
     assert [name for name in community if not is_declared_credential_name(name)] == []
     # The first name of a provider is its key; the others are settings.

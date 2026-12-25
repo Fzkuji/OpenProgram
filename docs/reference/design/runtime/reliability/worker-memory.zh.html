@@ -1,6 +1,6 @@
 <title>Worker 内存</title>
 <meta name="description" content="Worker 在内存里保留什么、各部分何时释放，以及如何查看运行中的 Worker 占用了什么。">
-<meta name="covers" content="openprogram/interfaces/server/server_runtime/memory_sample.py openprogram/interfaces/server/server_runtime/thread_sample.py openprogram/state/store/session/conversation.py openprogram/runtime/execution/store/run_tables.py openprogram/runtime/execution/projections/dag.py openprogram/models/providers/catalog/sources/models_dev.py openprogram/programs/applications/browser/pages.py openprogram/state/store/session/files/tool_output_collection.py openprogram/runtime/context/token_accounting/tokens.py openprogram/models/auth/login/login_method_registry.py openprogram/state/user/config.py openprogram/runtime/context/token_accounting/session_stats.py openprogram/extensions/skills/loader.py openprogram/extensions/skills/watcher.py openprogram/operations/self_update/store.py openprogram/programs/_host/watcher.py">
+<meta name="covers" content="openprogram/interfaces/server/server_runtime/memory_sample.py openprogram/interfaces/server/server_runtime/thread_sample.py openprogram/state/store/session/conversation.py openprogram/runtime/execution/store/run_tables.py openprogram/runtime/execution/projections/dag.py openprogram/models/providers/catalog/sources/models_dev.py openprogram/programs/applications/browser/pages.py openprogram/state/store/session/files/tool_output_collection.py openprogram/runtime/context/token_accounting/tokens.py openprogram/state/tokenizer/__init__.py openprogram/runtime/agent/loop/tool_cache.py openprogram/runtime/agent/tool_execution.py openprogram/models/providers/request_hygiene/redaction.py openprogram/programs/tools/code/semble/shared.py openprogram/models/auth/login/login_method_registry.py openprogram/state/user/config.py openprogram/runtime/context/token_accounting/session_stats.py openprogram/extensions/skills/loader.py openprogram/extensions/skills/watcher.py openprogram/operations/self_update/store.py openprogram/programs/_host/watcher.py">
 <h1>Worker 内存</h1>
 
 <p>Worker 只保留正在被使用的内容。对话不在其中：每次调用从<a href="../session/storage.zh.html#reading">记录</a>读取需要的部分，之后不保留。下面每一项在再次需要时都从文件重新读入，释放不丢任何东西。</p>
@@ -9,11 +9,16 @@
 <thead><tr><th scope="col">内存中保留</th><th scope="col">大小</th><th scope="col">释放时机</th></tr></thead>
 <tbody>
 <tr><th scope="row">会话的运行状态表（<code translate="no">RunTables</code>）</th><td>每个最多 5 MB</td><td>会话最后一次变化或被查询一小时后，且其中没有未完成的工作（<code translate="no">forget_finished_sessions</code>）</td></tr>
-<tr><th scope="row">models.dev 模型目录</th><td>7 MB</td><td>不释放；只保留会被读取的字段，相同的值共用一份。磁盘上的文件保持完整</td></tr>
+<tr><th scope="row">models.dev 模型目录</th><td>7 MB</td><td>不释放；只保留会被读取的字段，相同的值共用一份。读取文件时一次只读一个提供方（<code translate="no">json_codec.members</code>），内存里不会出现完整的目录；磁盘上的文件与下载的内容一致</td></tr>
+<tr><th scope="row">分词器词表</th><td>37 MB</td><td>不释放；计数使用 <code translate="no">tiktoken</code> 库里的那一份，用来构建它的 Python 字典随后清空</td></tr>
+<tr><th scope="row">只读工具的结果，供相同的调用再次使用（<code translate="no">SessionToolResultCache</code>）</th><td>最多 256 个结果，合计最多 1,600 万字符</td><td>文件有变化、运行了会写入的工具，或超过任一上限时；最久未使用的结果先释放</td></tr>
+<tr><th scope="row">以 <code translate="no">cache=True</code> 声明的工具的结果</th><td>最多 512 个结果</td><td><code translate="no">cache_ttl</code> 到期后，在下一次保留结果时</td></tr>
+<tr><th scope="row">已替换密钥的消息</th><td>与原消息一样大；最多 2,048 条</td><td>与它所对应的原消息一起释放</td></tr>
+<tr><th scope="row">代码搜索索引（<code translate="no">semble</code>）</th><td>每个包含一个文件夹的文本和向量；最多 2 个</td><td>搜索第三个文件夹时，释放最久未使用的一个</td></tr>
 </tbody>
 </table>
 
-<p>释放由 Job runner 的对账循环（<code translate="no">_reconcile_loop</code>）执行，至少每分钟一次（<a href="change-notification.zh.html">变化通知</a>）。</p>
+<p>会话的运行状态表由 Job runner 的对账循环（<code translate="no">_reconcile_loop</code>）释放，至少每分钟一次（<a href="change-notification.zh.html">变化通知</a>）。</p>
 
 <h2 id="restart">重启对账</h2>
 
@@ -36,7 +41,7 @@
 <tr><th scope="row">对话消息的 token 计数</th><td>每次打开、每轮对话、每次压缩检查</td><td>按文本的长度和哈希记住计数，不保留文本；长对话打开后的上下文占用计算是 0.2 秒，此前 0.5 秒</td></tr>
 <tr><th scope="row">一个对话的上下文明细</th><td>打开对话时同时三次：面板两次，圆环一次</td><td>同一时刻问同一分支的调用共用一次计算，各拿一份副本；算完不保留。三次同时只花一次的时间（已读入的长对话 0.08 秒，原来 0.25 秒）。读的是存储自己的节点，不逐个复制：3,300 个节点的对话 0.12 秒，原来 0.17 秒</td></tr>
 <tr><th scope="row">保留的网页标签所属对话的资源</th><td>App 重新连上后一次</td><td>只预读屏幕上的对话；地址由原生页面报告过的标签按那个地址恢复，它的对话等打开时再读。全部 22 个都读时，重启后头 13 秒占用 Worker 3.8 秒，每个对话都被整个打开</td></tr>
-<tr><th scope="row">models.dev 目录的刷新</th><td>磁盘上的副本超过一小时</td><td>进程启动头 20 秒内要做的刷新推迟到 20 秒后：下载、解析、重写 7 MB 要占解释器 0.3 秒，正好和首屏同时；首屏本来就用磁盘上的副本</td></tr>
+<tr><th scope="row">models.dev 目录的刷新</th><td>磁盘上的副本超过一小时</td><td>进程启动头 20 秒内要做的刷新推迟到 20 秒后：下载、读取、写入 7 MB 要占解释器 0.3 秒，正好和首屏同时；首屏本来就用磁盘上的副本</td></tr>
 <tr><th scope="row">一个窗口的网页记录</th><td>App 每次重新登记窗口时，也就是每次重启后</td><td>整个窗口的网页在一个事务里标记，不再每页一个；存储的表每个进程只准备一次，不再每次调用都准备；提交只在检查点同步磁盘。99 个网页的窗口原来让一个线程在头 30 秒里占 10 秒</td></tr>
 <tr><th scope="row">每个程序包和已启用应用的文件戳</th><td>程序包或应用下的文件有变化时，由程序目录监视线程做</td><td>直接从目录列表读文件，每个文件一次 <code translate="no">stat</code>、用普通字符串，不再每个文件建路径对象并 <code translate="no">stat</code> 两次：一遍 5 毫秒，原来 80 毫秒。这一遍原来是空闲 Worker 里最大的处理器占用</td></tr>
 <tr><th scope="row">自更新记录</th><td>任务对账线程每一遍三次</td><td>已结束的更新只在它的三个文件之一换了文件或有改动时才重新解析；它的重启记录里没有要继续的内容后，不加锁直接跳过。17 个已结束的更新原来每 30 秒占 0.5 秒</td></tr>
@@ -73,8 +78,10 @@
 <ul>
 <li>重启对账读入全部 640 个对话并留在缓存里：45 秒后 106 个对话占 260 MB，Worker 停在 950 MB 左右。即使每个读完就释放，读入过程也让它在最初几秒升到 700 MB。</li>
 <li>模型目录解析后占 26 MB；10,021 个模型重复的是几百个不同的值。</li>
+<li>在 Windows 上，逐个提供方读取模型目录使进程增加 13 MB，整体解析是 37 MB；词表的 Python 字典占 20 MB。未使用的 Worker 完成启动步骤后占 198 MB 专用内存，此前是 235 MB。</li>
 <li>640 个对话、App 里开着 15 个时，Worker 启动 45 秒后占 130 MB，此前是 950 MB；峰值 420 MB，此前 1.8 GB。剩下的是打开着的对话：App 读取每个对话的资源列表，这会读入对话和它的运行状态表。</li>
 <li>对账读取全部对话期间，页面的首批请求要几秒（资源列表 3.9 秒，可用模型 3.3 秒）；只读有变动的对话后，同样的请求是 60–170 毫秒。</li>
 <li>每读完一个对话强制回收一次并不降低峰值（106 个对话 351 MB 对 366 MB），所以改为少读对话。</li>
+<li>300 个对话各读取一个 0.4 MB 的文件，保留的工具结果占 24 MB；只限制 256 个结果时是 112 MB。</li>
 </ul>
 </details>

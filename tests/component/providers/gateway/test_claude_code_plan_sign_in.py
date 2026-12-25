@@ -465,6 +465,24 @@ def test_a_run_let_go_is_shelved_and_its_session_resumed(plan_client, fake_claud
     assert told["message"]["content"] == [{"type": "text", "text": "and again"}]
 
 
+def test_a_waiting_run_ended_for_memory_resumes_its_session(plan_client, fake_claude) -> None:
+    import time
+    hi = {"role": "user", "content": "hi"}
+    assert _text(plan_client.post(_base() + "/v1/messages", headers=_signed(),
+                                  json=_turn("claude-opus-5-5", hi))) == "plan turn 1"
+    deadline = time.monotonic() + 10
+    while not claude_plan._idle and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert claude_plan.end_idle() == [] and claude_plan.end_idle(60.0) == []
+    [run] = claude_plan._idle.values()
+    run.idle_since -= 61.0
+    assert claude_plan.end_idle(60.0) == [run.sid] and run.ended
+    assert _text(plan_client.post(_base() + "/v1/messages", headers=_signed(), json=_turn(
+        "claude-opus-5-5", hi, _said("plan turn 1"), {"role": "user", "content": "and again"}))) == "plan turn 2"
+    second = _started(fake_claude)[1]
+    assert second[second.index("--resume") + 1] == run.sid
+
+
 def test_a_turn_the_caller_leaves_is_taken_back(fake_claude, home) -> None:  # noqa: F811
     from openprogram.models.providers.types import Context, EventTextDelta, SimpleStreamOptions, UserMessage
     model = claude_plan.plan_model("claude-sonnet-5-5")

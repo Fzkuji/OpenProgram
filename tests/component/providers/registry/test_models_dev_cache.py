@@ -10,6 +10,7 @@ No network: the registry-keyed safe client is stubbed at the seam models_dev bin
 """
 from __future__ import annotations
 
+import json
 
 import pytest
 
@@ -62,14 +63,11 @@ def _reset_cache(tmp_path, monkeypatch):
 
 class _Resp:
     def __init__(self, payload):
-        self._payload = payload
+        self.content = json.dumps(payload).encode()
         self.headers = {"content-type": "application/json"}
 
     def raise_for_status(self):
         pass
-
-    def json(self):
-        return self._payload
 
 
 class _Client:
@@ -159,8 +157,6 @@ def test_tier2_providers_appear_in_list_providers(monkeypatch):
 def test_failed_fetch_falls_back_to_disk_cache(monkeypatch, tmp_path, _reset_cache):
     """When the network is down but a previous success was persisted,
     _load serves the stale catalogue instead of an empty dict."""
-    import json
-
     scheduled = _reset_cache
     (tmp_path / "models_dev.json").write_text(
         json.dumps({"openrouter": {"models": {"x": {}}}}), encoding="utf-8"

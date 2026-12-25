@@ -33,7 +33,7 @@ from openprogram.runtime import program_host
 from . import background, tool_cache
 from .adapter import register_remote_tool
 from .client import MCPClient, available
-from .config import DEFAULT_IDLE_MINUTES, LOCAL, MCPServerConfig, load_configs, mask_secret_map
+from .config import LOCAL, MCPServerConfig, load_configs, mask_secret_map
 from .disclosure import shown_address, shown_argument
 from .oauth_flow import unattended
 from .scope import shown_projects
@@ -137,7 +137,7 @@ def _status_dict(name: str, client: MCPClient) -> dict[str, Any]:
         "projects": shown_projects(cfg),
         # What is configured, None for the default, and the time in force.
         "idle_minutes": cfg.idle_minutes,
-        "idle_limit_minutes": cfg.idle_minutes or DEFAULT_IDLE_MINUTES,
+        "idle_limit_minutes": cfg.idle_limit_minutes,
         "ready": client.is_ready,
         # Not running, its tools listed: the first request starts it.
         "standby": bool(getattr(client, "standby", False)),
@@ -501,9 +501,8 @@ async def _spawn(cfg: MCPServerConfig, *, from_cache: bool = False, newly_added:
     _log.info("server '%s' ready — %s tool(s)", cfg.name, len(client.tools))
 
 
-async def stop_idle_servers(max_idle_s: float) -> list[str]:
-    """Stop the local servers unused for at least ``max_idle_s``, or for the
-    ``idle_minutes`` of their entry; their names.
+async def end_idle() -> list[str]:
+    """Stop the local servers unused for their ``idle_limit_minutes``; their names.
 
     Their tools stay registered and the next request starts them again. A
     server is stopped on the loop that holds its connection, whichever loop
@@ -514,8 +513,7 @@ async def stop_idle_servers(max_idle_s: float) -> list[str]:
         if client.config.type != LOCAL or client.config.keep_running:
             continue
         try:
-            limit = float(max_idle_s) if client.config.idle_minutes is None else client.config.idle_minutes * 60.0
-            if await client.rest(max(0.0, limit)):
+            if await client.rest(client.config.idle_limit_minutes * 60.0):
                 stopped.append(name)
         except Exception:  # noqa: BLE001 - one server must not keep the others running
             _log.warning("idle server '%s' was not stopped", name, exc_info=True)
