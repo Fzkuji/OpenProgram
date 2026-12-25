@@ -25,7 +25,7 @@
 <tr><th scope="row"><code translate="no">use_for_process</code></th><td>用于只服务一个人的命令行。Worker 会清除它，从终端启动时也一样</td></tr>
 <tr><th scope="row">Agent 运行</th><td>内部始终使用英文，与谁提出请求无关：工具返回的内容由模型读取</td></tr>
 <tr><th scope="row">保存的文字</th><td>以英文保存，并附上中文（<code translate="no">message_zh</code>、<code translate="no">content_zh</code>、<code translate="no">error_zh</code>），由客户端选择。异常用 <code translate="no">zh</code> 携带中文，包装它的错误不会丢掉它；<a href="../providers/reliability/error-taxonomy-propagation.zh.html#new-failure">失败的回复</a>两者都保存</td></tr>
-<tr><th scope="row">被拒绝的文件操作</th><td>按其中的英文词分类，并为重复的请求保存，因此 <code translate="no">files/reasons.py</code> 只在发送回答时翻译</td></tr>
+<tr><th scope="row">被拒绝的文件操作</th><td>在拒绝处给出代码（<code translate="no">Refusal</code>），并以英文为重复的请求保存；<code translate="no">files/reasons.py</code> 在发送回答时按句子查找中文。没有中文的句子保持英文，代码不变</td></tr>
 <tr><th scope="row">不对应请求的消息</th><td>发到聊天中的提问或通知使用该聊天的语言</td></tr>
 </tbody>
 </table>

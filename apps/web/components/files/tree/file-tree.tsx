@@ -372,7 +372,7 @@ export const FileTree = memo(function FileTree({
         }
         return result;
       }
-      if (path === "" && !cursor) setLocationUnavailable(Boolean(data?.error?.startsWith("project location unavailable")));
+      if (path === "" && !cursor) setLocationUnavailable(data?.error_code === "PROJECT_LOCATION_UNAVAILABLE");
       if (!data || data.project_id !== projectId || data.error || data.error_code
         || data.path !== path || !data.entries) {
         setDirs((d) => ({ ...d, [path]: (cursor || refreshedEntries) && Array.isArray(d[path]) ? d[path] : "error" }));

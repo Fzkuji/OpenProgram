@@ -58,8 +58,7 @@ def _prepare(project_id: str, path: str, replace: bool = False) -> tuple[str | N
         return None, _fail(400, "INVALID_REQUEST", renamed)
     root, error = _resolve(project_id, "")
     if root is None:
-        code = "PROJECT_LOCATION_UNAVAILABLE" if error and "location" in error else "NOT_FOUND"
-        return None, _fail(409 if code == "PROJECT_LOCATION_UNAVAILABLE" else 404, code, error or "")
+        return None, _fail(409 if error.code == "PROJECT_LOCATION_UNAVAILABLE" else 404, error.code, error)
     parent = os.path.dirname(path)
     if parent:
         folder, error = _resolve(project_id, parent)

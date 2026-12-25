@@ -12,6 +12,7 @@ from openprogram.host._platform.filesystem import (
 
 from openprogram.state.files.text_encoding import UndecodableText, decoded, file_text, wide_encoding
 
+from .reasons import Refusal, failed, system_code
 from .shared import _BINARY_SNIFF_BYTES
 from .shared import _READ_MAX_BYTES
 from .shared import _WRITE_MAX_BYTES
@@ -29,7 +30,7 @@ def _read_file(project_id: str, path: str) -> dict:
     if error:
         return {"error": error}
     if not os.path.isfile(filesystem_path(target)):
-        return {"error": f"not a file: {path!r}"}
+        return {"error": Refusal(f"not a file: {path!r}", "NOT_FOUND")}
     try:
         stat = os.stat(filesystem_path(target))
         result: dict = {"size": stat.st_size, "mtime": stat.st_mtime}
@@ -51,7 +52,7 @@ def _read_file(project_id: str, path: str) -> dict:
                 result["too_large"] = True
                 return result
     except OSError as e:
-        return {"error": f"{type(e).__name__}: {e}"}
+        return {"error": failed(e)}
     try:
         result["content"] = file_text(raw).text
     except UndecodableText:
@@ -91,11 +92,11 @@ def _write_file(project_id: str, path: str, content: str,
     try:
         raw = _encoded_like(target, content)
     except ValueError as exc:
-        return {"error": f"{os.path.basename(target)} {exc}"}
+        return {"error": Refusal(f"{os.path.basename(target)} {exc}", "INVALID_REQUEST")}
     except OSError as exc:
-        return {"error": f"{type(exc).__name__}: {exc}"}
+        return {"error": failed(exc)}
     if len(raw) > _WRITE_MAX_BYTES:
-        return {"error": "content exceeds 5 MB"}
+        return {"error": Refusal("content exceeds 5 MB", "PAYLOAD_TOO_LARGE")}
     from openprogram.state.store.document_history import DocumentHistory, DocumentHistoryError
     try:
         result = DocumentHistory().publish(
@@ -117,7 +118,7 @@ def _write_file(project_id: str, path: str, content: str,
 
 def _create_entry(project_id: str, path: str, kind: str) -> dict:
     if kind not in ("file", "dir"):
-        return {"error": "kind must be 'file' or 'dir'"}
+        return {"error": Refusal("kind must be 'file' or 'dir'", "INVALID_REQUEST")}
     remote = _remote.target(project_id)
     if remote is not None:
         return _remote.create_entry(remote, path, kind)
@@ -125,7 +126,7 @@ def _create_entry(project_id: str, path: str, kind: str) -> dict:
     if error:
         return {"error": error}
     if not os.path.isdir(filesystem_path(os.path.dirname(target))):
-        return {"error": f"parent directory does not exist for {path!r}"}
+        return {"error": Refusal(f"parent directory does not exist for {path!r}", "NOT_FOUND")}
     try:
         if kind == "dir":
             os.makedirs(filesystem_path(target), exist_ok=False)
@@ -133,9 +134,9 @@ def _create_entry(project_id: str, path: str, kind: str) -> dict:
             with _open(target, "x"):
                 pass
     except FileExistsError:
-        return {"error": f"already exists: {path!r}"}
+        return {"error": Refusal(f"already exists: {path!r}", "CONFLICT")}
     except OSError as e:
-        return {"error": f"{type(e).__name__}: {e}"}
+        return {"error": failed(e)}
     return {"ok": True}
 
 
@@ -151,7 +152,7 @@ def _rename_entry(project_id: str, path: str, new_path: str) -> dict:
         return {"error": error}
     src, dst = filesystem_path(src), filesystem_path(dst)
     if not os.path.lexists(src):
-        return {"error": f"source does not exist: {path!r}"}
+        return {"error": Refusal(f"source does not exist: {path!r}", "NOT_FOUND")}
     # Case-only rename (apple.txt → Apple.txt) on a case-insensitive
     # filesystem (macOS default): the destination "exists" because it
     # IS the source. Detect via samefile + case-only basename diff and
@@ -168,9 +169,9 @@ def _rename_entry(project_id: str, path: str, new_path: str) -> dict:
             and os.path.samestat(os.lstat(src), os.lstat(dst))
         )
     except OSError as error:
-        return {"error": f"{type(error).__name__}: {error}"}
+        return {"error": failed(error)}
     if os.path.lexists(dst) and not case_only:
-        return {"error": f"destination already exists: {new_path!r}"}
+        return {"error": Refusal(f"destination already exists: {new_path!r}", "CONFLICT")}
     try:
         if case_only:
             dst = os.path.join(os.path.dirname(dst), requested_base)
@@ -184,7 +185,7 @@ def _rename_entry(project_id: str, path: str, new_path: str) -> dict:
         else:
             os.rename(src, dst)
     except OSError as e:
-        return {"error": f"{type(e).__name__}: {e}"}
+        return {"error": failed(e)}
     return {"ok": True}
 
 
@@ -200,9 +201,9 @@ def _copy_entry(project_id: str, path: str, new_path: str) -> dict:
         return {"error": error}
     src, dst = filesystem_path(src), filesystem_path(dst)
     if not os.path.lexists(src):
-        return {"error": f"source does not exist: {path!r}"}
+        return {"error": Refusal(f"source does not exist: {path!r}", "NOT_FOUND")}
     if os.path.lexists(dst):
-        return {"error": f"destination already exists: {new_path!r}"}
+        return {"error": Refusal(f"destination already exists: {new_path!r}", "CONFLICT")}
     try:
         if os.path.islink(src):
             os.symlink(os.readlink(src), dst, target_is_directory=os.path.isdir(src))
@@ -211,15 +212,15 @@ def _copy_entry(project_id: str, path: str, new_path: str) -> dict:
         elif os.path.isdir(src):
             # Each folder of such a copy would hold another copy, without an end.
             if _inside(os.path.normcase(resolved_path(os.path.dirname(dst))), os.path.normcase(resolved_path(src))):
-                return {"error": "invalid destination: a folder cannot be copied into itself"}
+                return {"error": Refusal("invalid destination: a folder cannot be copied into itself", "INVALID_REQUEST")}
             copy_tree(src, dst)
         else:
             shutil.copy2(src, dst)
     except FileExistsError as e:
-        return {"error": f"{type(e).__name__}: {e}"}  # Made by another program meanwhile.
+        return {"error": failed(e)}  # Made by another program meanwhile.
     except (OSError, RecursionError) as e:
         _remove_partial_copy(dst)
-        return {"error": f"{type(e).__name__}: {e}"}
+        return {"error": failed(e)}
     return {"ok": True}
 
 
@@ -245,27 +246,28 @@ def _delete_entry(project_id: str, path: str) -> dict:
     # resolved paths, not the raw string.
     root, _ = _resolve_entry(project_id, "")
     if target == root:
-        return {"error": "refusing to delete project root"}
+        return {"error": Refusal("refusing to delete project root", "INVALID_REQUEST")}
     if not os.path.lexists(filesystem_path(target)):
-        return {"error": f"does not exist: {path!r}"}
+        return {"error": Refusal(f"does not exist: {path!r}", "NOT_FOUND")}
     try:
         from openprogram.state.paths import get_state_dir
         from openprogram.host.sandbox.recoverable_delete import move_to_trash
         project_key = hashlib.sha256(project_id.encode("utf-8")).hexdigest()[:24]
         entry = move_to_trash(target, trash_root=get_state_dir() / "trash" / "files" / project_key)
     except OSError as e:
-        return {"error": f"{type(e).__name__}: {e}"}
+        return {"error": failed(e)}
     return {"ok": True, "trash_entry_id": entry["id"]}
 
 
 def _reveal_entry(project_id: str, path: str) -> dict:
     if _remote.target(project_id) is not None:
-        return {"error": "the folder is on another machine; this computer's file manager cannot show it"}
+        return {"error": Refusal("the folder is on another machine; this computer's file manager cannot show it",
+                                 "PROJECT_LOCATION_UNAVAILABLE")}
     target, error = _resolve(project_id, path)
     if error:
         return {"error": error}
     if not os.path.exists(filesystem_path(target)):
-        return {"error": f"does not exist: {path!r}"}
+        return {"error": Refusal(f"does not exist: {path!r}", "NOT_FOUND")}
     return reveal_in_file_manager(target)
 
 
@@ -278,7 +280,7 @@ def reveal_in_file_manager(target: str) -> dict:
         # executor thread. No shell.
         subprocess.Popen(file_manager.reveal_command(target))
     except file_manager.NoFileManager as e:
-        return {"error": str(e)}
+        return {"error": Refusal(str(e), system_code(e))}
     except OSError as e:
-        return {"error": f"{type(e).__name__}: {e}"}
+        return {"error": failed(e)}
     return {"ok": True}

@@ -23,7 +23,6 @@ from .shared import _durable_file_action
 from .shared import _file_digest
 from .shared import _identity
 from .shared import _mutation_states
-from .shared import _normalise_file_result
 from .shared import _owner_process_alive
 from .shared import _resolve
 from .query import _QUERY_CURSORS
@@ -68,7 +67,7 @@ __all__ = [
     "_IDENTITY_DIGEST_MAX_BYTES", "_BINARY_SNIFF_BYTES",
     # Shared primitives read by server routes and tests.
     "_canonical_mutation_payload", "_durable_file_action", "_file_digest",
-    "_identity", "_mutation_states", "_normalise_file_result",
+    "_identity", "_mutation_states",
     "_owner_process_alive", "_resolve",
     "_QUERY_CURSORS", "_QUERY_CURSOR_TOKENS", "_QUERY_LOCK", "_QUERY_SNAPSHOTS",
     "_query_error", "_query_page", "_snapshot_usage",

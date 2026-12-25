@@ -563,7 +563,6 @@ def test_active_same_key_retry_returns_in_progress_without_waiting(project):
 
 
 def test_review_stale_states_keep_their_protocol_code():
-    assert files._normalise_file_result({"error": "path escapes project root"})["error_code"] == "INVALID_REQUEST"
     from openprogram.interfaces.server.websocket_actions import turn_files
 
     for code in ("STALE_SNAPSHOT", "STALE_CURSOR"):

@@ -130,10 +130,10 @@ def test_tree_and_search_refuse_missing_project_root(project_root):
     search = _run(ws_files.handle_project_file_search, {
         "project_id": "p1", "path": "", "query": "needle",
     })["data"]
-    assert tree["entries"] == []
-    assert tree["error"]
-    assert search["results"] == []
-    assert search["error"]
+    assert tree["entries"] == search["results"] == []
+    # The file tree offers the repair of the folder by this code.
+    assert tree["error_code"] == search["error_code"] == "PROJECT_LOCATION_UNAVAILABLE"
+    assert tree["error"] == search["error"] == "project location unavailable: missing"
 
 
 def test_tree_pages_use_opaque_stable_cursor(project_root):
@@ -1293,13 +1293,15 @@ def test_raw_image_inline_with_hardening_headers(client, project_root):
 
 def test_raw_looks_for_the_project_beside_the_event_loop(client, project_root, monkeypatch):
     """A project whose folder is gone waits seconds for a search of the disk."""
+    from openprogram.interfaces.server.websocket_actions.files.reasons import Refusal
+
     threads = []
 
     def resolve(project_id, path):
         with pytest.raises(RuntimeError):
             asyncio.get_running_loop()
         threads.append(project_id)
-        return None, "project location unavailable: missing"
+        return None, Refusal("project location unavailable: missing", "PROJECT_LOCATION_UNAVAILABLE")
 
     monkeypatch.setattr(ws_files, "_resolve", resolve)
     assert client.get("/files/raw", params={"project_id": "p1", "path": "pic.png"}).status_code == 404
