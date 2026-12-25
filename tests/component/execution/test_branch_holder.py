@@ -213,5 +213,3 @@ def test_a_function_run_has_the_branch_that_holds_its_call(chat):
     _pause(chat, chat.store.get_execution(admission.execution_id), "wait_open")
     _all_say(chat, chat.other, True)
     assert branch_holder.holder(chat.store, chat.sid) is None
-
-
