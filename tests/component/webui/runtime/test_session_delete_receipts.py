@@ -1,16 +1,19 @@
-"""Single-session deletion over the Worker action, using an isolated real store."""
+"""Deletion of one and of several sessions over the Worker actions, using an isolated real store."""
 import asyncio
 import json
+import threading
 
 import pytest
 
+from openprogram.host._platform import changes
 from openprogram.interfaces.server import rbac, server
+from openprogram.interfaces.server.server_runtime import private_chats
 from openprogram.interfaces.server.server_runtime.websocket_dispatch import _run_command
-from openprogram.interfaces.server.websocket_actions.session import lifecycle
+from openprogram.interfaces.server.websocket_actions.session import deletion, lifecycle
 from openprogram.interfaces.server.ws_errors import OperationError
-from openprogram.runtime.agent_registry import session_aliases
 from openprogram.runtime.context import session_database
 from openprogram.state.store.session.session_store import SessionStore
+from openprogram.state.store.session.session_store.index import ROWS_TOPIC
 
 
 class Socket:
@@ -34,9 +37,6 @@ def isolated(tmp_path, monkeypatch):
     monkeypatch.setattr(server, "_sessions", {})
     monkeypatch.setattr(server, "_broadcast", lambda text: broadcasts.append(json.loads(text)))
     monkeypatch.setattr(server, "_stop_session_work", lambda sid, **kw: stopped.append(sid))
-    monkeypatch.setattr(lifecycle, "_close_browser_tabs", lambda sid: None)
-    monkeypatch.setattr(lifecycle, "_remove_conversation_instances", lambda sid: None)
-    monkeypatch.setattr(session_aliases, "detach_session", lambda sid: None)
     return store, broadcasts, stopped
 
 
@@ -73,22 +73,31 @@ def test_store_failure_reports_the_request_without_sending_a_list(isolated, monk
     assert ws.sent == [_receipt("failed")]
 
 
-@pytest.mark.parametrize("target", ["_close_browser_tabs", "_remove_conversation_instances"])
-def test_a_later_cleanup_failure_cannot_reverse_a_committed_delete(isolated, monkeypatch, target):
-    store, _broadcasts, _ = isolated
+def test_several_are_deleted_one_after_another_and_an_error_stops_none(isolated, monkeypatch):
+    """With a private chat go its traces and the conversation an agent started from it."""
+    store, _broadcasts, stopped = isolated
+    store.create_session("secret", "main", **private_chats.session_fields(True))
+    store.create_session("child", "main", title="child", private=True, private_of="secret")
+    delete, forgotten = store.delete_session, []
 
-    def refuse(_):
-        raise OSError("cleanup unavailable")
+    def refuse_beta(sid):
+        if sid == "beta":
+            raise OSError("private storage error")
+        delete(sid)
 
-    async def unexpected_list(*_):
-        pytest.fail("delete already committed")
-
-    monkeypatch.setattr(lifecycle, target, refuse)
-    monkeypatch.setattr(lifecycle, "handle_list_sessions", unexpected_list)
-    ws = Socket()
-    asyncio.run(lifecycle.handle_delete_session(ws, COMMAND))
-    assert {r["id"] for r in store.list_sessions()} == {"beta"}
-    assert ws.sent == [_receipt("deleted")]
+    monkeypatch.setattr(store, "delete_session", refuse_beta)
+    monkeypatch.setattr(private_chats, "forget_traces", lambda sid, sessions: forgotten.append(sid))
+    signalled: list[str] = []
+    stop = changes.subscribe(ROWS_TOPIC, signalled.extend)
+    errors = asyncio.run(deletion.delete_sessions(["beta", "secret", "alpha"]))
+    stop()
+    for thread in threading.enumerate():
+        if thread.name == "private-chat-traces":
+            thread.join(10)
+    assert isinstance(errors.pop("beta"), OSError) and errors == {"secret": None, "alpha": None}
+    assert not any(store.is_there(sid) for sid in ("secret", "child", "alpha")) and store.is_there("beta")
+    assert stopped == ["beta", "secret", "child", "alpha"] and sorted(forgotten) == ["child", "secret"]
+    assert "beta" in signalled, "a window that took the row out gets it back"
 
 
 def test_disconnected_requester_does_not_change_a_committed_result(isolated):

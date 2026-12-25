@@ -326,22 +326,19 @@ async def _left_unclaimed(stop_event: asyncio.Event) -> list[str]:
 
 
 def _deletion():
-    from openprogram.interfaces.server.websocket_actions.session import lifecycle
-    return lifecycle.delete_session_now
+    from openprogram.interfaces.server.websocket_actions.session import deletion
+    return deletion.delete_sessions
 
 
 async def run(stop_event: asyncio.Event) -> None:
     """End the private conversations an earlier Worker left and nobody shows, then those that stay idle."""
-    delete_session_now = await asyncio.to_thread(_deletion)
+    delete_sessions = await asyncio.to_thread(_deletion)
     first = True
     while not stop_event.is_set():
         if first:
             await asyncio.to_thread(remove_engine_sessions)
-        for session_id in await (_left_unclaimed(stop_event) if first else asyncio.to_thread(_left_over, False)):
-            try:
-                await delete_session_now(session_id)
-            except Exception:  # noqa: BLE001 - looked at again in the next round
-                _log.warning("a private conversation was not deleted", exc_info=True)
+        # One that is still there is looked at again in the next round.
+        await delete_sessions(await (_left_unclaimed(stop_event) if first else asyncio.to_thread(_left_over, False)))
         first = False
         try:
             await asyncio.wait_for(stop_event.wait(), timeout=_LOOK_EVERY_SECONDS)

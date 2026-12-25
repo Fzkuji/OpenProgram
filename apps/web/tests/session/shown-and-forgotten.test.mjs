@@ -11,6 +11,7 @@ globalThis.WebSocket ??= { OPEN: 1 };
 const { useSessionStore } = await import("../../lib/session-store/index.ts");
 const { branchRows, currentBranchLists, setBranchRows, useBranchLists } = await import("../../lib/chat/branch-lists.ts");
 const { forgetMissingSession, forgetSessionAndRefocus } = await import("../../lib/tabs/navigation/open-session.ts");
+const { useSideQuestions } = await import("../../lib/chat/side-question.ts");
 const store = () => useSessionStore.getState();
 
 beforeEach(() => {
@@ -40,12 +41,14 @@ test("naming the shown conversation again still closes a function's form", () =>
 });
 
 for (const [name, forget] of [["deleted", forgetSessionAndRefocus], ["unknown to the server", forgetMissingSession]]) {
-  test(`a conversation ${name} takes its branches with it`, () => {
+  test(`a conversation ${name} takes its branches and its side questions with it`, () => {
     setBranchRows("one", [{ head_msg_id: "a" }], "a");
     setBranchRows("two", [{ head_msg_id: "b" }], "b");
+    useSideQuestions.setState({ drafts: { one: "And why?", two: "How?" } });
     forget("one");
     assert.deepEqual(Object.keys(useBranchLists.getState().lists), ["two"]);
     assert.deepEqual(currentBranchLists(), ["two"]);
     assert.deepEqual(branchRows("one"), []);
+    assert.deepEqual(useSideQuestions.getState().drafts, { two: "How?" });
   });
 }

@@ -284,6 +284,7 @@ def test_the_clients_are_told(root, ours, other, monkeypatch):
     frames: list[dict] = []
     monkeypatch.setattr(server, "_broadcast", lambda frame: frames.append(json.loads(frame)))
     monkeypatch.setattr(session_database, "default_db", lambda: ours)
+    monkeypatch.setattr(listing, "after_deletion", lambda _ids: None)
     sender = listing.ListSender()
     sender.tell()
     other.update_session("shared", title="second title")

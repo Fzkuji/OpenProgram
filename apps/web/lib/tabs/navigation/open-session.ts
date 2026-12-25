@@ -113,12 +113,8 @@ export function reopenActiveSessionRoute(): boolean {
   return true;
 }
 
-/** Drop a conversation that no longer exists from every tab and focus what
- *  remains, as closing its tab would: a tab that showed it goes back to its
- *  previous page or closes with focus on its neighbour. When that closes the
- *  last tab a fresh New chat opens. Tab activation then routes to the focused tab. */
-export function forgetSessionAndRefocus(sessionId: string): void {
-  // The first whole read can still be in flight before a window or rows exist.
+/** What the page keeps beside the store for a conversation it shows. */
+function forgetViews(sessionId: string): void {
   dropHistoryWindow(sessionId);
   forgetConversationDetails(sessionId);
   forgetBranchList(sessionId);
@@ -126,6 +122,15 @@ export function forgetSessionAndRefocus(sessionId: string): void {
   forgetSessionResearch(sessionId);
   forgetSideQuestions(sessionId);
   forgetComparisons(sessionId);
+}
+
+/** Drop a conversation that no longer exists from every tab and focus what
+ *  remains, as closing its tab would: a tab that showed it goes back to its
+ *  previous page or closes with focus on its neighbour. When that closes the
+ *  last tab a fresh New chat opens. Tab activation then routes to the focused tab. */
+export function forgetSessionAndRefocus(sessionId: string): void {
+  // The first whole read can still be in flight before a window or rows exist.
+  forgetViews(sessionId);
   // Before the store changes, so nothing queued is sent to it. The chat may
   // be missing from the loaded part of the list and still have state here.
   forgetQueuedSends([sessionId]);
@@ -160,11 +165,7 @@ export function forgetMissingSession(sessionId: string): void {
   if (isDraftSession(sessionId)) return;
   // Not a deletion: what the user typed for it stays.
   parkQueuedSends(sessionId);
-  dropHistoryWindow(sessionId);
-  forgetConversationDetails(sessionId);
-  forgetBranchList(sessionId);
-  forgetSessionGoal(sessionId);
-  forgetSessionResearch(sessionId);
+  forgetViews(sessionId);
   const store = useSessionStore.getState();
   const draft = store.composerDrafts[sessionId];
   store.removeConversation(sessionId);

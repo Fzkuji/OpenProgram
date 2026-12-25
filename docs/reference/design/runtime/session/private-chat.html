@@ -16,7 +16,7 @@
 <tr><th scope="row">Export over HTTP and CLI</th><td>Refused</td><td><code translate="no">routes/files/export.py</code></td></tr>
 <tr><th scope="row">Backup archive</th><td>Folder left out, and in <code translate="no">harnesses.db</code> the title and first message of the outside agents' sessions it ran in</td><td><code translate="no">operations/backup.py</code></td></tr>
 <tr><th scope="row">Copy to other computers</th><td>Left out</td><td><code translate="no">operations/mesh/session_sync.py</code></td></tr>
-<tr><th scope="row">Executions, file history, container</th><td>Removed by the ordinary deletion</td><td><code translate="no">websocket_actions/session/lifecycle.py</code></td></tr>
+<tr><th scope="row">Executions, file history, container</th><td>Removed by the ordinary deletion</td><td><code translate="no">websocket_actions/session/deletion.py</code></td></tr>
 <tr><th scope="row">Commands and their output</th><td>Stopped and removed at the end</td><td><code translate="no">processes.db</code></td></tr>
 <tr><th scope="row">Continuation that waits for a usage limit</th><td>Removed at the end. Ids and times, no text</td><td><code translate="no">limit_continuations.json</code></td></tr>
 <tr><th scope="row">Snapshots of the project around its commands</th><td>Its changes, and the contents only they name, are removed at the end; when that fails, within a day. What another conversation recorded in the folder at the same time stays</td><td><code translate="no">project-snapshots/</code></td></tr>

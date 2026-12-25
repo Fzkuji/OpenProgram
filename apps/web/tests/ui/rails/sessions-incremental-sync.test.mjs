@@ -143,7 +143,8 @@ test('Telegram-style pagination, incremental upsert, and cache cap', async () =>
 
 test('the counts are the ones the server sent, whatever rows are held', async () => {
   const { useSessionStore, handleSessionsList, handleSessionUpdated, sessionListFrames } = await loadBundle();
-  useSessionStore.getState().clearConversations();
+  useSessionStore.getState().setConversations([]);
+  useSessionStore.setState({ counts: null });
   const counts = () => useSessionStore.getState().counts;
   assert.equal(counts(), null, 'nothing is counted before the server has said it');
   const page = { append: false, has_more: true, next_cursor: 100, include_archived: false };

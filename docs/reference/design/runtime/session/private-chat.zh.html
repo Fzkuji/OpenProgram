@@ -16,7 +16,7 @@
 <tr><th scope="row">HTTP 与 CLI 导出</th><td>拒绝</td><td><code translate="no">routes/files/export.py</code></td></tr>
 <tr><th scope="row">备份归档</th><td>不包含该文件夹；<code translate="no">harnesses.db</code> 里它所用的外部智能体会话的标题和第一条消息也不包含</td><td><code translate="no">operations/backup.py</code></td></tr>
 <tr><th scope="row">同步到其他电脑</th><td>不包含</td><td><code translate="no">operations/mesh/session_sync.py</code></td></tr>
-<tr><th scope="row">执行记录、文件历史、容器</th><td>由普通删除流程移除</td><td><code translate="no">websocket_actions/session/lifecycle.py</code></td></tr>
+<tr><th scope="row">执行记录、文件历史、容器</th><td>由普通删除流程移除</td><td><code translate="no">websocket_actions/session/deletion.py</code></td></tr>
 <tr><th scope="row">命令及其输出</th><td>结束时停止并删除</td><td><code translate="no">processes.db</code></td></tr>
 <tr><th scope="row">等待用量限制重置的自动继续</th><td>结束时删除。只有编号和时间，没有文字</td><td><code translate="no">limit_continuations.json</code></td></tr>
 <tr><th scope="row">命令前后的项目快照</th><td>结束时删除它的改动，以及只有这些改动指向的内容；删除失败时在一天内补做。其他对话同一时间在该文件夹中记录的改动保留</td><td><code translate="no">project-snapshots/</code></td></tr>

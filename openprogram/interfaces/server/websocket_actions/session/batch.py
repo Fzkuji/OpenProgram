@@ -12,7 +12,7 @@ from openprogram.state.store.session.conversation_work import run_for_conversati
 from openprogram.state.store.session.read_marks import unread_fields
 from openprogram.state.store.session.session_store.index import ROWS_TOPIC
 
-from .lifecycle import _close_browser_tabs, _remove_conversation_instances, end_pull_request_repairs, end_shared_links
+from .deletion import _close_browser_tabs, delete_sessions
 
 _log = logging.getLogger(__name__)
 
@@ -236,54 +236,6 @@ async def archive_sessions_batch(
     )
 
 
-async def delete_sessions_batch(session_ids: Sequence[str]) -> list[str]:
-    """Stop active work and delete multiple sessions from disk."""
-    from openprogram.interfaces.server import server as _s
-    from openprogram.runtime.context.session_database import default_db
-
-    ordered = _dedupe_ids(session_ids)
-    if not ordered:
-        return []
-
-    db = default_db()
-    deleted_ids: list[str] = []
-
-    for sid in ordered:
-        with _s._deleting_sessions(sid):
-            await run_for_conversation(
-                sid,
-                _s._stop_session_work,
-                sid,
-                reason="the target session was deleted",
-            )
-            with _s._sessions_lock:
-                conv = _s._sessions.pop(sid, None)
-            if conv:
-                if conv.get("runtime") and hasattr(conv["runtime"], "close"):
-                    try:
-                        conv["runtime"].close()
-                    except Exception:
-                        _log.debug("closing runtime of session %s failed", sid, exc_info=True)
-                _s._cleanup_session_resources(sid, conv)
-            _s._follow_up_queues.pop(sid, None)
-            with _s._running_tasks_lock:
-                _s._running_tasks.pop(sid, None)
-            try:
-                await run_for_conversation(sid, db.delete_session, sid)
-            except Exception as exc:
-                _s._log(f"[batch_delete_sessions] {sid}: {exc}")
-                changes.signal(ROWS_TOPIC, sid)
-                continue
-        _close_browser_tabs(sid)
-        deleted_ids.append(sid)
-
-    if deleted_ids:
-        _remove_conversation_instances(*deleted_ids)
-        await end_pull_request_repairs(*deleted_ids)
-        await end_shared_links(*deleted_ids)
-    return deleted_ids
-
-
 def _project_scope_ids(project_id: str) -> set[str]:
     from openprogram.state.store.project import project_store as projects
 
@@ -412,8 +364,8 @@ async def handle_batch_delete_sessions(ws, cmd: dict) -> None:
     }
     try:
         local_ids, forwarded_ids = await _partition_and_forward_remote(ws, cmd, session_ids)
-        deleted_ids = await delete_sessions_batch(local_ids) if local_ids else []
-        result["session_ids"] = [*deleted_ids, *forwarded_ids]
+        errors = await delete_sessions(local_ids)
+        result["session_ids"] = [*(sid for sid in local_ids if errors[sid] is None), *forwarded_ids]
         result["ok"] = True
     except Exception as exc:
         result["error"] = str(exc)

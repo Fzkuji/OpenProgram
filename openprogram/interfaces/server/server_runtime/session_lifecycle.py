@@ -29,12 +29,23 @@ from .run_slots import (
 _log = logging.getLogger(__name__)
 
 
-def _cleanup_session_resources(session_id: str, conv: dict):
-    """Clean up all resources associated with a deleted conversation."""
+def _cleanup_session_resources(session_id: str) -> None:
+    """Let go of what this process holds for a deleted conversation: its entry with the runtime, its queues, its texts."""
+    from openprogram.runtime.agent.loop.tool_cache import get_session_tool_cache
+    from openprogram.runtime.context.compaction import fork
     from openprogram.runtime.conversation.run_control.priority import interrupt_wakes, note_user_waiting
 
+    with state._sessions_lock:
+        runtime = (state._sessions.pop(session_id, None) or {}).get("runtime")
+    if hasattr(runtime, "close"):
+        try:
+            runtime.close()
+        except Exception:
+            _log.warning("the runtime of deleted session %s was not closed", session_id, exc_info=True)
     interrupt_wakes(session_id)
     note_user_waiting(session_id, False)
+    fork.forget(session_id)
+    get_session_tool_cache().invalidate_session(session_id)
     # Clean up follow-up queues and running tasks
     with state._follow_up_lock:
         state._follow_up_queues.pop(session_id, None)
@@ -54,9 +65,7 @@ def _deleting_sessions(*session_ids: str) -> Iterator[None]:
     """Refuse new work for conversations while they are deleted.
 
     A deletion stops their work first, and the clear that sends lets every
-    client start the next queued message before the deletion is on disk.
-    What the process still holds of their text goes last, once no running
-    turn can add to it."""
+    client start the next queued message before the deletion is on disk."""
     with state._sessions_lock:
         _deleting.update(session_ids)
     try:
@@ -67,9 +76,6 @@ def _deleting_sessions(*session_ids: str) -> Iterator[None]:
             for session_id in session_ids:
                 if _deleting[session_id] <= 0:
                     del _deleting[session_id]
-        from openprogram.runtime.context.compaction import fork
-        for session_id in session_ids:
-            fork.forget(session_id)
 
 
 def _session_deleted(session_id: str) -> bool:

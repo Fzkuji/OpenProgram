@@ -1,4 +1,4 @@
-"""Session lifecycle WS actions: delete / clear / load / search / list / follow_up_answer / chapter pins.
+"""Session lifecycle WS actions: delete / load / search / list / follow_up_answer / chapter pins.
 
 The implementation is split by responsibility into the modules of this
 package. This module re-exports their names and the ``ACTIONS`` table so
@@ -13,6 +13,7 @@ from .transcript import _spawned_branch
 from .transcript import _ordered_fn_run_siblings
 from .transcript import splice_compaction_event_rows
 from .transcript import _is_top_function_run
+from .deletion import delete_sessions
 from .lifecycle import handle_delete_session
 from .lifecycle import _rename_tasks
 from .lifecycle import handle_rename_session
@@ -20,7 +21,6 @@ from .lifecycle import handle_predict_next_prompt
 from .lifecycle import handle_private_chats_open
 from .lifecycle import handle_side_question
 from .lifecycle import handle_update_session_flags
-from .lifecycle import handle_clear_sessions
 from .load import _session_io
 from .load import handle_load_session
 from .search import handle_search_session
@@ -54,7 +54,6 @@ from .chapter import handle_set_message_chapter
 from .batch import (
     archive_sessions_batch,
     batch_update_sessions,
-    delete_sessions_batch,
     handle_archive_stale_sessions,
     handle_batch_delete_sessions,
     handle_batch_update_sessions,
@@ -74,7 +73,6 @@ ACTIONS = {
     "private_chats_open": handle_private_chats_open,
     "side_question": handle_side_question,
     "update_session_flags": handle_update_session_flags,
-    "clear_sessions": handle_clear_sessions,
     "load_session": handle_load_session,
     "get_full_tool_output": handle_get_full_tool_output,
     "get_run_state": handle_get_run_state,
@@ -116,7 +114,6 @@ __all__ = [
     "handle_private_chats_open",
     "handle_side_question",
     "handle_update_session_flags",
-    "handle_clear_sessions",
     "_session_io",
     "handle_load_session",
     "handle_search_session",
@@ -146,7 +143,7 @@ __all__ = [
     "handle_set_message_chapter",
     "archive_sessions_batch",
     "batch_update_sessions",
-    "delete_sessions_batch",
+    "delete_sessions",
     "handle_archive_stale_sessions",
     "handle_batch_update_sessions",
     "handle_batch_delete_sessions",

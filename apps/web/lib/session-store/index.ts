@@ -245,7 +245,6 @@ interface ConvState {
   mergeConversations: (list: ConvSummary[], meta?: SessionsListMetaPatch) => void;
   upsertConversation: (c: ConvSummary) => void;
   removeConversation: (id: string) => void;
-  clearConversations: () => void;
   setSessionsListMeta: (
     meta: Partial<
       Pick<
@@ -986,44 +985,6 @@ export const useSessionStore = createWithEqualityFn<ConvState>(joined((set) => (
       return gone;
     });
   },
-
-  clearConversations: () =>
-    set((s) => {
-      for (const id of Object.keys(s.messageOrder)) forgetTakeLatestSession(id);
-      // Clear persisted conversations without deleting independent unsent tabs.
-      const nextDrafts = Object.fromEntries(
-        Object.entries(s.composerDrafts).filter(([key]) =>
-          key === COMPOSER_NEW_KEY || key.startsWith("local_"),
-        ),
-      );
-      const nextPendingProjects = Object.fromEntries(
-        Object.entries(s.pendingProjectsByChat).filter(([key]) =>
-          key.startsWith("local_"),
-        ),
-      );
-      persistComposerDrafts(nextDrafts);
-      updateSessionDraftState((state) => ({
-        ...state,
-        pendingProjectsByChat: nextPendingProjects,
-      }));
-      return {
-        conversations: {},
-        counts: null,
-        hasMoreSessions: false,
-        nextSessionsCursor: null,
-        loadedProjects: {},
-        rowsByView: {},
-        overlaysByView: {},
-        heldFramesByView: {},
-              executionUpdateOrders: {},
-        messageOrder: {},
-        currentSessionId: null,
-        activeChatKey:
-          s.activeChatKey?.startsWith("local_") ? s.activeChatKey : null,
-        composerDrafts: nextDrafts,
-        pendingProjectsByChat: nextPendingProjects,
-      };
-    }),
 
   setCurrentConv: (id) =>
     set((s) => switchChat(s, id ?? COMPOSER_NEW_KEY, id)),

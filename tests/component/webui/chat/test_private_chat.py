@@ -167,7 +167,7 @@ def test_a_chat_that_another_window_shows_is_not_ended_by_closing_one_tab(store)
 def test_after_a_restart_only_what_no_window_shows_ends(store, monkeypatch, shown):
     import asyncio
 
-    from openprogram.interfaces.server.websocket_actions.session import lifecycle
+    from openprogram.interfaces.server.websocket_actions.session import deletion
 
     store.create_session("local_p", "main", **private_chats.session_fields(True))
     monkeypatch.setattr(private_chats, "_started_at", float("inf"))
@@ -175,10 +175,10 @@ def test_after_a_restart_only_what_no_window_shows_ends(store, monkeypatch, show
     monkeypatch.setattr(private_chats, "_LOOK_EVERY_SECONDS", 0.01)
     ended = []
 
-    async def delete(session_id):
-        ended.append(session_id)
+    async def delete(session_ids):
+        ended.extend(session_ids)
 
-    monkeypatch.setattr(lifecycle, "delete_session_now", delete)
+    monkeypatch.setattr(deletion, "delete_sessions", delete)
     window = object()
 
     async def start():
