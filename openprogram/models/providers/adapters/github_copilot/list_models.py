@@ -31,7 +31,7 @@ def fetch(provider_id: str, timeout: float) -> Any:
         from .token_cache import get_copilot_api_token
         token = get_copilot_api_token(github_token)
     except Exception as e:
-        return {"error": tr(f"Copilot did not issue a session token: {e}", f"Copilot 没有签发会话令牌：{e}")}
+        return {"error": tr(f"Copilot did not issue a session token: {e}", f"Copilot 没有签发访问令牌：{e}")}
     try:
         from openprogram.host.security.safe_http import safe_client
 
