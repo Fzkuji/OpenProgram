@@ -13,8 +13,11 @@ from types import SimpleNamespace
 import pytest
 
 import openprogram.state.store as state_store
+from openprogram.host import file_changes
+from openprogram.host._platform import changes
 from openprogram.host.machines import status
 from openprogram.host.machines.remote import RemoteFS
+from openprogram.interfaces.server.websocket_actions.files import mutations, query, shared
 from openprogram.programs.tools.files import _remote
 from openprogram.runtime.conversation.rewinds.rewind import plan_rewind, rewind_to
 from openprogram.state.store.session.session_store import SessionStore
@@ -225,6 +228,29 @@ def test_a_file_its_owner_may_not_write_is_written_and_stays_so(box):
     box.fs.write_bytes(path, b"two\n")
     assert box.fs.read_bytes(path) == b"two\n" and box.fs.mode(path) == "444"
     assert not [entry for entry in box.folder.iterdir() if "openprogram-tmp" in entry.name]
+
+
+def test_what_is_written_on_the_machine_is_told_by_the_keys_its_listings_name(box):
+    """Nothing on this computer watches the machine's files."""
+    fs, root, project = box.fs, box.project.path, box.project.id
+
+    def shown(path: str) -> str:
+        return f"{file_changes.TOPIC}:{query._tree_query(project, path, None, None, None, None)['watch']}"
+
+    top = shown("")
+    with changes.listen(file_changes.TOPIC) as listener:
+        fs.write_bytes(f"{root}/made/a.txt", b"a")
+        made = shown("made")
+        assert {top, made} <= listener.wait(0), "the folder made for the file is a new entry"
+        file = f"{file_changes.TOPIC}:{mutations._read_file(project, 'made/a.txt')['watch']}"
+        fs.write_bytes(f"{root}/made/a.txt", b"b")
+        assert listener.wait(0) == {made, file}
+        renamed = shared._durable_file_action(
+            project, "project_file_rename", None, {"path": "made/a.txt", "new_path": "b.txt"},
+            lambda: mutations._rename_entry(project, "made/a.txt", "b.txt"))
+        assert renamed["ok"] and {top, made, file} <= listener.wait(0)
+        fs.delete(f"{root}/b.txt")
+        assert top in listener.wait(0)
 
 
 def _git(folder: Path, *args: str) -> str:

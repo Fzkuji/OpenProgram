@@ -10,6 +10,7 @@ from openprogram.host._platform.filesystem import (
     copy_junction, copy_tree, filesystem_path, is_directory_link, remove_file, remove_tree, resolved_path,
 )
 
+from openprogram.host.file_changes import follow
 from openprogram.state.files.text_encoding import HEAD_BYTES, holds_text, shown_text
 
 from .reasons import Refusal, failed, system_code
@@ -30,8 +31,9 @@ def _read_file(project_id: str, path: str) -> dict:
     if not os.path.isfile(filesystem_path(target)):
         return {"error": Refusal(f"not a file: {path!r}", "NOT_FOUND")}
     try:
+        watch = follow(target)  # Before the file is read, so that no change falls between.
         stat = os.stat(filesystem_path(target))
-        result: dict = {"size": stat.st_size, "mtime": stat.st_mtime}
+        result: dict = {"size": stat.st_size, "mtime": stat.st_mtime, "watch": watch}
         with _open(target, "rb") as f:
             head = f.read(HEAD_BYTES)
             if not holds_text(head):

@@ -453,7 +453,7 @@ export class DocumentController {
   }
 
   /** Ask the Worker to announce changes to this file; returns the key its
-   *  `documents` change frames carry (interfaces/server/routes/files/document_changes.py). */
+   *  `files` change frames carry (openprogram/host/file_changes.py). */
   async follow(signal?: AbortSignal): Promise<string | null> {
     const { watch } = await this.stat(signal);
     return typeof watch === "string" && watch ? watch : null;

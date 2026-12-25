@@ -20,6 +20,7 @@ from collections.abc import AsyncIterator, Iterator
 from contextlib import contextmanager
 from typing import Optional
 
+from openprogram.host import file_changes
 from openprogram.host.machines.remote import ABSENT, ChangedThere, Incoming, Outgoing, TooLarge
 from openprogram.state.files.text_encoding import HEAD_BYTES, UnwritableText, as_the_file, holds_text, shown_text
 
@@ -37,6 +38,10 @@ class Remote:
 
     def full(self, relative: str) -> str:
         return self.root if not relative else f"{self.root.rstrip('/')}/{relative}"
+
+    def key(self, relative: str) -> str:
+        """The key a change to the file or folder is told under (``host.file_changes``)."""
+        return file_changes.key_of(self.full(relative), self.fs.label)
 
     def shell(self, command: str, timeout: float = 60.0) -> tuple[int, str, str]:
         return self.fs.shell(command, timeout=timeout)
@@ -173,7 +178,7 @@ def read_file(remote: Remote, path: str) -> dict:
         info = remote.fs.stat(full)
         if not info.exists or info.is_dir:
             return {"error": Refusal(f"not a file: {path!r}", "NOT_FOUND")}
-        result: dict = {"size": info.size, "mtime": _mtime(remote, full)}
+        result: dict = {"size": info.size, "mtime": _mtime(remote, full), "watch": remote.key(rel)}
         if info.size > _shared._READ_MAX_BYTES:
             code, head, _ = remote.fs._run(f"head -c {HEAD_BYTES} -- {_q(full)}")
             result["too_large" if holds_text(head) else "binary"] = True

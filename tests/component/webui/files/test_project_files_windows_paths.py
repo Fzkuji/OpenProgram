@@ -14,9 +14,10 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from openprogram.host import file_changes
 from openprogram.host._platform import changes
 from openprogram.host._platform.filesystem import deep_directory, is_directory_link
-from openprogram.interfaces.server.routes.files import document_changes, documents, file_search, upload
+from openprogram.interfaces.server.routes.files import documents, file_search, upload
 from openprogram.interfaces.server.websocket_actions import files as ws_files
 from openprogram.interfaces.server.websocket_actions.files import metadata, mutations, shared
 from openprogram.state import attachments
@@ -298,15 +299,15 @@ def test_the_folders_above_an_open_document_can_be_renamed(tmp_path, project):
     if not changes.start_watching():
         pytest.skip("no file events here")
     try:
-        with changes.listen(document_changes.TOPIC) as listener:
-            key = document_changes.follow(document)
+        with changes.listen(file_changes.TOPIC) as listener:
+            key = file_changes.follow(document)
             time.sleep(0.5)  # The watch opens the folder in a thread of its own.
             document.write_text("two, longer", encoding="utf-8")
-            assert listener.wait(20) == {f"{document_changes.TOPIC}:{key}"}
+            assert listener.wait(20) == {f"{file_changes.TOPIC}:{key}"}
             answer = mutations._rename_entry("p1", "docs", "handbook")
         assert answer == {"ok": True} and (root / "handbook" / "guide" / "a.md").is_file()
     finally:
-        document_changes._forget_all()
+        file_changes._forget_all()
         changes.stop_watching()
 
 

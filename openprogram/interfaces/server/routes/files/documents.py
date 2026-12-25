@@ -13,6 +13,7 @@ from urllib.parse import quote
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse, Response
 
+from openprogram.host.file_changes import follow
 from openprogram.host._platform.filesystem import filesystem_path
 from openprogram.state.files.text_encoding import UNKNOWN, as_utf8, fitting, for_powershell, holds_text, shown_text
 from openprogram.state.store.document_history import (
@@ -30,8 +31,12 @@ def _error(exc: DocumentHistoryError) -> JSONResponse:
     return JSONResponse({"error": exc.code, "message": str(exc)}, status_code=status)
 
 
-def _result(value: dict) -> JSONResponse:
+def _result(project_id: str, path: str, value: dict) -> JSONResponse:
+    """The answer to a save. What shows the file or its folder is told of one that was made."""
     if value.get("ok"):
+        from openprogram.interfaces.server.websocket_actions.files.metadata import files_written
+
+        files_written(project_id, [path])
         return JSONResponse(value)
     return JSONResponse(value, status_code=409 if value.get("error_code") == "CONFLICT" else 503)
 
@@ -201,11 +206,12 @@ def register(app):
     async def get_stat(path: str, project_id: str = "", session_id: str = ""):
         def metadata():
             if project_id:
-                from openprogram.interfaces.server.websocket_actions.files.remote import version
+                from openprogram.interfaces.server.websocket_actions.files.remote import relative, version
 
-                there = _on_its_machine(project_id, lambda remote: version(remote, path))
+                there = _on_its_machine(project_id, lambda remote: {
+                    "version": version(remote, path), "watch": remote.key(relative(path)[0])})
                 if there is not None:
-                    return {"version": there}  # Nothing on this computer announces its changes.
+                    return there
                 target, _ = _document(project_id, path)
             else:
                 from openprogram.state import attachments
@@ -217,10 +223,9 @@ def register(app):
                     raise HTTPException(status_code=403, detail="path not allowed")
             if not os.path.isfile(filesystem_path(target)):
                 raise HTTPException(status_code=404, detail="not a file")
-            # From now on a change to the file is announced to the window
-            # under this key (document_changes.py), instead of it asking again.
-            from .document_changes import follow
-            return {"version": disk_version(target), "watch": follow(target)}
+            # From now on a change to the file is told under this key, instead of the window asking again.
+            watch = follow(target)
+            return {"version": disk_version(target), "watch": watch}
         try:
             return JSONResponse(await asyncio.to_thread(metadata), headers={"Cache-Control": "no-store"})
         except DocumentHistoryError as exc:
@@ -247,13 +252,13 @@ def register(app):
                     content = await asyncio.to_thread(_in_utf8, project_id, path, content)
             there = await asyncio.to_thread(_remote_save, project_id, path, content, baseline)
             if there is not None:
-                return _result(there)
+                return await asyncio.to_thread(_result, project_id, path, there)
             publish = DocumentHistory().publish if _is_scoped(request) else _publish_for_person
             result = await asyncio.to_thread(publish, project_id, path, content,
                 editor_id=request.headers.get("x-editor-id", "manual"),
                 baseline_revision=baseline, idempotency_key=key,
                 close=request.headers.get("x-history-close") == "true")
-            return _result(result)
+            return await asyncio.to_thread(_result, project_id, path, result)
         except DocumentHistoryError as exc:
             return _error(exc)
         except (OSError, RuntimeError, ValueError):
@@ -293,7 +298,7 @@ def register(app):
                 payload.get("project_id"), payload.get("path"), payload.get("version"),
                 side=payload.get("side", "after"), baseline_revision=_baseline(payload.get("baseline_revision")),
                 idempotency_key=_key(payload.get("idempotency_key")), editor_id=payload.get("editor_id", "manual"))
-            return _result(result)
+            return await asyncio.to_thread(_result, payload["project_id"], payload["path"], result)
         except DocumentHistoryError as exc:
             return _error(exc)
         except (ValueError, TypeError, AttributeError):

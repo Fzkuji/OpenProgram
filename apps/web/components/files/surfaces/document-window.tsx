@@ -399,7 +399,7 @@ export function DocumentWindow({ projectId, path, sessionId, readOnly = false, s
 
   // The file is looked at again only when the Worker says it changed on
   // disk: the first look asks it to follow the file and names the key its
-  // `documents` frames carry (document_changes.py). A reconnect counts as a
+  // `files` frames carry (host/file_changes.py). A reconnect counts as a
   // change, and a hidden window looks once it shows.
   const [watchEntry, setWatchEntry] = useState<{ target: string; key: string | null } | null>(null);
   const hasSnapshot = !!state.snapshot;
@@ -422,7 +422,7 @@ export function DocumentWindow({ projectId, path, sessionId, readOnly = false, s
     })();
     return () => { abort.abort(); };
   }, [controller, path, watchTarget]);
-  useChanged("documents", async () => {
+  useChanged("files", async () => {
     const abort = checkAbort.current;
     if (!abort || abort.signal.aborted) return;
     try { await controller.checkForUpdates(abort.signal); }

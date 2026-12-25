@@ -302,7 +302,8 @@ class Hub:
         self._first_change: float | None = None
         self._last_change = 0.0
         self._shrink_at = float("inf")
-        self._pending: dict[str, tuple[float, set[str]]] = {}
+        #: When to tell of which keys, by topic and gathering time.
+        self._pending: dict[tuple[str, float], tuple[float, set[str]]] = {}
         #: Whether notices arrive late or not at all, and how many rounds were on time in a row.
         self.late = False
         self._punctual = 0
@@ -430,12 +431,13 @@ class Hub:
         if not entry.moved():
             return
         due = now if found else now + entry.gather
-        at, keys = self._pending.setdefault(entry.topic, (due, set()))
+        kind = entry.topic, entry.gather
+        at, keys = self._pending.setdefault(kind, (due, set()))
         keys.add(key)
         if len(keys) > KEYS_LIMIT:
             keys.add("")
         if due < at:
-            self._pending[entry.topic] = (due, keys)
+            self._pending[kind] = (due, keys)
 
     def _settle(self, unsettled: bool, now: float) -> None:
         first = self._first_change
@@ -578,9 +580,9 @@ class Hub:
             entry.look_at = float("inf")
 
     def _deliver(self, now: float) -> None:
-        for topic in [topic for topic, (at, _keys) in self._pending.items() if at <= now]:
-            keys = self._pending.pop(topic)[1]
-            self._announce(topic, *(() if "" in keys else sorted(keys)))
+        for kind in [kind for kind, (at, _keys) in self._pending.items() if at <= now]:
+            keys = self._pending.pop(kind)[1]
+            self._announce(kind[0], *(() if "" in keys else sorted(keys)))
 
 
 _lock = threading.Lock()
@@ -679,7 +681,7 @@ def watch(path: str | os.PathLike, topic: str, *, recursive: bool = False,
     """
     # Notices name real paths (/private/var on macOS, not /var).
     real, compared = _real(Path(path)), movable and _WATCH_HOLDS_FOLDERS
-    if compared and skip is None:
+    if compared and recursive and skip is None:
         skip = _in_tool_folder(real)
     entry = Watched(real, topic, recursive,
                     frozenset(names) if names is not None else None, key,

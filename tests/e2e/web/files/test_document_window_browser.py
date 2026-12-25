@@ -641,8 +641,8 @@ def test_changed_file_banner_and_refresh_keep_unsaved_edits(browser_page):
     _wait_until(page, lambda: state["requests"].count("/api/documents/stat") == 2)
     state["body"] = b"external"
     state["revision"] = hashlib.sha256(state["body"]).hexdigest()
-    page.evaluate("dispatchChanged('documents', ['another-file'])")
-    page.evaluate("dispatchChanged('documents', ['p:notes'])")
+    page.evaluate("dispatchChanged('files', ['another-file'])")
+    page.evaluate("dispatchChanged('files', ['p:notes'])")
     notice = page.locator('[data-document-notice="changed"]')
     expect(notice).to_contain_text("Another program changed this file.")
     assert state["requests"].count("/api/documents/stat") == 3, "only this file's change is looked at"
