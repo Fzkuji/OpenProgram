@@ -196,7 +196,8 @@ def _take_after_restart(session_key: str, owner: str) -> Claim:
         try:
             claim = _take_branch(session_key, owner)
         except BranchTaken as taken:
-            if taken.holder is not None and taken.holder.state == WAITING:
+            # Without a holder the conversation is being deleted: no wait helps.
+            if taken.holder is None or taken.holder.state == WAITING:
                 raise
             continue
         # Startup recovery may have found the turn cut off just now.

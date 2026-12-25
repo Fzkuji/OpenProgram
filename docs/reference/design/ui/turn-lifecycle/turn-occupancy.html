@@ -32,7 +32,7 @@
 <table class="stack fixed">
 <thead><tr><th scope="col">Moment</th><th scope="col">What happens</th></tr></thead>
 <tbody>
-<tr><th scope="row">Given out (<code translate="no">take</code>)</th><td>The only function that gives one out. It looks for a holder under the conversation's lock and raises <code translate="no">BranchTaken</code>, which names the holder, when somebody has the branch</td></tr>
+<tr><th scope="row">Given out (<code translate="no">take</code>)</th><td>The only function that gives one out. It looks for a holder and gives the branch out in one step, under the conversation's lock and that of the run tables, so no attempt is created in between. It raises <code translate="no">BranchTaken</code>, which names the holder, when somebody has the branch</td></tr>
 <tr><th scope="row">Its turn is admitted (<code translate="no">Claim.bind</code>)</th><td>The claim moves to the branch that turn writes on, so a retry or an edit no longer has the branch it left. From then on the stored execution says whether the turn runs</td></tr>
 <tr><th scope="row">Its turn has ended</th><td>The claim keeps the branch, as <code translate="no">ending</code>, until the last work is done, for at most 5 seconds (<code translate="no">ENDING_SECONDS</code>)</td></tr>
 <tr><th scope="row">Given back (<code translate="no">Claim.release</code>)</th><td>By its owner, the thread of the turn or the operation. Nobody else releases it. The release sends the clear and wakes who waits</td></tr>

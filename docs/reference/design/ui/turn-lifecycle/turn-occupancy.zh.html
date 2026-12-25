@@ -32,7 +32,7 @@
 <table class="stack fixed">
 <thead><tr><th scope="col">时刻</th><th scope="col">发生什么</th></tr></thead>
 <tbody>
-<tr><th scope="row">发放（<code translate="no">take</code>）</th><td>只有这个函数发放占用对象。它持有对话的锁查找占用者；分支已被占用时抛出 <code translate="no">BranchTaken</code>，写明占用者</td></tr>
+<tr><th scope="row">发放（<code translate="no">take</code>）</th><td>只有这个函数发放占用对象。它持有对话的锁和运行表的锁，在一步内查找占用者并发放分支，期间不会有新的尝试产生；分支已被占用时抛出 <code translate="no">BranchTaken</code>，写明占用者</td></tr>
 <tr><th scope="row">它的轮次被准入（<code translate="no">Claim.bind</code>）</th><td>占用对象移到这个轮次写入的分支，所以重试或编辑不再占用它离开的分支。从这时起，轮次是否在运行由已存储的执行说明</td></tr>
 <tr><th scope="row">它的轮次已结束</th><td>占用对象以 <code translate="no">ending</code> 状态继续占用分支，直到最后工作完成，最多 5 秒（<code translate="no">ENDING_SECONDS</code>）</td></tr>
 <tr><th scope="row">释放（<code translate="no">Claim.release</code>）</th><td>由它的持有者释放，也就是运行这个轮次或操作的线程。别处都不释放它。释放时发出清除帧，并唤醒等待者</td></tr>

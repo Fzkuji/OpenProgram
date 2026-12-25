@@ -489,7 +489,7 @@ class ActivationOperations:
         """Finish an admitted turn that could not create a live owner.
 
         True when this call recorded the failure; False when the record
-        could not be taken (another owner has it, or its lock was held).
+        could not be taken (another owner has it).
 
         Thread/process startup failures happen before ``activate`` can bind a
         handle. This driver-owned path still leases the exact attempt and
@@ -504,15 +504,10 @@ class ActivationOperations:
                 owner_id=f"agent-failure-{shared.uuid.uuid4().hex}",
                 starts=False,
             )
-            active, running = service.attempts.activate(
-                attempt.attempt_id,
+            service.finish_attempt(
+                attempt_id=attempt.attempt_id,
                 generation=attempt.generation,
                 expected_execution_version=leased.status_version,
-            )
-            service.finish_attempt(
-                attempt_id=active.attempt_id,
-                generation=active.generation,
-                expected_execution_version=running.status_version,
                 target=target,
                 outcome="cancelled" if target is ExecutionStatus.CANCELLED else "failed",
                 reason_code=reason_code,

@@ -389,6 +389,7 @@ def drain(session_id: str) -> int:
                     _deliver(session_id, entry, tip)
                 except Exception:
                     _log.warning("message to session %s not handed over yet", session_id, exc_info=True)
+                    waiting.add(tip)
                     retry_soon()
                     continue
                 delivered += 1

@@ -69,7 +69,7 @@ def defer_for_user(session_id: str, grace_s: float) -> bool:
 
 @contextmanager
 def sending(session_id: str) -> Iterator[None]:
-    """Cover the gap between receiving a send and taking its branch."""
+    """Cover a send from its receipt to the admission of its turn."""
     with _lock:
         _sending[session_id] += 1
         _interrupt_locked(session_id)

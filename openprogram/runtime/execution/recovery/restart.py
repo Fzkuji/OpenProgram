@@ -323,12 +323,15 @@ def _announce_decided(store, session_ids) -> set:
     """Tell the clients of each conversation that settled; the ones still undecided."""
     from openprogram.runtime import interface_link
 
+    from ..run_control.tokens import turn_ended
+
     undecided = set()
     for session_id in session_ids:
         try:
             if conversation_settling(store, session_id):
                 undecided.add(session_id)
             else:
+                turn_ended(session_id)  # turns nobody typed waited for the decision
                 interface_link.run_state_changed(session_id)
         except Exception:  # noqa: BLE001 - a client that waits asks again itself
             _log.exception("could not report the restart's decision for %s", session_id)
