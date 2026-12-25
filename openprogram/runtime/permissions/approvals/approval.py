@@ -243,8 +243,7 @@ def wrap_with_approval(
             scopes += ["session", "always"] if kept else []
         shown = _shown_args(name, args, req)
         detail = _approval_detail(name, shown)
-        why = "\n\n".join(filter(None, (site_rules.card_text(asked_sites) or _no_sandbox_warning(name),
-                                       kept_text(name, kept))))
+        why = "\n\n".join(filter(None, (site_rules.card_text(asked_sites), kept_text(name, kept))))
         if why:
             # The terminal UI and the chat channels show only the detail; the
             # web card shows the reason above the arguments instead.
@@ -611,17 +610,6 @@ def _rules_on_the_card(req, name: str, args: dict) -> list[str]:
     wait = DurableWaitStore(default_store()).get_wait(wait_id) if wait_id else None
     named = wait.request.get("kept_rules") if wait is not None else None
     return kept_rules(name, args, getattr(req, "permission_rules", None)) if named is None else list(named)
-
-
-def _no_sandbox_warning(tool_name: str) -> str:
-    """What the card says above code that nothing holds on this computer, or an empty string."""
-    if tool_name != "ptc_execute":
-        return ""
-    from openprogram.host.sandbox import code_isolation
-    if code_isolation() != "host":
-        return ""
-    return ("There is no sandbox for this code here: it runs with all your permissions.\n"
-            "这里没有沙箱：这段代码以你的全部权限运行。")
 
 
 def _approval_detail(tool_name: str, args: dict) -> str:

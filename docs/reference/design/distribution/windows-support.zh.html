@@ -203,7 +203,7 @@
 <caption>不经过命令工具运行的代码</caption>
 <thead class="sr"><tr><th scope="col">部分</th><th scope="col">行为</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">ptc_execute</code></th><td>它的 Python 代码以用户自己的权限运行，装了 WSL2 也一样。工具说明、批准卡片和结果（<code translate="no">isolation_mode: "host"</code>）都写明这一点。Job Object 把解释器及其启动的每个程序的内存限制为 512 MB，数值计算库使用 4 个线程，因为每个线程都要占用缓冲区；这只是限制，不是隔离。停止或超时会结束代码启动的程序</td></tr>
+<tr><th scope="row"><code translate="no">ptc_execute</code></th><td>它的 Python 代码以用户自己的权限运行，装了 WSL2 也一样。工具说明和结果（<code translate="no">isolation_mode: "host"</code>）都写明这一点。Job Object 把解释器及其启动的每个程序的内存限制为 512 MB，数值计算库使用 4 个线程，因为每个线程都要占用缓冲区；这只是限制，不是隔离。停止或超时会结束代码启动的程序</td></tr>
 <tr><th scope="row"><code translate="no">verified</code> 插件的钩子</th><td>在沙箱里运行；没有 WSL2 时在主机 shell 里运行，环境变量不含凭据</td></tr>
 <tr><th scope="row"><code translate="no">community</code> 插件的钩子</th><td>只在沙箱里运行。没有 WSL2 时不加载，插件显示原因；<code translate="no">sandbox.unavailable_policy=refuse</code> 时，门禁钩子会加载并拒绝。沙箱里没有 Windows PowerShell，所以写了 <code translate="no">"shell": "powershell"</code> 的钩子有 WSL2 也不加载</td></tr>
 </tbody>

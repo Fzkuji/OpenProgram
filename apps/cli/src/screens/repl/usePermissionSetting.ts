@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Dispatch, SetStateAction } from 'react';
 import type { BackendClient, SessionLoadedEnvelope } from '../../ws/client.js';
-import type { PermissionMode } from './types.js';
+import { DEFAULT_PERMISSION_MODE, type PermissionMode } from './types.js';
 import { tr } from '../../i18n.js';
 
 type Branch = string | null;
@@ -20,8 +20,8 @@ const target = (branch: Branch) => (branch ? { branch_id: branch } : {});
  *
  * A version counts the changes of one branch, so each branch keeps its own
  * and two of them are never compared. A conversation the Worker does not have
- * yet has no version: the mode picked for it is a choice, which its first
- * message carries.
+ * yet has no version: it shows the mode the Worker would start it in, and one
+ * picked for it is a choice, which its first message carries.
  */
 export function usePermissionSetting(
   client: BackendClient, sessionId: string | undefined, mode: PermissionMode,
@@ -87,29 +87,31 @@ export function usePermissionSetting(
     snapshots.current.clear();
     unstored.current = false;
     if (choice.current && choice.current.session !== sessionId) choice.current = null;
-    if (!sessionId) { setMode('bypass'); return; }
+    if (!sessionId) setMode(DEFAULT_PERMISSION_MODE);
+    // Without an id the Worker answers with the default mode alone.
+    const asked = sessionId ?? '';
     let alive = true;
     const read = () => {
       const branch = alive ? selection.current() : undefined;
       if (branch === undefined) return;
       const id = prefix + randomUUID();
       readId.current = id;
-      if (!client.sendNow({ action: 'set_permission', session_id: sessionId, request_id: id, ...target(branch) })) {
+      if (!client.sendNow({ action: 'set_permission', session_id: asked, request_id: id, ...target(branch) })) {
         readId.current = undefined;
       }
     };
     const unsubscribe = client.on((event) => {
       // The admission binds a new conversation to its branch in a listener
       // that may run after this one.
-      if (event.type === 'chat_ack' && event.data.session_id === sessionId) queueMicrotask(read);
-      if (event.type === 'error' && event.action === 'set_permission' && event.session_id === sessionId) {
+      if (event.type === 'chat_ack' && event.data.session_id === asked) queueMicrotask(read);
+      if (event.type === 'error' && event.action === 'set_permission' && event.session_id === asked) {
         if (event.request_id && event.request_id === pending.current?.id) {
           settleWrite();
           reportRef.current(tr('Permission update refused: this client is not authorized to change it.', '权限更改被拒绝：此客户端无权更改。'));
         } else if (event.request_id === readId.current) readId.current = undefined;
         return;
       }
-      if (event.type !== 'permission_changed' || event.data.session_id !== sessionId) return;
+      if (event.type !== 'permission_changed' || event.data.session_id !== asked) return;
       const branch = selection.current();
       if (branch === undefined) return;
       const value = event.data;
@@ -127,8 +129,10 @@ export function usePermissionSetting(
       const answered = ownWrite ? settleWrite() : null;
       if (value.error) {
         if (!ownRead && !ownWrite) return;
-        if (value.error === 'session_not_found' && branch === null) unstored.current = true;
-        else reportRef.current(tr(`Permission update: ${value.error}`, `权限更改：${value.error}`));
+        if (value.default_mode && branch === null) {
+          unstored.current = true;
+          if (!choice.current) setMode(value.default_mode);
+        } else reportRef.current(tr(`Permission update: ${value.error}`, `权限更改：${value.error}`));
       }
       // Another window can change a branch that is not shown here, and a
       // change that names none says nothing about this one.
@@ -141,7 +145,7 @@ export function usePermissionSetting(
       const now = snapshots.current.get(branch);
       // Pressed again before the answer: go on to the mode asked for last.
       if (answered && !value.error && now && answered.wanted !== now.mode) {
-        write(sessionId, branch, answered.wanted, now.version);
+        write(asked, branch, answered.wanted, now.version);
       }
     });
     const unsubscribeState = client.onState((state) => {

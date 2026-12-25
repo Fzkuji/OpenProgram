@@ -110,6 +110,26 @@ def test_safe_auto_allowlist_names_real_tools():
     assert {"task_start", "task_step", "task_list"} <= SAFE_AUTO_ALLOWLIST
 
 
+def test_the_reading_tools_are_not_asked_about_in_manual_nor_where_an_organization_sets_it(monkeypatch):
+    """The decision knows the reading tools the tool loop knows; a workspace preset is Manual by its name."""
+    from openprogram.runtime.permissions import policy
+    from openprogram.runtime.permissions.authority import owner_authority
+    from openprogram.runtime.tool_calls.limits import READ_ONLY_TOOLS
+
+    manual = SimpleNamespace(session_id=None, source="web", permission_mode="ask", permission_rules=None,
+                             **owner_authority("owner/install/1111111111111111"))
+    for name in ("lsp_definition", *READ_ONLY_TOOLS):
+        assert policy._mode_decision(SimpleNamespace(name=name), manual, {}).code == "SAFE_TOOL"
+
+    held = []
+    monkeypatch.setattr(policy, "_resolve_effective_org_policy", lambda *_: SimpleNamespace(permission_preset="workspace"))
+    monkeypatch.setattr(policy, "_mode_decision", lambda *_a, mode_override, **_k: held.append(mode_override))
+    for mode in ("auto", "bypass", "plan"):
+        manual.permission_mode = mode
+        policy._decide(SimpleNamespace(name="lsp_definition"), manual, {})
+    assert held == ["ask", "ask", None]
+
+
 def test_classifier_checks_complete_arguments(monkeypatch):
     from openprogram.runtime.permissions.auto_mode.classifier import auto_classify_tool
     _any_model(monkeypatch)

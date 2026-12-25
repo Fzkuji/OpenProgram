@@ -1,12 +1,12 @@
 <title>Tool permissions</title>
 <meta name="description" content="Modes, rules, identity limits, approvals, Sandbox, deleted files, macOS access and refusals for tool calls.">
 <h1>Tool permissions</h1>
-<p>Out of the box, safe read-only calls run immediately, while side-effect calls go through background Auto classification without normal-operation popups.</p>
+<p>Out of the box, calls run, and fixed rules ask you about the dangerous ones.</p>
 <h2 id="modes">Modes</h2>
 <table class="grid">
 <thead><tr><th scope="col">Mode</th><th scope="col">Never needs a decision</th><th scope="col">Other calls</th><th scope="col">Tools that change things</th></tr></thead>
 <tbody>
-<tr><th scope="row">Auto (default)</th><td class="run">Runs</td><td class="review">Model reviews</td><td class="review">Model reviews</td></tr>
+<tr><th scope="row">Auto (default)</th><td class="run">Runs</td><td class="run">Runs</td><td class="ask">Runs; asks if dangerous</td></tr>
 <tr><th scope="row">Bypass permissions</th><td class="run">Runs</td><td class="run">Runs</td><td class="run">Runs</td></tr>
 <tr><th scope="row">Manual</th><td class="run">Runs</td><td class="ask">Asks you</td><td class="ask">Asks you</td></tr>
 <tr><th scope="row">Plan</th><td class="run">Runs</td><td class="ask">Asks you</td><td class="deny">Refused</td></tr>
@@ -15,11 +15,11 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Topic</th><th scope="col">Detail</th></tr></thead>
 <tbody>
-<tr><th scope="row">Pick</th><td>Web, App: bottom of the message box. Terminal: <code translate="no">/permissions</code>; <code translate="no">Shift+Tab</code> cycles the four in this order.</td></tr>
+<tr><th scope="row">Pick</th><td>Web, App: bottom of the message box. Terminal: <code translate="no">/permissions</code>; <code translate="no">Shift+Tab</code> cycles Auto, Manual, Plan, Bypass permissions.</td></tr>
 <tr><th scope="row">Which applies</th><td>The current branch's own mode, else its project's default, else Settings <code translate="no">tools.default_permission_mode</code>, else Auto. Every turn uses it, attended or not.</td></tr>
 <tr><th scope="row">Bypass permissions</th><td>Stored as <code translate="no">bypass</code>, the word <code translate="no">--permission</code> and project settings files use. Does not override explicit deny or ask rules, <a href="#messages-an-agent-sends-for-you">held messages</a>, plugin restrictions or identity limits.</td></tr>
 <tr><th scope="row">Auto</th><td>Fixed rules, no model call: reads, edits inside the working directories and ordinary commands run. A known-dangerous command (sudo, recursive delete, forced push, discarding all uncommitted Git work, <code translate="no">terraform destroy</code> or <code translate="no">DROP DATABASE</code>, web content piped into a shell, formatting a drive, starting a program as administrator, deleting registry keys), a file change outside the working directories or to a protected file (<code translate="no">.env</code>, <code translate="no">.git</code>, shell startup files), a destructive connected-service tool, installing, enabling or uninstalling a plugin, discarding a worktree and a delete operation of <code translate="no">framework</code> ask you. Files a patch or document translation writes and commands typed into a terminal count alike.</td></tr>
-<tr><th scope="row">Auto with model review</th><td>The table above shows <code translate="no">tools.auto_mode_review</code> set to <code translate="no">model</code>: the calls the rules do not settle go to a model review, and a review that cannot run refuses the call.</td></tr>
+<tr><th scope="row">Auto with model review</th><td><code translate="no">tools.auto_mode_review</code> = <code translate="no">model</code>: a model reviews the calls the rules do not settle; when it cannot, the call is refused.</td></tr>
 <tr><th scope="row">Injection-like wording in a page or file</th><td>The model gets a notice in front of the content. No permission changes, unless <code translate="no">security.injection_keywords_escalate</code> is on: then the conversation counts as having read suspicious content, and the two rows below apply. A secret in what was read, and external text copied into an outbound call, are acted on either way.</td></tr>
 <tr><th scope="row">Auto after suspicious web or file content</th><td>With model review, a fetch or a command that only fetches is reviewed with that content in front of the reviewer; by rules a fetch asks. A command that sends something out (a request body, a file, a remote shell) and a message sent for you ask you.</td></tr>
 <tr><th scope="row">Bypass after suspicious content</th><td>Nothing asks. Sending a secret out is still refused.</td></tr>
@@ -32,10 +32,11 @@
 <ol>
 <li><strong>Who is speaking.</strong> Anyone but the owner is <a href="#what-identity-limits">limited</a>, whatever the mode. Never fires for you.</li>
 <li><strong>Read-only references.</strong> A write into a <a href="references.html">reference</a> you did not mark writable is refused, whatever the mode.</li>
+<li><strong>Policies and the firewall.</strong> Those of your organization, if any, and the check that keeps secrets in.</li>
 <li><strong>Your rules.</strong> Empty by default. Global, project and conversation rules merge; <code translate="no">deny</code> beats <code translate="no">ask</code> beats <code translate="no">allow</code>. Deny applies in every mode. Plan is checked after deny and before ask and allow. When a Program is run with the <code translate="no">program</code> tool, a rule can name either of them.</li>
 <li><strong>The mode.</strong></li>
 </ol>
-<p class="note">A call that would ask with no one to answer (a schedule, a sub-agent, an always-on turn) is refused, and the refusal says how to allow it. That happens only under Manual, Plan, an Auto fallback or an ask rule.</p>
+<p class="note">A call that would ask with no one to answer (a schedule, a sub-agent, an always-on turn) is refused, and the refusal says how to allow it.</p>
 <h2 id="what-identity-limits">What identity limits</h2>
 <table class="stack fixed">
 <thead><tr><th scope="col">Who</th><th scope="col">Gets</th></tr></thead>

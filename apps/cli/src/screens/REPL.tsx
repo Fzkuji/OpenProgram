@@ -53,7 +53,7 @@ import type {
   ThinkingEffort,
   PermissionMode,
 } from './repl/types.js';
-import { PERMISSION_MODES } from './repl/types.js';
+import { DEFAULT_PERMISSION_MODE, PERMISSION_MODES } from './repl/types.js';
 import { ChannelActivityFeed } from '../components/ChannelActivityFeed.js';
 import type { SettingRow } from '../components/SettingsPanel.js';
 import type { JobRow } from '../ws/client.js';
@@ -212,9 +212,9 @@ export const REPL: React.FC<REPLProps> = ({
   const [harnessesList, setHarnessesList] = useState<HarnessRow[]>([]);
   const [projectsList, setProjectsList] = useState<ProjectRow[]>([]);
   // Permission tier for tool calls — the modes shared with the web Mode
-  // menu. Starts at the default, Bypass; a resumed session restores
-  // its saved tier via session_loaded.
-  const [permissionMode, setPermissionModeState] = useState<PermissionMode>('bypass');
+  // menu. usePermissionSetting keeps it at the Worker's answer; a resumed
+  // session restores its saved tier via session_loaded.
+  const [permissionMode, setPermissionModeState] = useState<PermissionMode>(DEFAULT_PERMISSION_MODE);
   // Thinking effort cycle: off → minimal → low → medium → high → xhigh → off.
   const [thinkingEffort, setThinkingEffort] = useState<ThinkingEffort>('xhigh');
   const [connState, setConnState] = useState<ConnectionState>(client.getState());
@@ -589,7 +589,7 @@ export const REPL: React.FC<REPLProps> = ({
     if (bindingMatches(keybindings, 'app.permissionCycle', input, key) && !pickerKind) {
       setPermissionMode((m) => {
         const i = PERMISSION_MODES.indexOf(m);
-        return i < 0 ? 'bypass' : PERMISSION_MODES[(i + 1) % PERMISSION_MODES.length]!;
+        return i < 0 ? DEFAULT_PERMISSION_MODE : PERMISSION_MODES[(i + 1) % PERMISSION_MODES.length]!;
       });
       return;
     }

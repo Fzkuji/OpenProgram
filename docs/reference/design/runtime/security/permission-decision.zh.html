@@ -9,30 +9,33 @@
 </dl>
 
 <h2 id="the-decision-path">判定路径</h2>
-<p><code translate="no">openprogram/runtime/permissions/policy.py</code> 中的 <code translate="no">permission_decision(tool, req, args)</code> 是决定格式正确的调用能否运行的唯一函数。第一个命中的检查结束判定。</p>
+<p><code translate="no">openprogram/runtime/permissions/policy.py</code> 中的 <code translate="no">permission_decision(tool, req, args)</code> 是决定格式正确的调用能否运行的唯一函数。第一个命中的检查结束判定。<code translate="no">_decide</code> 里的注释使用本表的编号；第 12 行是 <code translate="no">_mode_decision</code>。</p>
 <table class="stack">
 <thead><tr><th scope="col">按顺序检查</th><th scope="col">结果</th></tr></thead>
 <tbody>
 <tr><th scope="row">1. 身份（<code translate="no">identity.py</code>，<code translate="no">decide</code>）。对 Owner 自己的轮次永不触发：能力（<code translate="no">decide_tool_authority</code>）、范围、非 Owner 发起的工作中的页面脚本；常驻检查读危险路径；交接链、自动 Goal 轮次或由事件启动的运行，以及它们启动的子 Agent、嵌套程序和通知轮次中的页面脚本和破坏性删除</th><td>deny：<code translate="no">AUTHORITY_*</code>、<code translate="no">IDENTITY_SCOPE</code>、<code translate="no">IDENTITY_PAGE_SCRIPT</code>、<code translate="no">IDENTITY_CHECK_IN_READ</code>、<code translate="no">IDENTITY_OUTSIDE_TEXT</code></td></tr>
 <tr><th scope="row">2. 写入目标在只读<a href="../session/directory-references.zh.html">目录引用</a>里（<code translate="no">file_safety.read_only_reference_refusal</code>），任何模式</th><td>deny：<code translate="no">READ_ONLY_REFERENCE</code></td></tr>
-<tr><th scope="row">3. Owner 的 deny 规则，对调用等同的调用也有效（<a href="#amounts-to">见下</a>）</th><td>deny：<code translate="no">RULE_DENY</code></td></tr>
-<tr><th scope="row">4. 选中 Plan，且工具标记 <code translate="no">unsafe_in</code> plan</th><td>deny：<code translate="no">PLAN_MODE_DENY</code>，保存的 <code translate="no">bash(git:*)</code> 也破不了 Plan 的只读承诺</td></tr>
-<tr><th scope="row">5. Owner 的 ask 规则；对网页工具，还包括网站的 ask 规则，以及打开 <code translate="no">computer_use.ask_on_sensitive_pages</code> 且没有 allow 规则写到该网站时的登录页、付款页</th><td>ask：<code translate="no">RULE_ASK</code>，网站或页面为 <code translate="no">SITE_ASK</code></td></tr>
-<tr><th scope="row">6. 设置了 <code translate="no">hold_outbound</code> 的 Agent 调用发送工具</th><td>ask：<code translate="no">RULE_OUTBOUND_HOLD</code>，隐式 ask 规则；见<a href="outbound-hold.zh.html">外发暂扣</a></td></tr>
-<tr><th scope="row">7. Owner 的 allow 规则</th><td>allow：<code translate="no">RULE_ALLOW</code></td></tr>
-<tr><th scope="row">8. Bypass permissions</th><td>allow：<code translate="no">MODE_UNRESTRICTED</code></td></tr>
-<tr><th scope="row">9. Plan，工具是 <code translate="no">exit_plan_mode</code></th><td>ask：<code translate="no">PLAN_EXIT</code></td></tr>
-<tr><th scope="row">10. 无需判定的调用</th><td>allow：<code translate="no">SURFACE_GRANT</code>、<code translate="no">SESSION_POLL</code>、<code translate="no">APP_GRANT_FREE</code>、<code translate="no">SCHEDULED_MEMORY</code>、<code translate="no">SAFE_TOOL</code>（读取、只读取的命令、计划，以及回复本轮自己的对话；<code translate="no">send_file</code> 属于这一类，在这里附上文件就是回复，所以 Auto 不送它去审查；见<a href="../../ui/chat/chat-attachments.zh.html#approval">聊天附件</a>）</td></tr>
-<tr><th scope="row">11. Accept edits，文件工具，写入的每个文件都安全（<a href="#written-files">见下</a>）</th><td>allow：<code translate="no">SAFE_EDIT</code></td></tr>
-<tr><th scope="row">12. Auto</th><td>之前的审查已覆盖同一屏幕时 allow：<code translate="no">AUTO_APP_GRANT</code>；否则模型审查：<code translate="no">AUTO_CLASSIFY</code></td></tr>
-<tr><th scope="row">13. 其余</th><td>ask：<code translate="no">MODE_APPROVAL</code></td></tr>
+<tr><th scope="row">3. 组织、工作区或项目的预设（<code translate="no">_resolve_effective_org_policy</code>）</th><td>deny：<code translate="no">read_only</code> 下不是只读取的调用，以及无法读取预设时，为 <code translate="no">RULE_DENY</code>。<code translate="no">workspace</code> 在这一步不结束判定：它把 Auto 和 Bypass permissions 降为 Manual</td></tr>
+<tr><th scope="row">4. 基于属性的（ABAC）策略</th><td>deny：<code translate="no">RULE_DENY</code>，无法求值时也是；ask：<code translate="no">ABAC_APPROVAL</code></td></tr>
+<tr><th scope="row">5. 污点防火墙（<a href="#written-files">见下</a>）</th><td>deny：<code translate="no">TAINT_FIREWALL_DENY</code>，任何模式；ask：<code translate="no">TAINT_FIREWALL_ASK</code>，Bypass permissions 和定时 <code translate="no">/research</code> 读取网页时除外</td></tr>
+<tr><th scope="row">6. MCP 服务器的工具，其定义在本工作区未被接受</th><td>deny：<code translate="no">RULE_DENY</code></td></tr>
+<tr><th scope="row">7. Owner 的 deny 规则，对调用等同的调用也有效（<a href="#amounts-to">见下</a>）</th><td>deny：<code translate="no">RULE_DENY</code></td></tr>
+<tr><th scope="row">8. 选中 Plan，且工具标记 <code translate="no">unsafe_in</code> plan</th><td>deny：<code translate="no">PLAN_MODE_DENY</code>，保存的 <code translate="no">bash(git:*)</code> 也破不了 Plan 的只读承诺</td></tr>
+<tr><th scope="row">9. Owner 的 ask 规则；对网页工具，还包括网站的 ask 规则，以及打开 <code translate="no">computer_use.ask_on_sensitive_pages</code> 且没有 allow 规则写到该网站时的登录页、付款页</th><td>ask：<code translate="no">RULE_ASK</code>，网站或页面为 <code translate="no">SITE_ASK</code></td></tr>
+<tr><th scope="row">10. 设置了 <code translate="no">hold_outbound</code> 的 Agent 调用发送工具</th><td>ask：<code translate="no">RULE_OUTBOUND_HOLD</code>，隐式 ask 规则；见<a href="outbound-hold.zh.html">外发暂扣</a></td></tr>
+<tr><th scope="row">11. Owner 的 allow 规则</th><td>allow：<code translate="no">RULE_ALLOW</code>；在 <code translate="no">workspace</code> 预设下，写入不安全的文件以 <code translate="no">RULE_DENY</code> 拒绝</td></tr>
+<tr><th scope="row">12a. Bypass permissions</th><td>allow：<code translate="no">MODE_UNRESTRICTED</code></td></tr>
+<tr><th scope="row">12b. <code translate="no">exit_plan_mode</code></th><td>Plan 中 ask：<code translate="no">PLAN_EXIT</code>；其他模式 deny：<code translate="no">PLAN_MODE_NOT_ACTIVE</code></td></tr>
+<tr><th scope="row">12c. 无需判定的调用</th><td>allow：<code translate="no">SURFACE_GRANT</code>、<code translate="no">SESSION_POLL</code>、<code translate="no">APP_GRANT_FREE</code>、<code translate="no">SCHEDULED_MEMORY</code>、<code translate="no">SAFE_TOOL</code>（<code translate="no">tool_calls/limits.py</code> 列出的读取工具、只读取的命令、计划，以及回复本轮自己的对话；<code translate="no">send_file</code> 属于这一类，在这里附上文件就是回复，所以 Auto 不送它去审查；见<a href="../../ui/chat/chat-attachments.zh.html#approval">聊天附件</a>）。Auto 在读到可疑内容之后，其中会向外访问的调用改为 ask：<code translate="no">TAINT_ESCALATION</code></td></tr>
+<tr><th scope="row">12d. Accept edits，文件工具，写入的每个文件都安全（<a href="#written-files">见下</a>）</th><td>allow：<code translate="no">SAFE_EDIT</code></td></tr>
+<tr><th scope="row">12e. Auto，按此顺序</th><td>allow：<code translate="no">AUTO_APP_GRANT</code>，之前的审查已覆盖同一屏幕。ask：<code translate="no">TAINT_ESCALATION</code>，读到可疑内容之后向外发送。allow：<code translate="no">AUTO_LOW_RISK</code>。<code translate="no">tools.auto_mode_review</code> = <code translate="no">model</code> 时，其余由模型审查：<code translate="no">AUTO_CLASSIFY</code>。否则 ask：<code translate="no">AUTO_UNTRUSTED_MCP</code>、<code translate="no">AUTO_HIGH_RISK</code>、<code translate="no">AUTO_OUTSIDE_WORKSPACE</code>；allow：<code translate="no">AUTO_RULES</code></td></tr>
+<tr><th scope="row">12f. 其余</th><td>ask：<code translate="no">MODE_APPROVAL</code></td></tr>
 </tbody>
 </table>
 <p>会话分支共享当前文件。切换分支不增加工作区对齐权限关卡；只有显式 Rewind 请求恢复文件。</p>
 <p class="note">规则默认为空，合并全局、项目和执行所属分支（<code translate="no">permissions/rule.py</code>）；<code translate="no">deny</code> 优先于 <code translate="no">ask</code> 优先于 <code translate="no">allow</code>，来源顺序只影响同一行为内部。</p>
 <ul>
-<li><strong>命令与 allow 规则：</strong>见<a href="#commands">下文</a>。</li>
-<li><strong>命令与 deny、ask 规则：</strong>见<a href="#may-run">下文</a>。</li>
+<li><strong>命令：</strong><a href="#commands">allow 规则</a>，<a href="#may-run">deny 和 ask 规则</a>。</li>
 <li><strong>通配符与域名规则：</strong>工具名支持通配符（如 <code translate="no">mcp__server__*</code>），<code translate="no">web_fetch</code> 支持 <code translate="no">domain:&lt;host&gt;</code> 与 URL 模式。</li>
 <li><strong>网页工具的网站规则</strong>（<code translate="no">permissions/site_rules.py</code>）：profile 回答 <code translate="no">sites</code> 的工具给出一次调用打开、读取或操作的地址，它的 <code translate="no">domain:</code> 规则与这些地址匹配。<code translate="no">deny</code> 和 <code translate="no">ask</code> 只要有一个地址命中就成立，<code translate="no">allow</code> 要求全部命中；点击之后的页面、代码和上传算作未知地址。</li>
 <li><strong>对网站的回答：</strong>卡片列出需要询问的网站，回答只对它们有效：调用将要运行时，如果标签页已显示另一个需要询问的网站，调用会被拒绝，需要重新发起。</li>
@@ -123,7 +126,7 @@
 <thead><tr><th scope="col">存储值</th><th scope="col">显示名</th><th scope="col">行为</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">bypass</code></th><td>Bypass permissions</td><td>格式正确的调用都运行。污染防火墙本来要询问的也直接运行；它拒绝的仍然拒绝。</td></tr>
-<tr><th scope="row"><code translate="no">auto</code></th><td>Auto</td><td>免判定调用运行。<code translate="no">tools.auto_mode_review</code> = <code translate="no">rules</code>（默认）不调用模型：高风险调用询问（<code translate="no">AUTO_HIGH_RISK</code>），写入的文件有不安全的则询问（<code translate="no">AUTO_OUTSIDE_WORKSPACE</code>），其余运行（<code translate="no">AUTO_RULES</code>）。<code translate="no">model</code>：其余交模型审查。审查出错按拒绝处理；连续 3 次或累计 20 次拦截后，有人能批准时回退到卡片。读到可疑内容后，抓取网页或只是抓取的 shell 命令交给审查；往外发送东西的 shell 命令和代人发出的消息会询问。</td></tr>
+<tr><th scope="row"><code translate="no">auto</code></th><td>Auto</td><td>第 12c 和 12e 行。<code translate="no">tools.auto_mode_review</code> 默认为 <code translate="no">rules</code>，不调用模型。审查出错按拒绝处理；连续 3 次或累计 20 次拦截后，有人能批准时回退到卡片。读到可疑内容后，抓取网页或只是抓取的 shell 命令交给审查；往外发送东西的 shell 命令和代人发出的消息会询问。</td></tr>
 <tr><th scope="row"><code translate="no">ask</code></th><td>Manual</td><td>免判定调用运行，其余询问。应用访问在首次触碰时询问，可为对话放行。</td></tr>
 <tr><th scope="row"><code translate="no">plan</code></th><td>Plan</td><td>同 Manual，且标记 <code translate="no">unsafe_in</code> plan 的工具被拒绝并隐藏</td></tr>
 <tr><th scope="row"><code translate="no">acceptEdits</code></th><td>Accept edits</td><td>未使用的选项，保留合法值以兼容已存对话</td></tr>

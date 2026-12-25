@@ -127,7 +127,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Part</th><th scope="col">Rule</th></tr></thead>
 <tbody>
-<tr><th scope="row">Permission order</th><td><code translate="no">permission_decision</code>: identity limits, then owner rules (deny, plan's read-only limit, ask, outbound hold, allow), then the mode. Default mode <code translate="no">bypass</code>; subagents take the parent's mode. See <a href="../../runtime/security/permission-decision.html">permission decision</a></td></tr>
+<tr><th scope="row">Permission order</th><td><code translate="no">permission_decision</code>: identity limits, policies and the taint firewall, then owner rules (deny, plan's read-only limit, ask, outbound hold, allow), then the mode. Default mode <code translate="no">auto</code>; subagents take the parent's mode. See <a href="../../runtime/security/permission-decision.html">permission decision</a></td></tr>
 <tr><th scope="row">Tool wrapping</th><td><code translate="no">wrap_with_approval</code> returns a tool copy whose <code translate="no">execute</code> is gated. External callers cannot bypass it</td></tr>
 <tr><th scope="row"><code translate="no">CancelToken</code></th><td>Per turn, never per session (<code translate="no">runtime/execution/run_control/tokens.py</code>). A stop arriving after a turn ends cannot affect the next</td></tr>
 <tr><th scope="row">Global hooks</th><td><code translate="no">add_pre_invocation_hook</code>, <code translate="no">set_cancellation_check</code>: each Agent method entry and each <code translate="no">Runtime.exec</code> aborts</td></tr>

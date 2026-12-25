@@ -588,13 +588,12 @@ def _decide(agent_tool, req, args: dict, *, allowed_by: str | None = None, shell
     denied = identity.decide(agent_tool, req, args)
     if denied:
         return denied
-    # A reference the user registered read-only takes no write, in any mode.
+    # 2. A reference the user registered read-only takes no write, in any mode.
     from openprogram.runtime.permissions.file_safety import read_only_reference_refusal
     read_only = read_only_reference_refusal(name, args, req)
     if read_only:
         return _deny(refusal.read_only_reference(name, args, read_only))
 
-    # 1b. Pre-evaluate taint summary + Dataflow-Taint Firewall (also populates ABAC attributes).
     from openprogram.runtime.security.taint import session_taint
     from openprogram.runtime.security.dataflow_firewall import evaluate_dataflow_firewall
 
@@ -604,7 +603,8 @@ def _decide(agent_tool, req, args: dict, *, allowed_by: str | None = None, shell
     _ws_id = str(_auth_map.get("workspace_id") or getattr(req, "workspace_id", None) or "default")
     _org_id = _auth_map.get("org_id") or getattr(req, "org_id", None)
 
-    # Organization/Workspace/Project cascading permission_preset floor (computed before 1b/1c/2).
+    # 3. The preset of the organization, its workspace or project: ``read_only`` refuses, and
+    # ``workspace`` puts Auto and Bypass down to Manual and holds allow rules to safe files (step 11).
     _mode_override: str | None = None
     _req_proj_id = getattr(req, "project_id", None) or _auth_map.get("project_id")
     if _req_proj_id is None and _req_sid:
@@ -643,10 +643,11 @@ def _decide(agent_tool, req, args: dict, *, allowed_by: str | None = None, shell
                 rule="org_policy:read_only",
             )
     elif _preset == "workspace":
-        if getattr(req, "permission_mode", None) in {"bypass", "bypassPermissions", "full-auto", "auto"}:
-            _mode_override = "default"
+        if getattr(req, "permission_mode", None) in {"bypass", "auto"}:
+            _mode_override = "ask"
     _effective_mode = _mode_override or getattr(req, "permission_mode", None)
 
+    # The firewall is asked here because the ABAC policies read what it found; it decides at step 5.
     _taint_summary = session_taint(_req_sid)
     _fw_decision = evaluate_dataflow_firewall(
         name,
@@ -659,7 +660,7 @@ def _decide(agent_tool, req, args: dict, *, allowed_by: str | None = None, shell
         taint=_taint_summary,
     )
 
-    # 1c. Declarative ABAC policies (fail closed if configured policy evaluation errors).
+    # 4. Declarative ABAC policies (fail closed if configured policy evaluation errors).
     from openprogram.state.abac_policy import get_abac_policy_engine
     from openprogram.state.authority import _sanitize_groups
 
@@ -714,7 +715,7 @@ def _decide(agent_tool, req, args: dict, *, allowed_by: str | None = None, shell
             rule="abac_error",
         )
 
-    # 1d. Zero-Trust Dataflow-Taint Firewall enforcement (across all modes including bypass).
+    # 5. Zero-Trust Dataflow-Taint Firewall enforcement (across all modes including bypass).
     if _fw_decision.action == "deny":
         return _deny(
             refusal.taint_firewall(
@@ -738,7 +739,7 @@ def _decide(agent_tool, req, args: dict, *, allowed_by: str | None = None, shell
             rule=_fw_decision.rule_id,
         )
 
-    # 1e. Per-workspace MCP supply-chain quarantine enforcement (isolates tenants on shared process registry).
+    # 6. Per-workspace MCP supply-chain quarantine enforcement (isolates tenants on shared process registry).
     _mcp_srv = getattr(agent_tool, "_mcp_server", None)
     if _mcp_srv:
         from openprogram.state.safeguards.mcp_supply_chain import get_mcp_supply_chain_store
@@ -758,25 +759,28 @@ def _decide(agent_tool, req, args: dict, *, allowed_by: str | None = None, shell
                 rule=f"mcp_pin:{_ws_pin.status}",
             )
 
-    # 2. The owner's rules: deny > ask > allow.
+    # 7. The owner's deny rules. deny > ask > allow, read once.
     from openprogram.runtime.permissions.rule import rule_origin
     from openprogram.runtime import program_host
     _rules = getattr(req, "permission_rules", None)
     verdict, rule = rule_for_call(_rules, name, args, shell=shell, session_id=_req_sid)
     if verdict == "deny":
         return _deny(refusal.rule_deny(name, args, rule, rule_origin(req.session_id, rule, "deny")), rule=rule)
-    # Plan's read-only promise outranks the owner's ask and allow rules. The
+    # 8. Plan's read-only promise outranks the owner's ask and allow rules. The
     # tools stay in the array in every mode; the call is what is refused.
     if req.permission_mode == "plan" and "plan" in program_host.host().unsafe_in_for(name):
         return _deny(refusal.plan(name, args))
+    # 9. The owner's ask rules.
     if verdict == "ask":
         code = "SITE_ASK" if site_rules.asks_about_site(name, rule) else "RULE_ASK"
         return _ask_or_nobody(agent_tool, req, args, code, "rule", rule)
     # A sign-in or payment page, when the owner's setting asks about those.
     if site_rules.sensitive_question(name, args, _rules, _req_sid):
         return _ask_or_nobody(agent_tool, req, args, "SITE_ASK", "rule")
+    # 10. A message the Agent holds for approval.
     if _held_outbound(name, req):
         return _ask_or_nobody(agent_tool, req, args, "RULE_OUTBOUND_HOLD", "rule")
+    # 11. The owner's allow rules.
     if verdict is None and allowed_by is not None:
         verdict, rule = "allow", allowed_by
     if verdict == "allow":
@@ -796,5 +800,5 @@ def _decide(agent_tool, req, args: dict, *, allowed_by: str | None = None, shell
         _audit_delegated_risky(name, req)
         return _allow("rule", "RULE_ALLOW", rule)
 
-    # 3. The bottom mode.
+    # 12. The mode.
     return _mode_decision(agent_tool, req, args, mode_override=_mode_override, shell=shell)

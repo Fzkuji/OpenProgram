@@ -13,7 +13,6 @@ import pytest
 from openprogram.host import sandbox
 from openprogram.programs.tools.code import ptc_execute as tool
 from openprogram.runtime.agent_registry import builtin_agents
-from openprogram.runtime.permissions.approvals import approval
 from openprogram.runtime.ptc import PTCToolBroker, PTCResult, pool, run_ptc_code
 
 
@@ -59,12 +58,6 @@ def test_the_result_says_that_nothing_held_the_code(monkeypatch, ran_on, reporte
     monkeypatch.setattr(tool, "run_ptc_code", ran)
     out = asyncio.run(tool._ptc_execute_impl("return 1", tools_override={}))
     assert json.loads(out.text).get("isolation_mode") == reported
-
-
-def test_the_approval_card_warns_about_code_nothing_holds(isolation):
-    warning = approval._no_sandbox_warning("ptc_execute")
-    assert ("all your permissions" in warning) is (isolation == "host")
-    assert approval._no_sandbox_warning("bash") == ""
 
 
 def test_an_agent_without_a_command_tool_runs_code_only_in_a_sandbox(isolation):
