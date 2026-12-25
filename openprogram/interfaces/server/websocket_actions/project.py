@@ -51,6 +51,7 @@ import threading
 import time
 from urllib.parse import quote
 
+from openprogram.host._platform import changes
 from openprogram.host.language import tr
 from openprogram.interfaces.server.websocket_actions.replies import request_reference
 from openprogram.state.store.session.conversation_work import run_for_conversation
@@ -366,8 +367,10 @@ def _projects_changed(project_id: str | None = None) -> None:
     its reply (the CLI, a script, an agent) must not take the other
     pages' notice with it."""
     from openprogram.interfaces.server import server
+    from openprogram.interfaces.server.websocket_actions.session.listing import PROJECTS_TOPIC
     data = {"project_id": project_id} if project_id else {}
     server._broadcast(json.dumps({"type": "projects_changed", "data": data}))
+    changes.signal(PROJECTS_TOPIC)      # the counts name each project
 
 
 #: Rejection reason when a session that already has turns tries to rebind.

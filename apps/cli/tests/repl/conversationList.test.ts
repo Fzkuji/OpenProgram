@@ -26,7 +26,7 @@ describe('the /resume list', () => {
     expect(applyListFrame(running, frame('running_task', { session_id: 'a' }))).toBe(running);
     expect(applyListFrame(running, frame('running_task_clear', { session_id: 'a' })).running.size).toBe(0);
     const renamed = applyListFrame(list, frame('session_updated', { id: 'a', title: 'New' }));
-    expect(renamed.rows[0]).toMatchObject({ title: 'New', project: 'Web' });
+    expect(renamed.rows).toEqual([{ id: 'a', title: 'New' }, rows[1], rows[2]]);
     expect(applyListFrame(list, frame('sessions_list', [rows[1]], { broadcast: true }))).toBe(list);
     expect(applyListFrame(list, frame('session_deleted', undefined, { session_id: 'b' })).rows).toHaveLength(2);
     expect(applyListFrame(list, frame('stats', {}))).toBe(list);

@@ -58,6 +58,7 @@
 <tr><th scope="row"><code translate="no">turn_ended</code></th><td>键是会话：一个回合的取消令牌第一次退役、服务端交还运行槽，或 Worker 开始关闭（不带键）</td></tr>
 <tr><th scope="row"><code translate="no">session.records</code></th><td>对话的 record 被写入（正在到达的文字除外）；有实时运行在被关注时，其他进程写入它（<code translate="no">record.sqlite</code> 或其 journal 的内容改变）也算。键是会话</td></tr>
 <tr><th scope="row"><code translate="no">session_rows</code></th><td>存储写入或删除了一个会话（没有键）：<a href="../../ui/sidebar/session-list-scale.zh.html#change">列表的发送线程</a>查看目录的变更日志。键是会话：无论如何都告知这一行</td></tr>
+<tr><th scope="row"><code translate="no">projects</code></th><td>通知窗口重新读取项目：同一个发送线程重新计算每个项目的对话数</td></tr>
 <tr><th scope="row"><code translate="no">memory.checkpoint</code></th><td>手动编辑记忆，让一个历史检查点进入待办</td></tr>
 <tr><th scope="row"><code translate="no">recordings</code></th><td>键是录制 id：加了一步、开始在新元素里打字，或录制停止。它驱动服务端推送流 <code translate="no">/api/recordings/{id}/events</code></td></tr>
 <tr><th scope="row"><code translate="no">work.&lt;queue&gt;</code></th><td>某个 store 为控制面的一个队列提交了工作：审计投递、定时器、工作流、swarm、批处理、代码托管 webhook、沙箱</td></tr>

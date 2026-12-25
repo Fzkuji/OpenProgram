@@ -186,8 +186,9 @@ def test_a_linked_computer_is_told_in_whole_rows_whatever_its_frames_say(world, 
     assert sorted(id for id, *_ in world.told()) == ["a", "b"]
     assert all(frame["data"]["archived"] and frame["data"]["title"] for frame in world.frames)
     assert studio("session_updated", _there("c")) and world.told() == [("c", "idle", None)]
-    # What it says again changes nothing, and a part of a row that is not held here is asked for.
-    assert studio("session_updated", _there("c")) and world.told() == []
+    # It says a row again when it refused a change that a window here shows, and that window needs it.
+    assert studio("session_updated", _there("c")) and world.told() == [("c", "idle", None)]
+    # A part of a row that is not held here is asked for.
     assert not studio("session_updated", {"id": "new", "status": "running"}) and world.told() == []
     # Its next whole list is told as the difference to the copy.
     links._store("studio", "sessions", [_there("b", archived=True), _there("c", title="Renamed"), _there("d")])
@@ -238,7 +239,11 @@ def test_the_counts_are_those_of_the_whole_list_after_every_kind_of_change(world
         assert {p["id"]: p["unarchived_session_count"] for p in projects} == counts["projects"]
         return counts["projects"]
 
-    assert counted(projects_differ=True) == {"default": 0, "@studio/home": 2}
+    assert counted() == {"default": 0, "@studio/home": 2}
+    # Its projects can come after the rows that name them, and one can come without a conversation.
+    assert studio("session_updated", _there("b", project_id="late")) and world.told()
+    links._store("studio", "projects", [{"id": "home", "is_default": True}, {"id": "late"}, {"id": "empty"}])
+    assert counted() == {"default": 0, "@studio/home": 1, "@studio/late": 1, "@studio/empty": 0}
     work = tmp_path / "work"
     work.mkdir()
     for id in ("one", "two"):
@@ -251,10 +256,10 @@ def test_the_counts_are_those_of_the_whole_list_after_every_kind_of_change(world
     assert (counts := counted())[project] == 0 and counts["default"] == 1
     # The one here counts for the conversation of the same id there; its deletion brings that one back.
     world.create_session("a", "main", title="Here")
-    assert (counts := counted())["@studio/home"] == 1 and counts["default"] == 2
+    assert (counts := counted())["@studio/home"] == 0 and counts["default"] == 2
     world.delete_session("a")
-    assert counted()["@studio/home"] == 2
-    assert studio("session_updated", {"id": "b", "archived": True}) and counted()["@studio/home"] == 1
+    assert counted()["@studio/home"] == 1
+    assert studio("session_updated", {"id": "b", "archived": True}) and counted()["@studio/late"] == 0
     # What no list shows is not counted, and no step of a turn says the counts again.
     world.create_session("untitled", "main")
     world.create_session("secret", "main", title="Private", private=True)

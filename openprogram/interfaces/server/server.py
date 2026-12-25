@@ -1371,6 +1371,7 @@ def create_app(*, owner_auth=None, port: int = 18100):
             from openprogram.interfaces.server.frontend import watch_frontend
             from openprogram.interfaces.server.server_runtime.app_activity import publish as publish_app_activity
             from openprogram.interfaces.server.websocket_actions.session.batch import run_auto_archive_loop
+            from openprogram.interfaces.server.websocket_actions.project import _projects_changed
             from openprogram.interfaces.server.websocket_actions.session.listing import broadcast_external_changes
             from openprogram.runtime.conversation.limit_continuation import run_limit_continuations
             from openprogram.runtime.conversation.process_notices import run_exit_notices
@@ -1391,9 +1392,6 @@ def create_app(*, owner_auth=None, port: int = 18100):
                     {"type": "archive_sync_state", "data": {"session_id": sid, **state}}, default=str))
             )
 
-            def projects_changed() -> None:
-                _broadcast(json.dumps({"type": "projects_changed", "data": {}}))
-
             return [
                 # First: the loops below start turns, and none starts in a private chat of an earlier Worker.
                 lambda: follow("private-chats", private_chats.run(checkpoint_stop)),
@@ -1401,13 +1399,13 @@ def create_app(*, owner_auth=None, port: int = 18100):
                 lambda: follow("job-notices", run_job_notices(checkpoint_stop)),
                 lambda: follow("limit-continuations", run_limit_continuations(checkpoint_stop)),
                 lambda: follow("memory-checkpoints", run_checkpoints(checkpoint_stop)),
-                lambda: follow("project-discovery", run_discovery(checkpoint_stop, projects_changed)),
+                lambda: follow("project-discovery", run_discovery(checkpoint_stop, _projects_changed)),
                 lambda: follow("frontend-watch", watch_frontend(
                     checkpoint_stop,
                     lambda build: _broadcast(json.dumps({"type": "frontend_build", "data": {"id": build}})))),
                 lambda: follow("app-conversations", follow_app_conversations(
                     checkpoint_stop, broadcast_external_changes, publish_app_activity,
-                    on_projects_changed=projects_changed), "answer"),
+                    on_projects_changed=_projects_changed), "answer"),
                 lambda: follow("auto-archive", run_auto_archive_loop(checkpoint_stop)),
                 lambda: follow("index-refresh", index_refresh.run(checkpoint_stop)),
                 lambda: follow("conversation-records", conversations.run(checkpoint_stop, broadcast_external_changes)),

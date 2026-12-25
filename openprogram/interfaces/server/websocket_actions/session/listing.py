@@ -15,6 +15,9 @@ from openprogram.state.store.session.session_store.index import ROWS_TOPIC, firs
 
 _log = logging.getLogger(__name__)
 
+#: Signalled when the clients are told to read the projects again (``project._projects_changed``).
+PROJECTS_TOPIC = "projects"
+
 
 def _project_names() -> Callable[[str | None], str]:
     """``project id -> its name``: the home folder's for a conversation that names no project, or one that is
@@ -215,16 +218,19 @@ class ListSender:
     The store signals ``session_rows`` after each write, and the change log of the catalog then names what any
     process changed. A signal with an id is for what the log cannot name: whether this process runs the
     conversation, whether it waits for the person, a change that was refused, and the row of one on a linked
-    computer (``remote_machines.links``). That one is told in any case.
+    computer (``remote_machines.links``). That one is told in any case. ``projects`` says that there may be other
+    projects, which the counts name.
     One thread sends, so the frames keep their order.
     """
 
     def __init__(self) -> None:
-        self._signals = changes.listen(ROWS_TOPIC)
+        self._signals = changes.listen(ROWS_TOPIC, PROJECTS_TOPIC)
         self._stopped = threading.Event()
         #: How far the log was told; what stood before the first look is in the list a client asks for.
         self._stamp: int | None = None
         self._asked: set[str] = set()
+        #: The clients were told to read the projects again; the counts follow.
+        self._other_projects = False
         #: The conversations this process runs, as they were last told.
         self._running: dict[str, dict] = {}
         #: The counts told last, and with them which projects there are.
@@ -247,6 +253,7 @@ class ListSender:
             self._stopped.wait(_COLLECT_SECONDS)
 
     def _note(self, signals: set[str]) -> None:
+        self._other_projects |= PROJECTS_TOPIC in signals
         self._asked.update(id for signal in signals if (id := signal.partition(":")[2]))
 
     def tell(self) -> None:
@@ -270,7 +277,8 @@ class ListSender:
             if row is None:
                 if session_id not in deleted and out_of_reach(session_id):
                     shorter = True      # not deleted: the list goes out without it, and a client keeps its draft
-                elif session_id in deleted or (session_id in asked and not database.is_there(session_id)):
+                elif session_id in deleted or (session_id in asked and database.catalog.conversation(session_id) is None
+                                               and not database.is_there(session_id)):
                     gone.append(session_id)
                 continue
             if row["status"] == "running":
@@ -279,8 +287,8 @@ class ListSender:
                 if running[session_id] == self._running.get(session_id) and session_id not in asked:
                     continue
             rows.append(row)
-        counts = list_counts() if rows or gone or shorter else self._counts
-        if counts["projects"].keys() != self._counts["projects"].keys():
+        counts = list_counts() if rows or gone or shorter or self._other_projects else self._counts
+        if not self._other_projects and counts["projects"].keys() != self._counts["projects"].keys():
             _projects_changed()     # a conversation can bring its project with it
         many = len(rows) > _PAGE_ROWS
         if many or shorter:
@@ -295,6 +303,7 @@ class ListSender:
             _s._broadcast(json.dumps({"type": "session_counts", "data": counts}))
         self._running = {id: row for id, row in self._running.items() if id not in looked_at} | running
         self._asked -= asked
+        self._other_projects = False
         self._stamp, self._counts = changed.stamp, counts
 
 

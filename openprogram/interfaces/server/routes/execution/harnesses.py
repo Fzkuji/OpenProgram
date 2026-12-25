@@ -217,7 +217,8 @@ def import_agent_sessions(harness: str, body: dict) -> tuple[int, dict]:
         return _HISTORY_STATUS.get(exc.code, 502), {"error": str(exc), "code": exc.code}
     if any(row.get("moved") for row in results):
         # An open conversation reads which project it is in from the list of projects.
-        emit_ws_frame({"type": "projects_changed", "data": {}})
+        from openprogram.interfaces.server.websocket_actions.project import _projects_changed
+        _projects_changed()
     return 200, {"results": results}
 
 

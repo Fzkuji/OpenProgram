@@ -229,9 +229,10 @@ def remote_project_for(session_id: str) -> str | None:
 
 
 @contextmanager
-def _telling(ids: Iterable[str]) -> Iterator[None]:
+def _telling(ids: Iterable[str], *, again: bool = False) -> Iterator[None]:
     """Change the copies under the lock; those of ``ids`` whose row or machine is another one afterwards are named to
-    the sender. The machine counts too: a private conversation there has no row, and its deletion is told."""
+    the sender. The machine counts too: a private conversation there has no row, and its deletion is told.
+    ``again``: a row that is the same is told too."""
     ids = list(ids)
 
     def known() -> dict[str, tuple]:
@@ -242,7 +243,7 @@ def _telling(ids: Iterable[str]) -> Iterator[None]:
         before = known()
         yield
         after = known()
-    changed = [sid for sid in ids if before[sid] != after[sid]]
+    changed = [sid for sid in ids if before[sid] != after[sid] or again and after[sid][0]]
     if changed:
         changes.signal(ROWS_TOPIC, *changed)
 
@@ -289,9 +290,9 @@ def _without_conversations(projects: list[dict] | None) -> list[dict]:
              if name not in ("session_ids", "session_count", "unarchived_session_count")} for project in projects or ()]
 
 
-def _take(machine_id: str, rows: dict[str, dict | None]) -> None:
+def _take(machine_id: str, rows: dict[str, dict | None], *, again: bool = False) -> None:
     """Put these rows into the copy of that computer's list; None takes one out."""
-    with _telling(rows):
+    with _telling(rows, again=again):
         held = _sessions.setdefault(machine_id, {})
         for sid, row in rows.items():
             if row is not None:
@@ -327,7 +328,8 @@ def _take_frame(machine_id: str, frame: dict) -> bool:
             rows[sid] = {**held[sid], **row}
         else:
             complete = False
-    _take(machine_id, rows)
+    # That computer sends a row that did not change when it refused a change, which a window here may show already.
+    _take(machine_id, rows, again=True)
     return complete
 
 

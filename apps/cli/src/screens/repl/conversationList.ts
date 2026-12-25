@@ -29,14 +29,9 @@ export function applyListFrame(list: ConversationList, ev: WsEnvelope): Conversa
       // A broadcast says that much changed: the list is asked for again (useWsEvents).
       return frame.broadcast ? list : { ...list, rows: (frame.data ?? []) as PastConversation[] };
     case 'session_updated': {
-      const id = (data.id ?? data.session_id) as string | undefined;
-      if (!id) return list;
-      const at = list.rows.findIndex((row) => row.id === id);
-      // A patch for a conversation that is not listed holds too little to show.
-      if (at < 0) return data.title ? { ...list, rows: [{ ...data, id }, ...list.rows] } : list;
-      const rows = [...list.rows];
-      rows[at] = { ...rows[at], ...data, id };
-      return { ...list, rows };
+      // The whole row, in the place of the one held.
+      const row = data as PastConversation;
+      return row.id ? { ...list, rows: [row, ...list.rows.filter(({ id }) => id !== row.id)] } : list;
     }
     case 'session_deleted': {
       const id = frame.session_id ?? data.session_id;

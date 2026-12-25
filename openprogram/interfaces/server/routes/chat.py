@@ -547,9 +547,8 @@ def register(app):
             bulk.raise_generation()
         if any(r.get("moved") for r in results):
             # An open conversation reads which project it is in from the list of projects.
-            import json
-            from openprogram.interfaces.server import server
-            server._broadcast(json.dumps({"type": "projects_changed", "data": {}}))
+            from openprogram.interfaces.server.websocket_actions.project import _projects_changed
+            _projects_changed()
         return JSONResponse(content={"results": results})
 
     @app.post("/api/function/{name}")
