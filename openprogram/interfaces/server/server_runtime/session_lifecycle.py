@@ -293,6 +293,12 @@ def _selected_branch(session_id: str) -> str | None:
         return None
 
 
+def _selected_head(session_id: str) -> str | None:
+    """The conversation's head: the last message of the selected branch."""
+    from openprogram.runtime.context.session_database import default_db
+    return (default_db().get_session(session_id) or {}).get("head_id")
+
+
 def _places(session_id: str) -> list[Holder]:
     """Who has each branch of the conversation, one per branch."""
     from openprogram.runtime.execution import default_store

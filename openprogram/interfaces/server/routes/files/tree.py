@@ -513,16 +513,7 @@ def register(app):
             if not conv and (known := _stored_context(session_id, head_id)) is not None:
                 return known
             stored = conv.get("_last_context_breakdown")
-            same_head = bool(
-                stored and (
-                    head_id is None
-                    or head_id == stored.get("head_id")
-                    or (
-                        head_id == conv.get("head_id")
-                        and stored.get("head_id") in (None, conv.get("head_id"))
-                    )
-                )
-            )
+            same_head = bool(stored) and head_id in (None, stored.get("head_id"))
             same_rev = bool(stored) and int(stored.get("_context_rev") or 0) == int(
                 conv.get("_context_rev") or 0
             )
@@ -536,7 +527,7 @@ def register(app):
                     estimated_total=int(stored.get("input_used") or 0),
                 )
                 return _cs.finalize_breakdown(stored, occupancy)
-            head = conv.get("head_id")
+            head = _s._selected_head(session_id)
             rev = int(conv.get("_context_rev") or 0)
             from openprogram.runtime.context.session_database import default_db
             read_node = getattr(default_db(), "get_node", None)
@@ -555,9 +546,9 @@ def register(app):
             # Kept for the next read when it still describes the selected
             # branch: nothing moved while it was counted, and the head is not
             # a reply still being written, which grows under the same id.
+            settled = settled and _s._selected_head(session_id) == head
             with _s._sessions_lock:
                 if (settled and _s._sessions.get(session_id) is conv
-                        and conv.get("head_id") == head
                         and int(conv.get("_context_rev") or 0) == rev):
                     conv["_last_context_breakdown"] = {**bd, "head_id": head, "_context_rev": rev}
         except Exception as e:

@@ -213,6 +213,7 @@ from .server_runtime.session_lifecycle import (  # noqa: F401 -- server namespac
     running_session_ids,
     _tell_stopped,
     _selected_branch,
+    _selected_head,
     switch_branch,
     _run_identity,
     reserve_operation,

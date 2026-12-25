@@ -58,7 +58,7 @@ def session(monkeypatch, fake_db):
         srv, "_broadcast_chat_response",
         lambda sid, mid, resp: sent.append(resp),
     )
-    conv = {"provider_name": "anthropic", "head_id": None}
+    conv = {"provider_name": "anthropic"}
     srv._sessions["ctx-test"] = conv
     yield conv, sent
     srv._sessions.pop("ctx-test", None)
@@ -216,11 +216,11 @@ def test_panel_drops_stale_breakdown_after_refresh_without_head_move(session):
 def test_panel_re_estimates_for_a_different_branch(session):
     """A measurement belongs to the branch it was taken on, not to another."""
     conv, _sent = session
-    conv["head_id"] = "head-a"
     conv["_last_context_stats"] = {
         "context_usage_version": 2,
-        "window": 200_000, "total_used": 77_777, "basis": "measured",
+        "window": 200_000, "total_used": 77_777, "basis": "measured", "head_id": "head-a",
     }
+    assert srv.session_context_stats("ctx-test", head_id="head-a")["total_used"] == 77_777
     stats = srv.session_context_stats("ctx-test", head_id="head-b")
     assert stats["basis"] == "estimated"
     assert stats["total_used"] != 77_777
@@ -626,8 +626,7 @@ def branched(monkeypatch, registry, session):
     monkeypatch.setitem(_REAL, _REAL_BIG, 1_000_000)
     monkeypatch.setattr(_sdb, "default_db", lambda: _BranchedDB())
     conv, sent = session
-    conv.update({"id": "ctx-test", "head_id": "head-a",
-                 "provider_override": "openai-codex", "model_override": "gpt-6.1-sol"})
+    conv.update({"id": "ctx-test", "provider_override": "openai-codex", "model_override": "gpt-6.1-sol"})
     return conv, sent
 
 
@@ -700,13 +699,12 @@ def test_a_branch_switch_drops_the_left_branchs_turn_model(monkeypatch, tmp_path
         store.set_head(sid, "u1")
         writer.append(Call(id="u2", role=ROLE_USER, output="two", caller="ROOT", predecessor="u1"))
         store.set_head(sid, "u2")
-        conv = {"id": sid, "messages": [], "head_id": "u2",
-                "_turn_model_ref": "openai-codex/gpt-6.1-sol", "_turn_context_window": 500_000}
+        conv = {"id": sid, "_turn_model_ref": "openai-codex/gpt-6.1-sol", "_turn_context_window": 500_000}
         monkeypatch.setattr(srv, "_sessions", {sid: conv})
         monkeypatch.setattr(srv, "_sessions_lock", threading.Lock())
 
         assert srv._set_active_head(sid, "u1")
-        assert conv["head_id"] == "u1"
+        assert srv._selected_head(sid) == "u1"
         assert "_turn_model_ref" not in conv
         assert "_turn_context_window" not in conv
     finally:

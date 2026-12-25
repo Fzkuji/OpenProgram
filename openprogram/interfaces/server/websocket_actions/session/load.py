@@ -733,7 +733,7 @@ async def _serve_transcript(ws, _s, cmd: dict, conv: dict, session_id, is_histor
     publisher.hold(ws, session_id)
     try:
         t_view = time.monotonic()
-        view = await _session_io(get_view, db, session_id, load_started_head)
+        view = await _session_io(get_view, db, session_id)
         if trace is not None:
             trace.add_stage("view_ms", time.monotonic() - t_view)
         t_read = time.monotonic()
@@ -821,7 +821,7 @@ async def _serve_flat_rows(ws, _s, cmd: dict, conv: dict, session_id, load_start
     db = default_db()
     selection = await _session_io(_load_selection, db, session_id)
     try:
-        view = await _session_io(get_view, db, session_id, load_started_head)
+        view = await _session_io(get_view, db, session_id)
         rows, head, spawned_branch = await _session_io(_flat_read_snapshot, db, view, getattr(ws, "flat_row_byte_limit", None))
     except Exception as exc:
         raise _read_failed(session_id, exc) from exc

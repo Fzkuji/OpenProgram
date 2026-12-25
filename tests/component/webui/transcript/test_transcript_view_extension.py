@@ -38,7 +38,7 @@ def _view(chat):
 
 def _same_as_rebuild(chat) -> None:
     view = _view(chat)
-    built = build_view(chat.sessions, chat.session_id, None)
+    built = build_view(chat.sessions, chat.session_id)
     assert _facts(view) == _facts(built)
     assert view.stamp == built.stamp
     # A call placed in its turn is known by its number; every other row by its shape.

@@ -241,11 +241,25 @@ def _resolve_context_window(provider_name, model) -> int | None:
     return model_ref_window(str(model) if model else None, provider_name or None)
 
 
-def _build_context_occupancy(session_id, conv, *, measured_total=None,
+def _counted_head(session_id: str) -> str | None:
+    """The message a count of the selected branch ends at: the head, or the
+    message that a reply still being written answers. That reply grows under
+    the same id, so a count of it would not hold."""
+    from openprogram.runtime.context.session_database import default_db
+
+    head_id = state._selected_head(session_id)
+    node = default_db().get_node(session_id, head_id) if head_id else None
+    if node is not None and node.predecessor and (node.metadata or {}).get("status") == "running":
+        return node.predecessor
+    return head_id
+
+
+def _build_context_occupancy(session_id, conv, *, head_id=None, measured_total=None,
                              window=None, estimated_total=None,
                              request_input_estimate=None, offset=None,
                              running_turn=False, store=False) -> dict:
-    """``{window, total_used, basis, estimated[, offset]}`` for a session.
+    """``{window, total_used, basis, estimated[, offset]}`` for a session,
+    at ``head_id`` or, without one, at the selected branch's end.
 
     Falls back to the last broadcast record when the estimate cannot be
     computed (a brand-new session with no branch yet, a DB read failure),
@@ -264,10 +278,7 @@ def _build_context_occupancy(session_id, conv, *, measured_total=None,
     from openprogram.runtime.context.token_accounting import session_stats as _cs
 
     try:
-        head_id = (conv or {}).get("head_id")
-        if store and not head_id:
-            from openprogram.runtime.context.session_database import default_db
-            head_id = (default_db().get_session(session_id) or {}).get("head_id")
+        head_id = head_id or _counted_head(session_id)
         key = (_cs.breakdown_key(session_id, head_id, window)
                if running_turn and conv is not None and estimated_total is None else None)
         known_key, known_rows = (conv or {}).get("_turn_context_rows") or (None, None)
@@ -282,6 +293,7 @@ def _build_context_occupancy(session_id, conv, *, measured_total=None,
             request_input_estimate=request_input_estimate,
             offset=offset,
         )
+        occupancy["head_id"] = head_id
         snapshot = occupancy.pop("_breakdown", None)
         if conv is not None and estimated_total is None:
             # The rows as counted: the finalized ones are scaled to one report.
@@ -299,12 +311,12 @@ def _build_context_occupancy(session_id, conv, *, measured_total=None,
                 snapshot, occ, running_turn=running_turn,
                 request_estimate=request_input_estimate,
             )
-            finalized["head_id"] = conv.get("head_id")
+            finalized["head_id"] = head_id
             finalized["_context_rev"] = int(conv.get("_context_rev") or 0)
             conv["_last_context_breakdown"] = finalized
             if store and estimated_total is None and rows is None:
                 from openprogram.runtime.context.token_accounting import context_record
-                context_record.write(session_id, head_id, {**finalized, "head_id": head_id})
+                context_record.write(session_id, head_id, finalized)
         return occupancy
     except Exception:
         prev = (conv or {}).get("_last_context_stats") or {}
@@ -351,7 +363,7 @@ def _branch_at_head(conv, head_id) -> dict | None:
     branch ends at: the conversation's own model then answers.
     """
     conv = conv or {}
-    if not head_id or not conv.get("id") or head_id == conv.get("head_id"):
+    if not head_id or not conv.get("id"):
         return None
     from openprogram.state.store.session.branch_config import (
         BranchConfigConflict, config_for_branch,
@@ -360,6 +372,8 @@ def _branch_at_head(conv, head_id) -> dict | None:
         from openprogram.runtime.context.session_database import default_db
         row = default_db().get_session(conv["id"]) or {}
     except Exception:
+        return None
+    if head_id == row.get("head_id"):
         return None
     active = row.get("active_branch_id")
     for branch_id, ref in (row.get("branch_refs") or {}).items():
@@ -505,7 +519,8 @@ def session_context_stats(
         conv.get("_context_rev") or 0
     )
     if prev.get("context_usage_version") == 2 and prev.get("basis") in ("measured", "estimated") and (
-        head_id is None or head_id == conv.get("head_id")
+        # A record of an earlier version does not name the message it was counted at.
+        head_id is None or head_id == (prev.get("head_id") or state._selected_head(session_id))
     ) and same_rev:
         out = {k: prev[k] for k in
                 ("window", "total_used", "basis", "estimated", "offset", "_context_rev")
@@ -516,7 +531,8 @@ def session_context_stats(
         return out
     return state._build_context_occupancy(
         session_id,
-        {**conv, "head_id": head_id or conv.get("head_id")},
+        dict(conv),
+        head_id=head_id,
         window=window,
         estimated_total=estimated_total,
     )
