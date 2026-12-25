@@ -112,7 +112,7 @@ test("a text of unknown encoding is shown without an editor, and a file that hol
   assert.equal(shown.parentElement.hidden, false);
   assert.equal(shown.getAttribute("data-writes"), "false");
   assert.ok(!buttons(view).includes("Edit"));
-  assert.match(view.container.textContent, /Unknown encoding, read-only/);
+  assert.match(view.container.textContent, /The encoding of this file is not known, so it is read-only here\./);
   disk.encoding = undefined;
   await view.act(() => controller.refresh());
   await settle(view);

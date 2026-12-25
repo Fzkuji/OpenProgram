@@ -1,6 +1,6 @@
 "use client";
 import type { FileSectionNavigation } from "@/lib/tabs/panes/file-section-requests";
-import { useEffect, useId, useMemo, useRef, useState, lazy, Suspense } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, lazy, Suspense } from "react";
 import { Code, Columns2, Download, ExternalLink, Eye, FileOutput, Globe, History, PencilLine, RotateCw, SquareCode, X } from "lucide-react";
 import { FileTextIcon, RefreshCwIcon } from "@/components/animated-icons";
 import { useActionIconAnimation } from "@/components/chat/messages/bubbles/use-action-icon-animation";
@@ -9,6 +9,7 @@ import { platformKeys } from "@/lib/shortcut-keys";
 import { useEffectEvent } from "@/lib/hooks/use-effect-event";
 import { EditorArea, FileViewer, NumberedCode } from "../file-viewer";
 import { getOrCreateDocumentController } from "@/lib/files/document/document-controller";
+import { documentNotice, documentReadOutcome, noticeTells } from "@/lib/files/document/document-notice";
 import { isTextBlob, UNKNOWN_ENCODING, type DocumentHistoryEntry, type DocumentHistoryPage } from "@/lib/files/document/document-types";
 import styles from "./document-window.module.css";
 
@@ -26,6 +27,7 @@ import { convertOfficeDocument } from "@/lib/documents/office-editor";
 import { useCenterTabs } from "@/lib/tabs/center-tabs-store";
 import { OfficeContent } from "./office-content";
 import { OfficeSurface, type ReadSelection } from "./office-surface";
+import { DocumentNoticeBar } from "./document-notice";
 import { useDocumentRequests } from "./document-requests";
 import { convertRasterToPng } from "@/lib/documents/raster-format";
 import { PdfSurface } from "./pdf-surface";
@@ -42,23 +44,9 @@ import { Input } from "@/components/ui/input";
 import { SimpleSelect } from "@/components/ui/select";
 import { MoreMenu, type MoreItem, PreviewToolbar, useToolbarFits } from "../preview/toolbar/preview-toolbar";
 import { cn } from "@/lib/utils";
-import { isPermanent, retryDelay } from "@/lib/abilities/kept-read";
+import { retryDelay } from "@/lib/abilities/kept-read";
+import { showToast } from "@/lib/format-utils/toast";
 import { useChanged } from "@/lib/net/ws/changes";
-
-/**
- * What a failed first read of a document means. The controller puts the
- * HTTP status on its error as `status`: 404/410 is a file that is gone;
- * another 4xx is the server's final answer; a 5xx, 408/425/429 or a
- * network failure (fetch's TypeError) is asked again.
- * Anything else (an unreadable local draft, a missing revision) is a fact.
- */
-export function documentReadOutcome(failure: unknown): "retry" | "gone" | "final" {
-  if (failure instanceof TypeError) return "retry";
-  const status = failure instanceof Error ? (failure as { status?: unknown }).status : undefined;
-  if (typeof status !== "number") return "final";
-  if (status === 404 || status === 410) return "gone";
-  return isPermanent({ status }) ? "final" : "retry";
-}
 
 /** Close every tab showing this file; false when no tab shows it. */
 function closeFileTabs(projectId: string, path: string, sessionId: string | undefined): boolean {
@@ -275,6 +263,10 @@ export function DocumentWindow({ projectId, path, sessionId, readOnly = false, s
   const controller = useMemo(() => getOrCreateDocumentController({ projectId, path, sessionId, readOnly }),
     [projectId, path, sessionId, readOnly]);
   const [state, setState] = useState(controller.getState());
+  /** Says what failed, unless the notice does. */
+  const report = useCallback((failure: unknown) => {
+    if (!noticeTells(controller.getState(), failure)) showToast(failure instanceof Error ? failure.message : String(failure), { tone: "error" });
+  }, [controller]);
   const host = useRef<HTMLDivElement>(null);
   // An editable Office file has no Preview/Edit switch: it opens writable.
   const format = describeFileFormat(path);
@@ -301,7 +293,6 @@ export function DocumentWindow({ projectId, path, sessionId, readOnly = false, s
   const [history, setHistory] = useState<DocumentHistoryEntry[]>([]);
   const [historyCursor, setHistoryCursor] = useState<string | null>(null);
   const [historyIndex, setHistoryIndex] = useState<DocumentHistoryPage["model_index"]>();
-  const [error, setError] = useState<string | null>(null);
   const [selected, setSelected] = useState<VersionPreview | null>(null);
   const [promptState, setPromptState] = useState<PromptDialogState | null>(null);
   const [promptValue, setPromptValue] = useState("");
@@ -316,7 +307,6 @@ export function DocumentWindow({ projectId, path, sessionId, readOnly = false, s
   useEffect(() => {
     setMode(restingMode);
     setSelected(null);
-    setError(null);
     setEditorOpened(false);
   }, [projectId, path, sessionId, restingMode]);
   // The line asked for, until another view is chosen.
@@ -347,7 +337,7 @@ export function DocumentWindow({ projectId, path, sessionId, readOnly = false, s
       setPlace({ file: placeFile, sequence: sectionNavigation.request.sequence, at });
       sectionNavigation.consume(sectionNavigation.request.sequence);
     } else if (!isMarkdownPath(path) || !isText) {
-      setError(text("Section not found.", "未找到章节。"));
+      report(text("Section not found.", "未找到章节。"));
       sectionNavigation.consume(sectionNavigation.request.sequence);
     }
   });
@@ -371,7 +361,9 @@ export function DocumentWindow({ projectId, path, sessionId, readOnly = false, s
   useEffect(() => controller.subscribe(setState), [controller]);
   // Opening reads the file until it answers: a network failure or a 5xx is
   // asked again, quietly, with backoff. A file that is gone closes its tab;
-  // any other refusal is a fact about the file and is shown as before.
+  // any other refusal is a fact about the file: the notice has it, with Retry,
+  // which opens it once more.
+  const [opening, setOpening] = useState(0);
   useEffect(() => {
     let active = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -389,16 +381,14 @@ export function DocumentWindow({ projectId, path, sessionId, readOnly = false, s
           if (onGoneRef.current) { onGoneRef.current(); return; }
           if (closeFileTabs(projectId, path, sessionId)) return;
         }
-        setError(failure instanceof Error ? failure.message : String(failure));
+        report(failure);
         const navigation = sectionNavigationRef.current;
         navigation?.consume(navigation.request.sequence);
       });
     };
     read(0);
     return () => { active = false; if (timer) clearTimeout(timer); selections.current++; };
-  }, [controller, projectId, path, sessionId]);
-  // A first read still being asked again says nothing; its failure is not news.
-  const quietLoad = !state.snapshot && state.status === "error" && !error;
+  }, [controller, projectId, path, sessionId, opening, report]);
   useEffect(() => {
     let active = true;
     if (currentBytes && currentBytes !== editedBytes.current && (isText || isSvg)) {
@@ -421,7 +411,7 @@ export function DocumentWindow({ projectId, path, sessionId, readOnly = false, s
     checkAbort.current = abort;
     if (watchTarget) void (async () => {
       try {
-        const key = await controller.follow(AbortSignal.any([abort.signal, AbortSignal.timeout(4000)]));
+        const key = await controller.follow(abort.signal);
         if (abort.signal.aborted) return;
         setWatchEntry({ target: watchTarget, key });
         // A change made before the Worker began following it.
@@ -435,7 +425,7 @@ export function DocumentWindow({ projectId, path, sessionId, readOnly = false, s
   useChanged("documents", async () => {
     const abort = checkAbort.current;
     if (!abort || abort.signal.aborted) return;
-    try { await controller.checkForUpdates(AbortSignal.any([abort.signal, AbortSignal.timeout(4000)])); }
+    try { await controller.checkForUpdates(abort.signal); }
     catch (failure) { if (!abort.signal.aborted) console.warn("file update check failed", { path, failure }); }
   }, watchKey ? [watchKey] : []);
 
@@ -456,7 +446,8 @@ export function DocumentWindow({ projectId, path, sessionId, readOnly = false, s
 
   const readSelection = useRef<ReadSelection | null>(null);
   const documentRequests = useDocumentRequests({ readSelection, controller, state, projectId, path, sessionId, readOnly, savedPath: savedDiskPath,
-    openedFrom: previewSessionId ?? sessionId, active: (isOffice || isPdf) && !selected, report: (problem) => setError(problem || null) });
+    openedFrom: previewSessionId ?? sessionId, active: (isOffice || isPdf) && !selected, report });
+  const notice = documentNotice(state, documentRequests);
 
   // Another program and a page read the file from this computer's disk.
   const folderHere = useProjectFolderHere(projectId);
@@ -475,7 +466,7 @@ export function DocumentWindow({ projectId, path, sessionId, readOnly = false, s
   }
 
   /** The picture's path for the chat, whose tools read it from disk; what
-   *  went wrong stands in the window, and there is then no path. */
+   *  went wrong is said, and there is then no path. */
   async function savedImagePath(): Promise<string | null> {
     let saved: string | null = null;
     await perform(async () => {
@@ -486,8 +477,7 @@ export function DocumentWindow({ projectId, path, sessionId, readOnly = false, s
   }
 
   async function perform(action: () => Promise<unknown>) {
-    try { await action(); setError(null); }
-    catch (failure) { setError(failure instanceof Error ? failure.message : String(failure)); }
+    try { await action(); } catch (failure) { report(failure); }
   }
   async function imageCommand(action: (editor: RasterEditorInstance) => Promise<unknown>) {
     if (rasterEditor.current) await perform(() => action(rasterEditor.current!));
@@ -520,18 +510,15 @@ export function DocumentWindow({ projectId, path, sessionId, readOnly = false, s
       }
       abort.signal.throwIfAborted();
       await controller.publishNewDocument(target, conversion.current.bytes, conversion.current.key);
-      if (!abort.signal.aborted) {
-        setError(null);
-        useCenterTabs.getState().openFileTab(projectId, target);
-      }
+      if (!abort.signal.aborted) useCenterTabs.getState().openFileTab(projectId, target);
     } catch (failure) {
-      if (!abort.signal.aborted) setError(failure instanceof Error && failure.name === "OfficeNotInstalledError"
+      if (!abort.signal.aborted) report(failure instanceof Error && failure.name === "OfficeNotInstalledError"
         ? text("Converting needs Office document support. Install it from the bar above the document, then convert again.", "转换需要 Office 文档支持。请在文档上方的提示栏中安装，然后再次转换。")
         : failure instanceof Error && failure.name === "OfficeDisabledError"
         ? text("ONLYOFFICE is turned off. Turn it on in Applications, then convert again.", "ONLYOFFICE 已关闭。请在“应用”中开启，然后再次转换。")
         : failure instanceof Error && /^local_\w+_required$/.test(failure.message)
         ? text("A file is converted on the computer that runs OpenProgram.", "请在运行 OpenProgram 的电脑上转换文件。")
-        : failure instanceof Error ? failure.message : String(failure));
+        : failure);
     } finally { if (!abort.signal.aborted) setConverting(false); }
   }
   function convert() {
@@ -566,9 +553,9 @@ export function DocumentWindow({ projectId, path, sessionId, readOnly = false, s
       }
       abort.signal.throwIfAborted();
       await controller.publishNewDocument(target, imageConversion.current.bytes, imageConversion.current.key);
-      if (!abort.signal.aborted) { setError(null); useCenterTabs.getState().openFileTab(projectId, target); }
+      if (!abort.signal.aborted) useCenterTabs.getState().openFileTab(projectId, target);
     } catch (failure) {
-      if (!abort.signal.aborted) setError(failure instanceof Error ? failure.message : String(failure));
+      if (!abort.signal.aborted) report(failure);
     } finally { if (!abort.signal.aborted) setConverting(false); }
   }
   function convertImage() {
@@ -624,7 +611,7 @@ export function DocumentWindow({ projectId, path, sessionId, readOnly = false, s
       await controller.publishNewDocument(target, draft, crypto.randomUUID());
       useCenterTabs.getState().openFileTab(projectId, target);
       // The copy holds this draft now; one that was edited meanwhile stays.
-      if (controller.getState().status === "conflict" && controller.currentDraft() === draft) await controller.discardDraft();
+      if (controller.currentDraft() === draft) await controller.discardDraft();
     });
   }
   function askForCopy() {
@@ -680,10 +667,6 @@ export function DocumentWindow({ projectId, path, sessionId, readOnly = false, s
       ) : (
         <span className={styles.statusPill} role="status">{text("Saving…", "保存中…")}</span>
       ))}
-      {!readOnly && unknownEncoding && <span className={styles.statusPill}
-        data-tip={text("The encoding of this file is not known, so a change could not be saved in it. Convert the file to UTF-8 to edit it here.", "无法确定此文件的编码，因此不能把修改保存进去。将文件转换为 UTF-8 后即可在这里编辑。")}>
-        {text("Unknown encoding, read-only", "编码未知，只读")}
-      </span>}
       {/* The modes are icon buttons like Refresh and Download beside them,
           the chosen one held pressed: one size with the rest of the row. */}
       {showModeSwitch && <div className="flex shrink-0 items-center gap-1" role="group" aria-label={text("View", "视图")}>
@@ -732,24 +715,13 @@ export function DocumentWindow({ projectId, path, sessionId, readOnly = false, s
         onToggleHistory={() => { if (historyOpen) setHistoryOpen(false); else void openHistory(); }}
       />
     </PreviewToolbar>
-    {documentRequests.bar}
     {documentRequests.dialog}
+    {notice && <DocumentNoticeBar notice={notice} actions={{
+      refresh: () => void refresh(), saveCopy: askForCopy, showDisk: () => void showDisk(), exportDraft, discard: () => void discard(),
+      retry: () => { if (state.snapshot) void perform(() => controller.flush()); else setOpening((turn) => turn + 1); },
+      showExternal: documentRequests.showExternal, change: documentRequests.change,
+    }} />}
     {documentRequests.note}
-    {state.externalChanged && !documentRequests.followed && <div className={styles.updateNotice} role="status">
-      {text("File changed. Refresh to load the latest version.", "文件已修改。点击刷新加载最新版本。")}
-      {controller.hasLocalChanges() && <span>{text("Your local edits are preserved.", "本地编辑已保留。")}</span>}
-    </div>}
-    {(error || state.error) && !quietLoad && <div className={styles.error} role="alert">
-      {error || state.error}
-      {(state.status === "error" || state.status === "conflict") && <span className="inline-flex flex-wrap items-center gap-1.5">
-        {state.status === "conflict"
-          ? <button type="button" className={BUTTON} disabled={!state.draft} onClick={askForCopy}>{text("Save a copy", "另存副本")}</button>
-          : <button type="button" className={BUTTON} onClick={() => void perform(() => state.snapshot ? controller.flush() : controller.load())}>{text("Retry", "重试")}</button>}
-        <button type="button" className={BUTTON} onClick={() => void showDisk()}>{text("View disk version", "查看磁盘版本")}</button>
-        <button type="button" className={BUTTON} disabled={!state.draft} onClick={exportDraft}>{text("Export draft", "导出草稿")}</button>
-        <button type="button" className={BUTTON} disabled={!state.draft} onClick={() => void discard()}>{text("Discard draft", "丢弃草稿")}</button>
-      </span>}
-    </div>}
     {shownPlace && !(isPdf && shownPlace.at.page) && <div className={styles.subtoolbar} role="status">
       <span>{text(`The link points to ${placeText(shownPlace.at, text)}.`, `链接指向${placeText(shownPlace.at, text)}。`)}</span>
       <button type="button" className={styles.toolButton} onClick={() => setPlace(null)}>{text("Close", "关闭")}</button>

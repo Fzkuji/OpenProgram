@@ -62,7 +62,8 @@ test("a text the encoding of its file lacks is refused with the reason, and the 
   await value.hydrate({bytes:"old",revision:a});value.update("a\u{1f600}");
   await assert.rejects(value.flush(),/no code for/);
   assert.equal(await value.currentDraft().text(),"a\u{1f600}");
-  value.update("a");await value.flush();
+  value.update("a");assert.match(value.getState().error.message,/no code for/,"the reason stays until a save succeeds");
+  await value.flush();assert.equal(value.getState().error,null);
   assert.deepEqual(await Promise.all(calls.map(call=>call.body.text())),["a\u{1f600}","a"]);
   assert.equal(calls[1].headers["x-document-text"],"true");
   assert.equal(value.getState().status,"idle");await value.close();
@@ -77,8 +78,8 @@ test("a failed storage transaction blocks PUT and retry persists before sending"
 
 test("conflict blocks close and retains the draft",async()=>{
   const value=controller(async()=>Response.json({error:"CONFLICT"},{status:409}));
-  await value.hydrate({bytes:"old",revision:a});value.update("draft");await assert.rejects(value.close(),/changed on disk/);
-  assert.equal(value.getState().status,"conflict");assert.equal(await value.currentDraft().text(),"draft");
+  await value.hydrate({bytes:"old",revision:a});value.update("draft");await assert.rejects(value.close(),/Another program changed this file/);
+  assert.deepEqual([value.getState().status,value.getState().externalChanged],["error",true]);assert.equal(await value.currentDraft().text(),"draft");
 });
 
 test("an uncertain restore survives reconstruction and retries POST with its original identity",async()=>{
@@ -221,7 +222,7 @@ test("conversion publishes a new path with absent CAS and preserves source state
   await value.close();
 });
 
-test('disk change notification is metadata only; refresh coalesces and reads uncached latest bytes',async()=>{
+test('another content on disk is told and not shown; refresh coalesces and reads uncached latest bytes',async()=>{
   let body='old',version='v1';const calls=[];
   const value=controller(async(url,init)=>{calls.push({url,init});return url.includes('/stat?')?new Response(JSON.stringify({version})):new Response(body,{headers:{'x-document-revision':body==='old'?a:b,'x-document-version':version}});},new Records(),'refresh.txt');
   await value.load();body='new';version='v2';await value.checkForUpdates();
@@ -238,10 +239,30 @@ test('refresh failure and local drafts retain the displayed bytes',async()=>{
   assert.equal(await value.currentDraft().text(),'local');await value.discard();
 });
 test('confirmed autosave reacquires metadata without hiding a later external edit',async()=>{
-  let disk='new';const value=controller(async(url,init)=>init?.method==='PUT'?committed(b):new Response(disk,{headers:{'x-document-revision':disk==='new'?b:c,'x-document-version':disk}}),new Records(),'save-refresh.txt');
+  let disk='new';const value=controller(async(url,init)=>init?.method==='PUT'?committed(b):url.includes('/stat?')?Response.json({version:disk}):new Response(disk,{headers:{'x-document-revision':disk==='new'?b:c,'x-document-version':disk}}),new Records(),'save-refresh.txt');
   await value.hydrate({bytes:'old',revision:a});value.update('new');await value.flush();
   await value.checkForUpdates();assert.equal(value.getState().snapshot.diskVersion,'new');
   disk='external';await value.refresh();assert.equal(await value.getState().snapshot.bytes.text(),'external');await value.close();
+});
+test('only another content counts as a changed file: it ends the automatic save, and one that is asked for is compared by the Worker',async()=>{
+  const revision={old:a,mine:b,theirs:c};let disk='old',version='v1';const puts=[];
+  const value=new DocumentController({projectId:'p',path:'looked-at.txt',draftStore:new Records(),debounceMs:5,maxDebounceMs:5,fetchImpl:async(url,init)=>{
+    if(init?.method==='PUT'){puts.push(init.headers['x-baseline-revision']);
+      if(puts.at(-1)!==revision[disk])return Response.json({error:'CONFLICT'},{status:409});
+      disk=await init.body.text();version='saved';return committed(revision[disk]);}
+    return url.includes('/stat?')?Response.json({version}):new Response(disk,{headers:{'x-document-revision':revision[disk],'x-document-version':version,'x-document-encoding':'utf-8'}});
+  }});
+  const pause=()=>new Promise(resolve=>setTimeout(resolve,40));
+  await value.load();version='touched';await value.checkForUpdates();
+  assert.deepEqual([value.getState().externalChanged,value.getState().snapshot.diskVersion],[false,'touched']);
+  value.update('mine');await pause();assert.deepEqual([disk,puts],['mine',[a]]);
+  disk='theirs';version='v3';await value.checkForUpdates();assert.equal(value.getState().externalChanged,true);
+  value.update('old');await pause();assert.deepEqual([puts.length,value.getState().status],[1,'dirty']);
+  await assert.rejects(value.flush(),/Another program changed this file/);
+  await assert.rejects(value.close(),/Another program changed this file/);
+  assert.deepEqual([disk,puts,await value.currentDraft().text()],['theirs',[a,b,b],'old']);
+  disk='mine';await value.flush();
+  assert.deepEqual([disk,value.getState().externalChanged,value.getState().error],['old',false,null]);await value.close();
 });
 test('refresh replaces a native editor nobody changed without writing the file',async()=>{
   let disk='old';const value=controller(async(_url,init)=>{

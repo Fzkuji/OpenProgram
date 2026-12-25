@@ -55,6 +55,8 @@ const { PersistentFilePanes } = await import("../../../components/center-tabs/fi
 const { DocumentWindow } = await import("../../../components/files/surfaces/document-window.tsx");
 const { DocumentController } = await import("../../../lib/files/document/document-controller.ts");
 const { documentControllers } = await import("../../../lib/files/document/document-controller-registry.ts");
+const toasts = [];
+window.addEventListener("op:toast", event => toasts.push(event.detail.message));
 const props = { projectId: "p", path: "docs/a.md" };
 function reset() { tabs.setState({ tabs: [], activeId: null, groups: [], splitWebTabId: null, fileSectionRequests: {} }); }
 function request(id = tabs.getState().activeId) { return tabs.getState().fileSectionRequests[id]; }
@@ -232,7 +234,7 @@ test("a section request for a non-Markdown target terminates with visible status
   try {
     await mounted(async (host, root) => {
       await act(() => root.render(createElement(DocumentWindow, { projectId: "p", path: "plain.txt", sectionNavigation: navigation(id) })));
-      assert.equal(request(id), undefined); assert.ok(host.textContent.includes("Section not found."));
+      assert.equal(request(id), undefined); assert.equal(toasts.pop(), "Section not found.");
     });
   } finally { await controller.close(); }
 });
@@ -268,7 +270,7 @@ for (const delayed of [false, true]) {
         }
         assert.ok(host.textContent.includes("binary file"));
         assert.equal(request(id), undefined);
-        assert.ok(host.textContent.includes("Section not found."));
+        assert.equal(toasts.pop(), "Section not found.");
       });
     } finally { await controller.close(); }
   });

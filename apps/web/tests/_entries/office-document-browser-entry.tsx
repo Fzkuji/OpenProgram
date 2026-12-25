@@ -2,6 +2,7 @@ import React, { useState } from "react";
 import { createRoot } from "react-dom/client";
 import { closeDocumentController } from "../../lib/files/document/document-controller";
 import { DocumentWindow } from "../../components/files/surfaces/lazy-document-window";
+import { ToastHost } from "../../components/ui/toast-host";
 import { PersistentFilePanes } from "../../components/center-tabs/files/persistent-file-panes";
 
 function Fixture() {
@@ -26,4 +27,4 @@ function Fixture() {
     setClosed(true);
   }}>Close file</button><button onClick={() => navigate(!settings)}>{settings ? "Back to file route" : "Open settings route"}</button><button onClick={() => setVisible(v => !v)}>{visible ? "Other tab" : "Return to file"}</button><button onClick={() => setSplit(v=>!v)}>Split files</button><button onClick={() => setSwapped(v=>!v)}>Swap panes</button>{closed ? <span>File closed</span> : <div style={{flex:1,minHeight:0,display:settings ? "none" : "flex"}}><PersistentFilePanes tabs={swapped ? [...tabs].reverse() : tabs} activeFileIds={new Set(visible ? split ? ["file","peer"] : ["file"] : [])} layouts={layouts} /></div>}</div>;
 }
-createRoot(document.getElementById("root")!).render(<Fixture />);
+createRoot(document.getElementById("root")!).render(<><Fixture /><ToastHost /></>);

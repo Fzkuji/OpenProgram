@@ -32,8 +32,8 @@ export function useDocumentRequests({ readSelection, controller, state, projectI
   active: boolean;
   /** The path on the Worker's computer, with the edits of this window saved to it. */
   savedPath: () => Promise<string | null>;
-  /** Shows a failure in the window; "" takes it away. */
-  report: (problem: string) => void;
+  /** Says what failed. */
+  report: (failure: unknown) => void;
 }) {
   const { text } = useTranslation();
   const key = `${projectId}\n${path}\n${sessionId ?? ""}`;
@@ -53,10 +53,10 @@ export function useDocumentRequests({ readSelection, controller, state, projectI
   const read = useEffectEvent(() => {
     if (controller.hasLocalChanges()) return;
     setUnread(false);
-    // When it cannot be read now, the window's own notice offers to read it again.
-    void controller.refresh().then(() => { setPicking(null); setAsking(true); report(""); }, (failure: unknown) => { setUnread(true); report(failure instanceof Error ? failure.message : String(failure)); });
+    // When it cannot be read now, the notice offers to read it again.
+    void controller.refresh().then(() => { setPicking(null); setAsking(true); }, (failure: unknown) => { setUnread(true); report(failure); });
   });
-  const waiting = active && Boolean(asked) && state.externalChanged === true;
+  const waiting = active && Boolean(asked) && state.externalChanged;
   useEffect(() => { if (waiting) read(); }, [waiting]);
 
   async function say(message: (saved: string) => string, how: "send" | "add") {
@@ -95,15 +95,14 @@ export function useDocumentRequests({ readSelection, controller, state, projectI
     setUndoing(true);
     try {
       await controller.checkForUpdates();
-      if (controller.getState().externalChanged) return; // It changed again and is read again; the bar stays for a second look.
+      if (controller.getState().externalChanged) return; // It changed again and is read again; the notice stays for a second look.
       setAskedChange(key, null);
       controller.update(asked.before.bytes);
       await controller.flush();
       await controller.refresh();
-      report("");
       showToast(text("The change is undone. The changed version is in History.", "修改已撤销。修改后的版本在“历史”中。"));
     } catch (failure) {
-      report(failure instanceof Error ? failure.message : String(failure));
+      report(failure);
     } finally { setUndoing(false); }
   }
 
@@ -117,17 +116,6 @@ export function useDocumentRequests({ readSelection, controller, state, projectI
     ...(canTranslate(path) ? [{ key: "translate", label: text("Translate…", "翻译…"), icon: Languages, disabled: !state.snapshot, onSelect: () => setTranslating(true) }] : []),
   ] : [];
 
-  const bar = !active ? null : changed ? <div className={styles.updateNotice} role="status">
-    <span>{text("This document was changed.", "此文档已被修改。")}</span>
-    {!asking ? <button type="button" className={styles.toolButton} onClick={() => { setPicking(null); setAsking(true); }}>{text("Show what changed", "显示修改之处")}</button> : null}
-    {readOnly ? <span>{text("To undo it, use Undo below the reply that made the change.", "如需撤销，请在作出修改的回复下方点击“撤回”。")}</span>
-      : <button type="button" className={styles.toolButton} disabled={undoing} onClick={() => void undo()}>{text("Undo", "撤销")}</button>}
-    <button type="button" className={styles.toolButton} onClick={() => { setAskedChange(key, null); setAsking(false); }}>{text("Keep", "保留")}</button>
-  </div> : state.externalChanged && !asked && !controller.hasLocalChanges() ? <div className={styles.updateNotice} role="status">
-    <span>{text("File changed on disk.", "磁盘上的文件已修改。")}</span>
-    <button type="button" className={styles.toolButton} onClick={showExternal}>{text("Show what changed", "显示修改之处")}</button>
-  </div> : null;
-
   const dialog = active && translating ? <Suspense fallback={null}><TranslateDialog path={path} open onClose={() => setTranslating(false)} openedFrom={openedFrom}
     onTranslate={async (language, terms) => {
       await say((saved) => translateMessage(saved, text(language[0], language[1]), terms, text), "send");
@@ -138,7 +126,7 @@ export function useDocumentRequests({ readSelection, controller, state, projectI
     : asking && !changed && picking?.note ? <div className={styles.updateNotice} role="status"><span>{picking.note}</span></div> : null;
 
   return {
-    requests, bar, dialog, note, items, asking: active && asking,
+    requests, dialog, note, items, asking: active && asking,
     /** The editor waits while its selection is looked up and the request is written: an edit would move the place. */
     pointing: active && pointing,
     /** The request for the place selected in the editor, or the places to choose from. */
@@ -147,7 +135,14 @@ export function useDocumentRequests({ readSelection, controller, state, projectI
     near: picking?.near,
     /** The document before the change, whose differences are marked. */
     before: active && changed ? asked!.before.bytes : undefined,
-    /** The change on disk is being read here: the window's own notice of it says nothing more. */
-    followed: bar !== null && !(unread && waiting) || (waiting && !unread && !controller.hasLocalChanges()),
+    /** The change that was asked for is on disk and is being read here. */
+    reading: waiting && !unread && !controller.hasLocalChanges(),
+    /** The window shows the change that was asked for. */
+    changed: active && changed,
+    showExternal: active && !asked ? showExternal : undefined,
+    change: {
+      shown: asking, show() { setPicking(null); setAsking(true); }, keep() { setAskedChange(key, null); setAsking(false); },
+      undo: readOnly ? undefined : () => void undo(), undoing,
+    },
   };
 }
