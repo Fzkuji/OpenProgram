@@ -11,7 +11,7 @@ from openprogram.runtime.execution.attempts import AttemptStore
 from openprogram.runtime.execution.control import RuntimeControlService
 from openprogram.runtime.execution.recovery.checkpoints import CheckpointFragment
 from openprogram.runtime.execution.driver import DriverRegistry
-from openprogram.runtime.execution.model import CapabilitySet, CommandKind
+from openprogram.runtime.execution.model import CapabilitySet, CommandKind, ExecutionStatus
 from openprogram.runtime.execution.store import ExecutionConflict, ExecutionStore
 from openprogram.runtime.execution.waits import DurableWaitStore, WaitStatus
 
@@ -165,13 +165,15 @@ def test_startup_reclaims_claim_after_owner_is_fenced(tmp_path) -> None:
 
     executions, attempts, execution, attempt = _active_execution(tmp_path)
     waits = DurableWaitStore(executions)
-    wait = waits.open_wait(
-        execution_id=execution.execution_id, attempt_id=attempt.attempt_id,
-        generation=attempt.generation, kind="ask", request={"prompt": "x"},
-        policy_snapshot={"version": 1}, expires_at=9_999_999_999,
-    )
-    assert waits.claim(wait.wait_id, generation=0, owner_id="stopped-worker", lease_ttl_seconds=60)
     service = RuntimeControlService(executions, attempts, DriverRegistry())
+    # The paused run goes on after the restart; one that ends there ends its waits.
+    wait = service.open_wait_at_safe_point(
+        execution_id=execution.execution_id, attempt_id=attempt.attempt_id,
+        generation=attempt.generation, expected_version=execution.status_version,
+        fragment=_decision_fragment(), kind="ask", request={"prompt": "x"},
+        policy_snapshot={"version": 1}, expires_at=9_999_999_999,
+    ).wait
+    assert waits.claim(wait.wait_id, generation=0, owner_id="stopped-worker", lease_ttl_seconds=60)
     result = recover_execution_startup(control_service=service)
     reopened = waits.get_wait(wait.wait_id)
     assert result.waits_reclaimed == 1
@@ -1105,12 +1107,14 @@ def test_an_open_system_access_wait_keeps_the_reconciler_probing(tmp_path):
     assert due is not None and due <= _time.time() + SYSTEM_ACCESS_PROBE_SECONDS
 
 
-def test_an_outside_agents_question_and_its_withdrawal_follow_the_wire_definition(tmp_path) -> None:
+def test_an_outside_agents_question_and_its_withdrawal_follow_the_wire_definition(monkeypatch, tmp_path) -> None:
     from openprogram.runtime.permissions.approvals.live import LiveOwner, ask_live_questions
     from tests.support.wire_frames import check_frame
 
     executions, _attempts, execution, attempt = _active_execution(tmp_path)
     frames = []
+    # The question goes through the turn's own sink, its end through the stream of every client.
+    monkeypatch.setattr("openprogram.runtime.events.emit_ws_frame", frames.append)
     owner = LiveOwner(
         session_id=execution.session_id, execution_id=execution.execution_id, attempt_id=attempt.attempt_id,
         generation=attempt.generation, producer_id="outside", store=executions,
@@ -1120,3 +1124,80 @@ def test_an_outside_agents_question_and_its_withdrawal_follow_the_wire_definitio
 
     assert answer.outcome == "cancelled"
     assert [check_frame(frame).__name__ for frame in frames] == ["QuestionAskedFrame", "QuestionRejectedFrame"]
+
+
+def _answer(executions, attempts, execution, wait):
+    asyncio.run(RuntimeControlService(executions, attempts, DriverRegistry()).request_wait_answer(
+        command_id="answer", execution_id=execution.execution_id,
+        expected_version=executions.get_execution(execution.execution_id).status_version,
+        actor={"surface": "test"}, wait_id=wait.wait_id, generation=wait.claim_generation,
+        answer={"answer": "approve", "scope": "once"},
+    ))
+
+
+def _expire(executions, _attempts, _execution, _wait):
+    # The reconciler looks more than once; the end is told once.
+    DurableWaitStore(executions).expire_due(now=9_999_999_999)
+    DurableWaitStore(executions).expire_due(now=9_999_999_999)
+
+
+def _stop(executions, attempts, execution, _wait):
+    service = RuntimeControlService(executions, attempts, DriverRegistry())
+    service._accept_cancel(command_id="stop", execution_id=execution.execution_id, actor={"surface": "test"},
+                           reason_code="cancel.user", expected_version=None)
+
+
+def _fail(executions, _attempts, execution, _wait):
+    executions.transition_execution(
+        execution.execution_id, expected_version=execution.status_version,
+        target=ExecutionStatus.FAILED, reason_code="provider_error",
+    )
+
+
+def _owner_gone(executions, _attempts, execution, wait):
+    DurableWaitStore(executions).cancel_live_waits(
+        execution_id=execution.execution_id, attempt_id=wait.attempt_id,
+        generation=wait.generation, producer_id="p",
+    )
+
+
+@pytest.mark.parametrize("end, told", [
+    (_answer, ("question.replied", None)),
+    (_expire, ("question.rejected", "timeout")),
+    (_stop, ("question.rejected", "cancelled")),
+    (_fail, ("question.rejected", "cancelled")),
+    (_owner_gone, ("question.rejected", "cancelled")),
+])
+def test_the_end_of_a_wait_is_told_once_to_every_client(monkeypatch, tmp_path, end, told) -> None:
+    from openprogram.runtime.execution import waits as waits_module
+    from tests.support.wire_frames import check_frame
+
+    executions, attempts, execution, attempt = _active_execution(tmp_path)
+    frames: list[dict] = []
+    changed: list[tuple] = []
+    escalation: list[str] = []
+    monkeypatch.setattr("openprogram.runtime.events.emit_ws_frame", frames.append)
+    monkeypatch.setattr(waits_module, "_WAIT_CHANGE_LISTENERS", {lambda *change: changed.append(change)})
+    monkeypatch.setattr(waits_module, "_APPROVAL_WAIT_ON_RESOLVE",
+                        lambda wait_id, *, decision, resolved_by: escalation.append(decision))
+    wait = DurableWaitStore(executions).open_wait(
+        execution_id=execution.execution_id, attempt_id=attempt.attempt_id,
+        generation=attempt.generation, kind="approval",
+        request={"prompt": "Allow?", "asked_in_session": "caller"},
+        policy_snapshot={"version": 1, "mode": "live", "producer_id": "p", "allowed_scopes": ["once"]},
+        expires_at=9_999_999_998,
+    )
+    changed.clear()
+
+    end(executions, attempts, execution, wait)
+
+    kind, reason = told
+    [frame] = frames
+    assert check_frame(frame)
+    assert frame == {"type": kind, "data": {
+        "id": wait.wait_id, "session_id": "caller", "execution_id": execution.execution_id,
+        **({"reason": reason} if reason else {}),
+    }}
+    status = DurableWaitStore(executions).get_wait(wait.wait_id).status.value
+    assert changed == [(status, wait.wait_id, execution.execution_id)]
+    assert escalation == [{"resolved": "approve", "expired": "expired", "cancelled": "cancelled"}[status]]

@@ -750,6 +750,7 @@ final class TelegramWorld {
         }
         self.files.askAgain()
         self.resendWaitCommands()
+        self.chats.values.forEach { self.readWaits(of: $0) }
         self.listProjects()
         self.listSessions()
         self.send(["action": "get_running_sessions"])
@@ -3479,9 +3480,11 @@ final class TelegramWorld {
         self.catalogue.touched?(chat)
     }
 
+    /// The computer tells the end of every wait once, however it ended. While an
+    /// answer from here is on its way, its result says how the wait ended.
     func handleWaitEnded(id: String, summary: String) {
         for chat in self.chats.values {
-            if let item = chat.waits.first(where: { $0.id == id }), item.isOpen {
+            if let item = chat.waits.first(where: { $0.id == id }), item.acceptsAnswer {
                 item.resolvedSummary = summary
                 self.catalogue.touched?(chat)
                 return
@@ -3612,16 +3615,28 @@ final class TelegramWorld {
         wait.sendingCommand = nil
         wait.refusal = TelegramWaitItem.refusal(of: sent.summary, code: code)
         self.catalogue.touched?(chat)
+        self.readWaits(of: chat)
+    }
+
+    /// Reads which waits of the chat the computer still holds open, and closes the
+    /// others: they ended while no connection told it, or before the answer came.
+    private func readWaits(of chat: Chat) {
+        let asked = chat.waits.filter { $0.acceptsAnswer }
+        guard !asked.isEmpty else {
+            return
+        }
         self.connection.http("/api/questions?session_id=\(chat.id)") { [weak self] value in
             guard let self, let list = (value as? [String: Any])?["questions"] as? [[String: Any]],
-                  wait.acceptsAnswer, self.chats[chat.id] === chat else {
+                  self.chats[chat.id] === chat else {
                 return
             }
-            if let current = list.first(where: { ($0["id"] as? String) == wait.id }) {
-                wait.refresh(from: current)
-            } else {
-                wait.closed = true
-                self.catalogue.touched?(chat)
+            for wait in asked where wait.acceptsAnswer {
+                if let current = list.first(where: { ($0["id"] as? String) == wait.id }) {
+                    wait.refresh(from: current)
+                } else {
+                    wait.closed = true
+                    self.catalogue.touched?(chat)
+                }
             }
         }
     }

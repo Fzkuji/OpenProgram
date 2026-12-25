@@ -225,15 +225,11 @@ def _live_wait(owner: LiveOwner, kind: str, request: dict, policy: dict, *,
     bridge = get_distributed_wait_bridge()
     settled_ev = bridge.register_wait_event(wait.wait_id)
 
-    def close(reason: str):
+    def close():
         waits.cancel_live_waits(
             execution_id=owner.execution_id, attempt_id=owner.attempt_id,
             generation=owner.generation, producer_id=owner.producer_id, wait_id=wait.wait_id,
         )
-        try:
-            publish({"type": "question.rejected", "data": {"id": wait.wait_id, "reason": reason}})
-        except Exception:  # noqa: BLE001
-            _log.debug("live %s %s retraction not sent", kind, wait.wait_id, exc_info=True)
         return WaitStatus.CANCELLED, None
 
     try:
@@ -248,7 +244,7 @@ def _live_wait(owner: LiveOwner, kind: str, request: dict, policy: dict, *,
         last_kv_refresh = time.monotonic()
         while True:
             if cancel_event is not None and cancel_event.is_set():
-                return close("cancelled")
+                return close()
             settled_ev.clear()
             store.tables.ensure_execution(wait.execution_id)    # another process may have answered it
             current = DurableWaitStore(store).get_wait(wait.wait_id)
@@ -257,9 +253,10 @@ def _live_wait(owner: LiveOwner, kind: str, request: dict, policy: dict, *,
             if current.status in (WaitStatus.RESOLVED, WaitStatus.DECLINED, WaitStatus.EXPIRED, WaitStatus.CANCELLED):
                 return current.status, current.answer
             if 0 < current.expires_at <= time.time():
-                return close("timeout")
+                waits.expire_due()
+                continue
             if ended is not None and ended():
-                return close("cancelled")
+                return close()
             if current.expires_at == 0 and (time.monotonic() - last_kv_refresh) >= 120.0:
                 last_kv_refresh = time.monotonic()
                 bridge.publish_open_wait(
@@ -269,10 +266,7 @@ def _live_wait(owner: LiveOwner, kind: str, request: dict, policy: dict, *,
                 )
             wait_timeout = _POLL_SECONDS if cancel_event is not None else 1.0
             if current.expires_at > 0:
-                remaining = current.expires_at - time.time()
-                if remaining <= 0:
-                    return close("timeout")
-                wait_timeout = min(wait_timeout, remaining)
+                wait_timeout = min(wait_timeout, current.expires_at - time.time())
             settled_ev.wait(max(0.005, wait_timeout))
     finally:
         bridge.unregister_wait_event(wait.wait_id, settled_ev)

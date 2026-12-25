@@ -350,8 +350,6 @@ async def reconcile_permission_waits(session_id: str, *, service=None, force: bo
     from openprogram.runtime.permissions.policy import permission_decision
     from openprogram.runtime.permissions.session_facts import facts
     from openprogram.runtime.execution import default_control_service
-    from openprogram.runtime.events import emit_ws_frame
-    from openprogram.runtime.execution.model import CommandStatus
     from openprogram.runtime.execution.store import ExecutionConflict
     from openprogram.runtime.execution.waits import DurableWaitStore
     from openprogram.state.worktree.context import set_worktree, reset_worktree
@@ -404,7 +402,7 @@ async def reconcile_permission_waits(session_id: str, *, service=None, force: bo
         if decision != "allow" and (force or not (decision == "auto" and wait.request.get("approval_reason") == "MODE_APPROVAL")):
             continue
         try:
-            dispatch = await service.request_wait_answer(
+            await service.request_wait_answer(
                 command_id=f"permission:{wait.wait_id}:{version}", execution_id=wait.execution_id,
                 expected_version=execution.status_version, actor={
                     "principal_id": current.principal_id, "authority_tier": "owner",
@@ -412,11 +410,6 @@ async def reconcile_permission_waits(session_id: str, *, service=None, force: bo
                 }, wait_id=wait.wait_id, generation=wait.claim_generation,
                 answer={"answer": "approve", "scope": "once"},
             )
-            if dispatch.command.status is CommandStatus.APPLIED:
-                emit_ws_frame({"type": "question.replied", "data": {
-                    "id": wait.wait_id, "session_id": session_id,
-                    "execution_id": wait.execution_id,
-                }})
         except (ExecutionConflict, PermissionError):
             # A concurrent answer, cancellation, timeout, or quorum policy owns the outcome.
             continue

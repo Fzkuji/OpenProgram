@@ -33,7 +33,6 @@ import { handleChannelTurn } from './wsHandlers/handleChannelTurn.js';
 import type { TranscriptRows } from './transcriptRows.js';
 import { isAuto } from '../../../../web/lib/models/auto-model.ts';
 import { applyListFrame, type ConversationList } from './conversationList.js';
-import { decisionFromFrame, enqueueDecision } from './questionDecision.js';
 import type { SettingRow } from '../../components/SettingsPanel.js';
 import type {
   Activity,
@@ -41,7 +40,6 @@ import type {
   ChannelAccountRow,
   ChannelActivity,
   PendingAttach,
-  PendingDecision,
   PermissionMode,
   PickerKind,
   SearchResultRow,
@@ -91,7 +89,6 @@ export interface WsEventsCtx {
   setQrAscii: React.Dispatch<React.SetStateAction<string | undefined>>;
   setQrStatus: React.Dispatch<React.SetStateAction<string | undefined>>;
   setPickerKind: React.Dispatch<React.SetStateAction<PickerKind>>;
-  setPendingDecisions: React.Dispatch<React.SetStateAction<PendingDecision[]>>;
   setChosenChannel: React.Dispatch<React.SetStateAction<string | undefined>>;
   setChosenAccount: React.Dispatch<React.SetStateAction<string | undefined>>;
   setConversationTitle: React.Dispatch<React.SetStateAction<string | undefined>>;
@@ -989,32 +986,6 @@ export function useWsEvents(ctx: WsEventsCtx) {
         if ((!d.session_id || d.session_id === c.conversationId) && !offSelectedBranch(d.branch_id, d.session_id ?? c.conversationId)) {
           const task = changedTask(d.changed);
           if (task) c.transcript.board(task.board, task.title);
-        }
-      } else if (ev.type === 'question.asked') {
-        // runtime.ask / confirm / approval — backend paused a function
-        // and needs the user to decide. Enqueue (dedupe by id, so a
-        // reconnect replay doesn't double-add) and surface the queue
-        // head in the input slot as the `question` picker. Mirrors the
-        // web composer's enqueueDecision (use-ws.ts).
-        // Every client gets it: another conversation's is asked there, and
-        // reading that conversation brings it again.
-        const decision = ev.data?.session_id && ev.data.session_id !== c.conversationId ? null : decisionFromFrame(ev.data);
-        if (decision) {
-          c.setPendingDecisions((arr) => enqueueDecision(arr, decision));
-          c.setPickerKind('question');
-        }
-      } else if (ev.type === 'question.replied' || ev.type === 'question.rejected') {
-        // Resolved here, answered elsewhere, or stopped — drop it from
-        // the queue. If that empties the queue, release the input slot
-        // back to PromptInput; otherwise the next decision surfaces.
-        const id = ev.data?.id;
-        if (id) {
-          c.setPendingDecisions((arr) => {
-            const next = arr.filter((p) => p.id !== id);
-            c.setPickerKind((pk) =>
-              pk === 'question' && next.length === 0 ? null : pk);
-            return next;
-          });
         }
       } else if (ev.type === 'error') {
         // Its request, if any, is answered by the code that sent it.

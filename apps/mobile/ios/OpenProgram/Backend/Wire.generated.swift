@@ -664,6 +664,7 @@ enum Wire {
 
         var id: String? { return json["id"] as? String }
         var sessionId: String? { return json["session_id"] as? String }
+        var executionId: String? { return json["execution_id"] as? String }
         var reason: String? { return json["reason"] as? String }
     }
 

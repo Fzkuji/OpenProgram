@@ -365,17 +365,20 @@ class QuestionAsked(TypedDict):
 
 
 class QuestionReplied(TypedDict):
+    """The request was answered or declined, by whichever client: its card goes."""
+
     id: str
-    session_id: NotRequired[str]
-    execution_id: NotRequired[str]
+    session_id: str | None
+    execution_id: str
 
 
 class QuestionRejected(TypedDict):
-    """The question was taken back, or its time ran out."""
+    """The request ended without an answer (a Stop, its time ran out, its run ended): its card goes."""
 
     id: str
-    session_id: NotRequired[str]
-    reason: NotRequired[str]
+    session_id: str | None
+    execution_id: str
+    reason: str
 
 
 class HistoryFragment(TypedDict):
