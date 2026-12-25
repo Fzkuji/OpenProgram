@@ -204,6 +204,7 @@ class AcpTurn(GeminiTurn):
         if kind == "tool_call_update":
             output = self._output.setdefault(call_id, {})
             output.update({k: update[k] for k in ("content", "rawOutput") if update.get(k) is not None})
+            self._output_so_far(update)
         if status in _ENDED:
             failed = status == "failed"
             output = self._output.pop(call_id, None) or update
@@ -265,12 +266,11 @@ class AcpTurn(GeminiTurn):
         if owner is None or stepped_away(self.req.session_id):
             self.server.respond(message["id"], cancelled)
             return
-        reply = ask_live_questions(
-            owner, [{"prompt": question, "question_title": question, "options": [str(o["name"]) for o in choices],
-                     "multi": False, "allow_custom": False}],
-            publish=self.on_event, cancel_event=self.cancel_event,
+        reply = self._ask(
+            ask_live_questions, owner, call_id,
+            [{"prompt": question, "question_title": question, "options": [str(o["name"]) for o in choices],
+              "multi": False, "allow_custom": False}],
             ended=lambda server=self.server: server is None or not server.alive,
-            call=(self.assistant_msg_id, call_id),
         )
         answer = reply.value[0] if reply.outcome == "answered" and reply.value else None
         picked = answer[0] if isinstance(answer, list) and answer else answer

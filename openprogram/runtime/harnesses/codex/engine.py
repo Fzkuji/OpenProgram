@@ -17,11 +17,12 @@ import time
 from types import SimpleNamespace
 from typing import Any, Optional
 
-from openprogram.runtime.harnesses import handoff, split_ref, steering, turn_files
+from openprogram.runtime.harnesses import handoff, steering, turn_files
 from openprogram.runtime.harnesses import machine as machines
 from openprogram.runtime.harnesses.codex import items as codex_items, rate_limits
 from openprogram.runtime.harnesses.codex.client import AppServer, AppServerError, pool
 from openprogram.runtime.harnesses.failure import agent_failed, stopped
+from openprogram.runtime.harnesses.turn import HarnessTurn
 from openprogram.runtime.permissions import tool_profiles
 from openprogram.runtime.permissions.approvals.card_text import MORE_ACCESS
 
@@ -306,24 +307,14 @@ _FOLDER_FILES_NOTE = ("The person has now agreed to the instruction files of thi
                       "that apply to the working directory and follow them from here on.")
 
 
-class CodexTurn:
+class CodexTurn(HarnessTurn):
     """The state of one turn: the frames sent, the blocks kept, the usage counted."""
 
     def __init__(self, *, req, history, on_event, cancel_event, assistant_msg_id,
                  ordered_blocks_out, execution_context) -> None:
-        self.req = req
-        self.history = history
-        self.on_event = on_event
-        self.cancel_event = cancel_event or threading.Event()
-        self.assistant_msg_id = assistant_msg_id
-        self.blocks: list[dict] = ordered_blocks_out if ordered_blocks_out is not None else []
-        self.execution_context = execution_context or {}
-        self.tool_calls: list[dict] = []
-        self.usage: dict = {
-            "input_tokens": 0, "output_tokens": 0, "cache_read_tokens": 0, "cache_write_tokens": 0,
-            "provider_request_count": 0, "agent_iteration_count": 0, "context_tokens": 0,
-        }
-        _, self.model_id = split_ref(getattr(req, "model_override", None))
+        super().__init__(req=req, history=history, on_event=on_event, cancel_event=cancel_event,
+                         assistant_msg_id=assistant_msg_id, ordered_blocks_out=ordered_blocks_out,
+                         execution_context=execution_context)
         self.messages: "queue.Queue[dict]" = queue.Queue()
         self._last_token_total: dict | None = None
         self.thread_id: Optional[str] = None
@@ -335,8 +326,6 @@ class CodexTurn:
         self.marked: Optional[tuple[str, str]] = None
         self.items: dict[str, dict] = {}
         self.resolved_requests: set[str] = set()  # Codex settled them itself (``serverRequest/resolved``)
-        self.open_cards: dict[str, dict] = {}
-        self.refused: dict[str, Any] = {}  # why a call was not let run, by its id (``permissions.refusal``)
         self.streamed: set[str] = set()
         self.text_item: Optional[str] = None
         self.plan_updates = 0
@@ -355,17 +344,6 @@ class CodexTurn:
         self._last_cwd: Optional[str] = None
 
     # -- frames and blocks ------------------------------------------------
-
-    def _emit(self, event: dict) -> None:
-        self.on_event({"type": "chat_response", "data": {
-            "type": "stream_event", "session_id": self.req.session_id,
-            "msg_id": self.req.user_msg_id, "event": event,
-        }})
-
-    def _round_start(self) -> bool:
-        """A block opens a model response when it is the turn's first or follows a call."""
-        last = self.blocks[-1] if self.blocks else None
-        return last is None or last.get("type") == "tool"
 
     def _add_text(self, kind: str, delta: str) -> None:
         if not delta:
@@ -391,62 +369,16 @@ class CodexTurn:
         self.streamed.add(item_id)
         self._add_text("text", delta)
 
-    def _start_card(self, item_id: str, card: codex_items.ItemCard) -> None:
-        if item_id in self.open_cards:
-            return
-        block = {"type": "tool", "tool": card.tool, "tool_call_id": item_id, "input": card.input}
-        if card.provider_executed:
-            block["provider_executed"] = True
-        if self._round_start():
-            block["round_start"] = True
-        self.blocks.append(block)
-        self.open_cards[item_id] = block
-        self.text_item = None
-        if not card.provider_executed:
-            self._emit({"type": "tool_use", "tool": card.tool, "input": card.input, "tool_call_id": item_id})
-
-    def _end_card(self, item_id: str, result: str, is_error: bool, outcome: str,
-                  card: Optional[codex_items.ItemCard] = None) -> None:
-        block = self.open_cards.pop(item_id, None)
-        if block is None:
-            if card is None:
-                return
-            self._start_card(item_id, card)
-            block = self.open_cards.pop(item_id)
-        from openprogram.runtime.conversation.event_parsing import STORED_DETAILS_KEY, STORED_RESULT_KEY, shorten
-        refused = self.refused.pop(item_id, None)
-        if outcome != "not_started":
-            refused = None  # the command ran, and what was declined is a part of it
-        elif refused is None and not self.cancel_event.is_set():
-            from openprogram.runtime.permissions.refusal import outside_agent
-            refused = outside_agent(block["tool"], json.loads(block["input"]), "AGENT_DENIED")
-        if refused is not None:
-            result = result or refused.text
-        shown = shorten(result)
-        event = {"type": "tool_result", "tool": block["tool"], "result": shown, "is_error": is_error,
-                 "outcome": outcome, "tool_call_id": item_id}
-        if block.get("provider_executed"):
-            if card is not None:
-                block["input"] = card.input
-            block.update(result=shown, is_error=is_error, outcome=outcome)
-            event.update(provider_executed=True, input=block["input"])
-        else:
-            if shown != result:
-                event[STORED_RESULT_KEY] = result
-            if refused is not None:
-                from openprogram.runtime.permissions.refusal import details
-                event[STORED_DETAILS_KEY] = details(refused)
-            self.tool_calls.append({
-                "id": item_id, "tool_call_id": item_id, "tool": block["tool"], "input": block["input"],
-                "result": shown, "is_error": is_error, "outcome": outcome,
-            })
-        self._emit(event)
+    def _start_item(self, item_id: str, card: codex_items.ItemCard) -> None:
+        if item_id not in self.open_cards:
+            self._start_card(item_id, card.tool, card.arguments, provider_executed=card.provider_executed)
+            self.text_item = None
 
     def _plan(self, plan: list, explanation: Optional[str]) -> None:
         self.plan_updates += 1
         call_id = f"plan-{self.turn_id or 'turn'}-{self.plan_updates}"
         card = codex_items.ItemCard("todo_write", codex_items.plan_input(plan, explanation))
-        self._start_card(call_id, card)
+        self._start_item(call_id, card)
         self._end_card(call_id, codex_items.plan_text(plan), False, "completed")
 
     def _usage(self, token_usage: dict) -> None:
@@ -744,7 +676,7 @@ class CodexTurn:
             unlisten()
             if self.open_cards and server.alive:
                 turn_files.goes_on()  # A command Codex keeps in its background.
-            self._close_open_cards()
+            self._close_cards()
             if crashed or not server.alive:
                 pool().discard(self.pool_key, server)
             else:
@@ -794,10 +726,6 @@ class CodexTurn:
             handoff.write_record(db, self.req.session_id, PROVIDER, key, values)
         except Exception:  # noqa: BLE001 - the next turn hands off what it cannot tell
             _log.warning("Codex thread record not kept for %s", self.req.session_id, exc_info=True)
-
-    def _close_open_cards(self) -> None:
-        for item_id in list(self.open_cards):
-            self._end_card(item_id, "Stopped", True, "cancelled")
 
     def _listen(self, message: dict) -> bool:
         params = message.get("params") if isinstance(message.get("params"), dict) else {}
@@ -876,6 +804,10 @@ class CodexTurn:
                 self._add_text("thinking", "\n\n")
         elif method == "item/started":
             self._item_started(params.get("item") or {})
+        elif method == "item/commandExecution/outputDelta":
+            item_id = str(params.get("itemId") or "")
+            if item_id in self.open_cards:
+                self.written.setdefault(item_id, []).append(str(params.get("delta") or ""))
         elif method == "item/completed":
             self._item_completed(params.get("item") or {})
         elif method == "turn/plan/updated":
@@ -903,7 +835,7 @@ class CodexTurn:
         self.items.setdefault(item_id, {})["item"] = item
         card = codex_items.card_for(item)
         if card is not None:
-            self._start_card(item_id, card)
+            self._start_item(item_id, card)
 
     def _item_completed(self, item: dict) -> None:
         item_id = str(item.get("id") or "")
@@ -918,10 +850,18 @@ class CodexTurn:
                 self._add_text("thinking", codex_items.reasoning_text(item))
             return
         card = codex_items.card_for(item)
-        if card is None:
+        if card is None or not item_id:
             return
         result, is_error, outcome = codex_items.result_of(item)
-        self._end_card(item_id, result, is_error, outcome, card)
+        self._start_item(item_id, card)
+        if outcome != "not_started":
+            self.refused.pop(item_id, None)  # the command ran, and what was declined is a part of it
+        elif self.refused.get(item_id) is None and not self.cancel_event.is_set():
+            from openprogram.runtime.permissions.refusal import outside_agent
+            self.refused[item_id] = outside_agent(card.tool, card.arguments, "AGENT_DENIED")
+        if card.provider_executed:
+            self.open_cards[item_id]["input"] = card.input
+        self._end_card(item_id, result, is_error, outcome)
 
     # -- Codex's requests -------------------------------------------------
 
@@ -964,15 +904,14 @@ class CodexTurn:
                 self.refused[item_id] = verdict.refusal
             self.server.respond(message["id"], {"decision": "accept" if verdict.outcome == "allow" else "decline"})
             return
-        decision = ask_live_approval(
-            owner, tool=tool, arguments=arguments,
+        decision = self._ask(
+            ask_live_approval, owner, item_id, tool=tool, arguments=arguments,
             reason=reason, write_root=str(params.get("grantRoot") or "") if tool == "apply_patch" else "",
             allowed_scopes=("once", "session"),
-            publish=self.on_event, cancel_event=self.cancel_event, ended=self._gone(message["id"]),
-            allowed_now=allowed_now(self.req, tool=tool, arguments=arguments),
-            call=(self.assistant_msg_id, item_id),
+            ended=self._gone(message["id"]), allowed_now=allowed_now(self.req, tool=tool, arguments=arguments),
         )
         if str(message["id"]) in self.resolved_requests:
+            self.refused.pop(item_id, None)  # it says itself how the item ends
             return  # Codex settled it itself
         if decision.allowed:
             answer = "acceptForSession" if decision.scope in ("session", "always") else "accept"

@@ -35,6 +35,7 @@
 <tbody>
 <tr><th scope="row">交出</th><td><code translate="no">runtime/conversation/turn_runtime/loop_runner.py</code> 里 <code translate="no">run_loop_blocking</code> 的开头；引擎在 <code translate="no">openprogram/runtime/harnesses/__init__.py</code></td></tr>
 <tr><th scope="row">Codex</th><td><code translate="no">runtime/harnesses/codex/client.py</code>（进程与 JSON-RPC）、<code translate="no">engine.py</code>（一轮）、<code translate="no">items.py</code>（卡片）</td></tr>
+<tr><th scope="row">各引擎共用的对话轮</th><td><code translate="no">runtime/harnesses/turn.py</code>：一轮的状态、调用的卡片，以及调用怎样结束</td></tr>
 <tr><th scope="row">线程与交接</th><td><code translate="no">runtime/harnesses/handoff.py</code></td></tr>
 <tr><th scope="row">审批</th><td><code translate="no">runtime/permissions/approvals/live.py</code></td></tr>
 <tr><th scope="row">列表</th><td><code translate="no">runtime/harnesses/models.py</code>、<code translate="no">GET /api/harnesses</code>；Worker 启动时读取，旧的读数立即返回，同时在后台重新读取。对同一个 Agent 的各项询问并行进行。每次读取都重新询问程序的版本：经版本管理器启动的程序更新后，启动文件不变</td></tr>
@@ -143,6 +144,9 @@
 <li><code translate="no">live.py</code> 在卡片打开之前把它记录为等待中，在卡片有了结果之后记录为运行中。</li>
 <li>被拒绝的调用以结局 <code translate="no">not_started</code> 和<a href="../runtime/security/permission-decision.zh.html#refusal-contract">拒绝</a>的 details 结束，不论智能体自己用什么词。由用户拒绝时，对话显示<em>已拒绝</em>；由模式、规则或智能体自身拒绝时，显示<em>未获允许</em>。</li>
 <li>命令是否运行以 Codex 自己的词为准。未以 <code translate="no">declined</code> 结束的命令已经运行，用户拒绝的只是其中一部分。因对话轮被停止而以 <code translate="no">declined</code> 结束的命令显示<em>未运行</em>。</li>
+<li>对话轮被停止时，<code translate="no">turn.py</code> 按已知的情况结束每个未结束的调用，各引擎相同。Agent 请求过审批而没有得到批准：<code translate="no">not_started</code>，显示<em>未运行</em>。Agent 已经发来该调用的输出：<code translate="no">cancelled</code>，显示为已停止，并保留这些输出。</li>
+<li>停止之后 Agent 为某个调用发来的错误也是 <code translate="no">cancelled</code>。没有任何信息说明调用是否开始时，记为已停止。</li>
+<li>Agent 报告的开始不能证明调用已经开始：Codex 在请求审批之前就发出 <code translate="no">item/started</code>；ACP Agent 可能在请求审批之前就报告 <code translate="no">in_progress</code>，也可能让运行中的调用一直停在 <code translate="no">pending</code>。</li>
 </ul>
 
 <h2 id="threads">线程、机器与切换</h2>
@@ -423,7 +427,8 @@
 <h2 id="status">实现状态</h2>
 <p>Codex 已能运行对话，用它自己的模型或 OpenProgram 的模型；Codex App 的对话双向同步。DeepSeek Harness 通过 ACP 运行对话，它 App 里的对话接着各自的会话聊。Gemini CLI 通过 ACP 运行对话，用它自己的登录或模型服务里的密钥；已用模拟的 ACP 服务验证，还没在登录了的 Gemini CLI 上验证。</p>
 <p>Claude Code 用用户自己的登录运行对话，Claude App 和终端里的对话接着各自的会话聊。权限请求带有 <code translate="no">tool_use_id</code> 这一点依据 Agent SDK 的协议，尚未在真实请求中看到；没有它时，询问用户期间该调用显示为运行中。</p>
-<p>外部智能体调用 <a href="#host-tools">OpenProgram 自己的工具</a>时，该调用在其命令等待审批期间显示为运行中，被拒绝时显示为失败。</p>
+<p>外部智能体调用 <a href="#host-tools">OpenProgram 自己的工具</a>时，该调用在其命令等待审批期间显示为运行中，被拒绝时显示为失败，在此期间停止对话轮则显示为已停止：调用经 MCP 到达，不带卡片的 id。</p>
+<p>被停止的对话轮如何结束各个调用，已用模拟的 Codex、Claude Code 和 DeepSeek Harness 验证。Codex 会发送 <code translate="no">item/commandExecution/outputDelta</code>，ACP Agent 会随 <code translate="no">in_progress</code> 发来目前为止的输出，这两点依据它们的协议。</p>
 <p>Antigravity 在用户自己的 App 里运行对话，已在登录了的 App 上验证；也能无头运行 agy，用模拟的 <code translate="no">agy</code> 验证过：测试电脑上没装 agy。</p>
 <p>Cursor 的 CLI 和 Hermes 能运行对话，用模拟程序验证过：测试电脑上 <code translate="no">cursor-agent</code> 没登录，Hermes 没装。</p>
 <p>在其他机器上运行的智能体用 <code translate="no">wsl.exe</code>、<code translate="no">ssh</code> 和智能体的替身验证过，还没有用真实的发行版、主机或登录验证。</p>

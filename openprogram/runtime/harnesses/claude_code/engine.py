@@ -35,11 +35,12 @@ import uuid
 from pathlib import Path
 from typing import Any, Optional
 
-from openprogram.runtime.harnesses import handoff, split_ref, steering, turn_files
+from openprogram.runtime.harnesses import handoff, steering, turn_files
 from openprogram.runtime.harnesses import machine as machines
 from openprogram.runtime.harnesses.claude_code import account, client
 from openprogram.runtime.harnesses.claude_code.client import ClaudeError, ClaudeProcess
 from openprogram.runtime.harnesses.failure import agent_failed, not_installed, not_started, stopped
+from openprogram.runtime.harnesses.turn import HarnessTurn
 
 _log = logging.getLogger(__name__)
 
@@ -168,22 +169,12 @@ class ClaudeCodeEngine:
         ).run()
 
 
-class ClaudeTurn:
+class ClaudeTurn(HarnessTurn):
     def __init__(self, *, req, history, on_event, cancel_event, assistant_msg_id,
                  ordered_blocks_out, execution_context) -> None:
-        self.req = req
-        self.history = history
-        self.on_event = on_event
-        self.cancel_event = cancel_event or threading.Event()
-        self.assistant_msg_id = assistant_msg_id
-        self.blocks: list[dict] = ordered_blocks_out if ordered_blocks_out is not None else []
-        self.execution_context = execution_context or {}
-        self.tool_calls: list[dict] = []
-        self.usage: dict = {
-            "input_tokens": 0, "output_tokens": 0, "cache_read_tokens": 0, "cache_write_tokens": 0,
-            "provider_request_count": 0, "agent_iteration_count": 0, "context_tokens": 0,
-        }
-        _, self.model_id = split_ref(getattr(req, "model_override", None))
+        super().__init__(req=req, history=history, on_event=on_event, cancel_event=cancel_event,
+                         assistant_msg_id=assistant_msg_id, ordered_blocks_out=ordered_blocks_out,
+                         execution_context=execution_context)
         self.process: Optional[ClaudeProcess] = None
         #: The machine Claude Code runs on, or None for this computer (``harnesses.machine``).
         self.machine = machines.of_turn(req, PROVIDER, self.model_id)
@@ -191,11 +182,8 @@ class ClaudeTurn:
         self.cwd: Optional[str] = None
         self.folder: Any = None  # the review of the folder's own files (``harnesses.folder_files``)
         self.own: list[str] = []
-        self.last_message: Optional[str] = None
         self.streamed: set[str] = set()
         self.current_message: Optional[str] = None
-        self.open_cards: dict[str, dict] = {}
-        self.refused: dict[str, Any] = {}  # why a call was not let run, by its id (``permissions.refusal``)
         self.records: dict = {}
         self.reused = False
         self.live: Optional[client.Live] = None
@@ -221,12 +209,6 @@ class ClaudeTurn:
 
     # -- frames and blocks ------------------------------------------------
 
-    def _emit(self, event: dict) -> None:
-        self.on_event({"type": "chat_response", "data": {
-            "type": "stream_event", "session_id": self.req.session_id,
-            "msg_id": self.req.user_msg_id, "event": event,
-        }})
-
     def _add_text(self, kind: str, text: str, message_id: Optional[str]) -> None:
         if not text:
             return
@@ -243,39 +225,6 @@ class ClaudeTurn:
             self.blocks.append(block)
         self.last_message = message_id
         self._emit({"type": kind, "text": text})
-
-    def _start_card(self, call_id: str, tool: str, arguments: Any) -> None:
-        if not call_id or call_id in self.open_cards:
-            return
-        shown = json.dumps(arguments if arguments is not None else {}, ensure_ascii=False, default=str)
-        block = {"type": "tool", "tool": tool, "tool_call_id": call_id, "input": shown}
-        last = self.blocks[-1] if self.blocks else None
-        if last is None or last.get("type") == "tool":
-            block["round_start"] = True
-        self.blocks.append(block)
-        self.open_cards[call_id] = block
-        self.last_message = None
-        self._emit({"type": "tool_use", "tool": tool, "input": shown, "tool_call_id": call_id})
-
-    def _end_card(self, call_id: str, result: str, is_error: bool, outcome: str) -> None:
-        block = self.open_cards.pop(call_id, None)
-        if block is None:
-            return
-        from openprogram.runtime.conversation.event_parsing import STORED_DETAILS_KEY, STORED_RESULT_KEY, shorten
-        refused = self.refused.pop(call_id, None)
-        if refused is not None:
-            result, is_error, outcome = result or refused.text, True, "not_started"
-        shown = shorten(result)
-        event = {"type": "tool_result", "tool": block["tool"], "result": shown, "is_error": is_error,
-                 "outcome": outcome, "tool_call_id": call_id}
-        if shown != result:
-            event[STORED_RESULT_KEY] = result
-        if refused is not None:
-            from openprogram.runtime.permissions.refusal import details
-            event[STORED_DETAILS_KEY] = details(refused)
-        self.tool_calls.append({"id": call_id, "tool_call_id": call_id, "tool": block["tool"],
-                                "input": block["input"], "result": shown, "is_error": is_error, "outcome": outcome})
-        self._emit(event)
 
     def _context(self, usage: dict, model: Optional[str]) -> None:
         used = sum(int(usage.get(key) or 0) for key in
@@ -776,8 +725,7 @@ class ClaudeTurn:
                 message = str(exc) + (f": {tail[0]}" if exc.exited and tail else "")
                 raise self._failed(message, reason=None if tail else ErrorReason.PROVIDER_INTERNAL) from exc
         finally:
-            for call_id in list(self.open_cards):
-                self._end_card(call_id, "Stopped", True, "cancelled")
+            self._close_cards()
             if self.background:
                 names = "; ".join(str(task.get("description") or task.get("task_type") or task_id)
                                   for task_id, task in self.background.items())
@@ -1156,14 +1104,14 @@ class ClaudeTurn:
                 self.process.respond(request_id, {"behavior": "deny", "message": verdict.refusal.text})
                 return
             mode_allows = allowed_now(self.req, tool=shown_tool, arguments=arguments)
-        decision = ask_live_approval(
-            owner, tool=shown_tool, arguments=shown_arguments, reason=reason,
+        decision = self._ask(
+            ask_live_approval, owner, call_id, tool=shown_tool, arguments=shown_arguments, reason=reason,
             allowed_scopes=("once", "session") if suggestions else ("once",),
             judged=known_call(shown_tool, shown_arguments),
-            publish=self.on_event, cancel_event=self.cancel_event, ended=self._gone(request_id),
-            allowed_now=mode_allows, call=(self.assistant_msg_id, call_id),
+            ended=self._gone(request_id), allowed_now=mode_allows,
         )
         if self._taken_back(request_id):
+            self.refused.pop(call_id, None)  # it says itself how the call ends
             return  # Claude Code took it back: an answer now would only interrupt what it went on with
         if decision.allowed:
             answer: dict = {"behavior": "allow", "updatedInput": arguments}
@@ -1220,10 +1168,10 @@ class ClaudeTurn:
                 "and say what you assumed.")})
             return
         asked = [q for q in arguments["questions"] if isinstance(q, dict) and q.get("question")]
-        reply = ask_live_questions(owner, [_card_question(q) for q in asked],
-                                   publish=self.on_event, cancel_event=self.cancel_event,
-                                   ended=self._gone(request_id), call=(self.assistant_msg_id, call_id))
+        reply = self._ask(ask_live_questions, owner, call_id, [_card_question(q) for q in asked],
+                          ended=self._gone(request_id))
         if self._taken_back(request_id):
+            self.refused.pop(call_id, None)
             return  # taken back by Claude Code: nothing to answer
         if reply.outcome == "answered":
             answers = {str(q["question"]): ", ".join(a) if isinstance(a, list) else str(a)

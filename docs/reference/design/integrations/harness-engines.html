@@ -35,6 +35,7 @@
 <tbody>
 <tr><th scope="row">Hand-over</th><td>Top of <code translate="no">run_loop_blocking</code> in <code translate="no">runtime/conversation/turn_runtime/loop_runner.py</code>; engines in <code translate="no">openprogram/runtime/harnesses/__init__.py</code></td></tr>
 <tr><th scope="row">Codex</th><td><code translate="no">runtime/harnesses/codex/client.py</code> (process and JSON-RPC), <code translate="no">engine.py</code> (one turn), <code translate="no">items.py</code> (cards)</td></tr>
+<tr><th scope="row">Every engine's turn</th><td><code translate="no">runtime/harnesses/turn.py</code>: the state of a turn, its calls' cards, and how a call ends</td></tr>
 <tr><th scope="row">Threads and handoff</th><td><code translate="no">runtime/harnesses/handoff.py</code></td></tr>
 <tr><th scope="row">Approvals</th><td><code translate="no">runtime/permissions/approvals/live.py</code></td></tr>
 <tr><th scope="row">Listing</th><td><code translate="no">runtime/harnesses/models.py</code>, <code translate="no">GET /api/harnesses</code>; read as the Worker starts, and an old reading is answered at once and read again behind it. What one agent is asked is asked side by side. Each reading asks the program's version again: an update behind a version manager's launcher leaves the launcher as it is</td></tr>
@@ -143,6 +144,9 @@
 <li><code translate="no">live.py</code> records that it waits before the card opens, and that it runs once the card is settled.</li>
 <li>A refused call ends with the outcome <code translate="no">not_started</code> and the details of its <a href="../runtime/security/permission-decision.html#refusal-contract">refusal</a>, whatever word the agent has for it. The chat says <em>Declined</em> where the person refused it, and <em>Not allowed</em> where a mode, a rule or the agent itself did.</li>
 <li>Codex itself says whether a command ran. One that ends as anything but <code translate="no">declined</code> ran, and what the person refused was a part of it. One that ends as <code translate="no">declined</code> because the turn was stopped says <em>Not run</em>.</li>
+<li>When a turn is stopped, <code translate="no">turn.py</code> ends each open call as what is known of it, the same for every engine. The agent asked for an approval and got no yes: <code translate="no">not_started</code>, shown as <em>Not run</em>. It sent output of the call: <code translate="no">cancelled</code>, shown as stopped, with that output kept.</li>
+<li>An error the agent sends for a call after the stop is <code translate="no">cancelled</code> too. Where nothing says whether a call began, it is stopped.</li>
+<li>What an agent reports of a start is not proof of one: Codex sends <code translate="no">item/started</code> before it asks, and an ACP agent may say <code translate="no">in_progress</code> before it asks or leave a running call at <code translate="no">pending</code>.</li>
 </ul>
 
 <h2 id="threads">Threads, machines and switching</h2>
@@ -422,7 +426,8 @@
 <h2 id="status">Implementation status</h2>
 <p>Codex runs chats, natively or through OpenProgram's models, and the Codex app's conversations are synced both ways. DeepSeek Harness runs chats over ACP and its app's conversations continue in their sessions. Gemini CLI runs chats over ACP with its own sign-in or a Model Services key; checked against a stand-in ACP server, not yet against a signed-in Gemini CLI.</p>
 <p>Claude Code runs chats with the person's own sign-in, and the Claude app's and terminal's conversations continue in their sessions. That a permission request carries <code translate="no">tool_use_id</code> is taken from the Agent SDK's protocol and not yet seen in a real request; without it the call reads as running while the person is asked.</p>
-<p>A call of <a href="#host-tools">OpenProgram's own tools</a> that an outside agent makes reads as running while its command waits for approval, and as failed when it is refused.</p>
+<p>A call of <a href="#host-tools">OpenProgram's own tools</a> that an outside agent makes reads as running while its command waits for approval, as failed when it is refused, and as stopped when the turn is stopped meanwhile: the call arrives over MCP without the id of its card.</p>
+<p>How a stopped turn's calls end is checked against stand-ins of Codex, Claude Code and DeepSeek Harness. That Codex sends <code translate="no">item/commandExecution/outputDelta</code> and an ACP agent the output so far with <code translate="no">in_progress</code> is taken from their protocols.</p>
 <p>Antigravity runs chats in the person's own app, checked against the signed-in app, and in agy headless, checked against a stand-in <code translate="no">agy</code>: agy is not installed on the test computer.</p>
 <p>Cursor's CLI and Hermes run chats, checked against stand-ins: <code translate="no">cursor-agent</code> is not signed in on the test computer and Hermes is not installed.</p>
 <p>Agents on another machine are checked with stand-ins for <code translate="no">wsl.exe</code>, <code translate="no">ssh</code> and the agents, not yet with a real distribution, host or sign-in.</p>
