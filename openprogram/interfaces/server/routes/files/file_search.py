@@ -164,14 +164,12 @@ def register(app) -> None:
         if len(raw) > _READ_MAX_BYTES:
             raw = raw[:_READ_MAX_BYTES]
             truncated = True
-        # Best-effort decode; fall back to a binary-safe replace. The
-        # viewer needs to tell "text with odd bytes" from "not text at
+        # The viewer needs to tell "text with odd bytes" from "not text at
         # all", so report it rather than showing a wall of U+FFFD.
-        binary = b"\x00" in raw[:8192]
-        try:
-            text = raw.decode("utf-8")
-        except UnicodeDecodeError:
-            text = raw.decode("utf-8", errors="replace")
+        from openprogram.state.files.text_encoding import holds_text, shown_text
+
+        binary = not holds_text(raw)
+        text = raw.decode("utf-8", errors="replace") if binary else shown_text(raw)[0]
         return JSONResponse(content={
             "path": rel,
             "size": size,
@@ -181,13 +179,16 @@ def register(app) -> None:
         })
 
     @app.get("/api/file-raw")
-    def file_raw(path: str, session_id: str = ""):
+    def file_raw(path: str, session_id: str = "", text: bool = False):
         """Raw bytes of an absolute path inside the attachment roots.
 
         Response headers mirror ``/files/raw``: untrusted bytes, so
         nosniff + a CSP sandbox everywhere, with the same PDF carve-out
         (a sandboxed response blocks the browser's built-in PDF viewer,
         and that viewer renders in its own process, not the page DOM).
+
+        With ``text`` a file that holds text comes in UTF-8, and
+        ``X-Document-Encoding`` names the encoding it has.
         """
         target = _attach.resolve_session_attachment(
             path, session_id or None,
@@ -202,6 +203,11 @@ def register(app) -> None:
         headers = {"X-Content-Type-Options": "nosniff",
                    "Content-Security-Policy": "sandbox",
                    "Cache-Control": "no-store", "X-Document-Version": disk_version(target)}
+        from openprogram.state.store.document_history import MAX_BYTES
+        if text and target.stat().st_size <= MAX_BYTES:
+            from .documents import shown
+            body, encoding = shown(target.read_bytes(), text)
+            return Response(body, media_type="application/octet-stream", headers={**headers, **encoding})
         guessed = mimetypes.guess_type(str(target))[0]
         # Images, video and audio are shown inline in chat replies; their
         # real type lets <video>/<audio> play them, and Range requests let

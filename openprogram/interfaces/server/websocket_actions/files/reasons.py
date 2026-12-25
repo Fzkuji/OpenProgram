@@ -55,7 +55,6 @@ _ZH = {
     "project_id and path are required": "需要 project_id 和 path",
     "query is required": "需要搜索内容",
     "kind must be 'file' or 'dir'": "kind 必须是 file 或 dir",
-    "content exceeds 5 MB": "内容超过 5 MB",
     "document changed on disk": "磁盘上的文档已被更改",
     "document publication could not be confirmed": "无法确认文档是否已保存",
     "invalid destination: a folder cannot be copied into itself": "目标无效：不能把文件夹复制到它自身之中",

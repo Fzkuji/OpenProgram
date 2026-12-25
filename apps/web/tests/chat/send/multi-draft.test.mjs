@@ -368,7 +368,6 @@ describe("tabs delivered to another window", () => {
   const deliver = (id) => ({
     tabs: [{ id: sessionTabId(id), kind: "session", title: "Torn", sessionId: id, draft: false }],
     source: { windowId: "w1", kind: "tab" },
-    fileDrafts: [],
     chats: [{ chatKey: id, wasActive: true }],
   });
 

@@ -10,12 +10,10 @@ from openprogram.host._platform.filesystem import (
     copy_junction, copy_tree, filesystem_path, is_directory_link, remove_file, remove_tree, resolved_path,
 )
 
-from openprogram.state.files.text_encoding import UndecodableText, decoded, file_text, wide_encoding
+from openprogram.state.files.text_encoding import HEAD_BYTES, holds_text, shown_text
 
 from .reasons import Refusal, failed, system_code
-from .shared import _BINARY_SNIFF_BYTES
 from .shared import _READ_MAX_BYTES
-from .shared import _WRITE_MAX_BYTES
 from .shared import _inside
 from .shared import _open
 from .shared import _resolve_entry
@@ -35,9 +33,8 @@ def _read_file(project_id: str, path: str) -> dict:
         stat = os.stat(filesystem_path(target))
         result: dict = {"size": stat.st_size, "mtime": stat.st_mtime}
         with _open(target, "rb") as f:
-            head = f.read(_BINARY_SNIFF_BYTES)
-            wide = wide_encoding(head)
-            if b"\x00" in head and wide is None:
+            head = f.read(HEAD_BYTES)
+            if not holds_text(head):
                 result["binary"] = True
                 return result
             if stat.st_size > _READ_MAX_BYTES:
@@ -53,67 +50,9 @@ def _read_file(project_id: str, path: str) -> dict:
                 return result
     except OSError as e:
         return {"error": failed(e)}
-    try:
-        result["content"] = file_text(raw).text
-    except UndecodableText:
-        result["content"] = decoded(raw)  # To look at; _encoded_like refuses to save it.
+    result["content"] = shown_text(raw)[0]
     result["revision"] = hashlib.sha256(raw).hexdigest()
     return result
-
-
-def _encoded_like(target: str, content: str) -> bytes:
-    """``content`` in the encoding of the file it replaces; UTF-8 for a new file.
-
-    ``ValueError`` when the encoding of that file is unknown or cannot hold ``content``.
-    """
-    try:
-        with _open(target, "rb") as stream:
-            raw = stream.read(_READ_MAX_BYTES + 1)
-    except FileNotFoundError:
-        raw = b""
-    if len(raw) > _READ_MAX_BYTES:  # Too large to have been opened as text here.
-        return content.encode("utf-8")
-    before = file_text(raw)
-    encoded = before.encoded(content.removeprefix("\ufeff") if before.mark else content)
-    return encoded.encode("utf-8") if isinstance(encoded, str) else encoded
-
-
-def _write_file(project_id: str, path: str, content: str,
-                expected_mtime: float | None,
-                expected_revision: str | None = None,
-                idempotency_key: str | None = None,
-                editor_id: str = "manual") -> dict:
-    remote = _remote.target(project_id)
-    if remote is not None:
-        return _remote.write_file(remote, path, content, expected_revision)
-    target, error = _resolve(project_id, path)
-    if error:
-        return {"error": error}
-    try:
-        raw = _encoded_like(target, content)
-    except ValueError as exc:
-        return {"error": Refusal(f"{os.path.basename(target)} {exc}", "INVALID_REQUEST")}
-    except OSError as exc:
-        return {"error": failed(exc)}
-    if len(raw) > _WRITE_MAX_BYTES:
-        return {"error": Refusal("content exceeds 5 MB", "PAYLOAD_TOO_LARGE")}
-    from openprogram.state.store.document_history import DocumentHistory, DocumentHistoryError
-    try:
-        result = DocumentHistory().publish(
-            project_id, path, raw, baseline_revision=expected_revision,
-            expected_mtime=expected_mtime, idempotency_key=idempotency_key,
-            editor_id=editor_id,
-        )
-        if result.get("status") == "committed":
-            return {**result, "ok": True, "status": "ready"}
-        return result
-    except DocumentHistoryError as exc:
-        if exc.code == "CONFLICT":
-            return {"conflict": True, "error_code": "CONFLICT"}
-        return {"error": str(exc), "error_code": exc.code}
-    except (OSError, RuntimeError, ValueError):
-        return {"status": "recovery_required", "error_code": "RECOVERY_REQUIRED",
-                "error": "document publication could not be confirmed"}
 
 
 def _create_entry(project_id: str, path: str, kind: str) -> dict:

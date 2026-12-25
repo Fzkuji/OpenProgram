@@ -344,7 +344,7 @@ def test_records_that_hold_one_file_under_two_paths_are_joined(store, work, monk
         for path, text in ((forward, b"v1\n"), (str(target), b"v2\n"), (forward, b"v3\n")):
             journal.backup_before_edit("r1", path)
             target.write_bytes(text)
-            journal.commit_after_edit("r1", path, operation="edit")
+            journal.commit_after_edit("r1", path, operation="edit", after=text)
         value = json.loads(checkpoint.read_text(encoding="utf-8"))
         [entry] = value["files"].values()
         later = {**entry, "captured_sequence": entry["captured_sequence"] + 2, "kind": "absent"}

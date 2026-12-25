@@ -52,7 +52,7 @@ def _edit(store: SessionStore, sid: str, reply: str, path: Path, text: str | Non
     path.parent.mkdir(parents=True, exist_ok=True)
     journal.backup_before_edit(reply, str(path))
     path.unlink() if text is None else path.write_text(text, encoding="utf-8")
-    journal.commit_after_edit(reply, str(path), operation="edit")
+    journal.commit_after_edit(reply, str(path), operation="edit", after=None if text is None else path.read_bytes())
 
 
 def _files(folder: Path) -> dict[str, str]:

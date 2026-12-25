@@ -81,7 +81,7 @@ def test_helper_registers_real_document_history_row(tmp_path, monkeypatch):
         assert _project_locator(shim, str(target)) is not None
         assert checkpoint_before_edit(str(target))
         target.write_text("after", encoding="utf-8")
-        assert checkpoint_after_edit(str(target))
+        assert checkpoint_after_edit(str(target), after=target.read_bytes())
     finally:
         _current_turn_id.reset(turn_token)
         _store.reset(store_token)

@@ -9,11 +9,10 @@ import { platformKeys } from "@/lib/shortcut-keys";
 import { useEffectEvent } from "@/lib/hooks/use-effect-event";
 import { EditorArea, FileViewer, NumberedCode } from "../file-viewer";
 import { getOrCreateDocumentController } from "@/lib/files/document/document-controller";
-import { documentText, utf16Encoding } from "@/lib/files/document/text-encoding";
-import type { DocumentHistoryEntry, DocumentHistoryPage } from "@/lib/files/document/document-types";
+import { isTextBlob, UNKNOWN_ENCODING, type DocumentHistoryEntry, type DocumentHistoryPage } from "@/lib/files/document/document-types";
 import styles from "./document-window.module.css";
 
-import { describeFileFormat, isKnownBinaryExtension, isMarkdownPath, isUtf8TextBytes, officeCapability } from "@/lib/documents/file-formats";
+import { describeFileFormat, isMarkdownPath, officeCapability } from "@/lib/documents/file-formats";
 import { canBrowseLocalFiles } from "@/lib/files/local-file-url";
 import { lineInView } from "@/lib/files/code-editors";
 import { useChatFilesHere, useProjectFolderHere } from "@/lib/files/files-here";
@@ -22,6 +21,7 @@ import { openHtmlPage, projectFileAbsolutePath } from "@/lib/files/open-html-pag
 import { fileName, isAbsolutePath } from "@/lib/files/prose-file-paths";
 import { parsePlace, placeText, type Place } from "@/lib/files/file-place";
 import { rawFileUrl, absRawFileUrl } from "@/lib/files/files-shared";
+import { freeName } from "@/lib/files/upload-free";
 import { convertOfficeDocument } from "@/lib/documents/office-editor";
 import { useCenterTabs } from "@/lib/tabs/center-tabs-store";
 import { OfficeContent } from "./office-content";
@@ -46,18 +46,16 @@ import { isPermanent, retryDelay } from "@/lib/abilities/kept-read";
 import { useChanged } from "@/lib/net/ws/changes";
 
 /**
- * What a failed first read of a document means. The controller names the
- * HTTP status in its message ("Unable to read document (404)."): 404/410 is
- * a file that is gone; another 4xx is the server's final answer; a 5xx,
- * 408/425/429 or a network failure (fetch's TypeError) is asked again.
+ * What a failed first read of a document means. The controller puts the
+ * HTTP status on its error as `status`: 404/410 is a file that is gone;
+ * another 4xx is the server's final answer; a 5xx, 408/425/429 or a
+ * network failure (fetch's TypeError) is asked again.
  * Anything else (an unreadable local draft, a missing revision) is a fact.
  */
 export function documentReadOutcome(failure: unknown): "retry" | "gone" | "final" {
   if (failure instanceof TypeError) return "retry";
-  const message = failure instanceof Error ? failure.message : String(failure ?? "");
-  const match = /^Unable to read document \((\d{3})\)/.exec(message);
-  if (!match) return "final";
-  const status = Number(match[1]);
+  const status = failure instanceof Error ? (failure as { status?: unknown }).status : undefined;
+  if (typeof status !== "number") return "final";
   if (status === 404 || status === 410) return "gone";
   return isPermanent({ status }) ? "final" : "retry";
 }
@@ -284,10 +282,13 @@ export function DocumentWindow({ projectId, path, sessionId, readOnly = false, s
   const officeAlwaysEdit = !readOnly && format.visualEditor === "office" && !!office?.editable;
   const restingMode = officeAlwaysEdit ? "edit" : "preview";
   const [chosenMode, setMode] = useState<"preview" | "split" | "edit" | "source" | "html-preview">(restingMode);
-  // Saving writes UTF-8, so text in another encoding has no editor.
-  const otherEncoding = state.snapshot?.encoding;
-  const fixedText = readOnly || Boolean(otherEncoding);
-  const mode = otherEncoding && (chosenMode === "edit" || chosenMode === "split") ? restingMode : chosenMode;
+  // A change could not be stored in an encoding that is not known.
+  const unknownEncoding = state.snapshot?.encoding === UNKNOWN_ENCODING;
+  const fixedText = readOnly || unknownEncoding;
+  const mode = unknownEncoding && (chosenMode === "edit" || chosenMode === "split") ? restingMode : chosenMode;
+  const currentBytes = state.draft ?? state.snapshot?.bytes;
+  const isSvg = format.visualEditor === "svg";
+  const isText = !isSvg && (currentBytes ? isTextBlob(currentBytes) : format.textEditable);
   const [converting, setConverting] = useState(false);
   const conversion = useRef<{ path: string; key: string; bytes: File } | null>(null);
   const imageConversion = useRef<{ source: Blob; path: string; key: string; bytes: File } | null>(null);
@@ -345,27 +346,19 @@ export function DocumentWindow({ projectId, path, sessionId, readOnly = false, s
     if (at) {
       setPlace({ file: placeFile, sequence: sectionNavigation.request.sequence, at });
       sectionNavigation.consume(sectionNavigation.request.sequence);
-    } else if (!isMarkdownPath(path) || state.snapshot?.binary) {
+    } else if (!isMarkdownPath(path) || !isText) {
       setError(text("Section not found.", "未找到章节。"));
       sectionNavigation.consume(sectionNavigation.request.sequence);
     }
   });
   const sectionSequence = sectionNavigation?.request.sequence;
-  const binarySnapshot = state.snapshot?.binary;
-  useEffect(() => answerSectionRequest(), [sectionSequence, binarySnapshot]);
+  useEffect(() => answerSectionRequest(), [sectionSequence, isText]);
   const editedBytes = useRef<Blob | null>(null);
   const rasterEditor = useRef<RasterEditorInstance | null>(null);
   const [rasterReady, setRasterReady] = useState(false);
   const [cropping, setCropping] = useState(false);
   const [rasterColor, setRasterColor] = useState(DEFAULT_RASTER_COLOR);
   const [rasterStroke, setRasterStroke] = useState(0);
-  const [sniffed, setSniffed] = useState<{ bytes: Blob; ok: boolean } | null>(null);
-  const ext = format.ext;
-  const canSniffText = format.preview === "download" && !format.archive && !isKnownBinaryExtension(ext);
-  const currentBytes = state.draft ?? state.snapshot?.bytes;
-  const sniffedText = Boolean(canSniffText && currentBytes && currentBytes.size <= 2 * 1024 * 1024 && sniffed?.bytes === currentBytes && sniffed.ok);
-  const isText = (format.textEditable || sniffedText) && !state.snapshot?.binary;
-  const isSvg = format.visualEditor === "svg";
   const isPdf = format.visualEditor === "pdf";
   const isOffice = format.visualEditor === "office";
   const isMedia = format.preview === "audio" || format.preview === "video";
@@ -374,15 +367,6 @@ export function DocumentWindow({ projectId, path, sessionId, readOnly = false, s
   const canSplit = !fixedText && format.supportsSplit && isText;
   const isSplit = canSplit && mode === "split" && !selected;
   const atLine = shownLine !== null && isText && mode === restingMode && !selected && !!state.snapshot;
-
-  useEffect(() => {
-    let active = true;
-    if (!canSniffText || !currentBytes || currentBytes.size > 2 * 1024 * 1024) return;
-    void currentBytes.slice(0, 8192).arrayBuffer().then((buffer) => {
-      if (active) setSniffed({ bytes: currentBytes, ok: isUtf8TextBytes(new Uint8Array(buffer)) || utf16Encoding(new Uint8Array(buffer)) !== null });
-    }).catch(() => { if (active) setSniffed({ bytes: currentBytes, ok: false }); });
-    return () => { active = false; };
-  }, [canSniffText, currentBytes]);
 
   useEffect(() => controller.subscribe(setState), [controller]);
   // Opening reads the file until it answers: a network failure or a 5xx is
@@ -418,7 +402,7 @@ export function DocumentWindow({ projectId, path, sessionId, readOnly = false, s
   useEffect(() => {
     let active = true;
     if (currentBytes && currentBytes !== editedBytes.current && (isText || isSvg)) {
-      void documentText(currentBytes).then((value) => { if (active) { setContent(value); setDecodedBytes(currentBytes); } });
+      void currentBytes.text().then((value) => { if (active) { setContent(value); setDecodedBytes(currentBytes); } });
     }
     return () => { active = false; };
   }, [currentBytes, isText, isSvg]);
@@ -520,9 +504,9 @@ export function DocumentWindow({ projectId, path, sessionId, readOnly = false, s
   async function previewVersion(version: string, side: "before" | "after") {
     const request = ++selectionRequest.current;
     await perform(async () => {
-      const blob = await controller.historyContent(version, side);
-      const value = isText ? await documentText(blob) : undefined;
-      if (request === selectionRequest.current) setSelected({ blob, content: value, version, side });
+      const { bytes } = await controller.historyContent(version, side);
+      const content = isTextBlob(bytes) ? await bytes.text() : undefined;
+      if (request === selectionRequest.current) setSelected({ blob: bytes, content, version, side });
     });
   }
   async function runConvert(target: string) {
@@ -630,7 +614,29 @@ export function DocumentWindow({ projectId, path, sessionId, readOnly = false, s
   async function showDisk() {
     await perform(async () => {
       const disk = await controller.readDisk();
-      setSelected({ blob: disk.bytes, content: isText ? await documentText(disk.bytes) : undefined, disk: true });
+      setSelected({ blob: disk.bytes, content: isTextBlob(disk.bytes) ? await disk.bytes.text() : undefined, disk: true });
+    });
+  }
+  async function saveCopy(target: string) {
+    const draft = controller.currentDraft();
+    if (!draft) return;
+    await perform(async () => {
+      await controller.publishNewDocument(target, draft, crypto.randomUUID());
+      useCenterTabs.getState().openFileTab(projectId, target);
+      // The copy holds this draft now; one that was edited meanwhile stays.
+      if (controller.getState().status === "conflict" && controller.currentDraft() === draft) await controller.discardDraft();
+    });
+  }
+  function askForCopy() {
+    const name = fileName(path);
+    openPrompt({
+      title: text("Save a copy as", "将副本保存为"),
+      description: text("The copy gets your changes. This file is then shown as it is on disk.", "副本包含你的修改，此文件随后显示磁盘上的内容。"),
+      confirmLabel: text("Save", "保存"),
+      initialValue: path.slice(0, path.length - name.length) + freeName(name, 2),
+      mono: true,
+      validate: (value) => value === path ? text("Choose a different file path.", "请选择其他文件路径。") : null,
+      onConfirm: saveCopy,
     });
   }
   function exportDraft() {
@@ -654,7 +660,7 @@ export function DocumentWindow({ projectId, path, sessionId, readOnly = false, s
     content: isText ? content : undefined, binary: !isText,
     size: currentBytes?.size ?? 0, mtime: state.snapshot.mtime ?? 0, revision: state.snapshot.revision } : null;
   const showModeSwitch = !isOffice && (isHtml || isSvg || (!fixedText && (isText || isRaster)));
-  const canConvertPng = !readOnly && isRaster && ext !== "png" && !selected;
+  const canConvertPng = !readOnly && isRaster && format.ext !== "png" && !selected;
   const canDownload = Boolean(state.snapshot || isMedia);
   const dirtyOrSaving = !readOnly && !isPdf && (state.status === "saving" || state.status === "dirty");
 
@@ -674,9 +680,9 @@ export function DocumentWindow({ projectId, path, sessionId, readOnly = false, s
       ) : (
         <span className={styles.statusPill} role="status">{text("Saving…", "保存中…")}</span>
       ))}
-      {!readOnly && otherEncoding && <span className={styles.statusPill}
-        data-tip={text("OpenProgram saves text as UTF-8, so this file is not edited here.", "OpenProgram 以 UTF-8 保存文本，因此此文件不在这里编辑。")}>
-        {text("UTF-16, read-only", "UTF-16，只读")}
+      {!readOnly && unknownEncoding && <span className={styles.statusPill}
+        data-tip={text("The encoding of this file is not known, so a change could not be saved in it. Convert the file to UTF-8 to edit it here.", "无法确定此文件的编码，因此不能把修改保存进去。将文件转换为 UTF-8 后即可在这里编辑。")}>
+        {text("Unknown encoding, read-only", "编码未知，只读")}
       </span>}
       {/* The modes are icon buttons like Refresh and Download beside them,
           the chosen one held pressed: one size with the rest of the row. */}
@@ -736,7 +742,9 @@ export function DocumentWindow({ projectId, path, sessionId, readOnly = false, s
     {(error || state.error) && !quietLoad && <div className={styles.error} role="alert">
       {error || state.error}
       {(state.status === "error" || state.status === "conflict") && <span className="inline-flex flex-wrap items-center gap-1.5">
-        <button type="button" className={BUTTON} onClick={() => void perform(() => state.snapshot ? controller.flush() : controller.load())}>{text("Retry", "重试")}</button>
+        {state.status === "conflict"
+          ? <button type="button" className={BUTTON} disabled={!state.draft} onClick={askForCopy}>{text("Save a copy", "另存副本")}</button>
+          : <button type="button" className={BUTTON} onClick={() => void perform(() => state.snapshot ? controller.flush() : controller.load())}>{text("Retry", "重试")}</button>}
         <button type="button" className={BUTTON} onClick={() => void showDisk()}>{text("View disk version", "查看磁盘版本")}</button>
         <button type="button" className={BUTTON} disabled={!state.draft} onClick={exportDraft}>{text("Export draft", "导出草稿")}</button>
         <button type="button" className={BUTTON} disabled={!state.draft} onClick={() => void discard()}>{text("Discard draft", "丢弃草稿")}</button>
@@ -834,8 +842,8 @@ export function DocumentWindow({ projectId, path, sessionId, readOnly = false, s
         {documentRequests.asking && <div className="absolute inset-0 z-(--z-sticky) overflow-auto bg-(--bg-primary)"><OfficeContent key={state.editorRevision} controller={controller} bytes={currentBytes} path={path}
           place={documentRequests.near?.place ?? shownPlace?.at} pick={documentRequests.near?.pick} requests={documentRequests.requests} asking before={documentRequests.before} /></div>}
         {documentRequests.pointed}</div>{selected && <div className="h-full min-h-0 overflow-auto"><OfficeSurface key={`${selected.version ?? "disk"}:${selected.side ?? "after"}`} controller={controller} bytes={selected.blob} path={path} readOnly={true} mode="preview" earlier /></div>}</> : selected ? <div className="h-full min-h-0 overflow-auto"><FileViewer projectId={projectId} path={path} abs={readOnly} sessionId={sessionId} sourceBlob={selected.blob} inDocumentWindow
-        snapshot={{ project_id: projectId, path, content: selected.content, binary: !isText, size: selected.blob.size, mtime: 0 }} /></div> : <div className={isSplit ? `${styles.splitPane} grid grid-cols-2 h-full min-h-0 overflow-hidden` : "h-full min-h-0 overflow-auto"}>
-      {!isRaster && editorOpened && (!otherEncoding || isSvg) && <div hidden={(isSvg ? mode !== "source" : mode !== "edit" && !isSplit) || Boolean(selected)} style={isSplit ? undefined : { height: "100%" }}>
+        snapshot={{ project_id: projectId, path, content: selected.content, binary: selected.content === undefined, size: selected.blob.size, mtime: 0 }} /></div> : <div className={isSplit ? `${styles.splitPane} grid grid-cols-2 h-full min-h-0 overflow-hidden` : "h-full min-h-0 overflow-auto"}>
+      {!isRaster && editorOpened && (!unknownEncoding || isSvg) && <div hidden={(isSvg ? mode !== "source" : mode !== "edit" && !isSplit) || Boolean(selected)} style={isSplit ? undefined : { height: "100%" }}>
         {fixedText && isSvg ? (
           <NumberedCode content={content} path={path} />
         ) : (

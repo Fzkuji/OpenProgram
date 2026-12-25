@@ -14,9 +14,7 @@ registerHooks({ resolve(specifier, context, nextResolve) {
   return nextResolve(specifier, context);
 } });
 const { DocumentController, getOrCreateDocumentController, documentControllers } = await import("../../../lib/files/document/document-controller.ts");
-const { setDraftStoreAdapterForTests } = await import("../../../lib/files/drafts/file-drafts.ts");
-const { MemoryDraftStore } = await import("../../../lib/files/drafts/file-draft-store.ts");
-setDraftStoreAdapterForTests(new MemoryDraftStore());
+const { isTextBlob } = await import("../../../lib/files/document/document-types.ts");
 const a="a".repeat(64), b="b".repeat(64), c="c".repeat(64);
 const committed = revision => new Response(JSON.stringify({ok:true,status:"committed",revision}));
 class Records {
@@ -57,6 +55,19 @@ test("an edit while a request is pending publishes against the confirmed revisio
   assert.deepEqual(calls.map(call=>call.headers["x-baseline-revision"]),[a,b]);await value.close();
 });
 
+test("a text the encoding of its file lacks is refused with the reason, and the next one is saved",async()=>{
+  const calls=[];
+  const value=controller(async(_url,init)=>{calls.push(init);return calls.length===1
+    ? Response.json({error:"NOT_STORABLE",message:"no code for: \u{1f600}"},{status:422}) : committed(b)});
+  await value.hydrate({bytes:"old",revision:a});value.update("a\u{1f600}");
+  await assert.rejects(value.flush(),/no code for/);
+  assert.equal(await value.currentDraft().text(),"a\u{1f600}");
+  value.update("a");await value.flush();
+  assert.deepEqual(await Promise.all(calls.map(call=>call.body.text())),["a\u{1f600}","a"]);
+  assert.equal(calls[1].headers["x-document-text"],"true");
+  assert.equal(value.getState().status,"idle");await value.close();
+});
+
 test("a failed storage transaction blocks PUT and retry persists before sending",async()=>{
   const store=new Records();let calls=0;const value=controller(async()=>{calls++;return committed(b)},store);
   await value.hydrate({bytes:"old",revision:a});store.fail=true;value.update("draft");
@@ -65,7 +76,7 @@ test("a failed storage transaction blocks PUT and retry persists before sending"
 });
 
 test("conflict blocks close and retains the draft",async()=>{
-  const value=controller(async()=>new Response("conflict",{status:409}));
+  const value=controller(async()=>Response.json({error:"CONFLICT"},{status:409}));
   await value.hydrate({bytes:"old",revision:a});value.update("draft");await assert.rejects(value.close(),/changed on disk/);
   assert.equal(value.getState().status,"conflict");assert.equal(await value.currentDraft().text(),"draft");
 });
@@ -85,9 +96,9 @@ test("an uncertain restore survives reconstruction and retries POST with its ori
   assert.equal(store.values.size,0);assert.equal(await second.getState().snapshot.bytes.text(),"historic");await second.close();
 });
 
-test("raw binary content is not exposed as editable UTF-8 text",async()=>{
+test("content for which the Worker names no encoding is not a text",async()=>{
   const value=controller(async()=>new Response(new Uint8Array([0xff,0x00,0xfe]),{headers:{"x-document-revision":a}}),new Records(),"binary.txt");
-  const snapshot=await value.load();assert.equal(snapshot.binary,true);await value.close();
+  const snapshot=await value.load();assert.equal(snapshot.encoding,undefined);assert.equal(isTextBlob(snapshot.bytes),false);await value.close();
 });
 
 test("discard waits for an in-flight write before reading the disk version",async()=>{

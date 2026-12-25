@@ -14,7 +14,6 @@ async function checkSuccessfulTransferAndDurableCommit() {
   testContext.assert.equal(first.nativeCalls.emulation.at(-1).scale, 0.25);
 
   const successPayload = testContext.webTransferPayload(["success-a", "success-b"]);
-  successPayload.fileDrafts = [{ key: "draft:success-a", value: "source draft" }];
   successPayload.chats = [{
     chatKey: "success-chat",
     composerDraft: "source composer",
@@ -22,14 +21,12 @@ async function checkSuccessfulTransferAndDurableCommit() {
   }];
   const sourceRenderer = {
     centerTabs: new Map(successPayload.tabs.map((tab) => [tab.id, testContext.plain(tab)])),
-    fileDrafts: new Map(successPayload.fileDrafts.map((draft) => [draft.key, draft.value])),
     session: new Map(successPayload.chats.map((chat) => [chat.chatKey, testContext.plain(chat)])),
     bridge: new Set(["success-a", "success-b"]),
     reversible: null,
   };
   const destinationRenderer = {
     centerTabs: new Map(),
-    fileDrafts: new Map(),
     session: new Map(),
     bridge: new Set(),
     provisionalTokens: new Set(),
@@ -73,16 +70,12 @@ async function checkSuccessfulTransferAndDurableCommit() {
   for (const tab of accepted.payload.tabs) {
     destinationRenderer.centerTabs.set(tab.id, testContext.plain(tab));
   }
-  for (const draft of accepted.payload.fileDrafts) {
-    destinationRenderer.fileDrafts.set(draft.key, draft.value);
-  }
   for (const chat of accepted.payload.chats) {
     destinationRenderer.session.set(chat.chatKey, testContext.plain(chat));
   }
   for (const id of accepted.recordIds) destinationRenderer.bridge.add(id);
   destinationRenderer.provisionalTokens.add(token);
   testContext.assert.deepEqual([...destinationRenderer.centerTabs.keys()], ["success-a", "success-b"]);
-  testContext.assert.deepEqual([...destinationRenderer.fileDrafts], [["draft:success-a", "source draft"]]);
   testContext.assert.deepEqual([...destinationRenderer.session.keys()], ["success-chat"]);
   testContext.assert.deepEqual([...destinationRenderer.bridge], ["success-a", "success-b"]);
   testContext.assert.deepEqual([...destinationRenderer.provisionalTokens], [token]);
@@ -93,10 +86,6 @@ async function checkSuccessfulTransferAndDurableCommit() {
     destinationRenderer.provisionalTokens.delete(token);
     destinationRenderer.committedTokens.add(token);
     testContext.assert.deepEqual([...destinationRenderer.centerTabs.keys()], ["success-a", "success-b"]);
-    testContext.assert.deepEqual(
-      [...destinationRenderer.fileDrafts],
-      [["draft:success-a", "source draft"]],
-    );
     testContext.assert.deepEqual([...destinationRenderer.session.keys()], ["success-chat"]);
     testContext.assert.deepEqual([...destinationRenderer.bridge], ["success-a", "success-b"]);
     testContext.assert.deepEqual([...destinationRenderer.provisionalTokens], []);
@@ -129,18 +118,13 @@ async function checkSuccessfulTransferAndDurableCommit() {
     if (channel === "tab-transfer:remove-source") {
       sourceRenderer.reversible = {
         centerTabs: [...sourceRenderer.centerTabs],
-        fileDrafts: [...sourceRenderer.fileDrafts],
         session: [...sourceRenderer.session],
         bridge: [...sourceRenderer.bridge],
       };
       for (const tab of item.payload.tabs) sourceRenderer.centerTabs.delete(tab.id);
-      for (const draft of item.payload.fileDrafts) {
-        sourceRenderer.fileDrafts.delete(draft.key);
-      }
       for (const chat of item.payload.chats) sourceRenderer.session.delete(chat.chatKey);
       for (const tab of item.payload.tabs) sourceRenderer.bridge.delete(tab.id);
       testContext.assert.deepEqual([...sourceRenderer.centerTabs], []);
-      testContext.assert.deepEqual([...sourceRenderer.fileDrafts], []);
       testContext.assert.deepEqual([...sourceRenderer.session], []);
       testContext.assert.deepEqual([...sourceRenderer.bridge], []);
       trace.push("source reversible removal");
@@ -155,7 +139,6 @@ async function checkSuccessfulTransferAndDurableCommit() {
     if (channel !== "tab-transfer:committed") return;
     sourceRenderer.reversible = null;
     testContext.assert.deepEqual([...sourceRenderer.centerTabs], []);
-    testContext.assert.deepEqual([...sourceRenderer.fileDrafts], []);
     testContext.assert.deepEqual([...sourceRenderer.session], []);
     testContext.assert.deepEqual([...sourceRenderer.bridge], []);
     testContext.assert.equal(testContext.hooks.tabTransfers.status(sourceCtx, token).status, "committed");

@@ -406,13 +406,14 @@ def test_a_pdf_becomes_a_word_file_and_a_workbook_keeps_its_formulas(scripts, tm
 def test_a_file_of_the_conversations_machine_is_read_and_written_there(report, called, monkeypatch):
     from types import SimpleNamespace
 
+    from openprogram.host.machines.remote import ABSENT
     from openprogram.programs.tools.files import _remote
 
     files = {"/home/me/report.docx": report.read_bytes()}
-    there = SimpleNamespace(machine="box", label="box", read_bytes=files.__getitem__, stat=lambda path: SimpleNamespace(exists=path in files, is_dir=False))
+    there = SimpleNamespace(machine=SimpleNamespace(id="box"), label="box", read_bytes=files.__getitem__, stat=lambda path: SimpleNamespace(exists=path in files, is_dir=False),
+                            write_bytes=lambda path, data, mode, expected: files.__setitem__(path, data) if expected == ABSENT else pytest.fail("the file is new"))
     monkeypatch.setattr(_remote, "remote_target", lambda: there)
     monkeypatch.setattr(_remote, "resolve_remote", lambda path, _fs: (path if path.startswith("/") else f"/home/me/{path}", None))
-    monkeypatch.setattr(_remote, "create", lambda _fs, path, data: files.__setitem__(path, data) or f"Wrote {path}")
     text, wrong = _run(file_path="report.docx", language="German")
     assert not wrong and "/home/me/report.de.docx" in text and files["/home/me/report.de.docx"][:2] == b"PK"
     text, wrong = _run(file_path="none.docx", language="German")

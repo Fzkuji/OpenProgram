@@ -235,7 +235,6 @@ WS_CHAT_WRITE_ACTIONS = frozenset({
     "update_session_flags",
 })
 WS_FILE_WRITE_ACTIONS = frozenset({
-    "project_file_write",
     "project_file_delete",
     "cancel_project_worktree",
     "create_branch_worktree",

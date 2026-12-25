@@ -195,27 +195,27 @@ def join_prompt_checkpoint(
         return None
 
 
-def checkpoint_before_edit(abs_path: str, content_src: str | None = None) -> bool:
-    """Persist a prepared receipt before a trusted mutator writes."""
+def checkpoint_before_edit(abs_path: str, content_src: str | None = None) -> tuple[dict | None, dict] | None:
+    """Persist a prepared receipt before a trusted mutator writes; what :func:`checkpoint_abort_edit` takes back."""
     if not abs_path or not os.path.isabs(abs_path):
-        return False
+        return None
     abs_path = recorded_path(abs_path)
     _snapshot_turn(abs_path)
     with _locked_checkpoint() as active:
         if active is None:
-            return False
+            return None
         store, turn_id, shim = active
         _track_for_prompt(store, abs_path, content_src, turn_id, _prompt_lineage(shim))
-        store.backup_before_edit(
+        prepared = store.backup_before_edit(
             turn_id, abs_path, content_src=content_src,
             project_locator=_project_locator(shim, abs_path),
         )
         _register(shim, turn_id, propagate=True)
-        return True
+        return prepared
 
 
-def checkpoint_after_edit(abs_path: str, operation: str | None = None) -> bool:
-    """Commit a prepared receipt after the filesystem mutation succeeds."""
+def checkpoint_after_edit(abs_path: str, operation: str | None = None, *, after: bytes | None) -> bool:
+    """Commit a prepared receipt after ``after`` was written, or the file deleted (``None``)."""
     if not abs_path or not os.path.isabs(abs_path):
         return False
     abs_path = recorded_path(abs_path)
@@ -223,12 +223,15 @@ def checkpoint_after_edit(abs_path: str, operation: str | None = None) -> bool:
         if active is None:
             return False
         store, turn_id, shim = active
-        store.commit_after_edit(turn_id, abs_path, operation=operation)
+        store.commit_after_edit(turn_id, abs_path, after=after, operation=operation)
         _register(shim, turn_id, propagate=True)
         return True
 
 
-def checkpoint_abort_edit(abs_path: str, error: str | None = None) -> None:
+def checkpoint_abort_edit(
+    abs_path: str, error: str | None = None, *, unwritten: tuple[dict | None, dict] | None = None,
+) -> None:
+    """End an attempt that failed; with ``unwritten``, what preparing it returned, nothing of it stays on record."""
     if not abs_path:
         return
     abs_path = recorded_path(abs_path)
@@ -236,7 +239,7 @@ def checkpoint_abort_edit(abs_path: str, error: str | None = None) -> None:
         if active is None:
             return
         store, turn_id, shim = active
-        store.abort_edit(turn_id, abs_path, error)
+        store.abort_edit(turn_id, abs_path, error, unwritten=unwritten)
         _register(shim, turn_id, propagate=False)
 
 
@@ -1249,7 +1252,6 @@ def checkpoint_after_mesh_edit(
     *,
     before_bytes: bytes | None,
     after_bytes: bytes | None,
-    operation: str = "modify",
     mode: str = "",
 ) -> bool:
     """Commit such a write into CheckpointStore for unified rewind recovery. ``mode`` is the octal
@@ -1267,7 +1269,7 @@ def checkpoint_after_mesh_edit(
                 before_bytes=before_bytes,
                 after_bytes=after_bytes,
                 is_mesh=True,
-                operation=operation,
+                operation="modify",
                 **({"before_mode": mode} if mode else {}),
             )
             _register(shim, turn_id, propagate=False)

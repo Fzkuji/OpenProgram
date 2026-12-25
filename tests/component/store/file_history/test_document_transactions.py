@@ -65,17 +65,16 @@ def test_publish_document_rejects_oversized_source_before_target_change(tmp_path
     assert target.read_bytes() == b"original"
 
 
-def test_publish_document_uses_seconds_for_mtime_baseline_and_receipt(tmp_path: Path) -> None:
+def test_publish_document_answers_the_time_of_the_file_in_seconds(tmp_path: Path) -> None:
     target = tmp_path / "target.bin"
     source = tmp_path / "source.bin"
     target.write_bytes(b"old")
     source.write_bytes(b"new")
-    expected_mtime = target.stat().st_mtime
     journal = CheckpointStore(recovery_root=tmp_path / "history")
     result = journal.publish_document(
         "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", target, source,
         expected_revision="cba06b5736faf67e54b07b561eae94395e774c517a7d910a54369e1263ccfbd4",
-        expected_mtime=expected_mtime, fingerprint="mtime-check",
+        fingerprint="mtime-check",
     )
     assert result["status"] == "committed"
     assert isinstance(result["mtime"], float)

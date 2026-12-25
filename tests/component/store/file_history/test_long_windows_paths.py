@@ -190,8 +190,7 @@ def test_a_document_with_a_long_path_of_its_own_is_saved_and_restored(tmp_path, 
     history = DocumentHistory(tmp_path / "history")
     revision = lambda raw: hashlib.sha256(raw).hexdigest()
 
-    saved = history.publish("p1", relative, b"second", baseline_revision=revision(b"first"),
-                            expected_mtime=target.stat().st_mtime)
+    saved = history.publish("p1", relative, b"second", baseline_revision=revision(b"first"))
     assert (saved["status"], target.read_bytes()) == ("committed", b"second")
     assert saved["mtime"] == target.stat().st_mtime
     with pytest.raises(DocumentHistoryError, match="baseline"):
@@ -216,7 +215,7 @@ def test_a_turns_edit_of_a_file_with_a_long_path_is_restored(tmp_path):
     journal = CheckpointStore(session)
     journal.backup_before_edit("t1", str(folder / "a.txt"))
     (native / "a.txt").write_bytes(b"after")
-    journal.commit_after_edit("t1", str(folder / "a.txt"), operation="edit")
+    journal.commit_after_edit("t1", str(folder / "a.txt"), operation="edit", after=b"after")
     [row] = journal.list_mutations("t1")
     assert (row["operation"], row["before"]["kind"], row["after"]["kind"]) == ("modify", "regular", "regular")
     result = journal.apply_history_operation("t1", "revert", idempotency_key="key")

@@ -60,7 +60,7 @@ def _record_mutation(
     journal = CheckpointStore(store._session_dir(session_id))
     journal.backup_before_edit(turn_id, str(target))
     target.write_text(after, encoding="utf-8")
-    journal.commit_after_edit(turn_id, str(target), operation="edit")
+    journal.commit_after_edit(turn_id, str(target), operation="edit", after=target.read_bytes())
     return journal
 
 
@@ -80,7 +80,7 @@ def test_revert_restores_file_and_stamps_metadata(store_with_session, tmp_path):
     backup = CheckpointStore(session_dir)
     backup.backup_before_edit(assistant_msg_id, str(target))
     target.write_text("agent overwrote it")
-    backup.commit_after_edit(assistant_msg_id, str(target), operation="edit")
+    backup.commit_after_edit(assistant_msg_id, str(target), operation="edit", after=target.read_bytes())
 
     # Revert.
     result = revert_turn(session_id, assistant_msg_id)
@@ -169,7 +169,7 @@ def test_revert_does_not_delete_changed_created_file(store_with_session, tmp_pat
     journal = CheckpointStore(store_with_session._session_dir(session_id))
     journal.backup_before_edit(turn_id, str(target))
     target.write_text("agent created\n", encoding="utf-8")
-    journal.commit_after_edit(turn_id, str(target), operation="add")
+    journal.commit_after_edit(turn_id, str(target), operation="add", after=target.read_bytes())
     target.write_text("user replaced\n", encoding="utf-8")
 
     result = revert_turn(session_id, turn_id)

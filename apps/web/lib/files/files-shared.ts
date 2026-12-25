@@ -9,25 +9,9 @@ import { useCallback, useEffect, useSyncExternalStore } from "react";
 import { listSessionProjects, peekSessionProjects, subscribeSessionProjects } from "@/lib/projects/list-projects";
 import { onReconnected } from "@/lib/net/ws/changes";
 import { useSessionStore } from "@/lib/session-store";
-import {
-  fileScopeKey,
-  getDraftPersistenceError,
-  subscribeDraftPersistenceErrors,
-  type FileReadResult,
-  type Project,
-} from "./drafts/file-state-shared";
+import { fileScopeKey, type FileReadResult, type Project } from "./drafts/file-state-shared";
 
-export {
-  DRAFT_MAX_BYTES,
-  DRAFT_MAX_ENTRIES,
-  draftPersistenceErrors,
-  fileResponseMatchesOwner,
-  fileScopeKey,
-  getDraftPersistenceError,
-  notifyDraftErrorListeners,
-  reportDraftPersistenceError,
-  subscribeDraftPersistenceErrors,
-} from "./drafts/file-state-shared";
+export { fileResponseMatchesOwner, fileScopeKey } from "./drafts/file-state-shared";
 export type { FileReadResult, Project } from "./drafts/file-state-shared";
 
 interface ProjectListResponse {
@@ -37,14 +21,6 @@ interface ProjectListResponse {
   status?: "ready" | "error";
   error_code?: string | null;
   error?: string | null;
-}
-
-export function useDraftPersistenceError(scope: string): string | null {
-  return useSyncExternalStore(
-    subscribeDraftPersistenceErrors,
-    () => getDraftPersistenceError(scope),
-    () => getDraftPersistenceError(scope),
-  );
 }
 
 /** Resolve one captured owner through the shared listing. A failed read
@@ -213,38 +189,3 @@ export function absFileReadUrl(absPath: string, sessionId?: string): string {
   const sid = sessionId ? `&session_id=${encodeURIComponent(sessionId)}` : "";
   return `/api/file-read?path=${encodeURIComponent(absPath)}${sid}`;
 }
-
-export {
-  canPersistFileDraft,
-  clearFileDraftsForPath,
-  clearProjectDrafts,
-  collectDirtyFileTabs,
-  dirtyDraftsForPath,
-  discardFileDraft,
-  discardFileDraftsBeforeClose,
-  fileDraftBytes,
-  fileDraftKey,
-  fileDrafts,
-  hasDirtyDraftsForPath,
-  loadFileDraft,
-  loadFileDraftsForPath,
-  moveFileDrafts,
-  persistFileDraft,
-  runServerRenameWithDrafts,
-  setDraftStoreAdapterForTests,
-  snapshotFileDrafts,
-  applyFileDraftSnapshot,
-} from "./drafts/file-drafts";
-export type {
-  DraftPersistenceErrorCode,
-  DraftPersistenceResult,
-  FileDraft,
-  FileDraftSnapshotEntry,
-  ServerRenameResult,
-} from "./drafts/file-drafts";
-
-/* ---- Unsaved editor drafts ---------------------------------------- */
-
-/** One file tab's unsaved editor buffer: the user's draft plus the
- * content+mtime of the read it drifted from (the mtime is the
- * optimistic-lock token a later save presents as expected_mtime). */

@@ -1,125 +1,81 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import test from "node:test";
+import { existsSync } from "node:fs";
+import { registerHooks } from "node:module";
+import { fileURLToPath } from "node:url";
+import { fakeDatabase } from "./_fake-indexeddb.mjs";
 
-import {
-  DraftStoreQuotaError,
-  MemoryDraftStore,
-  rebuildDraftIndexes,
-} from "../../../lib/files/drafts/file-draft-store.ts";
+const root = new URL("../../../", import.meta.url);
+registerHooks({ resolve(specifier, context, nextResolve) {
+  const base = specifier.startsWith("@/") ? new URL(specifier.slice(2), root)
+    : specifier.startsWith(".") ? new URL(specifier, context.parentURL) : null;
+  if (base) for (const suffix of [".ts", ".tsx", "/index.ts"]) {
+    const url = `${base.href}${suffix}`;
+    if (existsSync(fileURLToPath(url))) return { url, shortCircuit: true };
+  }
+  return nextResolve(specifier, context);
+} });
 
-const encoder = new TextEncoder();
-const draftBytes = (key, draft, baseline) =>
-  encoder.encode(key).byteLength
-  + encoder.encode(draft).byteLength
-  + encoder.encode(baseline).byteLength;
+const sha256 = (value) => createHash("sha256").update(value).digest("hex");
+const earlier = (path, draft, extra = {}) => ({ key: `p:${path}`, projectId: "p", path, draft, baselineContent: "disk",
+  baselineMtime: 1, save_status: "persisted", bytes: draft.length, updatedAt: 1, ...extra });
+const stored = (path, text) => ({ key: `project:p:${path}`, projectId: "p", path, latestDraft: new Blob([text], { type: "text/plain" }),
+  baselineRevision: sha256("disk"), generation: 3, editorId: "editor", updatedAt: 2, storageVersion: 4 });
+const metadata = ({ key, projectId, path, latestDraft, storageVersion }) => ({ key, projectId, path, bytes: latestDraft.size, storageVersion });
 
-function record(projectId, path, draft = "修改", baseline = "原文") {
-  const key = `${projectId}:${path}`;
-  return {
-    key, projectId, path, draft, baselineContent: baseline,
-    baselineMtime: 1, bytes: draftBytes(key, draft, baseline), updatedAt: 1,
-  };
+/** The modules of a page that starts with this database. */
+let page = 0;
+async function start(database) {
+  globalThis.indexedDB = database;
+  const { IndexedDbDocumentDraftStore } = await import(`../../../lib/files/drafts/file-draft-store.ts?page=${page += 1}`);
+  const { DocumentController } = await import("../../../lib/files/document/document-controller.ts");
+  const store = new IndexedDbDocumentDraftStore();
+  return { store, document: (path, fetchImpl = async () => new Response("disk", { headers: {
+    "x-document-revision": sha256("disk"), "x-document-encoding": "utf-8" } })) =>
+    new DocumentController({ projectId: "p", path, draftStore: store, fetchImpl, debounceMs: 60000, maxDebounceMs: 60000 }) };
 }
 
-async function putRecord(store, entry) {
-  await store.mutate((snapshot) => {
-    const drafts = [...snapshot.drafts.filter((record) => record.key !== entry.key), entry];
-    return { drafts, indexes: rebuildDraftIndexes({ drafts, indexes: snapshot.indexes }) };
+test("a draft of the earlier text editor is the unsaved change of its document, also beside 32 others", async () => {
+  const others = Array.from({ length: 32 }, (_, index) => stored(`other-${index}.txt`, "x"));
+  const database = fakeDatabase({ document_drafts: others, document_draft_metadata: others.map(metadata), project_index: [],
+    drafts: [earlier("a.txt", "typed 改"), earlier("dir/b.txt", "b", { baselineRevision: "b".repeat(64) })] });
+  const { store, document } = await start(database);
+  const sent = [];
+  const controller = document("a.txt", async (_url, init) => {
+    if (init?.method !== "PUT") return new Response("disk", { headers: { "x-document-revision": sha256("disk"), "x-document-encoding": "utf-8" } });
+    sent.push([await init.body.text(), init.headers["x-baseline-revision"], init.headers["x-document-text"]]);
+    return Response.json({ ok: true, status: "committed", revision: sha256("typed") });
   });
-}
+  await controller.load();
+  assert.equal(await controller.currentDraft().text(), "typed 改");
+  assert.equal(controller.getState().status, "dirty");
+  assert.deepEqual([database.stores.drafts.size, database.stores.project_index.size], [0, 0]);
+  assert.deepEqual((await store.list("p", "dir")).map((entry) => entry.path), ["dir/b.txt"]);
+  assert.equal((await store.get("project:p:dir/b.txt")).baselineRevision, "b".repeat(64));
 
-async function removeKeys(store, keys) {
-  await store.mutate((snapshot) => {
-    const drafts = snapshot.drafts.filter((entry) => !keys.includes(entry.key));
-    return { drafts, indexes: rebuildDraftIndexes({ drafts, indexes: snapshot.indexes }) };
-  });
-}
-
-test("transactional fake supports refresh recovery, UTF-8 budget, and atomic quota failure", async () => {
-  const store = new MemoryDraftStore();
-  const first = record("p", "文件.txt", "改后的中文");
-  await putRecord(store, first);
-  const refreshed = await store.load();
-  assert.equal(refreshed.drafts[0].draft, "改后的中文");
-  assert.equal(first.bytes, draftBytes(first.key, first.draft, first.baselineContent));
-
-  const eightMiB = 8 * 1024 * 1024;
-  assert.ok(draftBytes("p:中文", "中".repeat(8), "基线") > encoder.encode("中".repeat(8)).byteLength);
-  const entries = Array.from({ length: 32 }, (_, i) => record("full", `f-${i}`, "x", ""));
-  assert.equal(entries.length, 32);
-  assert.ok(entries.reduce((sum, entry) => sum + entry.bytes, 0) < eightMiB);
-
-  const before = await store.load();
-  store.failNextWrite = true;
-  await assert.rejects(
-    putRecord(store, record("p", "other", "new")),
-    DraftStoreQuotaError,
-  );
-  assert.deepEqual(await store.load(), before, "failed transaction keeps draft and index intact");
+  await controller.flush();
+  assert.deepEqual(sent, [["typed 改", sha256("disk"), "true"]]);
+  assert.equal(await store.get("project:p:a.txt"), null);
+  const again = await start(database);
+  assert.equal(await again.store.get("project:p:a.txt"), null, "a saved draft does not come back");
 });
 
-test("rename, delete, unlink, and close/reload failures preserve the old record", async () => {
-  const store = new MemoryDraftStore();
-  const old = record("p", "old/file.txt", "dirty");
-  await putRecord(store, old);
-  const renamed = record("p", "new/file.txt", old.draft, old.baselineContent);
-  await store.mutate((snapshot) => {
-    const drafts = [...snapshot.drafts.filter((entry) => entry.key !== old.key), renamed];
-    return { drafts, indexes: rebuildDraftIndexes({ drafts, indexes: snapshot.indexes }) };
-  });
-  let snapshot = await store.load();
-  assert.equal(snapshot.drafts.some((entry) => entry.key === old.key), false);
-  assert.equal(snapshot.drafts[0].key, renamed.key);
-
-  store.failNextWrite = true;
-  await assert.rejects(removeKeys(store, [renamed.key]), DraftStoreQuotaError);
-  assert.equal((await store.load()).drafts[0].key, renamed.key, "failed close/reload discard retains draft");
-
-  await removeKeys(store, [renamed.key]);
-  assert.equal((await store.load()).drafts.length, 0);
-  const unlink = record("p", "folder/a.txt", "dirty");
-  await putRecord(store, unlink);
-  await removeKeys(store, [unlink.key]);
-  snapshot = await store.load();
-  assert.equal(snapshot.drafts.length, 0, "project unlink clears its drafts");
-  assert.equal(snapshot.indexes.length, 0);
+test("a document that has a draft keeps it", async () => {
+  const later = stored("a.txt", "typed later");
+  const database = fakeDatabase({ document_drafts: [later], document_draft_metadata: [metadata(later)],
+    project_index: [], drafts: [earlier("a.txt", "typed")] });
+  const { store } = await start(database);
+  const kept = await store.get("project:p:a.txt");
+  assert.deepEqual([await kept.latestDraft.text(), kept.storageVersion], ["typed later", 4]);
+  assert.equal(database.stores.drafts.size, 0);
 });
 
-test("refresh index repair keeps drafts and removes ghost and empty indexes", () => {
-  const draft = record("p", "kept.txt", "dirty");
-  const indexes = rebuildDraftIndexes({
-    drafts: [draft],
-    indexes: [
-      { projectId: "p", keys: [draft.key, "p:ghost.txt"], count: 2, bytes: draft.bytes },
-      { projectId: "empty", keys: [], count: 0, bytes: 0 },
-    ],
-  });
-  assert.deepEqual(indexes, [{ projectId: "p", keys: [draft.key], count: 1, bytes: draft.bytes }]);
-});
-
-test("adapter mutation serializes concurrent contexts and repair failure is atomic", async () => {
-  const store = new MemoryDraftStore();
-  const a = record("p", "a.txt", "A");
-  const c = record("p", "c.txt", "C");
-  await Promise.all([
-    store.mutate((snapshot) => ({
-      drafts: [...snapshot.drafts, a],
-      indexes: rebuildDraftIndexes({ drafts: [...snapshot.drafts, a], indexes: snapshot.indexes }),
-    })),
-    store.mutate((snapshot) => ({
-      drafts: [...snapshot.drafts, c],
-      indexes: rebuildDraftIndexes({ drafts: [...snapshot.drafts, c], indexes: snapshot.indexes }),
-    })),
-  ]);
-  assert.deepEqual((await store.load()).drafts.map((entry) => entry.key).sort(), [a.key, c.key]);
-  const before = await store.load();
-  store.failNextWrite = true;
-  await assert.rejects(store.repair(), DraftStoreQuotaError);
-  assert.deepEqual(await store.load(), before);
-});
-
-test("a store quota failure carries the browser's QuotaExceededError name", () => {
-  const error = new DraftStoreQuotaError();
-  assert.equal(error.name, "QuotaExceededError");
-  assert.ok(error instanceof Error);
+test("a move that fails leaves every draft for the next start", async () => {
+  const database = fakeDatabase({ document_drafts: [], document_draft_metadata: [], project_index: [], drafts: [earlier("a.txt", "typed")] });
+  database.db.failing = true;
+  assert.equal(await (await start(database)).store.get("project:p:a.txt"), null);
+  assert.deepEqual([...database.stores.drafts.keys()], ["p:a.txt"]);
+  database.db.failing = false;
+  assert.equal(await (await (await start(database)).store.get("project:p:a.txt")).latestDraft.text(), "typed");
 });

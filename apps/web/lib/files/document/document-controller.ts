@@ -1,10 +1,10 @@
 import { IndexedDbDocumentDraftStore, type DocumentDraftPending, type DocumentDraftRecord } from "../drafts/file-draft-store";
-import { discardFileDraft, loadFileDraft } from "../drafts/file-drafts";
 import { invalidateFileRead } from "../files-shared";
 import { readLocal, removeLocal, writeLocal } from "@/lib/storage/local-storage";
-import type { DocumentControllerOptions, DocumentHistoryPage, DocumentIdentity, DocumentSnapshot, RichDocumentEditor } from "./document-types";
+import { documentIdentityKey, isTextBlob, TEXT_TYPE, type DocumentControllerOptions, type DocumentHistoryPage, type DocumentIdentity, type DocumentSnapshot, type RichDocumentEditor } from "./document-types";
 import { documentControllers as controllers } from "./document-controller-registry";
-import { classifyDocument } from "./text-encoding";
+import { describeFileFormat } from "@/lib/documents/file-formats";
+import { translateText as text } from "@/lib/i18n";
 
 export type DocumentStatus = "idle" | "dirty" | "saving" | "error" | "conflict" | "closed";
 export interface DocumentControllerState {
@@ -29,7 +29,13 @@ const binaryStore = new IndexedDbDocumentDraftStore();
 const blobOf = (value: Blob | Uint8Array | string): Blob => value instanceof Blob
   ? value.slice(0, value.size, value.type)
   : new Blob([typeof value === "string" ? value : new Uint8Array(value)],
-    typeof value === "string" ? { type: "text/plain;charset=utf-8" } : undefined);
+    typeof value === "string" ? { type: TEXT_TYPE } : undefined);
+/** What the Worker answered. It names an encoding exactly when that is a text. */
+async function contentOf(response: Response): Promise<Pick<DocumentSnapshot, "bytes" | "encoding">> {
+  const encoding = response.headers.get("x-document-encoding") ?? undefined;
+  const bytes = await response.blob();
+  return { bytes: bytes.slice(0, bytes.size, encoding ? TEXT_TYPE : "application/octet-stream"), encoding };
+}
 const revisionValid = (value: unknown): value is string => typeof value === "string" && /^(?:[a-f0-9]{64}|absent)$/.test(value);
 const errorMessage = (error: unknown) => error instanceof Error ? error.message : String(error);
 
@@ -41,8 +47,6 @@ function identityFor(options: DocumentControllerOptions): DocumentIdentity {
     throw new Error("A project and a relative document path are required.");
   return { kind: "project", projectId: options.projectId, path };
 }
-export const documentIdentityKey = (identity: DocumentIdentity) => identity.kind === "project"
-  ? `project:${identity.projectId}:${identity.path}` : `attachment:${identity.sessionId}:${identity.path}`;
 
 /** Text typed just before the page went. IndexedDB does not finish a write
  *  begun then; localStorage does. The next page moves it to the draft store. */
@@ -76,7 +80,6 @@ export class DocumentController {
   private pending: DocumentDraftPending | undefined;
   private closeRequested = false;
   private persistenceError: string | null = null;
-  private legacyDraft = false;
   private richEditor: RichDocumentEditor | null = null;
   private richGeneration = 0;
   private richDirty = false;
@@ -190,24 +193,12 @@ export class DocumentController {
     const record = await this.store.get(documentIdentityKey(this.identity));
     if (record) {
       if (!revisionValid(record.baselineRevision) || !(record.latestDraft instanceof Blob))
-        throw new Error("The local document draft is unreadable. It has been retained.");
+        throw new Error(text("The local draft of this file cannot be read. It has been kept.", "无法读取此文件的本地草稿，草稿已保留。"));
       this.baselineRevision = record.baselineRevision;
       this.editorId = record.editorId;
       this.storageVersion = record.storageVersion ?? 0;
       this.pending = record.pending;
       this.setState({ draft: record.latestDraft, generation: record.generation, status: "dirty" });
-    } else {
-      const legacy = await loadFileDraft(this.identity.projectId, this.identity.path);
-      if (legacy) {
-        // Older drafts retain the original text even when they lack a digest.
-        // Hash that original text, never the current disk contents.
-        const digest = legacy.baselineRevision ? null : await crypto.subtle.digest(
-          "SHA-256", new TextEncoder().encode(legacy.baselineContent));
-        this.baselineRevision = legacy.baselineRevision ?? Array.from(new Uint8Array(digest!),
-          (byte) => byte.toString(16).padStart(2, "0")).join("");
-        this.legacyDraft = true;
-        this.setState({ draft: blobOf(legacy.draft), generation: 1, status: "dirty" });
-      }
     }
     const left = readLeftDraft(this.identity);
     // Another window's draft, or a later one, is not replaced.
@@ -220,14 +211,14 @@ export class DocumentController {
     this.localLoaded = true;
   }
 
-  async hydrate(input: { bytes: Blob | Uint8Array | string; revision: string; mtime?: number; binary?: boolean }): Promise<void> {
+  async hydrate(input: Omit<DocumentSnapshot, "bytes"> & { bytes: Blob | Uint8Array | string }): Promise<void> {
     await this.loadLocal();
     const snapshot = { ...input, bytes: blobOf(input.bytes) };
     if (!this.state.draft && !this.pending) this.baselineRevision = input.revision;
     this.initialized = true;
     this.setState({ snapshot, status: this.state.draft ? "dirty" : "idle", error: null });
     if (this.identity.kind === "project" && !revisionValid(this.baselineRevision))
-      this.fail(new Error("The original draft revision is unavailable. Export the draft or discard it explicitly."), true);
+      this.fail(new Error(text("It is not known which version of the file this draft was made from. Export the draft or discard it.", "无法确定此草稿基于文件的哪个版本。请导出或丢弃草稿。")), true);
   }
 
   async readDisk(signal?: AbortSignal): Promise<DocumentSnapshot> {
@@ -235,19 +226,14 @@ export class DocumentController {
     const params = identity.kind === "project"
       ? new URLSearchParams({ project_id: identity.projectId, path: identity.path })
       : new URLSearchParams({ session_id: identity.sessionId, path: identity.path });
+    if (describeFileFormat(identity.path).mayBeText) params.set("text", "true");
     const response = await this.fetcher(`${identity.kind === "project" ? "/api/documents/content" : "/api/file-raw"}?${params}`, { cache: "no-store", signal });
     const diskVersion = response.headers.get("x-document-version") || undefined;
-    if (!response.ok) throw new Error(`Unable to read document (${response.status}).`);
-    if (identity.kind === "attachment") {
-      const bytes = await response.blob();
-      return { bytes, revision: "", ...await classifyDocument(bytes), diskVersion };
-    }
+    if (!response.ok) throw Object.assign(new Error(text(`Unable to read document (${response.status}).`, `无法读取文件（${response.status}）。`)), { status: response.status });
+    if (identity.kind === "attachment") return { ...await contentOf(response), revision: "", diskVersion };
     const revision = response.headers.get("x-document-revision");
     if (!revisionValid(revision)) throw new Error("The document revision is missing or invalid.");
-    const bytes = await response.blob();
-    // A text suffix does not make arbitrary bytes safely editable. Decode
-    // strictly before allowing an editor to rewrite their encoding.
-    return { bytes, revision, ...await classifyDocument(bytes), diskVersion };
+    return { ...await contentOf(response), revision, diskVersion };
   }
 
   load(): Promise<DocumentSnapshot> {
@@ -382,20 +368,15 @@ export class DocumentController {
         await this.persistCurrent().catch((error) => { this.pending = waiting; throw error; });
         this.setState({ status: "saving", error: null });
         const result = await this.send(operation);
-        // A retained version can be in another encoding than what an editor writes.
-        const restored = operation.kind === "restore" ? await classifyDocument(operation.bytes) : {};
+        // A saved text gets the encoding of its file, a restored version has its own.
+        const encoding = operation.kind === "restore" ? operation.encoding : this.state.snapshot?.encoding;
         this.baselineRevision = result.revision;
         this.pending = undefined;
         const newer = this.state.generation !== operation.generation;
-        this.setState({ snapshot: { bytes: operation.bytes, ...restored, revision: result.revision, mtime: result.mtime },
+        this.setState({ snapshot: { bytes: operation.bytes, encoding, revision: result.revision, mtime: result.mtime },
           draft: newer ? this.state.draft : null, status: newer ? "dirty" : "idle", error: null });
         if (this.identity.kind === "project") invalidateFileRead(this.identity.projectId, this.identity.path);
         await this.persistCurrent();
-        if (this.legacyDraft && this.identity.kind === "project") {
-          const discarded = await discardFileDraft(this.identity.projectId, this.identity.path);
-          if (!discarded.ok) throw new Error(discarded.message ?? "Unable to clear the migrated draft.");
-          this.legacyDraft = false;
-        }
       }
     }).catch((error) => {
       if (this.state.status !== "conflict") this.fail(error);
@@ -474,12 +455,12 @@ export class DocumentController {
     const task = (async () => {
       await this.load();
       if (this.state.restoring || this.state.renaming || this.state.status === "closed") return;
-      if (this.hasLocalChanges()) throw new Error("Save or discard your local changes before refreshing. Your draft was retained.");
+      if (this.hasLocalChanges()) throw new Error(text("Save or discard your local changes before refreshing. Your draft was retained.", "请先保存或丢弃本地修改，再刷新。草稿已保留。"));
       this.setState({ restoring: true });
       this.richEditor?.setInputEnabled?.(false);
       try {
         const disk = await this.readDisk();
-        if (this.hasLocalChanges()) throw new Error("Your local changes were retained. Refresh again after saving.");
+        if (this.hasLocalChanges()) throw new Error(text("Your local changes have been kept. Refresh again after saving.", "本地修改已保留。请在保存后重新刷新。"));
         await this.resetRichEditor();
         this.baselineRevision = disk.revision;
         this.setState({ snapshot: disk, draft: null, status: "idle", error: null, externalChanged: false });
@@ -493,7 +474,7 @@ export class DocumentController {
   async publishNewDocument(path: string, bytes: Blob, idempotencyKey: string): Promise<void> {
     if (this.identity.kind !== "project") throw new Error("This attachment is read-only.");
     const identity = identityFor({ projectId: this.identity.projectId, path });
-    if (identity.path === this.identity.path) throw new Error("Conversion requires a different file path.");
+    if (identity.path === this.identity.path) throw new Error(text("Choose a different file path.", "请选择其他文件路径。"));
     await this.send({ kind: "content", bytes, baseline: "absent", key: idempotencyKey,
       editor: this.editorId, close: true, generation: 0 }, identity);
   }
@@ -511,7 +492,9 @@ export class DocumentController {
       method: "PUT", body: operation.bytes,
       headers: { "content-type": operation.bytes.type || "application/octet-stream",
         "x-baseline-revision": operation.baseline, "idempotency-key": operation.key,
-        "x-editor-id": operation.editor, "x-history-close": String(operation.close) },
+        "x-editor-id": operation.editor, "x-history-close": String(operation.close),
+        // The file keeps its own encoding and line ends.
+        ...(isTextBlob(operation.bytes) ? { "x-document-text": "true" } : {}) },
     };
     let response: Response | undefined;
     for (let attempt = 0; attempt < 2; attempt++) {
@@ -520,20 +503,26 @@ export class DocumentController {
       if (response.status < 500 || attempt === 1) break;
     }
     if (!response?.ok) {
-      const error = new Error(response?.status === 409
-        ? identity === this.identity ? "The file changed on disk. Your draft was retained." : "The destination already exists. Choose a different file path."
-        : `Document save could not be confirmed (${response?.status ?? "offline"}).`);
-      if (response?.status === 409 && identity === this.identity) this.fail(error, true);
+      const answer = await response?.json().catch(() => null) as { error?: string; error_code?: string; message?: string } | null | undefined;
+      const conflict = answer?.error === "CONFLICT" || answer?.error_code === "CONFLICT";
+      const refused = response?.status === 422;
+      const error = new Error((refused && answer?.message) || (conflict
+        ? identity === this.identity ? text("The file changed on disk. Your draft has been kept.", "磁盘上的文件已被修改。草稿已保留。")
+          : text("The destination already exists. Choose a different file path.", "目标文件已存在。请选择其他路径。")
+        : text(`The file may not have been saved (${response?.status ?? "offline"}).`, `无法确认文件是否已保存（${response?.status ?? "离线"}）。`)));
+      // The answer is about this content: what is written next is saved in its place.
+      if ((refused || conflict) && this.pending === operation) { this.pending = undefined; this.writeDraft(); }
+      if (conflict && identity === this.identity) this.fail(error, true);
       throw error;
     }
     const result = await response.json() as { ok?: boolean; status?: string; revision?: string; mtime?: number };
     if (result.ok !== true || result.status !== "committed" || !revisionValid(result.revision))
-      throw new Error("Document save returned an unconfirmed result. The pending operation was retained.");
+      throw new Error(text("The file may not have been saved. Your changes have been kept.", "无法确认文件是否已保存。修改已保留。"));
     return { revision: result.revision, mtime: result.mtime };
   }
 
   async flush(): Promise<void> {
-    if (this.state.renaming) throw new Error("Wait for the document rename to finish.");
+    if (this.state.renaming) throw new Error(text("Wait until the file has been renamed.", "请等待文件重命名完成。"));
     this.clearTimers();
     if (this.loading) {
       try { await this.loading; }
@@ -562,16 +551,11 @@ export class DocumentController {
     if (this.restoreTask) await this.restoreTask.catch(() => undefined);
     if (this.request) await this.request.catch(() => undefined);
     await this.storageQueue;
-    if (this.identity.kind === "project") {
-      await this.store.delete(documentIdentityKey(this.identity), this.storageVersion);
-      const legacy = await discardFileDraft(this.identity.projectId, this.identity.path);
-      if (this.legacyDraft && !legacy.ok) throw new Error(legacy.message ?? "Unable to discard legacy draft.");
-    }
+    if (this.identity.kind === "project") await this.store.delete(documentIdentityKey(this.identity), this.storageVersion);
     this.storageVersion = 0;
     this.pending = undefined;
     this.dropLeftDraft();
     this.persistenceError = null;
-    this.legacyDraft = false;
     this.richDirty = false;
     this.setState({ draft: null, status: "idle", error: null });
   }
@@ -588,7 +572,7 @@ export class DocumentController {
       await this.resetRichEditor();
       this.richGeneration = this.state.generation + 1;
       this.baselineRevision = disk.revision;
-      this.setState({ snapshot: disk, draft: null, status: "idle", error: null });
+      this.setState({ snapshot: disk, draft: null, status: "idle", error: null, externalChanged: false });
     } finally { this.setState({ restoring: false }); }
   }
   async listHistory(limit = 25, cursor?: string): Promise<DocumentHistoryPage> {
@@ -596,27 +580,27 @@ export class DocumentController {
     const params = new URLSearchParams({ project_id: this.identity.projectId, path: this.identity.path, limit: String(limit) });
     if (cursor) params.set("cursor", cursor);
     const response = await this.fetcher(`/api/documents/history?${params}`);
-    if (!response.ok) throw new Error("Unable to load document history.");
+    if (!response.ok) throw new Error(text("The history of this file could not be loaded.", "无法加载此文件的历史。"));
     return await response.json() as DocumentHistoryPage;
   }
-  async historyContent(version: string, side: "before" | "after" = "after"): Promise<Blob> {
+  async historyContent(version: string, side: "before" | "after" = "after"): Promise<Pick<DocumentSnapshot, "bytes" | "encoding">> {
     if (this.identity.kind !== "project") throw new Error("History is unavailable for this attachment.");
     const params = new URLSearchParams({ project_id: this.identity.projectId, path: this.identity.path, version, side });
+    if (describeFileFormat(this.identity.path).mayBeText) params.set("text", "true");
     const response = await this.fetcher(`/api/documents/history/content?${params}`);
-    if (!response.ok) throw new Error("Unable to read this history version.");
-    return response.blob();
+    if (!response.ok) throw new Error(text("This version could not be read.", "无法读取此版本。"));
+    return contentOf(response);
   }
   restore(version: string, side: "before" | "after" = "after"): Promise<void> {
-    if (this.refreshTask) return Promise.reject(new Error("Wait for the document refresh to finish."));
-    if (this.state.renaming) return Promise.reject(new Error("Wait for the document rename to finish."));
+    if (this.refreshTask) return Promise.reject(new Error(text("Wait until the file has been refreshed.", "请等待文件刷新完成。")));
+    if (this.state.renaming) return Promise.reject(new Error(text("Wait until the file has been renamed.", "请等待文件重命名完成。")));
     if (this.restoreTask) return this.restoreTask;
     this.setState({ restoring: true });
     this.richEditor?.setInputEnabled?.(false);
     const task = Promise.resolve().then(async () => {
       await this.flushRichEditor();
       await this.drain(true);
-      const bytes = await this.historyContent(version, side);
-      this.pending = { kind: "restore", bytes, baseline: this.baselineRevision,
+      this.pending = { kind: "restore", ...await this.historyContent(version, side), baseline: this.baselineRevision,
         key: crypto.randomUUID(), editor: this.editorId, close: true,
         generation: this.state.generation, version, side };
       await this.persistCurrent();

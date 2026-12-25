@@ -97,6 +97,7 @@
 
 <h2 id="file-tools">Remote file tools</h2>
 <p><code translate="no">read</code>, <code translate="no">write</code>, <code translate="no">edit</code>, <code translate="no">apply_patch</code>, <code translate="no">glob</code>, <code translate="no">grep</code> and <code translate="no">list</code> call <code translate="no">remote_target()</code>. A machine whose shell kind has <code translate="no">remote_files</code> (SSH, WSL, a paired computer) gets a <code translate="no">RemoteFS</code> (<code translate="no">host/machines/remote.py</code>) and delegates to <code translate="no">programs/tools/files/_remote.py</code>, with the local tool's output format; results name the machine by id (<code translate="no">devbox:/path</code>).</p>
+<p>The tools that change files run the same code for this computer and a machine: <a href="../operations/file-management.html#agent-writes">A write by the agent's tools</a>.</p>
 <p>Docker and local get <code translate="no">None</code> and stay local. A conversation whose machine cannot be used gets <code translate="no">RefusedFS</code>: every operation raises <code translate="no">ConnectionError</code> with the reason, so the tool reports it and never reads this computer's disk.</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Operation</th><th scope="col">How</th></tr></thead>

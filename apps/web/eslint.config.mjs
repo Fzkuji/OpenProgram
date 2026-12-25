@@ -21,8 +21,7 @@ const eslintConfig = defineConfig([
       "perf/no-intl-in-render": "error",
       "perf/no-layout-read-in-layout-effect": "error",
       "perf/no-local-storage-write": "error",
-      // Introduced by eslint-config-next 16; this rejects a pre-existing
-      // browser-compatible CommonJS adapter in file-drafts.ts.
+      // Tests load a built file, or a second copy of a module, as `module`.
       "@next/next/no-assign-module-variable": "off",
       // The app is a static export with `images.unoptimized`, so next/image
       // adds nothing; its <img> sources are blob/data URLs, screenshots and

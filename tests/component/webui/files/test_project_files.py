@@ -5,8 +5,6 @@ Covers the wire contract:
 * ``project_file_tree`` — dirs-first case-insensitive listing, dotfiles in
 * ``project_file_read`` — text content, ``binary`` / ``too_large`` flags,
   whitespace filenames round-trip un-stripped
-* ``project_file_write`` — utf-8 write + round-trip, ``expected_mtime``
-  conflict gate (no clobber), 5 MB cap, parent dir must exist
 * ``_resolve`` guard — ``..``, absolute paths (even inside the root) and
   symlink escapes rejected, unknown project rejected
 * ``GET /files/raw`` — nosniff everywhere; images and PDFs keep the real
@@ -28,6 +26,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
+from openprogram.state.store.document_history import DocumentHistory, DocumentHistoryError
 from openprogram.state.store.project import project_store
 from openprogram.state.store.project.identity import capture_directory_identity
 from openprogram.interfaces.server.websocket_actions import files as ws_files
@@ -829,44 +828,7 @@ def test_read_whitespace_filename_roundtrip(project_root):
     assert data["content"] == "pad"
 
 
-# ---- project_file_write ----------------------------------------------------
-
-def _write(cmd: dict) -> dict:
-    frame = _run(ws_files.handle_project_file_write, cmd)
-    assert frame["type"] == "project_file_write_result"
-    return frame["data"]
-
-
-def test_write_roundtrip(project_root):
-    read = _run(ws_files.handle_project_file_read,
-                {"project_id": "p1", "path": "apple.txt"})["data"]
-    data = _write({"project_id": "p1", "path": "apple.txt",
-                   "content": "fresh\n", "expected_mtime": read["mtime"]})
-    assert data["ok"] is True
-    assert data["mtime"] > 0
-    assert len(data["revision"]) == 64
-    assert "conflict" not in data and "error" not in data
-    again = _run(ws_files.handle_project_file_read,
-                 {"project_id": "p1", "path": "apple.txt"})["data"]
-    assert again["content"] == "fresh\n"
-    assert again["mtime"] == data["mtime"]
-
-
-def test_write_rejects_content_drift_when_mtime_is_restored(project_root):
-    read = _run(ws_files.handle_project_file_read, {
-        "project_id": "p1", "path": "apple.txt",
-    })["data"]
-    target = project_root / "apple.txt"
-    target.write_text("external\n", encoding="utf-8")
-    os.utime(target, (read["mtime"], read["mtime"]))
-    result = _run(ws_files.handle_project_file_write, {
-        "project_id": "p1", "path": "apple.txt", "content": "local\n",
-        "expected_mtime": read["mtime"],
-        "baseline_revision": read["revision"],
-    })["data"]
-    assert result["conflict"] is True
-    assert target.read_text(encoding="utf-8") == "external\n"
-
+# ---- a save: DocumentHistory.publish ---------------------------------------
 
 @pytest.mark.parametrize("descriptor_offset", [0, 1])
 def test_write_revision_covers_the_full_editable_read_limit(project_root, monkeypatch, descriptor_offset):
@@ -890,10 +852,8 @@ def test_write_revision_covers_the_full_editable_read_limit(project_root, monkey
         return info
 
     monkeypatch.setattr(os, "fstat", descriptor_stat)
-    result = _write({
-        "project_id": "p1", "path": "large-text.txt", "content": "y" * read["size"],
-        "expected_mtime": read["mtime"], "baseline_revision": read["revision"],
-    })
+    result = DocumentHistory().publish(
+        "p1", "large-text.txt", "y" * read["size"], baseline_revision=read["revision"])
     assert result.get("ok") is True, result
     assert target.read_bytes() == b"y" * read["size"]
 
@@ -930,58 +890,10 @@ def test_write_rejects_metadata_change_during_baseline_read(project_root, monkey
 
     monkeypatch.setattr(os, "fstat", descriptor_stat)
     monkeypatch.setattr(os, "lstat", path_stat)
-    result = _write({
-        "project_id": "p1", "path": "apple.txt", "content": "changed",
-        "expected_mtime": read["mtime"], "baseline_revision": read["revision"],
-    })
-    assert result.get("conflict") is True, result
+    with pytest.raises(DocumentHistoryError) as refused:
+        DocumentHistory().publish("p1", "apple.txt", "changed", baseline_revision=read["revision"])
+    assert refused.value.code == "CONFLICT"
     assert target.read_bytes() == b"aaa"
-
-
-def test_write_conflict_does_not_write(project_root):
-    stale = os.stat(project_root / "apple.txt").st_mtime - 100
-    data = _write({"project_id": "p1", "path": "apple.txt",
-                   "content": "clobber", "expected_mtime": stale})
-    assert data["conflict"] is True
-    assert "ok" not in data
-    assert (project_root / "apple.txt").read_text() == "aaa"  # untouched
-
-
-def test_write_no_expected_mtime_creates_new_file(project_root):
-    data = _write({"project_id": "p1", "path": "src/new.txt",
-                   "content": "born"})
-    assert data["ok"] is True
-    assert (project_root / "src" / "new.txt").read_text() == "born"
-
-
-def test_write_traversal_rejected(project_root):
-    bad_paths = ["../outside/evil.txt", "/etc/evil"]
-    if (project_root / "sneaky_link").is_symlink():
-        bad_paths.append("sneaky_link")
-    for bad in bad_paths:
-        data = _write({"project_id": "p1", "path": bad, "content": "x"})
-        assert data["error"] == "path escapes project root", bad
-    assert (project_root.parent / "outside" / "secret.txt").read_text() == "secret"
-
-
-def test_write_oversize_rejected(project_root):
-    data = _write({"project_id": "p1", "path": "apple.txt",
-                   "content": "a" * 5_000_001})
-    assert data["error"] == "content exceeds 5 MB"
-    assert (project_root / "apple.txt").read_text() == "aaa"  # untouched
-
-
-def test_write_parent_dir_must_exist(project_root):
-    data = _write({"project_id": "p1", "path": "no_such_dir/new.txt",
-                   "content": "x"})
-    assert "parent directory" in data["error"]
-    assert not (project_root / "no_such_dir").exists()  # no mkdir
-
-
-def test_write_non_string_content_rejected(project_root):
-    data = _write({"project_id": "p1", "path": "apple.txt",
-                   "content": None})
-    assert data["error"] == "content must be a string"
 
 
 # ---- project_file_create ----------------------------------------------------
@@ -1458,30 +1370,3 @@ def test_upload_stays_inside_the_project(client, project_root, path):
         pytest.skip("creating symlinks requires Windows Developer Mode or elevation")
     assert _upload(client, path).status_code in {400, 403, 409}
     assert not (project_root.parent / "outside" / "x.txt").exists()
-
-
-@pytest.mark.parametrize("raw, shown", [
-    ("中文。\r\n旧文件\r\n".encode("gbk"), "中文。\r\n旧文件\r\n"),
-    (b"\xef\xbb\xbf" + "标记\n".encode(), "标记\n"),
-])
-def test_saving_keeps_the_encoding_of_the_file(project_root, monkeypatch, raw, shown):
-    from openprogram.state.files import text_encoding
-    monkeypatch.setattr(text_encoding, "_FALLBACK", "cp936")
-    path = Path(project_root) / "old.txt"
-    path.write_bytes(raw)
-    read = _run(ws_files.handle_project_file_read, {"project_id": "p1", "path": "old.txt"})["data"]
-    assert read["content"] == shown
-    data = _write({"project_id": "p1", "path": "old.txt", "content": shown + "新\n", "expected_mtime": read["mtime"]})
-    assert data["ok"] is True
-    assert path.read_bytes() == raw + "新\n".encode("gbk" if raw[0] != 0xEF else "utf-8")
-
-
-def test_a_file_in_an_unknown_encoding_is_not_overwritten(project_root, monkeypatch):
-    from openprogram.state.files import text_encoding
-    monkeypatch.setattr(text_encoding, "_FALLBACK", "utf-8")
-    path, raw = Path(project_root) / "old.txt", b"caf\xe9 \xff\xfe\n"
-    path.write_bytes(raw)
-    read = _run(ws_files.handle_project_file_read, {"project_id": "p1", "path": "old.txt"})["data"]
-    data = _write({"project_id": "p1", "path": "old.txt", "content": "x\n", "expected_mtime": read["mtime"]})
-    assert "not valid UTF-8" in data["error"]
-    assert path.read_bytes() == raw

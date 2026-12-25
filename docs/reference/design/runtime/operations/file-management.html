@@ -100,7 +100,8 @@
 <thead class="sr"><tr><th scope="col">Situation</th><th scope="col">Behaviour</th></tr></thead>
 <tbody>
 <tr><th scope="row">Switch tabs after editing</th><td>Edits persist as local drafts, then write in the background. No Save action or persistent Saved label.</td></tr>
-<tr><th scope="row">Another program changed the file</th><td>“File changed by another operation.” The draft stays; inspect the disk version or Save a copy. Never overwrites.</td></tr>
+<tr><th scope="row">Another program changed the file</th><td>“File changed by another operation.” The draft stays; inspect the disk version or Save a copy, which gives the draft to a new file and shows this one as it is on disk. Never overwrites. A save that failed for another reason offers Retry.</td></tr>
+<tr><th scope="row">The file has a second hard link</th><td>It opens. A save would separate its names, so <code translate="no">DocumentHistory.publish</code> refuses it with that reason before the transaction starts (<code translate="no">NOT_STORABLE</code>). A file on a machine is replaced under the name that was opened; its other names keep the earlier content.</td></tr>
 <tr><th scope="row">Open an old version</th><td>The current file's previewer, read-only. Recovery is a new recorded operation that keeps pre-recovery content and can be reapplied.</td></tr>
 </tbody>
 </table>
@@ -131,6 +132,48 @@
 </tbody>
 </table>
 </details>
+
+<h3 id="text-form">The form of a text</h3>
+<p>The form is whether a file is text, its encoding, its byte order mark and its line ends. <code translate="no">openprogram/state/files/text_encoding.py</code> derives it from the bytes; it is never stored. A change is one of three kinds:</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Kind</th><th scope="col">Rule</th></tr></thead>
+<tbody>
+<tr><th scope="row">A finished file</th><td><code translate="no">bytes</code>, written as it is: from an Office, PDF or image engine, a staged file, a restored version</td></tr>
+<tr><th scope="row">An edit of the file's text</th><td>From <code translate="no">edit</code>, <code translate="no">apply_patch</code> and Revert in Review. The caller has the text with its own line ends, which it can change, and <code translate="no">FileText.encoded</code> gives the bytes</td></tr>
+<tr><th scope="row">A whole new text</th><td><code translate="no">str</code>, from the text editor of the page and the <code translate="no">write</code> tool, which do not see the form. It gets the form of the file it replaces: <code translate="no">DocumentHistory.publish</code> here and <code translate="no">remote.replace</code> on a machine convert it after they compared the version, <code translate="no">write</code> through <code translate="no">rewritten</code></td></tr>
+</tbody>
+</table>
+
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Topic</th><th scope="col">Rule</th></tr></thead>
+<tbody>
+<tr><th scope="row">Is it text</th><td>No NUL character in the first 8 KiB, decoded as UTF-16 or UTF-32 after such a mark</td></tr>
+<tr><th scope="row">Line ends of a new text</th><td>A file without CR takes the text as given; one kind holds for the whole text. Of several kinds the lines before the first and after the last difference keep theirs; between them a line keeps the one the same line had, and a new line gets that of the line at its place. <code translate="no">write</code> names the line ends it kept</td></tr>
+<tr><th scope="row">Encoding</th><td>A person's save keeps the one the text was read in. A character it lacks, or a file whose encoding is not known, answers <code translate="no">NOT_STORABLE</code>. An encoding that only the text declares goes with the declaration: a new text without one is stored in UTF-8. An agent's edit is also refused when the bytes fit several code pages that would store it differently. <code translate="no">write</code> replaces a file of unknown encoding with UTF-8 and says so</td></tr>
+<tr><th scope="row">Reading over HTTP</th><td>With <code translate="no">text=true</code> the content, history and attachment routes give a text in UTF-8, and <code translate="no">X-Document-Encoding</code> names its encoding, <code translate="no">unknown</code> when it cannot be stored again. The header is absent for other files. The revision is always that of the file. <code translate="no">X-Document-Text: true</code> marks a save as a whole new text</td></tr>
+<tr><th scope="row">In the page</th><td>It looks at no byte. It asks once, with <code translate="no">text=true</code> when the name may be that of a text (<code translate="no">describeFileFormat</code>). A text is a Blob of type <code translate="no">text/plain</code>, read or handed over by an editor as a string, the SVG canvas included; any other Blob is a finished file. <code translate="no">snapshot.encoding</code> names the encoding of the file; with <code translate="no">unknown</code> the text has no editor</td></tr>
+<tr><th scope="row">A save sent twice</th><td>The idempotency key is looked up first and covers what was sent, so the second answer is the first. A machine keeps no keys: a file that already holds the text counts as saved</td></tr>
+</tbody>
+</table>
+
+<h3 id="agent-writes">A write by the agent's tools</h3>
+<p><code translate="no">write</code>, <code translate="no">edit</code> and <code translate="no">apply_patch</code> change files through <code translate="no">openprogram/programs/tools/files/changing.py</code>. The tools plan on the bytes <code translate="no">read_seen</code> returns, and <code translate="no">carry_out</code> prepares, writes and records.</p>
+<p>A place answers for what depends on where the files are: <code translate="no">ThisComputer</code>, <code translate="no">OnMachine</code> in <code translate="no">_remote.py</code> for a project on another machine (<a href="../session/environments.html#file-tools">Remote file tools</a>), and <code translate="no">OnPairedComputer</code> for <code translate="no">mesh://</code> paths.</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Step</th><th scope="col">Rule</th></tr></thead>
+<tbody>
+<tr><th scope="row">Read</th><td>The agent must have read the very content the tool has read and is about to change. Otherwise the tool asks for a new read</td></tr>
+<tr><th scope="row">Plan</th><td><code translate="no">apply_patch</code> applies each section to what those before it leave, in memory, and gets one change for each file. Two spellings of one path are one file. When a section does not fit, the tool names every error and nothing is written. <code translate="no">*** Move to:</code> works on this computer only</td></tr>
+<tr><th scope="row">Prepare</th><td>Every file of the change gets its receipt first. When one cannot, nothing is written</td></tr>
+<tr><th scope="row">Write</th><td><code translate="no">file_state.write_checked</code> compares the SHA-256 of the file with that of the content read, or requires that no file is there, and writes in place through the same handle. When the file changed meanwhile it stays as it is, the files written before it get their content and access rights back, and the tool names one that could not be put back. Its change is in the journal, so Undo can still restore it</td></tr>
+<tr><th scope="row">Write on a machine</th><td><code translate="no">RemoteFS.write_bytes</code> and <code translate="no">delete</code> compare in the command that changes the file</td></tr>
+<tr><th scope="row">Write on a paired computer</th><td>The tools hold the text in UTF-8. The computer that has the file decodes and encodes it (<code translate="no">mesh/remote_ops.py</code>), keeps its access rights, and compares its text with <code translate="no">expected</code>, the SHA-256 of the text the tool read. It also refuses a change after which the earlier text would no longer give the earlier bytes, such as the deletion of a UTF-16 file.</td></tr>
+<tr><th scope="row">Lease and size there</th><td>Each file has a write lease from preparing until it is recorded or put back. A text is at most 512 KiB</td></tr>
+<tr><th scope="row">Read on a paired computer</th><td>The answer has the text with sensitive parts masked, its encoding and its size before masking. A text that was cut or masked, or whose encoding is not known there, can be read; the tools refuse to change it, because Undo could not restore it</td></tr>
+<tr><th scope="row">Record</th><td>The journal, the read baseline and the state an approval pins take the bytes that were written, not what the disk holds afterwards. A save right after the write is therefore a later change: Undo is refused, and the next write asks for a new read</td></tr>
+<tr><th scope="row">Limit</th><td>Comparing and writing in place are two operations: a program that saves in the milliseconds between them can lose its change. A paired computer of version 1.16.1 does not compare, and a file deleted on a paired computer comes back with the access rights of a new one</td></tr>
+</tbody>
+</table>
 
 <h3 id="markdown-document-safety">Markdown rendering</h3>
 <table class="stack fixed">
@@ -266,7 +309,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Topic</th><th scope="col">Contract</th></tr></thead>
 <tbody>
-<tr><th scope="row">Shared path</th><td>Human and model writes share version validation, complete-file publication and immutable before and after. <code translate="no">project_file_write</code> idempotency records hold results and fingerprints, not versions.</td></tr>
+<tr><th scope="row">Shared path</th><td>Human and model writes share version validation, complete-file publication and immutable before and after.</td></tr>
 <tr><th scope="row">Attribution</th><td>Human records use <code translate="no">actor=user</code>; model records link the real session and turn. No fabricated chat turns; human history never becomes a sidebar session. History aggregates by file; turn Review keeps attribution.</td></tr>
 <tr><th scope="row">Retention</th><td>Human project edits belong to projects, model records to sessions. Aggregate indexes reference versions without copies. Archived sessions stay readable. Permanent deletion removes owned versions and caches must not redisplay them; Memory sources show “Original session deleted” or lose links. Project files and human history survive chat deletion. Moved projects recover by current location; offline access is read-only. Legacy history backfills in bounded batches; unverifiable ownership is unavailable.</td></tr>
 <tr><th scope="row">Autosave</th><td>Editor undo handles immediate changes. Drafts persist first; files publish after a short coalescing window, never waiting for a history period. Each publication validates the read revision; retries are idempotent; late responses cannot overwrite newer drafts. Failures keep drafts with a retryable error and do not close tabs.</td></tr>
@@ -297,7 +340,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Item</th><th scope="col">Invariant</th></tr></thead>
 <tbody>
-<tr><th scope="row">Prepared, committed</th><td>Prepared persists before the write; committed only after confirming the after state. If preparing fails, the mutator stops before touching disk.</td></tr>
+<tr><th scope="row">Prepared, committed</th><td>Prepared persists before the write; committed after it, with the content that was written. If preparing fails, the mutator stops before touching disk. An attempt that wrote nothing leaves the entry as it was, or no entry.</td></tr>
 <tr><th scope="row"><code translate="no">absent</code></th><td>Absence was confirmed. A baseline read failure is <code translate="no">recoverability=unavailable</code>, never absent.</td></tr>
 <tr><th scope="row"><code translate="no">unavailable</code></th><td>Only for journaled mutations whose size or type policy omits blobs, never to hide journal failures</td></tr>
 <tr><th scope="row">Folding</th><td>Same-file edits in a turn fold to net first-before to last-after; rename keeps lineage. Regular before and after both keep blob refs.</td></tr>
@@ -507,7 +550,7 @@
 <li>A Workspace snapshot fixes staged, unstaged, untracked and rename or delete paths by relative path, pinning HEAD base, index blob and worktree identity, and old and new paths. Diffs render from that pair, never a later <code translate="no">git diff</code>.</li>
 <li>Before later pages or diffs: status vector, index tree and no-follow worktree identity are reread. Any change is stale.</li>
 <li>The worktree side compares as Git does: when <code translate="no">text</code>, <code translate="no">eol</code> or <code translate="no">core.autocrlf</code> clean line endings, CRLF becomes LF first (for <code translate="no">auto</code>, only when the indexed blob has no CR), so a CRLF checkout of an LF blob shows only edited lines.</li>
-<li>Hunk revert edits the file in its own line endings.</li>
+<li>For <a href="#text-form">Hunk revert</a> the pane shows lines in the encoding the revert reads, a byte order mark as the first character.</li>
 <li>Snapshot blobs share Review quotas; missing or expired blobs report stale, never approximate from the worktree.</li>
 </ul>
 </details>
@@ -519,7 +562,7 @@
 <tr><th scope="row"><code translate="no">request_id</code></th><td>Client UUID on every browse, read, write, rename, copy, delete, reveal and Review request; echoed on every result</td><td>Match by type, path or arrival</td></tr>
 <tr><th scope="row">Response check</th><td>Sole pending key, plus action, project, session, snapshot, target. Unmount or new query forgets old keys.</td><td>A global queue</td></tr>
 <tr><th scope="row"><code translate="no">idempotency_key</code></th><td>Separate key on side effects, with optimistic-lock conditions</td><td>Treat a new <code translate="no">request_id</code> as a new write</td></tr>
-<tr><th scope="row">Errors</th><td><code translate="no">error_code</code>: <code translate="no">STALE_SNAPSHOT</code>, <code translate="no">NOT_FOUND</code>, <code translate="no">CONFLICT</code>, <code translate="no">INVALID_REQUEST</code>, <code translate="no">IDEMPOTENCY_KEY_CONFLICT</code>, <code translate="no">OUTSIDE_PROJECT</code>, <code translate="no">TOO_LARGE</code>, <code translate="no">PAYLOAD_TOO_LARGE</code>, <code translate="no">PERMISSION</code>, <code translate="no">IO_ERROR</code>, <code translate="no">UNREACHABLE</code>, <code translate="no">PROJECT_LOCATION_UNAVAILABLE</code>, <code translate="no">RECOVERY_REQUIRED</code>. A file action names its code where it refuses; an error of the system has the code of its class. For <code translate="no">PROJECT_LOCATION_UNAVAILABLE</code> the file tree offers to <a href="../../ui/workspace/project-location.html">repair the project folder</a></td><td>Apply unidentified frames; decide by the words of <code translate="no">error</code></td></tr>
+<tr><th scope="row">Errors</th><td><code translate="no">error_code</code>: <code translate="no">STALE_SNAPSHOT</code>, <code translate="no">NOT_FOUND</code>, <code translate="no">CONFLICT</code>, <code translate="no">INVALID_REQUEST</code>, <code translate="no">NOT_STORABLE</code>, <code translate="no">IDEMPOTENCY_KEY_CONFLICT</code>, <code translate="no">OUTSIDE_PROJECT</code>, <code translate="no">TOO_LARGE</code>, <code translate="no">PAYLOAD_TOO_LARGE</code>, <code translate="no">PERMISSION</code>, <code translate="no">IO_ERROR</code>, <code translate="no">UNREACHABLE</code>, <code translate="no">PROJECT_LOCATION_UNAVAILABLE</code>, <code translate="no">RECOVERY_REQUIRED</code>. A file action names its code where it refuses; an error of the system has the code of its class. For <code translate="no">PROJECT_LOCATION_UNAVAILABLE</code> the file tree offers to <a href="../../ui/workspace/project-location.html">repair the project folder</a></td><td>Apply unidentified frames; decide by the words of <code translate="no">error</code></td></tr>
 </tbody>
 </table>
 <details>
@@ -543,8 +586,7 @@
 <thead><tr><th scope="col">Store</th><th scope="col">Limit</th><th scope="col">Rules</th></tr></thead>
 <tbody>
 <tr><th scope="row">Read cache</th><td>64 entries, 16 MiB, LRU; keyed project, path, revision</td><td>Successful complete reads only; no dirty text</td></tr>
-<tr><th scope="row">Text drafts</th><td>32 entries, 8 MiB</td><td>IndexedDB <code translate="no">openprogram-file-drafts</code>, stores <code translate="no">drafts</code>, <code translate="no">project_index</code>; never evicted by LRU</td></tr>
-<tr><th scope="row">Binary document drafts</th><td>32 entries, 64 MiB each, 256 MiB total</td><td>Stores <code translate="no">document_drafts</code>, <code translate="no">document_draft_metadata</code>; per-file Blobs</td></tr>
+<tr><th scope="row">Document drafts, text included</th><td>32 entries, 64 MiB each, 256 MiB total; the draft and its save under way both count towards the total</td><td>IndexedDB <code translate="no">openprogram-file-drafts</code>, stores <code translate="no">document_drafts</code>, <code translate="no">document_draft_metadata</code>; per-file Blobs, never evicted by LRU</td></tr>
 </tbody>
 </table>
 <details>
@@ -553,13 +595,14 @@
 <thead class="sr"><tr><th scope="col">Topic</th><th scope="col">Rule</th></tr></thead>
 <tbody>
 <tr><th scope="row">Key</th><td>Project plus canonical path; never shared across projects</td></tr>
-<tr><th scope="row">Contents</th><td>UTF-8 text, baseline bytes, revision, mtime, update order. Quotas count <code translate="no">TextEncoder</code> bytes of draft, baseline and metadata.</td></tr>
+<tr><th scope="row">Contents</th><td>The bytes of a file, or UTF-8 text; the version they were made from; a save or restore under way. Quotas count the bytes of the Blobs.</td></tr>
 <tr><th scope="row">Kept</th><td>Reload, unmount, project switch and cache eviction keep dirty drafts. Server changes keep them in conflict state, saving against the original baseline.</td></tr>
 <tr><th scope="row">Never resets buffers</th><td>Tree refresh, Review changes, registry gaps, background responses</td></tr>
-<tr><th scope="row">Create, update, rename, discard</th><td>Draft and index in one transaction</td></tr>
-<tr><th scope="row">Quota</th><td>Over quota: no writes. Budget is checked before accepting input; full storage offers save, revert, export or discard. On <code translate="no">QuotaExceededError</code> the last durable version stays and growth pauses.</td></tr>
-<tr><th scope="row">Rename, copy, delete</th><td>Rename moves keys atomically; copy shares none; failed operations change nothing. Deleting a file with a draft requires save, export or discard.</td></tr>
-<tr><th scope="row">Project cleanup</th><td>Waits for an explicit command, which does not exist yet; absence from <code translate="no">list_projects</code> is not authorization. Startup rebuilds a missing index by scanning, without deletion.</td></tr>
+<tr><th scope="row">Create, update, discard</th><td>Draft and metadata in one transaction</td></tr>
+<tr><th scope="row">Quota</th><td>Over quota the last stored draft stays, the document window shows the error, and the text stays in the open document.</td></tr>
+<tr><th scope="row">Rename, copy, delete</th><td>A file or folder with a draft at its old or new path is not renamed, and one with a draft is not deleted: the draft is saved or discarded in the document window first. During a rename the open documents take no input. Copy shares none.</td></tr>
+<tr><th scope="row">Project cleanup</th><td>Waits for an explicit command, which does not exist yet; absence from <code translate="no">list_projects</code> is not authorization.</td></tr>
+<tr><th scope="row">Drafts of the earlier text editor</th><td>Stores <code translate="no">drafts</code>, <code translate="no">project_index</code>. The first use of the database after a start moves them in one transaction, whatever the quota: their bytes are in this database already. One that cannot be moved stays for the next start. A document that has a draft keeps that one, because it was begun from the earlier one. Both stores stay in the database, because version 1.16.1 opens them.</td></tr>
 <tr><th scope="row">Privacy</th><td>This origin's IndexedDB only, outside logs, telemetry, model context, WebSocket and sync. Recovery never uploads automatically.</td></tr>
 </tbody>
 </table>
@@ -589,7 +632,7 @@
 <tr><th scope="row"><code translate="no">openprogram/interfaces/server/websocket_actions/turn_files/</code></th><td>Review scopes, filtered pages, snapshot-bound diffs</td><td>Project search</td></tr>
 <tr><th scope="row"><code translate="no">openprogram/runtime/conversation/rewinds/revert.py</code>, <code translate="no">rewind.py</code></th><td>Single-turn and multi-turn transactions</td><td>Git reset or revert; those keep separate entries</td></tr>
 <tr><th scope="row"><code translate="no">apps/web/lib/net/ws/ws-request.ts</code></th><td>Request ids, pending registry, timeouts, response checks</td><td>Match by type</td></tr>
-<tr><th scope="row"><code translate="no">apps/web/lib/files/files-shared.ts</code></th><td>Bounded read cache, drafts, invalidation</td><td>Review pages, socket listeners</td></tr>
+<tr><th scope="row"><code translate="no">apps/web/lib/files/files-shared.ts</code></th><td>Bounded read cache, invalidation</td><td>Review pages, socket listeners</td></tr>
 <tr><th scope="row"><code translate="no">FileTree</code>, <code translate="no">FilesPage</code></th><td>Server pages and search results</td><td>Scan loaded nodes as search</td></tr>
 <tr><th scope="row"><code translate="no">ReviewTabPane</code></th><td>Scope, filter, snapshot, cursor, selection</td><td>Current-page filtering</td></tr>
 <tr><th scope="row"><code translate="no">FileTabPane</code></th><td>Buffers, conflicts, draft lifecycle</td><td>Direct turn diffs; comparisons open in Review</td></tr>
@@ -626,7 +669,7 @@
 <tr><th scope="row">Shared workspace, ownership</th><td>Checkout, active-lineage fold, ownership</td><td>Switching permits normal work on current files, with rereads before edits. Running owned children block parent restore; finished ones join. Peers and worktrees untouched.</td><td>Workspace cloning</td></tr>
 <tr><th scope="row">Query snapshots</th><td><code translate="no">files/</code> query, <code translate="no">FileTree</code></td><td>Search finds unexpanded files. Directory changes after page one cannot enter old cursors; cross-project cursors rejected. Concurrent create or rename restarts in stable order.</td><td>Full-text search, layout</td></tr>
 <tr><th scope="row">Request identity</th><td>File dispatch, <code translate="no">ws-request.ts</code>, idempotency</td><td>Out-of-order responses reach the right caller. Missing <code translate="no">request_id</code> rejected. Retries replay; different fingerprints conflict.</td><td>Non-file protocols</td></tr>
-<tr><th scope="row">Cache, drafts</th><td><code translate="no">files-shared.ts</code>, IndexedDB, tab lifecycle</td><td>Only clean LRU entries evicted. Dirty drafts survive reload, tab and project changes. Quota failure keeps old drafts atomically and shows a notice.</td><td>Collaboration, remote sync</td></tr>
+<tr><th scope="row">Cache, drafts</th><td><code translate="no">files-shared.ts</code>, <code translate="no">file-draft-store.ts</code>, IndexedDB, tab lifecycle</td><td>Only clean LRU entries evicted. Dirty drafts survive reload, tab and project changes. Quota failure keeps old drafts atomically and shows a notice.</td><td>Collaboration, remote sync</td></tr>
 <tr><th scope="row">Filtered Review</th><td><code translate="no">turn_files/</code>, <code translate="no">ReviewTabPane</code></td><td>Categories cover all pages. Changes invalidate cursors and diffs. Later index or worktree changes report stale.</td><td>New fact sources</td></tr>
 <tr><th scope="row">Single entry path</th><td>File module call graph</td><td>No global queues, id-less actions, direct <code translate="no">turn_file_diff</code> UI calls or legacy fallbacks</td><td>Hidden compatibility switches</td></tr>
 <tr><th scope="row">Documents</th><td><code translate="no">write</code>, sessions, history</td><td>DOCX and PPTX versioned; byte-identical undo and reapply; external changes conflict; failed writes keep targets; text writes still valid</td><td>Differences of the look</td></tr>

@@ -5,6 +5,7 @@ import logging
 import asyncio
 
 from openprogram.host._platform.disk_space import is_disk_full
+from openprogram.state.files.text_encoding import holds_text
 
 from .message_input import MessageRefused
 
@@ -51,14 +52,7 @@ def _decoded_kind(raw: bytes, name: str) -> str:
     ext = os.path.splitext(name)[1].lower()
     if ext == ".pdf" or raw[:5] == b"%PDF-":
         return "pdf"
-    head = raw[:8192]
-    if b"\x00" in head:
-        return "binary"
-    try:
-        head.decode("utf-8")
-        return "text"
-    except UnicodeDecodeError:
-        return "binary"
+    return "text" if holds_text(raw) else "binary"
 
 
 def _pdf_count_and_preview(raw: bytes):

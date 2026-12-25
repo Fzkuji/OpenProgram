@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import subprocess
@@ -34,7 +35,7 @@ esbuild.buildSync({
     )
 
 
-def test_production_indexeddb_draft_store_is_atomic_across_connections() -> None:
+def test_drafts_of_the_earlier_text_editor_move_once_across_connections() -> None:
     from playwright.sync_api import sync_playwright
 
     with tempfile.TemporaryDirectory(prefix="openprogram-draft-browser-") as directory:
@@ -59,57 +60,43 @@ def test_production_indexeddb_draft_store_is_atomic_across_connections() -> None
                 page = browser.new_page()
                 page.goto(f"http://127.0.0.1:{server.server_port}/")
                 page.add_script_tag(path=str(bundle))
-                result = page.evaluate(
+                page.evaluate(
                     """
-                    async () => {
-                      const { IndexedDbDraftStore, DraftStoreQuotaError, rebuildDraftIndexes } = DraftStoreBundle;
-                      await new Promise((resolve) => {
-                        const request = indexedDB.deleteDatabase(IndexedDbDraftStore.databaseName);
-                        request.onsuccess = request.onerror = request.onblocked = () => resolve();
-                      });
-                      const first = new IndexedDbDraftStore();
-                      const second = new IndexedDbDraftStore();
-                      const add = (key) => (snapshot) => {
-                        const drafts = [...snapshot.drafts, {
-                          key, projectId: "p", path: key, draft: key,
-                          baselineContent: "", baselineMtime: 1, bytes: 1, updatedAt: 1,
-                        }];
-                        return { drafts, indexes: rebuildDraftIndexes({ drafts, indexes: snapshot.indexes }) };
+                    () => new Promise((resolve, reject) => {
+                      const request = indexedDB.open("openprogram-file-drafts", 1);
+                      request.onupgradeneeded = () => {
+                        request.result.createObjectStore("drafts", { keyPath: "key" });
+                        request.result.createObjectStore("project_index", { keyPath: "projectId" });
                       };
-                      await Promise.all([first.mutate(add("a")), second.mutate(add("c"))]);
-                      const concurrent = await first.load();
-                      let abortName = null;
-                      try {
-                        await first.mutate(() => { throw new DraftStoreQuotaError(); });
-                      } catch (error) {
-                        abortName = error.name;
-                      }
-                      const retained = await second.load();
-                      await first.mutate((snapshot) => ({
-                        drafts: snapshot.drafts,
-                        indexes: [{ projectId: "ghost", keys: ["p:missing"], count: 1, bytes: 1 }],
-                      }));
-                      const repaired = await second.repair();
-                      return {
-                        keys: concurrent.drafts.map((draft) => draft.key).sort(),
-                        abortName,
-                        retainedKeys: retained.drafts.map((draft) => draft.key).sort(),
-                        repairedIndexes: repaired.indexes,
+                      request.onerror = reject;
+                      request.onsuccess = () => {
+                        const tx = request.result.transaction("drafts", "readwrite");
+                        for (const path of ["a.txt", "dir/b.txt"]) tx.objectStore("drafts").put({
+                          key: `p:${path}`, projectId: "p", path, draft: `typed ${path}`,
+                          baselineContent: "disk", baselineMtime: 1, bytes: 1, updatedAt: 1,
+                        });
+                        tx.oncomplete = () => { request.result.close(); resolve(); };
                       };
-                    }
+                    })
                     """
                 )
-                assert result == {
-                    "keys": ["a", "c"],
-                    "abortName": "QuotaExceededError",
-                    "retainedKeys": ["a", "c"],
-                    "repairedIndexes": [{
-                        "projectId": "p",
-                        "keys": ["a", "c"],
-                        "count": 2,
-                        "bytes": 2,
-                    }],
-                }
+                other = page.context.new_page()
+                other.goto(page.url)
+                other.add_script_tag(path=str(bundle))
+                read = """
+                    async (path) => {
+                      const store = new DraftStoreBundle.IndexedDbDocumentDraftStore();
+                      const record = await store.get(`project:p:${path}`);
+                      return record && [await record.latestDraft.text(), record.latestDraft.type, record.baselineRevision];
+                    }
+                """
+                digest = hashlib.sha256(b"disk").hexdigest()
+                for window, path in ((page, "a.txt"), (other, "dir/b.txt")):
+                    assert window.evaluate(read, path) == [f"typed {path}", "text/plain;charset=utf-8", digest]
+                page.evaluate("async () => new DraftStoreBundle.IndexedDbDocumentDraftStore().delete('project:p:a.txt')")
+                other.reload()
+                other.add_script_tag(path=str(bundle))
+                assert other.evaluate(read, "a.txt") is None
             finally:
                 browser.close()
                 server.shutdown()

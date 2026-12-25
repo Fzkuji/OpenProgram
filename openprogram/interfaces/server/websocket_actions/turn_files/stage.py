@@ -4,7 +4,7 @@ A hunk goes through ``git apply --cached`` (``--reverse`` to unstage):
 Git checks the hunk's context against the index, so a hunk the index no
 longer matches is a conflict and nothing changes. The client's hunk says
 which lines; their bytes come from the scope snapshot, because the text
-the pane shows has lost every byte that is not UTF-8. A whole file goes
+the pane shows can have lost bytes of a file whose encoding is not known. A whole file goes
 through ``git add`` or ``git reset``.
 The caller has already checked that the file is in the scope snapshot the
 client is showing.
@@ -14,6 +14,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from .diff_shared import _file_lines
+from .diff_shared import _shown_lines
 
 _MAX_HUNK_LINES = 5000
 # A clean filter (LFS, a notebook stripper) reads the whole file on ``git add``.
@@ -41,10 +42,10 @@ def _side(content: bytes, start: int, shown: list[str]) -> list[bytes] | None:
     these lines at ``start``."""
     # A side without lines is named by the line before it (unified diff rule).
     first = start - 1 if shown else start
-    taken = _file_lines(content)[max(first, 0):first + len(shown)]
-    if [line.decode("utf-8", errors="replace").removesuffix("\n") for line in taken] != shown:
+    lines = slice(max(first, 0), first + len(shown))
+    if [line.removesuffix("\n") for line in _shown_lines(content)[lines]] != shown:
         return None
-    return taken
+    return _file_lines(content)[lines]
 
 
 def _quoted(name: str) -> str:

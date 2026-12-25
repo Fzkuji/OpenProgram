@@ -168,7 +168,7 @@ def test_revert_finishes_when_its_conversation_is_opened_inside(tmp_path, monkey
         path.write_text("before\n", encoding="utf-8")
         journal.backup_before_edit(turn_id, str(path))
         path.write_text("after\n", encoding="utf-8")
-        journal.commit_after_edit(turn_id, str(path), operation="edit")
+        journal.commit_after_edit(turn_id, str(path), operation="edit", after=path.read_bytes())
     save_job("s", Job(id="j_owned", parent_session_id="s", prompt="child", agent_id="child",
                       parent_msg_id="a1", caller_msg_id="a1", origin_turn_id="a1",
                       creates_agent=True, relation="owned", status=JobStatus.COMPLETED,

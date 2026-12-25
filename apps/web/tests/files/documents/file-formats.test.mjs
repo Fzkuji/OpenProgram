@@ -19,8 +19,8 @@ test("text editing and passive format previews remain distinct capabilities", ()
   assert.equal(fileCapabilities("slides.pptx").textEditable, false);
 });
 
-test("markdown and UTF-8 sniffing helpers handle extensions and byte boundaries", async () => {
-  const { isMarkdownPath, isMermaidPath, isLatexPath, isDiffPath, isUtf8TextBytes, isKnownBinaryExtension } = await import("../../../lib/documents/file-formats.ts");
+test("the name says the format, and whether the file may hold text", async () => {
+  const { isMarkdownPath, isMermaidPath, isLatexPath, isDiffPath, describeFileFormat } = await import("../../../lib/documents/file-formats.ts");
   assert.equal(isMarkdownPath("notes.md"), true);
   assert.equal(isMarkdownPath("guide.mdx"), true);
   assert.equal(isMarkdownPath("readme.markdown"), true);
@@ -33,16 +33,9 @@ test("markdown and UTF-8 sniffing helpers handle extensions and byte boundaries"
   assert.equal(isDiffPath("fix.diff"), true);
   assert.equal(isDiffPath("0001.patch"), true);
   assert.equal(isDiffPath("fix.txt"), false);
-  assert.equal(isKnownBinaryExtension("wasm"), true);
-  assert.equal(isKnownBinaryExtension("tex"), false);
-  assert.equal(isUtf8TextBytes(new TextEncoder().encode("你好世界\nline 2")), true);
-  assert.equal(isUtf8TextBytes(new Uint8Array([0x61, 0x00, 0x62])), false);
-  assert.equal(isUtf8TextBytes(new Uint8Array([0xff, 0xfe, 0x00])), false);
-  // 8192-byte slice splitting a 3-byte UTF-8 character at the boundary
-  const big = new Uint8Array(8192);
-  big.fill(0x61);
-  big[8190] = 0xe4; big[8191] = 0xb8;
-  assert.equal(isUtf8TextBytes(big), true);
+  for (const [path, mayBeText] of [["paper.tex", true], ["icon.svg", true], ["settings.unknownext", true], ["noextension", true],
+    ["module.wasm", false], ["bundle.tar.gz", false], ["photo.png", false], ["deck.pptx", false]])
+    assert.equal(describeFileFormat(path).mayBeText, mayBeText, path);
 });
 
 test("decoder rejects advertised oversized input before consuming its stream", async () => {

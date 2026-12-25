@@ -2,37 +2,8 @@
 
 from __future__ import annotations
 
-import logging
-import os
-
 from openprogram.programs._host.runtime import function
-from openprogram.host._platform.filesystem import filesystem_path, past_max_path
-from openprogram.state.files.text_encoding import (
-    BYTE_ORDER_MARKS, FileText, UndecodableText, UnwritableText, file_text,
-)
-from openprogram.state.store.snapshot.checkpoint.helpers import (
-    checkpoint_abort_edit,
-    checkpoint_after_edit,
-    checkpoint_before_edit,
-)
-from openprogram.state.worktree.path_resolve import resolve_path
-
-_log = logging.getLogger(__name__)
-
-
-def _read_file_text(file_path: str) -> FileText | str:
-    """The file's text without lossy replacement characters, or why it cannot be edited."""
-    try:
-        with open(filesystem_path(file_path), "rb") as bf:
-            raw = bf.read()
-    except Exception as e:
-        return f"Error reading {file_path}: {type(e).__name__}: {e}"
-    if b"\x00" in raw[:8192] and not raw.startswith(tuple(mark for mark, _encoding in BYTE_ORDER_MARKS)):
-        return f"Error: {file_path} appears to be a binary file (contains NUL bytes) and cannot be edited as text."
-    try:
-        return file_text(raw)
-    except UndecodableText as exc:
-        return f"Error: {file_path} {exc}"
+from openprogram.state.files.text_encoding import UndecodableText, UnwritableText, file_text, holds_text
 
 
 _DESCRIPTION = (
@@ -76,162 +47,88 @@ def edit(file_path: str,
     if not target_symbol and not old_string:
         return "Error: specify old_string (or symbol for structural AST symbol editing)"
     # An SSH conversation edits the remote disk.
-    from ._remote import is_mesh_uri, mesh_edit, remote_target
-    _remote_fs = remote_target()
-    if _remote_fs is not None:
-        if target_symbol and not old_string:
-            return "Error: structural symbol-only replacement is only supported on local workspace files; pass old_string for remote targets"
-        from . import _remote
-        return _remote.edit(_remote_fs, file_path, old_string, new_string, replace_all)
-    if is_mesh_uri(file_path):
-        if target_symbol and not old_string:
-            return "Error: structural symbol-only replacement requires old_string on mesh:// URIs"
-        return mesh_edit(file_path, old_string, new_string, replace_all)
-
-    # Worktree-aware resolution: if an agent worktree is bound to the
-    # current context, treat a relative path as relative to the
-    # worktree root; if the LLM passed an absolute path outside the
-    # worktree, surface a soft warning but still proceed (D6 — warn,
-    # don't block).
-    resolved_path, outside_warning = resolve_path(file_path)
-    file_path = resolved_path
-    if not os.path.isabs(file_path):
-        return f"Error: file_path must be absolute, got {file_path!r}"
-    from openprogram.host.sandbox import validate_write_path
-    violation = validate_write_path(past_max_path(file_path))
-    if violation:
-        from openprogram.runtime.permissions import refusal
-        raise refusal.sandbox("edit", violation)
-    if not os.path.exists(filesystem_path(file_path)):
-        return f"Error: file not found: {file_path}"
-    if not target_symbol and old_string == new_string:
-        return "Error: old_string and new_string are identical — nothing to change"
-
-    # Read-before-edit freshness gate (Claude-Code-style): refuse to edit
-    # a file the agent never read, or one that changed on disk since it
-    # last saw it — so a concurrent user edit is never silently
-    # overwritten. No-op outside a dispatcher turn.
+    from . import _remote
+    from .changing import Change, Refused, as_bytes, carry_out
+    place = _remote.place(file_path)
+    shown = file_path
     try:
-        from openprogram.state.store.snapshot import read_tracking as _rt
-        _fresh = _rt.check_fresh(file_path)
-        if _fresh in (_rt.NEVER_READ, _rt.STALE):
-            return _rt.stale_message(file_path, _fresh)
-    except Exception:
-        # Fail open: a tracking failure must not block the edit.
-        _log.debug("freshness check unavailable for %s", file_path, exc_info=True)
-
-    before = _read_file_text(file_path)
-    if isinstance(before, str):
-        return before
+        # A relative path is one of the worktree bound to the current context; an
+        # absolute one outside it gets a warning and is edited (D6 — warn, don't block).
+        path, outside_warning = place.locate(file_path, "edit")
+        shown = place.shown(path)
+        if not target_symbol and old_string == new_string:
+            return "Error: old_string and new_string are identical — nothing to change"
+        data = place.read_seen(path)
+        if data is None:
+            return f"Error: file not found: {shown}"
+        if not holds_text(data):
+            return f"Error: {shown} appears to be a binary file (contains NUL bytes) and cannot be edited as text."
+        before = file_text(data)
+    except Refused as exc:
+        return str(exc)
+    except UndecodableText as exc:
+        return f"Error: {shown} {exc}"
     text = before.text
 
     from ._edit_match import format_line_list, format_not_found_diagnostic, plan_edit, split_lines
 
-    replaced = 1
-    match_note = ""
+    prefix, body, suffix = "", text, ""
+    first_line = 1
+    where, symbol_note = f"in {shown}", ""
     if target_symbol:
         from openprogram.state.code_index import find_symbol_span, list_file_symbol_names, source_lines
 
         try:
-            span = find_symbol_span(file_path, target_symbol, content=text)
+            span = find_symbol_span(path, target_symbol, content=text)
         except ValueError as exc:
-            return f"Error: {exc} in {file_path}. Specify a unique qualified symbol name or use old_string."
+            return f"Error: {exc} in {shown}. Specify a unique qualified symbol name or use old_string."
         if span is None:
-            known = list_file_symbol_names(file_path, content=text, limit=15)
+            known = list_file_symbol_names(path, content=text, limit=15)
             hint = f" Known symbols: {', '.join(known)}" if known else ""
-            return f"Error: symbol {target_symbol!r} not found in {file_path}.{hint}"
-        s_line, e_line, qualname = span
-        lines = source_lines(file_path, text)
-        prefix = "".join(lines[: s_line - 1])
-        body = "".join(lines[s_line - 1 : e_line])
+            return f"Error: symbol {target_symbol!r} not found in {shown}.{hint}"
+        first_line, e_line, qualname = span
+        lines = source_lines(path, text)
+        prefix = "".join(lines[: first_line - 1])
+        body = "".join(lines[first_line - 1 : e_line])
         suffix = "".join(lines[e_line:])
-        if not old_string:
-            if not new_string and not body:
-                return f"Error: replacement for symbol {qualname!r} is empty and nothing would change"
-            ends = [end for _line, end in split_lines(body)] or [""]
-            eol = ends[0] or "\n"
-            repl = new_string.replace("\r\n", "\n").replace("\n", eol)
-            if ends[-1] and repl and not repl.endswith(eol):
-                repl += ends[-1]
-            if repl == body:
-                return f"Error: symbol {qualname!r} already matches new_string — nothing to change"
-            new_text = prefix + repl + suffix
-            match_note = f" (AST symbol {qualname} lines {s_line}-{e_line})"
-        else:
-            match = plan_edit(body, old_string, new_string, replace_all)
-            if match.status == "not_found":
-                diag = format_not_found_diagnostic(body, old_string)
-                base_err = f"Error: old_string not found inside symbol {qualname!r} (lines {s_line}-{e_line}) of {file_path}"
-                return f"{base_err}\n{diag}" if diag else base_err
-            if match.status == "ambiguous":
-                where = (f" after normalizing {' and '.join(match.normalizations)}"
-                         if match.normalizations else "")
-                at_lines = format_line_list([s_line + ln - 1 for ln in match.line_numbers], match.count)
-                return (
-                    f"Error: old_string occurs {match.count} times inside {qualname!r} of {file_path}{at_lines}{where}. "
-                    "Add surrounding context or set replace_all=true."
-                )
-            assert match.new_text is not None
-            new_text = prefix + match.new_text + suffix
-            replaced = match.count
-            match_note = f"{match.note()} in AST symbol {qualname}"
+        where = f"inside symbol {qualname!r} (lines {first_line}-{e_line}) of {shown}"
+        symbol_note = f" in AST symbol {qualname}"
+    if target_symbol and not old_string:
+        if not new_string and not body:
+            return f"Error: replacement for symbol {qualname!r} is empty and nothing would change"
+        ends = [end for _line, end in split_lines(body)] or [""]
+        eol = ends[0] or "\n"
+        repl = new_string.replace("\r\n", "\n").replace("\n", eol)
+        if ends[-1] and repl and not repl.endswith(eol):
+            repl += ends[-1]
+        if repl == body:
+            return f"Error: symbol {qualname!r} already matches new_string — nothing to change"
+        replaced, match_note = 1, f" (AST symbol {qualname} lines {first_line}-{e_line})"
     else:
-        match = plan_edit(text, old_string, new_string, replace_all)
+        match = plan_edit(body, old_string, new_string, replace_all)
         if match.status == "not_found":
-            diag = format_not_found_diagnostic(text, old_string)
-            base_err = f"Error: old_string not found in {file_path}"
+            diag = format_not_found_diagnostic(body, old_string)
+            base_err = f"Error: old_string not found {where}"
             return f"{base_err}\n{diag}" if diag else base_err
         if match.status == "ambiguous":
-            where = (f" after normalizing {' and '.join(match.normalizations)}"
+            after = (f" after normalizing {' and '.join(match.normalizations)}"
                      if match.normalizations else "")
-            at_lines = format_line_list(match.line_numbers, match.count)
+            at_lines = format_line_list([first_line + ln - 1 for ln in match.line_numbers], match.count)
             return (
-                f"Error: old_string occurs {match.count} times in {file_path}{at_lines}{where}. "
+                f"Error: old_string occurs {match.count} times {where}{at_lines}{after}. "
                 "Add surrounding context to make it unique, or set replace_all=true."
             )
-        new_text = match.new_text
-        assert new_text is not None
-        replaced = match.count
-        match_note = match.note()
+        assert match.new_text is not None
+        repl, replaced, match_note = match.new_text, match.count, match.note() + symbol_note
+    new_text = prefix + repl + suffix
     try:
-        payload = before.encoded(new_text)
+        diag_note = carry_out(place, [Change(path, data, as_bytes(place, path, before.encoded(new_text)), "edit", new_text)])
     except UnwritableText as exc:
-        return f"Error: {file_path} {exc}"
+        return f"Error: {shown} {exc}"
+    except Refused as exc:
+        return str(exc)
 
-    # Back up pre-edit state for turn-scoped revert.
-    try:
-        prepared = checkpoint_before_edit(file_path)
-    except Exception as e:
-        return f"Error: mutation journal preparation failed for {file_path}: {e}"
-    try:
-        from openprogram.runtime.permissions.approvals.file_state import write_checked
-        write_checked(file_path, payload)
-    except Exception as e:
-        if prepared:
-            checkpoint_abort_edit(file_path, str(e))
-        return f"Error writing {file_path}: {type(e).__name__}: {e}"
-    try:
-        checkpoint_after_edit(file_path, "edit")
-    except Exception as e:
-        return f"Error: mutation journal commit failed for {file_path}: {e}"
-
-    # Refresh the baseline to what we just wrote, so the agent can edit
-    # this file again without re-reading.
-    try:
-        from openprogram.state.store.snapshot import read_tracking as _rt
-        _rt.mark_seen(file_path)
-    except Exception:
-        # The read baseline is bookkeeping; without it a later edit asks for a re-read.
-        _log.debug("read baseline not recorded for %s", file_path, exc_info=True)
-
-    # 事件层 tap：写成功才发。
-    from openprogram.runtime.events import emit_safe
-    from ._post_edit_sync import sync_after_file_mutation
-
-    emit_safe("file.changed", "tool", {"path": file_path, "op": "edit"})
-    diag_note = sync_after_file_mutation(file_path, op="edit", content=new_text)
-
-    msg = (f"Edited {file_path} ({replaced} replacement{'s' if replaced != 1 else ''}"
+    msg = (f"Edited {shown} ({replaced} replacement{'s' if replaced != 1 else ''}"
            f"{match_note}{before.written_note(new_text)})")
     if outside_warning:
         msg = f"{outside_warning}\n{msg}"

@@ -16,7 +16,7 @@ from openprogram.host.machines import remote as machine_files, status
 from openprogram.host.machines.remote import ABSENT, ChangedThere, RemoteFS
 from openprogram.interfaces.server.routes.files import upload
 from openprogram.interfaces.server.websocket_actions.files import remote
-from tests.component.host.machine_stand_in import KINDS, set_up, shell_folder
+from tests.component.host.machine_stand_in import KINDS, set_up, shell_folder, use_tool
 
 pytestmark = pytest.mark.skipif(shell_folder() is None, reason="needs a POSIX shell")
 
@@ -208,12 +208,13 @@ def test_a_change_between_the_comparison_and_the_save_is_a_conflict(box, monkeyp
         return write(path, data, *args, **options)
 
     monkeypatch.setattr(there.fs, "write_bytes", late)
-    assert remote.write_file(there, "a.txt", "mine\n", opened) == {"conflict": True, "error_code": "CONFLICT"}
+    assert remote.replace(there, "a.txt", "mine\n", opened)["error_code"] == "CONFLICT"
     file.write_bytes(b"one\n")
     assert remote.replace(there, "a.txt", b"mine\n", opened)["status"] == "conflict"
     assert file.read_bytes() == b"theirs\n"
     # The same save sent again, whose first answer was lost, is no conflict.
-    assert remote.replace(there, "a.txt", b"theirs\n", opened)["status"] == "committed"
+    for content in (b"theirs\n", "theirs\n"):
+        assert remote.replace(there, "a.txt", content, opened)["status"] == "committed"
 
 
 def test_the_edit_of_the_agent_is_held_to_what_it_read(box, monkeypatch):
@@ -232,7 +233,7 @@ def test_the_edit_of_the_agent_is_held_to_what_it_read(box, monkeypatch):
     try:
         _remote.read(box.fs, "a.txt", 1, 10)
         monkeypatch.setattr(box.fs, "write_bytes", late)
-        assert "changed on its machine" in _remote.edit(box.fs, "a.txt", "one", "two", False)
+        assert "changed on its machine" in use_tool(box.fs, "edit", file_path="a.txt", old_string="one", new_string="two")
     finally:
         reset_worktree(token)
     assert file.read_bytes() == b"theirs\n"

@@ -18,7 +18,7 @@ from openprogram.host import machines
 from openprogram.host.backend import backend_for, wsl
 from openprogram.host.machines import MachineError, here, kinds, shells, status
 from openprogram.state.store.project import project_store as projects
-from tests.component.host.machine_stand_in import DISTRO, shell_folder
+from tests.component.host.machine_stand_in import DISTRO, shell_folder, use_tool
 
 pytestmark = pytest.mark.skipif(shell_folder() is None, reason="needs a POSIX shell")
 
@@ -140,7 +140,7 @@ def test_a_project_in_the_distribution(distribution):
     target = remote.target(project.id)
     assert remote.read_file(target, "README.md")["content"] == "hello 世界\n"
     revision = remote.read_file(target, "README.md")["revision"]
-    assert remote.write_file(target, "README.md", "line\n", revision)["ok"]
+    assert remote.replace(target, "README.md", "line\n", revision)["ok"]
     assert (distribution.home / "app" / "README.md").read_bytes() == b"line\n"
     rows, _ = remote.search(target, "", 100)
     assert sorted(row[3] for row in rows) == ["README.md", "src", "src/main.py"]
@@ -158,7 +158,7 @@ def test_the_file_tools_work_there(distribution):
         assert "src/main.py:1:print(1)" in _remote.grep(fs, "print", None, None, "content", False)
         assert f"{project.path}/src/main.py" in _remote.glob(fs, "**/*.py", None)
         _remote.read(fs, "src/main.py", 1, 100)
-        assert _remote.edit(fs, "src/main.py", "print(1)", "print(2)", False).startswith("Edited ubuntu:")
+        assert use_tool(fs, "edit", file_path="src/main.py", old_string="print(1)", new_string="print(2)").startswith("Edited ubuntu:")
         assert (distribution.home / "app" / "src" / "main.py").read_bytes() == b"print(2)\n"
     finally:
         reset_worktree(token)
@@ -172,6 +172,7 @@ def test_a_file_there_keeps_its_encoding(distribution):
     from openprogram.host.machines.remote import RemoteFS
     from openprogram.interfaces.server.websocket_actions.files import remote
     from openprogram.programs.tools.files import _remote
+    from openprogram.state.store.document_history import DocumentHistoryError
     from openprogram.state.worktree.context import reset_worktree, set_worktree
 
     fs = RemoteFS(machines.get_machine("ubuntu"))
@@ -185,18 +186,18 @@ def test_a_file_there_keeps_its_encoding(distribution):
     token = set_worktree(project.path)
     try:
         assert "     1\t第一" in _remote.read(fs, "log.txt", 1, 10)
-        assert _remote.edit(fs, "log.txt", "second", "第二", False).startswith("Edited")
+        assert use_tool(fs, "edit", file_path="log.txt", old_string="second", new_string="第二").startswith("Edited")
         assert wide.read_bytes() == codecs.BOM_UTF16_LE + "第一\r\n第二\r\n".encode("utf-16-le")
 
         shown = _remote.read(fs, "old.py", 1, 10)
         assert "as it declares" in shown and "name = 'é'" in shown
-        assert "cannot be encoded" in _remote.edit(fs, "old.py", "é", "世", False)
-        done = _remote.apply_patch(fs, [("update", f"{project.path}/old.py", ["@@", "-name = 'é'", "+name = 'éé'"])])
+        assert "cannot be encoded" in use_tool(fs, "edit", file_path="old.py", old_string="é", new_string="世")
+        done = use_tool(fs, "apply_patch", f"*** Update File: {project.path}/old.py", "@@", "-name = 'é'", "+name = 'éé'")
         assert done.startswith("Updated")
         assert declared.read_bytes() == "# coding: latin-1\nname = 'éé'\n".encode("latin-1")
 
         assert "     1\tone" in _remote.read(fs, "marked.txt", 1, 10)
-        assert _remote.write(fs, "marked.txt", "二\n").startswith("Wrote")
+        assert use_tool(fs, "write", file_path="marked.txt", content="二\n").startswith("Wrote")
         assert marked.read_bytes() == codecs.BOM_UTF8 + "二\n".encode()
         assert "(binary" in _remote.read(fs, "bytes.txt", 1, 10)
     finally:
@@ -205,13 +206,15 @@ def test_a_file_there_keeps_its_encoding(distribution):
     there = remote.target(project.id)
     opened = remote.read_file(there, "log.txt")
     assert opened["content"] == "第一\r\n第二\r\n" and "binary" not in opened
-    assert remote.write_file(there, "log.txt", "三\n", opened["revision"])["ok"]
-    assert wide.read_bytes() == codecs.BOM_UTF16_LE + "三\n".encode("utf-16-le")
-    assert remote.write_file(there, "log.txt", "x", opened["revision"])["conflict"]
+    assert remote.replace(there, "log.txt", "三\n", opened["revision"])["ok"]
+    assert wide.read_bytes() == codecs.BOM_UTF16_LE + "三\r\n".encode("utf-16-le")
+    assert remote.replace(there, "log.txt", "x", opened["revision"])["conflict"]
     opened = remote.read_file(there, "old.py")
     assert opened["content"].endswith("name = 'éé'\n")
     assert opened["revision"] == hashlib.sha256(declared.read_bytes()).hexdigest()
-    assert "cannot be encoded" in remote.write_file(there, "old.py", "# coding: latin-1\n世", opened["revision"])["error"]
+    with pytest.raises(DocumentHistoryError, match="世") as refused:
+        remote.replace(there, "old.py", "# coding: latin-1\n世", opened["revision"])
+    assert refused.value.code == "NOT_STORABLE"
 
 
 def _git(folder: Path, *args: str) -> None:

@@ -78,9 +78,10 @@ test("a sub-agent read refused by the server is final; a failed read is asked ag
 });
 
 test("a document read: gone closes, a 4xx is final, a transfer failure is asked again", () => {
-  assert.equal(documentReadOutcome(new Error("Unable to read document (404).")), "gone");
-  assert.equal(documentReadOutcome(new Error("Unable to read document (403).")), "final");
-  assert.equal(documentReadOutcome(new Error("Unable to read document (502).")), "retry");
+  const answered = (status) => documentReadOutcome(Object.assign(new Error("Unable to read document"), { status }));
+  assert.equal(answered(404), "gone");
+  assert.equal(answered(403), "final");
+  assert.equal(answered(502), "retry");
   assert.equal(documentReadOutcome(new TypeError("Failed to fetch")), "retry");
   assert.equal(documentReadOutcome(new Error("The local document draft is unreadable. It has been retained.")), "final");
 });

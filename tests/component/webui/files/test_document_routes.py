@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import types
 import uuid
 
@@ -426,7 +427,7 @@ def test_authenticated_model_history_content_and_opaque_cursor(documents, monkey
             "project_id":"p1", "path":"model.docx", "recorded_root":str(root),
             "directory_identity":project.directory_identity, "location_revision":0})
         target.write_bytes(b"model\xff")
-        journal.commit_after_edit("turn",str(target))
+        journal.commit_after_edit("turn",str(target), after=target.read_bytes())
         DocumentHistory().register_model_turn("model-http","turn",session_store=sessions)
         assert put(client,"model.docx",b"model\xff",b"manual",close=True).status_code==200
         page=client.get("/api/documents/history",params={"project_id":"p1","path":"model.docx","limit":1}).json()
@@ -487,3 +488,57 @@ def test_instructions_the_owner_saves_take_effect(documents, monkeypatch):
     (root / "CLAUDE.md").write_bytes(b"Strange.")
     assert put(client, "CLAUDE.md", b"Strange.", b"Strange!").status_code == 200
     assert not folder_trust.allows(root / "CLAUDE.md")
+
+
+def test_an_edited_text_keeps_the_encoding_and_the_line_ends_of_its_file(documents):
+    client, root, _, _ = documents
+    text = "编码：gbk\r\n第二行\r\n"
+    pages = {
+        "declared.py": ("# coding: gbk\r\n" + text).encode("gbk"),
+        "marked.csv": b"\xef\xbb\xbf" + text.encode("utf-8"),
+        "wide.txt": b"\xff\xfe" + text.encode("utf-16-le"),
+        "plain.txt": text.encode("utf-8"),
+        "mixed.txt": "一\n二\r\n三\r\n".encode("utf-8"),
+    }
+    for name, raw in pages.items():
+        (root / name).write_bytes(raw)
+        where = {"project_id": "p1", "path": name}
+        assert client.get("/api/documents/content", params=where).content == raw
+        shown = client.get("/api/documents/content", params={**where, "text": "true"})
+        assert shown.headers["X-Document-Revision"] == digest(raw)
+        assert shown.headers["X-Document-Encoding"] == {"declared.py": "gbk", "wide.txt": "utf-16-le"}.get(name, "utf-8")
+        # A text field of a browser gives every line end as "\n".
+        edited = shown.content.decode("utf-8").replace("\r\n", "\n") + "新"
+        saved = client.put("/api/documents/content", params=where, content=edited.encode("utf-8"), headers={
+            "X-Baseline-Revision": digest(raw), "Idempotency-Key": name, "X-Document-Text": "true"})
+        assert saved.status_code == 200, saved.text
+        codec = {"declared.py": "gbk", "wide.txt": "utf-16-le"}.get(name, "utf-8")
+        assert (root / name).read_bytes() == raw + "新".encode(codec)
+        assert saved.json()["revision"] == digest(raw + "新".encode(codec))
+    version = history(client, "declared.py")[0]["version_id"]
+    earlier = client.get("/api/documents/history/content", params={
+        "project_id": "p1", "path": "declared.py", "version": version, "side": "before", "text": "true"})
+    assert earlier.content.decode("utf-8") == "# coding: gbk\r\n" + text
+
+    before = (root / "declared.py").read_bytes()
+    refused = client.put("/api/documents/content", params={"project_id": "p1", "path": "declared.py"},
+                         content="# coding: gbk\n😀".encode("utf-8"), headers={
+        "X-Baseline-Revision": digest(before), "Idempotency-Key": "lacking", "X-Document-Text": "true"})
+    assert refused.status_code == 422 and "😀 (U+1F600)" in refused.json()["message"]
+    assert (root / "declared.py").read_bytes() == before
+
+
+def test_a_file_with_a_second_hard_link_opens_and_a_save_names_the_reason(documents):
+    client, root, state, _ = documents
+    (root / "index.js").write_bytes(b"old")
+    os.link(root / "index.js", root / "store.js")
+    shown = client.get("/api/documents/content", params={"project_id": "p1", "path": "index.js", "text": "true"})
+    assert (shown.status_code, shown.content) == (200, b"old")
+    refused = put(client, "index.js", b"old", b"new")
+    assert refused.status_code == 422 and "hard link" in refused.json()["message"]
+    assert (root / "index.js").read_bytes() == (root / "store.js").read_bytes() == b"old"
+    assert not list(state.rglob("intent.json")) and not history(client, "index.js")
+    assert put(client, "index.js", b"other", b"new").status_code == 409
+
+    (root / "store.js").unlink()
+    assert put(client, "index.js", b"old", b"new").status_code == 200

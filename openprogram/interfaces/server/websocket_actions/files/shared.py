@@ -23,12 +23,6 @@ Wire format::
           "data": {"project_id", "path", "content"?, "size", "mtime", "revision"?,
                    "truncated"?, "binary"?, "too_large"?, "error"?}}
 
-    in:  {"action": "project_file_write", "project_id": "...",
-          "path": "src/x.py", "content": "...", "expected_mtime"?: 123.4}
-    out: {"type": "project_file_write_result",
-          "data": {"project_id", "path", "ok"?, "mtime"?, "revision"?,
-                   "conflict"?: true, "error"?}}
-
     in:  {"action": "project_file_create", "project_id": "...",
           "path": "src/new.py", "kind": "file"|"dir"}
     out: {"type": "project_file_create_result",
@@ -68,11 +62,6 @@ included. Reads are capped at 1 MB (beyond → no content,
 ``too_large``) and binary files (NUL byte in the first 8 KiB) return
 ``binary`` instead of content.
 
-Writes are text-only (utf-8), capped at 5 MB, require the parent
-directory to exist (no mkdir), and — when ``expected_mtime`` is given —
-refuse with ``conflict`` if the on-disk mtime differs (or the file is
-gone), so the UI can offer a reload instead of clobbering.
-
 Every path — including the HTTP ``/files/raw`` route in server.py —
 goes through :func:`_resolve`, which rejects unknown projects, any
 absolute ``path`` (even one pointing inside the root), any path
@@ -104,10 +93,6 @@ def _open(path, *args, **kwargs):
 
 # Hard cap on a single text read — the panel shows sources, not dumps.
 _READ_MAX_BYTES = 1_000_000  # 1 MB
-_BINARY_SNIFF_BYTES = 8192
-# Writes come from the in-browser editor; 5 MB is far past any file a
-# human edits in a textarea.
-_WRITE_MAX_BYTES = 5_000_000  # 5 MB
 _IDENTITY_DIGEST_MAX_BYTES = 256 * 1024
 # Editable text reads are capped at 1 MB; their baseline digest must cover
 # the same range. Mutation witnesses stay separately bounded below.
@@ -286,18 +271,7 @@ def _identity_matches(actual: dict, expected: dict) -> bool:
 def _mutation_states(project_id: str, action: str, payload: dict) -> tuple[dict, dict]:
     path = str(payload.get("path") or "")
     before = {"path": path, "source": _identity(project_id, path)}
-    if action == "project_file_write":
-        digest = payload.get("content_sha256")
-        if not isinstance(digest, str):
-            raw = str(payload.get("content") or "").encode("utf-8")
-            digest = hashlib.sha256(raw).hexdigest()
-        after = {"path": path, "target": {
-            "exists": True, "kind": "file", "digest": digest,
-        }}
-        byte_length = payload.get("content_byte_length")
-        if isinstance(byte_length, int) and byte_length >= 0:
-            after["target"]["size"] = byte_length
-    elif action == "project_file_create":
+    if action == "project_file_create":
         kind = payload.get("kind")
         after = {"path": path, "target": {"exists": True, "kind": kind,
                                                "digest": hashlib.sha256(b"").hexdigest()
@@ -327,19 +301,12 @@ def _canonical_mutation_payload(payload: dict) -> dict:
         if isinstance(value, str):
             normalized = posixpath.normpath(value.replace("\\", "/"))
             canonical[field] = "" if normalized == "." else normalized
-    if isinstance(canonical.get("content"), str):
-        raw = canonical.pop("content").encode("utf-8")
-        canonical["content_sha256"] = hashlib.sha256(raw).hexdigest()
-        canonical["content_byte_length"] = len(raw)
     return canonical
 
 
 def _mutation_state_matches(project_id: str, action: str, payload: dict,
                             state: dict, *, after: bool) -> bool:
     path = str(payload.get("path") or "")
-    if action == "project_file_write":
-        actual = _identity(project_id, path)
-        return _identity_matches(actual, state.get("target", {})) if after else _identity_matches(actual, state.get("source", {}))
     if action == "project_file_create":
         actual = _identity(project_id, path)
         return _identity_matches(actual, state.get("target", {})) if after else not actual.get("exists")
