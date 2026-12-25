@@ -129,6 +129,21 @@ def test_a_folder_that_is_looked_at_tells_what_was_made_changed_and_removed(proj
         assert listener.wait(0) == set()
 
 
+@pytest.mark.parametrize("looked_at", (False, True))
+def test_a_shown_folder_that_goes_tells_its_own_key_and_that_of_the_file_open_in_it(project, monkeypatch, looked_at):
+    monkeypatch.setattr(file_events, "_WATCH_HOLDS_FOLDERS", looked_at)
+    docs, file = _shown("docs"), f"{file_changes.TOPIC}:{file_changes.follow(project / 'docs' / 'a.txt')}"
+    notices = Notices()
+    notices.hub.set(file_events._watched, more=True)
+    with changes.listen(file_changes.TOPIC) as listener:
+        notices.after(5)
+        listener.wait(0)
+        (project / "docs").rename(project / "away")
+        notices.tell(*{entry.path for entry in file_events._watched})
+        notices.after(5)
+        assert listener.wait(0) == {docs, file}
+
+
 def test_only_the_newest_folders_stay_followed(project, monkeypatch):
     monkeypatch.setattr(file_changes, "LIMIT", 1)
     _shown("docs")

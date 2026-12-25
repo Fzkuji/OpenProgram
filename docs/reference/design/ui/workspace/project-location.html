@@ -59,7 +59,7 @@
 <tr><th scope="row">Opening a subfolder</th><td>A folder with no token, whose nearest token ancestor belongs to a project missing from its recorded place, moves that project to the ancestor (<code translate="no">reattach_enclosing_project</code>). Home and its ancestors are never read.</td></tr>
 <tr><th scope="row">Sibling moves</th><td>When one project is found, other missing projects under the same old parent are tried under the new parent, and outer parents while names agree (<code translate="no">follow_sibling_moves</code>). Only where a project's own token is found: one Locate repairs a moved directory.</td></tr>
 <tr><th scope="row">Where repair is offered</th><td>Project menu, Projects page and file tree, from <code translate="no">lib/projects/project-location.ts</code>. Identity differs at the recorded path, or a legacy record cannot be verified (a cloud-synced folder can change inode): one click confirms after showing the path. Locate opens the picker.</td></tr>
-<tr><th scope="row">File tree refresh</th><td>Open folders re-list when the window regains focus, at most every 3 seconds, no size recount, through the same location check.</td></tr>
+<tr><th scope="row">File tree refresh</th><td>Open folders re-list when they <a href="../../runtime/reliability/change-notification.html#files">change</a>, and when the window regains focus, at most every 3 seconds, no size recount, through the same location check.</td></tr>
 </tbody>
 </table>
 

@@ -117,7 +117,8 @@ class Watched:
     topic: str
     recursive: bool = False
     names: frozenset[str] | None = None
-    key: Callable[[Path], str | None] | None = None
+    #: What is told of a change: the key of its path, or this one whatever changed.
+    key: Callable[[Path], str | None] | str | None = None
     #: The files whose state tells a change from a mere read, and that state when last told.
     contents: tuple[Path, ...] = ()
     skip: Callable[[str], bool] | None = None
@@ -157,9 +158,14 @@ class Watched:
             if self.holders <= 0:
                 _forget(lambda entry: entry is self)
 
-    def key_of(self, path: str | None) -> str:
-        """The key told for ``path``; "" is everything."""
-        return (self.key(Path(path)) or "") if self.key is not None and path is not None else ""
+    def keys_of(self, path: str | None) -> set[str]:
+        """The keys told for ``path``, None for all that is watched here; "" is everything."""
+        if isinstance(self.key, str):
+            return {self.key}
+        paths = [path] if path is not None else [os.path.join(self.path, name) for name in self.names or ()]
+        if self.key is None or not paths or path is None and self.recursive:
+            return {""}
+        return {self.key(Path(each)) or "" for each in paths}
 
     def knows(self, path: str) -> bool:
         """Whether the change of ``path`` that a look found was told already: whoever was told
@@ -167,7 +173,7 @@ class Watched:
         time they were given by a copy says nothing."""
         if self.compared:
             return False
-        told = max(self.told.get("", 0.0), self.told.get(self.key_of(path), 0.0))
+        told = max(self.told.get(key, 0.0) for key in {"", *self.keys_of(path)})
         try:
             return bool(told) and _changed_at(os.stat(filesystem_path(path))) <= told
         except OSError:  # gone: no time says when
@@ -424,16 +430,16 @@ class Hub:
     def _hit(self, entry: Watched, path: str | None, now: float, *, found: bool = False) -> None:
         """Tell of ``path``, or of anything there; at once when it was ``found`` by a look,
         which comes with all that changed since the last one."""
-        key = entry.key_of(path)
+        told = entry.keys_of(path)
         if len(entry.told) >= KEYS_LIMIT:
             entry.told.clear()  # what a look finds is then told again
-        entry.told[key] = time.time()
+        entry.told.update(dict.fromkeys(told, time.time()))
         if not entry.moved():
             return
         due = now if found else now + entry.gather
         kind = entry.topic, entry.gather
         at, keys = self._pending.setdefault(kind, (due, set()))
-        keys.add(key)
+        keys.update(told)
         if len(keys) > KEYS_LIMIT:
             keys.add("")
         if due < at:
@@ -660,7 +666,7 @@ if hasattr(os, "register_at_fork"):
 
 def watch(path: str | os.PathLike, topic: str, *, recursive: bool = False,
           names: Iterable[str] | None = None,
-          key: Callable[[Path], str | None] | None = None,
+          key: Callable[[Path], str | None] | str | None = None,
           contents: Iterable[str | os.PathLike] = (),
           skip: Callable[[str], bool] | None = None,
           gather: float = GATHER_SECONDS, movable: bool = False) -> Watched:
@@ -671,7 +677,8 @@ def watch(path: str | os.PathLike, topic: str, *, recursive: bool = False,
     those names (a file is watched by its directory and its name, so a file
     replaced by a rename is still seen), ``skip`` leaves out paths and, with a
     folder, all below it. ``key`` turns a changed path into the key signalled
-    with the topic; a signal without keys means that anything may have changed.
+    with the topic, or is that key for every change; a signal without keys means
+    that anything may have changed.
     With ``contents``, a notice signals only when the state of those files moved
     (:func:`watch_database`). ``gather`` is how long changes are collected.
     ``movable`` is for a folder of the user's own, or one inside a folder that is

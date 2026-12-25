@@ -637,8 +637,8 @@ export function DocumentWindow({ projectId, path, sessionId, readOnly = false, s
   async function saveAsUtf8() {
     if (unknownEncoding && (await currentBytes?.text())?.includes("\ufffd") && !(await confirmAction({
       title: text("Save without the characters that cannot be read?", "保存并丢失无法读取的字符？"),
-      description: text("The characters shown as \ufffd are stored as \ufffd and are lost. If you know the encoding of the file, choose it under Read as first.",
-        "显示为 \ufffd 的字符将存储为 \ufffd，原内容会丢失。如果知道文件的编码，请先在“读取编码”中选择。"),
+      description: text("The characters shown as \ufffd are stored as \ufffd and are lost.", "显示为 \ufffd 的字符将存储为 \ufffd，原内容会丢失。")
+        + (state.snapshot?.fits?.length ? text(" If another encoding shows them correctly, choose it in the notice first.", "如果有编码能正确显示它们，请先在提示栏中选择该编码。") : ""),
       confirmLabel: text("Save as UTF-8", "保存为 UTF-8"),
       destructive: true,
     }))) return;

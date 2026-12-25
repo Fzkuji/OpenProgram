@@ -84,7 +84,7 @@ def follow_folder(folder: str | PurePath) -> str:
         if key in _shown:
             _shown.move_to_end(key)
             return key
-        _shown[key] = changes.watch(real, TOPIC, key=lambda _changed: key, gather=FOLDER_GATHER_SECONDS, movable=True)
+        _shown[key] = changes.watch(real, TOPIC, key=key, gather=FOLDER_GATHER_SECONDS, movable=True)
         while len(_shown) > LIMIT:
             _shown.popitem(last=False)[1].close()
     return key

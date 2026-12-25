@@ -279,7 +279,7 @@
 <table class="stack fixed">
 <thead><tr><th scope="col">谁通知</th><th scope="col">通知什么</th></tr></thead>
 <tbody>
-<tr><th scope="row">对显示着的文件夹的监视（<code translate="no">follow_folder</code>）</th><td>它的条目，不含子文件夹里的条目，不论本机哪个程序写入。改动攒 2 秒，所以一直有写入的文件夹最多每 2 秒列一次</td></tr>
+<tr><th scope="row">对显示着的文件夹的监视（<code translate="no">follow_folder</code>）</th><td>它的条目，不含子文件夹里的条目，不论本机哪个程序写入。改动攒 2 秒，所以一直有写入的文件夹最多每 2 秒列一次。文件夹本身被移动或删除时，只通知它的键</td></tr>
 <tr><th scope="row">对打开着的文件的监视（<code translate="no">follow</code>）</th><td>按名字跟文件夹里的这个文件。程序一直开着日志时，Windows 在文件夹的条目里保留旧的大小，只有文件本身有新的大小</td></tr>
 <tr><th scope="row">窗口自己的写入（<code translate="no">files_written</code>）</th><td>保存、恢复的版本、上传、重命名、复制或删除，不等监视，本机和机器上都一样。上级和下级文件夹留存的大小同时作废。上传可能新建文件夹，所以通知文件上面的每一级文件夹</td></tr>
 <tr><th scope="row">工具在机器上写的内容（<code translate="no">RemoteFS</code>）</th><td>这个文件和它的文件夹；文件夹是为它新建的，就通知上面的每一级。这里没有什么监视机器上的文件：那里的程序或命令写入的内容，要等窗口再读时才看到</td></tr>

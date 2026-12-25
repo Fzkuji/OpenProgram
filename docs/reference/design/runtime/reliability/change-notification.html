@@ -279,7 +279,7 @@
 <table class="stack fixed">
 <thead><tr><th scope="col">Who tells</th><th scope="col">What</th></tr></thead>
 <tbody>
-<tr><th scope="row">The watch of a shown folder (<code translate="no">follow_folder</code>)</th><td>Its entries, not those of its subfolders, whichever program on this computer writes. Changes are gathered for 2 s, so a folder that is written all the time is listed at most that often</td></tr>
+<tr><th scope="row">The watch of a shown folder (<code translate="no">follow_folder</code>)</th><td>Its entries, not those of its subfolders, whichever program on this computer writes. Changes are gathered for 2 s, so a folder that is written all the time is listed at most that often. When the folder itself is moved or removed, its key alone is told</td></tr>
 <tr><th scope="row">The watch of an open file (<code translate="no">follow</code>)</th><td>The file by its name in its folder. While a program holds a log open, Windows keeps the old size in the folder's entry, and only the file itself has the new one</td></tr>
 <tr><th scope="row">The window's own writes (<code translate="no">files_written</code>)</th><td>A save, a restored version, an upload, a rename, a copy or a deletion, without waiting for the watch, on this computer and on a machine. The sizes kept of the folders above and below are dropped with it. An upload can make folders, so it tells every folder above the file</td></tr>
 <tr><th scope="row">What a tool writes on a machine (<code translate="no">RemoteFS</code>)</th><td>The file and its folder; when the folder was made for it, every folder above as well. Nothing here watches a machine's files: a program or a command that writes there is seen when the window reads again</td></tr>
