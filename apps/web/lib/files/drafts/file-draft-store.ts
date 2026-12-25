@@ -1,4 +1,4 @@
-import { translateText } from "@/lib/i18n";
+import { translateText as text } from "@/lib/i18n";
 import { documentIdentityKey, TEXT_TYPE } from "../document/document-types.ts";
 import { reportDraftPersistenceError } from "./file-state-shared.ts";
 
@@ -129,7 +129,7 @@ function openFileDraftDatabase(): Promise<IDBDatabase> {
     };
     request.onblocked = () => {
       rejected = true;
-      reject(new Error("Local draft storage is blocked by another window. Close that window and retry."));
+      reject(new Error(text("Local draft storage is blocked by another window. Close that window and retry.", "本地草稿存储被另一个窗口占用。请关闭该窗口后重试。")));
     };
     request.onerror = () => reject(request.error ?? new Error("Unable to open local drafts"));
     request.onsuccess = () => {
@@ -139,7 +139,7 @@ function openFileDraftDatabase(): Promise<IDBDatabase> {
       resolve(db);
     };
   }).then(async (db) => {
-    await moveEarlierDrafts(db).catch(() => reportDraftPersistenceError(translateText(
+    await moveEarlierDrafts(db).catch(() => reportDraftPersistenceError(text(
       "Unsaved changes of an earlier version could not be moved. They are kept, and the next start tries again.",
       "无法移动旧版本中未保存的更改。这些更改已保留，下次启动时会重试。")));
     return db;
@@ -175,7 +175,7 @@ export class IndexedDbDocumentDraftStore {
   async put(record: DocumentDraftRecord): Promise<number> {
     if (record.latestDraft.size > IndexedDbDocumentDraftStore.maxBytes ||
         (record.pending?.bytes.size ?? 0) > IndexedDbDocumentDraftStore.maxBytes)
-      throw new DraftStoreQuotaError("The local draft is larger than 64 MiB.");
+      throw new DraftStoreQuotaError(text("The local draft is larger than 64 MiB.", "本地草稿超过 64 MiB。"));
     const db = await openFileDraftDatabase();
     return new Promise<number>((resolve, reject) => {
       const tx = db.transaction(["document_drafts", "document_draft_metadata"], "readwrite");
@@ -186,7 +186,7 @@ export class IndexedDbDocumentDraftStore {
         const entries = query.result as DocumentDraftMetadata[];
         const previous = entries.find((entry) => entry.key === record.key);
         if ((previous?.storageVersion ?? 0) !== (record.storageVersion ?? 0)) {
-          failure = new Error("Another window changed this document draft. Export your changes before resolving it.");
+          failure = new Error(text("Another window changed this document draft. Export your changes before resolving it.", "另一个窗口更改了此文件的草稿。请先导出你的修改，再处理。"));
           tx.abort(); return;
         }
         const total = entries.reduce((sum, entry) => sum + (entry.key === record.key ? 0 : entry.bytes), draftBytes(record));
@@ -217,14 +217,14 @@ export class IndexedDbDocumentDraftStore {
       };
       tx.oncomplete = () => resolve();
       tx.onerror = tx.onabort = () => reject(mismatch
-        ? new Error("Another window changed this draft; it was retained.")
+        ? new Error(text("Another window changed this draft; it was retained.", "另一个窗口更改了此草稿，草稿已保留。"))
         : tx.error ?? new Error("Unable to remove local draft"));
     });
   }
 }
 
 class DraftStoreQuotaError extends Error {
-  constructor(message = "The local dirty-draft quota is full.") {
+  constructor(message = text("There is no room for more unsaved changes. Save or discard those of other files first.", "未保存的修改已达存储上限。请先保存或丢弃其他文件的修改。")) {
     super(message);
     this.name = "QuotaExceededError";
   }

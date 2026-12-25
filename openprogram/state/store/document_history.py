@@ -367,7 +367,8 @@ class DocumentHistory:
                 except UnwritableText as exc:
                     raise DocumentHistoryError(str(exc), "NOT_STORABLE") from exc
                 if len(content) > MAX_BYTES:
-                    raise DocumentHistoryError("content exceeds 64 MiB", "PAYLOAD_TOO_LARGE")
+                    raise DocumentHistoryError(tr("In its encoding this text is larger than 64 MiB.",
+                                                  "按文件的编码存储时，此文本超过 64 MiB。"), "NOT_STORABLE")
             previous = db.execute("SELECT * FROM groups WHERE project_id=? AND path=? ORDER BY sequence DESC LIMIT 1",
                                   (project_id, relative)).fetchone()
             now = time.time()

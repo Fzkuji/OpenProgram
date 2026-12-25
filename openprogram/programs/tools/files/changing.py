@@ -120,10 +120,10 @@ class ThisComputer:
         """Prepare the undo of the change; what :meth:`take_back` gets as ``attempt``."""
         return checkpoint_before_edit(change.path)
 
-    def take_back(self, change: Change, attempt: tuple | None, error: str, changed: bool) -> None:
-        """The change was not made, and its undo is as it was before :meth:`prepare`. With ``changed``
-        the file was written and could not be put back: its undo stays, marked as unfinished."""
-        checkpoint_abort_edit(change.path, error, unwritten=None if changed else attempt)
+    def take_back(self, change: Change, attempt: tuple | None, error: str) -> None:
+        """The change was not made, and its undo is as it was before :meth:`prepare`. Without ``attempt``
+        nobody knows what the file holds, and its undo stays, marked as unfinished."""
+        checkpoint_abort_edit(change.path, error, unwritten=attempt)
 
     def write(self, change: Change) -> None:
         """Make the change while the file holds ``change.before``."""
@@ -186,7 +186,7 @@ def carry_out(place, changes: list[Change]) -> str:
     except Exception as exc:
         failed = changes[len(made)]
         left = _put_back(place, made)
-        _take_back(place, prepared, str(exc), [*left, failed.path] if isinstance(exc, PartlyWritten) else left)
+        _take_back(place, prepared, str(exc), left, failed.path if isinstance(exc, PartlyWritten) else "")
         rest = "".join(f"\n{place.shown(path)} was changed and could not be put back." for path in left)
         raise Refused(f"Error writing {place.shown(failed.path)}: {type(exc).__name__}: {exc}{rest}") from exc
     return _record(place, changes)
@@ -206,9 +206,18 @@ def _prepare(place, changes: list[Change]) -> list[tuple[Change, tuple | None]]:
     return prepared
 
 
-def _take_back(place, prepared: list[tuple[Change, tuple | None]], error: str, changed: Collection[str] = ()) -> None:
+def _take_back(place, prepared: list[tuple[Change, tuple | None]], error: str,
+               left: Collection[str] = (), partly: str = "") -> None:
+    """Take back the undo of changes that were not made. A file ``left`` with its change is recorded with it."""
     for change, attempt in reversed(prepared):
-        place.take_back(change, attempt, error, change.path in changed)
+        try:
+            if change.path in left:
+                place.record(change)
+            else:
+                place.take_back(change, None if change.path == partly else attempt, error)
+        except Exception:
+            # Its entry stays prepared, which counts as unfinished.
+            _log.warning("the undo of %s was not brought up to date", change.path, exc_info=True)
 
 
 def _reverse(change: Change) -> Change:

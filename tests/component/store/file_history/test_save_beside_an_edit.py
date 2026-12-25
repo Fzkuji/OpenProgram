@@ -185,3 +185,24 @@ def test_a_section_goes_on_from_what_the_ones_before_it_leave(turn, notes, tmp_p
         "Updated", "Updated", "Moved", "Updated", "Added", "Added", "Deleted"], answer
     assert (notes.read_bytes(), moved.read_bytes(), back.exists()) == (b"new\n", b"a = 3\nb = 3\n", False)
     assert sorted(os.path.basename(row["path"]) for row in turn.list_mutations(TURN)) == ["moved.txt", "notes.txt"]
+
+
+def test_a_file_that_could_not_be_put_back_can_be_undone(turn, notes, tmp_path, monkeypatch):
+    other = tmp_path / "other.txt"
+    other.write_bytes(b"x\n")
+    _call(read, file_path=str(other))
+    write_checked, written = changing.write_checked, []
+
+    def in_use(*arguments):
+        if written:
+            raise PermissionError("in use")
+        write_checked(*arguments)
+        written.append(arguments)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(changing, "write_checked", in_use)
+        answer = _patch(f"*** Update File: {notes}\n@@\n-a = 1\n+a = 2\n{LAST['update'](other)}")
+    assert f"{notes} was changed and could not be put back" in answer
+    assert [row["path"] for row in turn.list_mutations(TURN)] == [str(notes)]
+    assert turn.apply_history_operation(TURN, "revert", idempotency_key="undo")["status"] == "committed"
+    assert (notes.read_bytes(), other.read_bytes()) == (b"a = 1\nb = 1\n", b"x\n")

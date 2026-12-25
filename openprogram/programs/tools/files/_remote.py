@@ -238,10 +238,8 @@ class OnMachine:
     def prepare(self, change: Change) -> None:
         checkpoint_before_mesh_edit(self._uri(change.path), change.before)
 
-    def take_back(self, change: Change, _attempt: None, _error: str, changed: bool) -> None:
-        # Preparing left nothing in the journal; a file that keeps the change is recorded with it.
-        if changed:
-            self.record(change)
+    def take_back(self, _change: Change, _attempt: None, _error: str) -> None:
+        """Preparing left nothing in the journal."""
 
     def write(self, change: Change) -> None:
         if change.after is None:
@@ -690,8 +688,7 @@ class OnPairedComputer(OnMachine):
             get_mesh_continuity_hub().release_resource_lease(
                 _lease_project_id(target), target.rel_path, holder, fencing_token=token)
 
-    def take_back(self, change: Change, attempt: None, error: str, changed: bool) -> None:
-        super().take_back(change, attempt, error, changed)
+    def take_back(self, change: Change, _attempt: None, _error: str) -> None:
         self._release(change.path)
 
     def write(self, change: Change) -> None:
