@@ -93,7 +93,22 @@ def test_a_busy_conversation_gets_the_notice_after_its_turn(store, runtime):
     assert len(runtime.admitted) == 1
 
 
-def test_the_notice_turn_reuses_the_last_chat_request(store, runtime):
+def test_the_notice_continues_the_last_turn_of_the_conversation_itself(store, runtime):
+    """Not a check-in beside it, and not with what that turn alone was asked."""
+    asked = {
+        "check-in": {"user_text": "look around", "source": "web", "background": True, "speaker_id": "runtime/always_on"},
+        "typed": {"user_text": "/task build it", "source": "web", "speaker_id": "owner", "model_override": "openai/m",
+                  "slash_action": "spawn", "restart_resume": True, "application_note": "a note"},
+    }
+    runtime.executions.list_for_session = lambda _sid: [SimpleNamespace(execution_id=name) for name in asked]
+    runtime.executions.get_agent_turn_input = lambda name: {"kind": "chat", "request": asked[name]}
+    notices.deliver(_exited(store), store)
+    request = runtime.admitted[0]["payload"]["request"]
+    assert (request["speaker_id"], request["model_override"]) == ("owner", "openai/m")
+    assert not {"slash_action", "restart_resume", "application_note", "background"} & set(request)
+
+
+def test_the_notice_turn_continues_the_last_chat_turn(store, runtime):
     record = _exited(store)
     notices.sweep(store)
     (call,) = runtime.admitted

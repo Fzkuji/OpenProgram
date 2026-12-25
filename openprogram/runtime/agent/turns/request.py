@@ -264,8 +264,8 @@ class TurnRequest:
     # The turn that goes on by itself after a usage limit reset
     # (``conversation/limit_continuation.py``): ``{"message_id", "count"}``,
     # the continuation's own user message and how many ran in a row. It
-    # counts only while ``message_id`` is this turn's: a later turn may be
-    # admitted from a copy of this request.
+    # counts only while ``message_id`` is this turn's: a turn that
+    # version 1.16.1 stored can have the mark of the turn before it.
     limit_continuation: Optional[dict[str, Any]] = None
     # What Auto chose for this message, while the turn runs
     # (``session_model.settle_auto_model``): ``{"tier", "why", "backups"}``.
@@ -294,6 +294,34 @@ class TurnRequest:
             structured_output_mode=self.structured_output_mode,
             structured_output_attempt=self.structured_output_attempt,
         )
+
+
+#: What a turn that continues another has from it: the conversation and branch,
+#: who runs and with what settings and permissions, whose work it is, and
+#: where its answer goes. Every other field belongs to one turn.
+INHERITED_FIELDS = frozenset({
+    "session_id", "branch_id", "advance_head", "side_branch", "background",
+    "owns_conversation_effects", "scheduled_task",
+    "agent_id", "profile_snapshot", "model_override", "thinking_effort", "service_tier",
+    "tools_override", "response_format", "render_range", "additional_working_dirs", "turn_settings",
+    "permission_mode", "permission_rules", "sandbox_enabled", "sandbox_config_frozen",
+    "memory_policy_override", "memory_policy_snapshot",
+    "speaker_kind", "speaker_id", "speaker_display", "principal_id", "authority_tier", "interaction",
+    "automation", "detached", "message_origin", "spawned_from_session",
+    "source", "peer_display", "peer_id", "peer_kind", "channel_origin",
+})
+
+
+def following_request(request: dict[str, Any], **own: Any) -> dict[str, Any]:
+    """The stored request of a turn that continues the one stored as ``request``.
+
+    It has :data:`INHERITED_FIELDS` from that turn and ``own`` for itself; a
+    field in neither is left out and has its default."""
+    result = {name: value for name, value in request.items() if name in INHERITED_FIELDS}
+    if (settings := result.get("turn_settings")) and "model_changed_from" in settings:
+        # The turn that ran after the change has told of it.
+        result["turn_settings"] = {key: value for key, value in settings.items() if key != "model_changed_from"}
+    return {**result, **own}
 
 
 def owns_conversation_effects(request: Any) -> bool:
@@ -376,4 +404,5 @@ __all__ = [
     "PermissionMode", "INHERIT_PARENT", "TurnOutcome", "TurnRequest", "slash_action_of",
     "current_turn_request", "set_turn_request", "get_turn_request",
     "reset_turn_request", "inner_turn_request", "owns_conversation_effects",
+    "INHERITED_FIELDS", "following_request",
 ]

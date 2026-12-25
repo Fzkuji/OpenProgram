@@ -4,8 +4,8 @@ As in Claude Code, a background command that exits on its own starts a turn
 in its conversation saying so, unless a ``bash`` or ``write_stdin`` reply has
 already shown the agent that exit. A conversation that is mid-turn gets the
 notice once that turn ends, and the notice turn has the conversation's
-branch while it runs. The notice turn reuses the conversation's last
-chat request, so it has exactly the permissions the user last gave it.
+branch while it runs. The notice turn continues the conversation's last
+chat turn, so it has exactly the permissions the user last gave it.
 A running Goal has no gap between its turns, so its next turn carries the
 notices instead (:func:`claim_for_turn`).
 
@@ -170,11 +170,16 @@ def release_claim(ids: list[str], processes: ProcessStore | None = None) -> None
 
 
 def _latest_chat(executions, store):
+    """The conversation's last chat turn; one that ran beside it (a check-in,
+    a scheduled run) only where it has no other."""
+    beside = (None, None)
     for execution in executions:  # newest first
         payload = store.get_agent_turn_input(execution.execution_id)
         if payload and payload.get("kind") == "chat":
-            return execution, payload
-    return None, None
+            if not payload["request"].get("background"):
+                return execution, payload
+            beside = beside if beside[0] else (execution, payload)
+    return beside
 
 
 def _branch_of_last_reply(session_id: str, branch_id: str | None, source) -> str | None:
@@ -194,7 +199,7 @@ def _branch_of_last_reply(session_id: str, branch_id: str | None, source) -> str
 
 
 def _delivery_target(record: dict, processes: ProcessStore, store):
-    """The chat request and input a notice's turn copies; ``None`` when nobody is to be told."""
+    """The chat request and input a notice's turn continues; ``None`` when nobody is to be told."""
     execution, payload = _latest_chat(store.list_for_session(record["session_id"]), store)
     source = store.get_execution_input(execution.execution_id) if execution else None
     if source is None or _is_cancelled_execution(execution) or _owner_cancelled(record, store):
@@ -224,8 +229,8 @@ def admit_notice(
     text: Callable[[], str], admitted: Callable[[], Any],
     attachments: Callable[[], list[dict]] | None = None,
 ) -> bool:
-    """Start a turn of the runtime's own in ``session_id`` with the settings of
-    its last chat request; False while the conversation cannot take one.
+    """Start a turn of the runtime's own in ``session_id`` that continues its
+    last chat turn; False while the conversation cannot take one.
 
     ``target`` answers as :func:`_delivery_target` and is asked again once the
     branch is taken. ``admitted`` records that the notice is told; when it raises,
@@ -236,6 +241,7 @@ def admit_notice(
     running, a Stop names the turn, and a Goal's next turn waits for it
     instead of running beside it.
     """
+    from openprogram.runtime.agent.turns.request import following_request
     from openprogram.runtime.conversation.production_driver import CanonicalAgentAdapter
     from openprogram.runtime.conversation.run_control import is_worker_stopping
     from openprogram.runtime.conversation.turn_admission.start_turn import start_turn
@@ -250,22 +256,17 @@ def admit_notice(
     if found is None:
         return True
     payload, source = found
-    branch_id = _branch_of_last_reply(session_id, payload["request"].get("branch_id"), source)
+    last = payload["request"]
+    branch_id = _branch_of_last_reply(session_id, last.get("branch_id"), source)
     if branch_holder.taken(store, session_id, branch_id):
         return False
     message_id = store.admission_execution_id(session_id, key) + "_user"
-    request = dict(payload["request"])
-    request.update(automation=inherited_automation(SimpleNamespace(**request)),
-                   detached=detached_from_window(SimpleNamespace(**request)),
-                   user_text=text(),
-                   source=source_name, user_msg_id=message_id, user_already_persisted=False,
-                   history_override=None, attachments=(attachments() if attachments else None) or None,
-                   spawn_caller=None,
-                   goal_context=None, goal_trigger=False, goal_verification=None,
-                   goal_previous_execution=None, surface_context=None)
-    request.pop("branch_from", None)
-    if branch_id:
-        request["branch_id"] = branch_id
+    request = following_request(
+        last, user_text=text(), source=source_name, user_msg_id=message_id, branch_id=branch_id,
+        automation=inherited_automation(SimpleNamespace(**last)),
+        detached=detached_from_window(SimpleNamespace(**last)),
+        attachments=(attachments() if attachments else None) or None,
+    )
     try:
         # Never waits: a busy or locked conversation gets the notice at the next sweep.
         claim = branch_holder.take(session_id, branch_id, owner=message_id, at_once=True)
