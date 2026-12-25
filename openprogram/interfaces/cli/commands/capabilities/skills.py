@@ -4,6 +4,8 @@ from __future__ import annotations
 import os
 import sys
 
+from openprogram.host._platform.language import tr
+
 
 # ---------------------------------------------------------------------------
 # Registry-driven verbs: search / install / update / remove
@@ -36,7 +38,7 @@ def _cmd_skills_search(query: str, source: str | None = None, limit: int = 20) -
         entries = browse(url)[:limit]
 
     if not entries:
-        print("(no matches)")
+        print(tr("(no matches)", "（没有匹配项）"))
         return 0
     for e in entries:
         name = e["name"]
@@ -71,9 +73,9 @@ def _cmd_skills_install(spec: str, source: str | None = None) -> int:
         src = "clawhub://"
     result = install_one(src, name)
     if result is None:
-        print(f"Error: {name} not found in {src}", file=sys.stderr)
+        print(tr(f"Error: {name} not found in {src}", f"错误：{src} 中没有 {name}"), file=sys.stderr)
         return 1
-    print(f"Installed: {result}")
+    print(tr(f"Installed: {result}", f"已安装：{result}"))
     return 0
 
 
@@ -89,7 +91,7 @@ def _cmd_skills_update(all_flag: bool, name: str | None) -> int:
     from openprogram.interfaces.server.routes.catalog.skills import _load_discovery_sources, DEFAULT_DISCOVERY_SUGGESTIONS
 
     if not all_flag and not name:
-        print("Error: pass --all or a skill name", file=sys.stderr)
+        print(tr("Error: pass --all or a skill name", "错误：请提供 --all 或技能名称"), file=sys.stderr)
         return 2
 
     if name and not all_flag:
@@ -97,7 +99,7 @@ def _cmd_skills_update(all_flag: bool, name: str | None) -> int:
         # prefix (the namespace) then install_one re-pulls.
         installed = next((s for s in list_skills() if s.name == name), None)
         if installed is None:
-            print(f"Error: skill not installed: {name}", file=sys.stderr)
+            print(tr(f"Error: skill not installed: {name}", f"错误：没有安装技能 {name}"), file=sys.stderr)
             return 1
         namespace = installed.path_segments[0] if "/" in installed.name else None
         # Find the source whose slug matches this namespace.
@@ -109,11 +111,11 @@ def _cmd_skills_update(all_flag: bool, name: str | None) -> int:
             try:
                 r = install_one(src, short)
                 if r:
-                    print(f"Updated: {r}")
+                    print(tr(f"Updated: {r}", f"已更新：{r}"))
                     return 0
             except Exception:
                 continue
-        print(f"Error: could not resolve upstream for {name}", file=sys.stderr)
+        print(tr(f"Error: could not resolve upstream for {name}", f"错误：找不到 {name} 的上游来源"), file=sys.stderr)
         return 1
 
     # --all: walk every source, find outdated, re-install each.
@@ -129,22 +131,22 @@ def _cmd_skills_update(all_flag: bool, name: str | None) -> int:
         try:
             d = diff(url, namespace=slug)
         except Exception as e:
-            print(f"  [{url}] diff failed: {e}", file=sys.stderr)
+            print(tr(f"  [{url}] diff failed: {e}", f"  [{url}] 比较失败：{e}"), file=sys.stderr)
             continue
         outdated = d.get("outdated", [])
         if not outdated:
             continue
-        print(f"  [{url}] {len(outdated)} outdated")
+        print(tr(f"  [{url}] {len(outdated)} outdated", f"  [{url}] {len(outdated)} 个已过期"))
         for full_name in outdated:
             short = full_name.split("/", 1)[-1] if "/" in full_name else full_name
             try:
                 r = install_one(url, short, namespace=slug)
                 if r:
-                    print(f"    updated: {r}")
+                    print(tr(f"    updated: {r}", f"    已更新：{r}"))
                     total += 1
             except Exception as e:
-                print(f"    fail {full_name}: {e}", file=sys.stderr)
-    print(f"\nUpdated {total} skill(s)")
+                print(tr(f"    fail {full_name}: {e}", f"    失败 {full_name}：{e}"), file=sys.stderr)
+    print(tr(f"\nUpdated {total} skill(s)", f"\n已更新 {total} 个技能"))
     return 0
 
 
@@ -171,15 +173,15 @@ def _cmd_skills_trust(name: str) -> int:
     if s is None:
         known = _listed_here(name)
         if known is None:
-            print(f"Error: skill not found: {name}", file=sys.stderr)
+            print(tr(f"Error: skill not found: {name}", f"错误：找不到技能 {name}"), file=sys.stderr)
             return 1
-        print(f"Already trusted: {name}")
+        print(tr(f"Already trusted: {name}", f"已经信任：{name}"))
         return 0
     text = _read_skill_text(s)
     if refused := person_trusts(name, s.path, text):
         return refused
     trust(replace(s, sha256=text_sha256(text)))
-    print(f"Trusted: {name}")
+    print(tr(f"Trusted: {name}", f"已信任：{name}"))
     return 0
 
 
@@ -191,10 +193,10 @@ def _cmd_skills_remove(name: str) -> int:
 
     s = _listed_here(name)
     if s is None:
-        print(f"Error: skill not found: {name}", file=sys.stderr)
+        print(tr(f"Error: skill not found: {name}", f"错误：找不到技能 {name}"), file=sys.stderr)
         return 1
     if s.source not in ("project", "user", "remote-cache"):
-        print(f"Error: cannot remove skill from source {s.source!r}", file=sys.stderr)
+        print(tr(f"Error: cannot remove skill from source {s.source!r}", f"错误：不能移除来源为 {s.source!r} 的技能"), file=sys.stderr)
         return 1
     skill_dir = os.path.dirname(s.path)
     if s.source == "user" and s.path_segments[0] == "routines":
@@ -203,7 +205,7 @@ def _cmd_skills_remove(name: str) -> int:
         end_schedule(s.leaf)
     delete_files(s)
     forget(s)
-    print(f"Removed: {name}  ({skill_dir})")
+    print(tr(f"Removed: {name}  ({skill_dir})", f"已移除：{name}（{skill_dir}）"))
     return 0
 
 
@@ -236,25 +238,27 @@ def _cmd_skills_list(override_dirs, as_json: bool) -> int:
         return 0
 
     if not skills:
-        print("(no skills discovered)")
+        print(tr("(no skills discovered)", "（没有发现技能）"))
         return 0
     # Group by source.
     by_source: dict[str, list] = {}
     for s in skills:
         by_source.setdefault(s.source, []).append(s)
-    print(f"Discovered {len(skills)} skill(s) across {len(by_source)} source(s):\n")
+    print(tr(f"Discovered {len(skills)} skill(s) across {len(by_source)} source(s):\n",
+             f"发现 {len(skills)} 个技能，来自 {len(by_source)} 个来源：\n"))
     for source in sorted(by_source):
         rows = by_source[source]
-        print(f"  [{source}] {len(rows)} skill(s)")
+        print(tr(f"  [{source}] {len(rows)} skill(s)", f"  [{source}] {len(rows)} 个技能"))
         for s in rows:
             desc = (s.description or "").strip().replace("\n", " ")
             if len(desc) > 70:
                 desc = desc[:67] + "…"
-            print(f"    {s.name:40s} {'' if s.trusted else '(not trusted) '}{desc}")
+            print(f"    {s.name:40s} {'' if s.trusted else tr('(not trusted) ', '（未信任）')}{desc}")
         print()
     if waiting := [s.name for s in skills if not s.trusted]:
-        print(f"{len(waiting)} skill(s) are offered to no conversation until you trust them: "
-              "openprogram skills trust <name>")
+        print(tr(f"{len(waiting)} skill(s) are offered to no conversation until you trust them: "
+                 "openprogram skills trust <name>",
+                 f"{len(waiting)} 个技能在你信任之前不会提供给任何对话：openprogram skills trust <名称>"))
     return 0
 
 
@@ -289,7 +293,7 @@ def _cmd_skills_doctor(override_dirs) -> int:
 
     for source, root in roots:
         if not root.is_dir():
-            print(f"[warn] skill dir does not exist: {root}")
+            print(tr(f"[warn] skill dir does not exist: {root}", f"[警告] 技能目录不存在：{root}"))
             continue
         top = deep_directory(root)  # as the loader walks it, past MAX_PATH too
         found = sorted(root / _Path(folder).relative_to(top) / "SKILL.md"
@@ -298,7 +302,7 @@ def _cmd_skills_doctor(override_dirs) -> int:
             if entry.is_dir() and not any(
                 p.is_relative_to(entry) for p in found
             ):
-                issues.append(f"{entry}: missing SKILL.md")
+                issues.append(tr(f"{entry}: missing SKILL.md", f"{entry}：缺少 SKILL.md"))
         for skill_md in found:
             if not os.path.isfile(filesystem_path(skill_md)):
                 continue
@@ -306,18 +310,19 @@ def _cmd_skills_doctor(override_dirs) -> int:
             try:
                 text = read_text(skill_md)
             except (OSError, UnicodeError) as e:
-                issues.append(f"{skill_md}: cannot read ({e})")
+                issues.append(tr(f"{skill_md}: cannot read ({e})", f"{skill_md}：无法读取（{e}）"))
                 continue
             fm, _body = parse_frontmatter(text)
             if not fm:
-                issues.append(f"{skill_md}: no YAML front matter (--- ... --- block)")
+                issues.append(tr(f"{skill_md}: no YAML front matter (--- ... --- block)",
+                                 f"{skill_md}：没有 YAML front matter（--- ... --- 块）"))
                 continue
             name = str(fm.get("name") or "").strip()
             description = str(fm.get("description") or "").strip()
             if not name:
-                issues.append(f"{skill_md}: front matter missing `name`")
+                issues.append(tr(f"{skill_md}: front matter missing `name`", f"{skill_md}：front matter 缺少 `name`"))
             if not description:
-                issues.append(f"{skill_md}: front matter missing `description`")
+                issues.append(tr(f"{skill_md}: front matter missing `description`", f"{skill_md}：front matter 缺少 `description`"))
             if not name:
                 continue
             key = skill_md.parent.relative_to(root).as_posix()
@@ -325,22 +330,24 @@ def _cmd_skills_doctor(override_dirs) -> int:
                 key = name
             if key in winner:
                 prev_source, prev_path = winner[key]
-                shadowed.append(
+                shadowed.append(tr(
                     f"{key!r}: [{source}] {skill_md} overrides "
-                    f"[{prev_source}] {prev_path}"
-                )
+                    f"[{prev_source}] {prev_path}",
+                    f"{key!r}：[{source}] {skill_md} 覆盖了 [{prev_source}] {prev_path}",
+                ))
             winner[key] = (source, str(skill_md))
 
     if shadowed:
-        print(f"{len(shadowed)} skill(s) shadowed by a higher-priority source:")
+        print(tr(f"{len(shadowed)} skill(s) shadowed by a higher-priority source:", f"{len(shadowed)} 个技能被优先级更高的来源覆盖："))
         for line in shadowed:
             print(f"  - {line}")
         print()
     if not issues:
-        print(f"All skill dirs OK ({count} SKILL.md discovered, "
-              f"{len(winner)} distinct skill(s)).")
+        print(tr(f"All skill dirs OK ({count} SKILL.md discovered, "
+                 f"{len(winner)} distinct skill(s)).",
+                 f"所有技能目录正常（发现 {count} 个 SKILL.md，共 {len(winner)} 个不同的技能）。"))
         return 0
-    print(f"Found {len(issues)} issue(s):")
+    print(tr(f"Found {len(issues)} issue(s):", f"发现 {len(issues)} 个问题："))
     for issue in issues:
         print(f"  - {issue}")
     return 1

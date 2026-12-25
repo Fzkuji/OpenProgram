@@ -3,7 +3,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from openprogram.host._platform.language import said, tr
 from openprogram.interfaces.cli.commands._output import emit_error, emit_json, format_table
+from openprogram.interfaces.cli.commands.capabilities._words import flag, labelled
 
 
 def _cmd_status(*, as_json: bool = False) -> int:
@@ -15,18 +17,19 @@ def _cmd_status(*, as_json: bool = False) -> int:
     if as_json:
         emit_json(data)
         return 0
-    print(f"Engine:    {data.get('engine', 'auto')} (resolved: {data.get('resolved_engine') or '-'})")
-    print(f"Language:  {data.get('language', 'auto')}")
-    print(f"Model:     {data.get('model') or '-'}")
+    engine, resolved = data.get("engine", "auto"), data.get("resolved_engine") or "-"
+    print(labelled("Engine:", "引擎：", tr(f"{engine} (resolved: {resolved})", f"{engine}（实际使用：{resolved}）"), 11))
+    print(labelled("Language:", "语言：", data.get("language", "auto"), 11))
+    print(labelled("Model:", "模型：", data.get("model") or "-", 11))
     engines = data.get("engines") or []
     if engines:
         print()
         print(format_table(
-            ["engine", "usable", "model", "detail"],
+            [tr("engine", "引擎"), tr("usable", "可用"), tr("model", "模型"), tr("detail", "说明")],
             [
                 [
                     str(e.get("id") or e.get("engine") or "?"),
-                    str(bool(e.get("usable") or e.get("available"))),
+                    flag(bool(e.get("usable") or e.get("available"))),
                     str(e.get("model") or "-"),
                     str(e.get("reason") or e.get("detail") or "-"),
                 ]
@@ -36,10 +39,12 @@ def _cmd_status(*, as_json: bool = False) -> int:
     speech = data["speech"]
     usable = {row["id"]: row["available"] for row in speech["engines"]}
     reader = speech["provider"]
-    note = ("the system voice, in the App and the browser" if reader == "none"
-            else "not offered" if reader not in usable else "ready" if usable[reader] else "no API key")
+    note = (tr("the system voice, in the App and the browser", "App 和浏览器使用系统语音") if reader == "none"
+            else tr("not offered", "不提供") if reader not in usable
+            else tr("ready", "可用") if usable[reader] else tr("no API key", "没有 API 密钥"))
     print()
-    print(f"Read aloud: {reader} ({note}); voice: {speech['voice'] or 'default'}")
+    print(tr(f"Read aloud: {reader} ({note}); voice: {speech['voice'] or 'default'}",
+             f"朗读：{reader}（{note}）；声音：{speech['voice'] or '默认'}"))
     return 0
 
 
@@ -55,7 +60,8 @@ def _cmd_set(
     from openprogram.state.user.config import update_config
 
     if engine is None and language is None and model is None and reader is None and reader_voice is None:
-        return emit_error("Pass at least one of --engine, --language, --model, --reader, or --reader-voice",
+        return emit_error(tr("Pass at least one of --engine, --language, --model, --reader, or --reader-voice",
+                             "请至少提供 --engine、--language、--model、--reader、--reader-voice 中的一个"),
                           as_json=as_json, code=2)
 
     def _mutate(cfg: dict) -> None:
@@ -92,11 +98,12 @@ def _cmd_transcribe(
 
     path = Path(wav_path).expanduser()
     if not path.is_file():
-        return emit_error(f"Audio file not found: {wav_path!r}", as_json=as_json)
+        return emit_error(tr(f"Audio file not found: {wav_path!r}", f"找不到音频文件：{wav_path!r}"), as_json=as_json)
     data = path.read_bytes()
     if len(data) > stt.MAX_AUDIO_BYTES:
         return emit_error(
-            f"Audio file exceeds {stt.MAX_AUDIO_BYTES // (1024 * 1024)} MB limit",
+            tr(f"Audio file exceeds {stt.MAX_AUDIO_BYTES // (1024 * 1024)} MB limit",
+               f"音频文件超过 {stt.MAX_AUDIO_BYTES // (1024 * 1024)} MB 的上限"),
             as_json=as_json,
         )
     try:
@@ -105,7 +112,7 @@ def _cmd_transcribe(
         else:
             result = stt.transcribe(data)
     except stt.VoiceError as exc:
-        return emit_error(str(exc), as_json=as_json)
+        return emit_error(said(exc), as_json=as_json)
     if as_json:
         emit_json(result)
         return 0
@@ -124,7 +131,7 @@ def _cmd_speak(text: str, *, output: str | None = None, as_json: bool = False) -
         import sys
         text = sys.stdin.read()
     if not text.strip():
-        return emit_error("There is no text to read aloud.", as_json=as_json, code=2)
+        return emit_error(tr("There is no text to read aloud.", "没有可以朗读的文字。"), as_json=as_json, code=2)
     try:
         if output:
             target = Path(output).expanduser()
@@ -133,14 +140,14 @@ def _cmd_speak(text: str, *, output: str | None = None, as_json: bool = False) -
             target = None
             tts.play(text)
     except tts.SpeechError as exc:
-        hint = " Or run: openprogram voice set --reader openai" if exc.code == "no_engine" else ""
-        return emit_error(f"{exc}{hint}", as_json=as_json)
+        hint = tr(" Or run: openprogram voice set --reader openai", " 也可以运行：openprogram voice set --reader openai") if exc.code == "no_engine" else ""
+        return emit_error(f"{said(exc)}{hint}", as_json=as_json)
     except OSError as exc:
-        return emit_error(f"The audio could not be written: {exc}", as_json=as_json)
+        return emit_error(tr(f"The audio could not be written: {exc}", f"无法写入音频：{exc}"), as_json=as_json)
     if as_json:
         emit_json({"spoken": target is None, "path": str(target) if target else None})
     elif target:
-        print(f"Wrote {target}")
+        print(tr(f"Wrote {target}", f"已写入 {target}"))
     return 0
 
 
@@ -155,7 +162,7 @@ def _cmd_download_model(model: str | None = None, *, as_json: bool = False) -> i
     if as_json:
         emit_json({"model": target, "path": str(path)})
     else:
-        print(f"Downloaded local voice model {target!r} -> {path}")
+        print(tr(f"Downloaded local voice model {target!r} -> {path}", f"已下载本地语音模型 {target!r} -> {path}"))
     return 0
 
 
@@ -166,7 +173,7 @@ def _cmd_remove_models(*, as_json: bool = False) -> int:
     if as_json:
         emit_json({"removed": True})
     else:
-        print("Removed downloaded local voice models.")
+        print(tr("Removed downloaded local voice models.", "已删除下载的本地语音模型。"))
     return 0
 
 
