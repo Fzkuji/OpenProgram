@@ -4,12 +4,16 @@ from types import SimpleNamespace
 
 import pytest
 
+from openprogram.runtime.context import session_database
 from openprogram.runtime.conversation.turn_runtime.side_question import conversation_text
 from openprogram.runtime.execution.event_effects import EndingProjection
 from openprogram.runtime.execution.turn_record import TurnRecord, load_turn
 from openprogram.runtime.permissions import refusal
+from openprogram.runtime.permissions.approvals import live
 from openprogram.state.messages.call_state import WORDS, state_of_call
+from openprogram.state.store import SessionNodeWriter
 from openprogram.state.store.session._message_adapter import _msg_to_node
+from openprogram.state.store.session.nodes import ROLE_CODE, Call
 from openprogram.state.store.session.reading.parts import call_states_of, calls_of
 from tests.support.turn_records import SESSION, TURN, conversation
 
@@ -87,3 +91,22 @@ def test_the_calls_of_a_wait_that_expired_did_not_run():
     blocks = effects._checkpoint_blocks(SimpleNamespace(reason_code="wait_timeout"), REPLY)
     sessions.update_node(SESSION, REPLY, metadata={"status": "error", "extra": json.dumps({"blocks": blocks})})
     assert _states(sessions) == {"asks": {"state": "not_run"}, "behind": {"state": "not_run"}}
+
+
+def test_a_program_that_was_approved_and_is_paused_waits_for_no_approval():
+    sessions, record = _turn("asks")
+    record.record_tool_suspended("asks", "approval")
+    record.record_tool_started("asks", "bash", {})
+    SessionNodeWriter(sessions, SESSION).append(Call(
+        id="own", role=ROLE_CODE, name="bash", input={}, caller=REPLY, metadata={"tool_call_id": "asks", "status": "running"}))
+    sessions.update_node(SESSION, "own", metadata={"status": "paused"})
+    assert _states(sessions) == {"asks": {"state": "waiting"}}
+
+
+def test_a_call_whose_reply_ended_while_an_outside_agent_asked_stays_over(monkeypatch):
+    sessions, _record = _turn("asks")
+    monkeypatch.setattr(session_database, "default_db", lambda: sessions)
+    with live._call_waits(SimpleNamespace(session_id=SESSION), (REPLY, "asks"), "approval"):
+        assert _states(sessions) == {"asks": {"state": "waiting", "reason": "approval"}}
+        sessions.update_node(SESSION, REPLY, metadata={"status": "interrupted"})
+    assert _states(sessions) == {"asks": {"state": "not_run"}}

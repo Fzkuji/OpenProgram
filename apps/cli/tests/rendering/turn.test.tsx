@@ -49,7 +49,7 @@ describe('TurnRow', () => {
           role: 'assistant',
           text: 'sure thing',
           tools: [
-            { id: 't1', tool: 'Bash', input: 'ls /tmp', status: 'done' },
+            { id: 't1', tool: 'Bash', input: 'ls /tmp', state: 'done' },
           ],
         }}
       />,
@@ -188,8 +188,8 @@ describe('TurnRow', () => {
       role: 'assistant' as const,
       text: 'Found it',
       blocks: [
-        { kind: 'tool' as const, call: { id: 't1', tool: 'read', input: '{"file_path":"/a.ts"}', result: '1\tx', status: 'done' as const } },
-        { kind: 'tool' as const, call: { id: 't2', tool: 'grep', input: '{"pattern":"foo"}', result: 'a.ts', status: 'done' as const } },
+        { kind: 'tool' as const, call: { id: 't1', tool: 'read', input: '{"file_path":"/a.ts"}', result: '1\tx', state: 'done' as const } },
+        { kind: 'tool' as const, call: { id: 't2', tool: 'grep', input: '{"pattern":"foo"}', result: 'a.ts', state: 'done' as const } },
         { kind: 'text' as const, text: 'Found it' },
       ],
     };

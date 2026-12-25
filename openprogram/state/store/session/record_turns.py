@@ -78,8 +78,8 @@ def response_start(w: Write, reply: int) -> int:
 
 
 def start_call(w: Write, call: int, facts: Mapping[str, Any]) -> None:
-    """The call runs, also one whose reply was closed before and goes on: how it ended then is no longer so."""
-    w.set(call, status=_unless_its_own(w, call, "running"), attrs={"started": True, "outcome": None, **facts})
+    """The call runs, also one whose reply was closed before and goes on: how it ended then is no longer so, and it waits for nothing."""
+    w.set(call, status=_unless_its_own(w, call, "running"), attrs={"started": True, "outcome": None, "waits_for": None, **facts})
 
 
 def suspend_call(w: Write, call: int, waits_for: str | None = None) -> None:

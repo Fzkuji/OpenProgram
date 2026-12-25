@@ -421,11 +421,13 @@ class CodexTurn:
             block = self.open_cards.pop(item_id)
         from openprogram.runtime.conversation.event_parsing import STORED_DETAILS_KEY, STORED_RESULT_KEY, shorten
         refused = self.refused.pop(item_id, None)
-        if refused is None and outcome == "not_started":
+        if outcome != "not_started":
+            refused = None  # the command ran, and what was declined is a part of it
+        elif refused is None and not self.cancel_event.is_set():
             from openprogram.runtime.permissions.refusal import outside_agent
             refused = outside_agent(block["tool"], json.loads(block["input"]), "AGENT_DENIED")
         if refused is not None:
-            result, is_error, outcome = result or refused.text, True, "not_started"
+            result = result or refused.text
         shown = shorten(result)
         event = {"type": "tool_result", "tool": block["tool"], "result": shown, "is_error": is_error,
                  "outcome": outcome, "tool_call_id": item_id}

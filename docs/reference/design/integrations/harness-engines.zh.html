@@ -141,6 +141,7 @@
 <ul>
 <li><code translate="no">live.py</code> 在卡片打开之前把它记录为等待中，在卡片有了结果之后记录为运行中。</li>
 <li>被拒绝的调用以结局 <code translate="no">not_started</code> 和<a href="../runtime/security/permission-decision.zh.html#refusal-contract">拒绝</a>的 details 结束，不论智能体自己用什么词。由用户拒绝时，对话显示<em>已拒绝</em>；由模式、规则或智能体自身拒绝时，显示<em>未获允许</em>。</li>
+<li>命令是否运行以 Codex 自己的词为准。未以 <code translate="no">declined</code> 结束的命令已经运行，用户拒绝的只是其中一部分。因对话轮被停止而以 <code translate="no">declined</code> 结束的命令显示<em>未运行</em>。</li>
 </ul>
 
 <h2 id="threads">线程、机器与切换</h2>

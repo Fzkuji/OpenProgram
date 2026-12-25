@@ -38,8 +38,8 @@ export function isGuiToolCall(name: string, _params?: unknown): boolean {
 
 export function guiStatus(output: unknown, executionStatus = ""): string {
   const result = object(output);
-  // A stop on this execution takes precedence over its last successful step.
-  if (["cancelled", "canceled", "cancelling", "interrupted", "paused", "pausing"].includes(executionStatus)) {
+  // A call that did not run has no steps, and a stop takes precedence over the last successful one.
+  if (["not_run", "cancelled", "canceled", "cancelling", "interrupted", "paused", "pausing"].includes(executionStatus)) {
     return executionStatus;
   }
   if (["running", "streaming", "pending", "queued"].includes(executionStatus)) return "running";
@@ -59,7 +59,7 @@ export function guiStatusLabel(status: string, text: Text): string {
     infeasible: ["Needs takeover", "需要接手"], cancelled: ["Cancelled", "已取消"],
     canceled: ["Cancelled", "已取消"], cancelling: ["Stopping…", "正在停止…"],
     interrupted: ["Interrupted", "已中断"], paused: ["Paused", "已暂停"],
-    pausing: ["Pausing…", "正在暂停…"], unknown: ["Result unavailable", "结果不可用"],
+    pausing: ["Pausing…", "正在暂停…"], not_run: ["Not run", "未运行"], unknown: ["Result unavailable", "结果不可用"],
   };
   return text(...(labels[status] ?? labels.unknown));
 }

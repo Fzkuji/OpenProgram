@@ -357,15 +357,15 @@ def _execution_goes_on() -> bool:
 def stopped_reply_interruption(blocks: list[dict]) -> dict:
     """What the next turn is told about a reply that was stopped.
 
-    ``phase`` says whether tools were running; ``cut_tools`` whether a call
-    was stopped or never ran, so the note warns it may have partly run
-    (``stop_reasons.interruption_note``).
+    ``phase`` says whether tools were running; ``cut_tools`` whether the stop
+    cut a call or kept one from running, so the note warns it may have partly
+    run (``stop_reasons.interruption_note``). A call that was refused is none.
     """
-    from openprogram.runtime.execution.run_control.stop_reasons import current_stop_reason
+    from openprogram.runtime.execution.run_control.stop_reasons import NOT_RUN_TEXT, current_stop_reason
 
     cut = any(
         b.get("type") == "tool" and not b.get("provider_executed")
-        and b.get("outcome") in ("cancelled", "not_started")
+        and (b.get("outcome") == "cancelled" or b.get("result") == NOT_RUN_TEXT)
         for b in blocks
     )
     return {

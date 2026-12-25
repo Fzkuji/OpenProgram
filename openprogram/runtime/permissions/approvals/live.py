@@ -130,7 +130,8 @@ def ask_live_approval(
 @contextmanager
 def _call_waits(owner: LiveOwner, call: Optional[tuple[str, str]], kind: str) -> Iterator[None]:
     """The call an outside agent asks about waits while this is open, and runs from then on. One
-    without a card, or that the agent did not name, has nothing to record."""
+    without a card, or that the agent did not name, has nothing to record, and one that ended
+    with its reply meanwhile stays as it ended."""
     from openprogram.state.store.session.record_nodes import calls_named
     from openprogram.state.store.session.record_turns import start_call, suspend_call
 
@@ -141,7 +142,8 @@ def _call_waits(owner: LiveOwner, call: Optional[tuple[str, str]], kind: str) ->
 
         def write(w: Any) -> None:
             for n in calls_named(w, *call)[-1:]:
-                step(w, n)
+                if w.sql("SELECT 1 FROM node WHERE n=? AND ended IS NULL", (n,)).fetchone():
+                    step(w, n)
 
         try:
             default_db().write_turn(owner.session_id, call[0], write)

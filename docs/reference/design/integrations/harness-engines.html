@@ -141,6 +141,7 @@
 <ul>
 <li><code translate="no">live.py</code> records that it waits before the card opens, and that it runs once the card is settled.</li>
 <li>A refused call ends with the outcome <code translate="no">not_started</code> and the details of its <a href="../runtime/security/permission-decision.html#refusal-contract">refusal</a>, whatever word the agent has for it. The chat says <em>Declined</em> where the person refused it, and <em>Not allowed</em> where a mode, a rule or the agent itself did.</li>
+<li>Codex itself says whether a command ran. One that ends as anything but <code translate="no">declined</code> ran, and what the person refused was a part of it. One that ends as <code translate="no">declined</code> because the turn was stopped says <em>Not run</em>.</li>
 </ul>
 
 <h2 id="threads">Threads, machines and switching</h2>

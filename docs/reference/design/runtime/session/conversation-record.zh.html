@@ -113,7 +113,7 @@
 <tr><th scope="row">文本到达</th><td>在 250 毫秒内写入未结束的 part</td><td>否。进程被终止时丢失的不超过这一段；中断在这里的响应会重新请求</td></tr>
 <tr><th scope="row">一次响应结束</th><td>模型发来的各个 part；每次调用一个 <code translate="no">pending</code> 状态的调用节点，带模型给出的输入；以及 <code translate="no">round</code>，包含停止原因、用量、签名、已加载的工具，以及本次请求的提示词和工具的摘要值</td><td>是，在同一个事务里，先于任何工具启动</td></tr>
 <tr><th scope="row">调用在开始前需要等待</th><td><code translate="no">suspended</code> 和 <code translate="no">waits_for</code>，即等待的种类</td><td>是，先于等待打开</td></tr>
-<tr><th scope="row">工具启动</th><td><code translate="no">running</code> 和 <code translate="no">started</code>，并去掉先前的结局；能否自行接着执行（<code translate="no">resumes</code>）；编辑文件时还有文件当时的状态</td><td>是，只读工具除外</td></tr>
+<tr><th scope="row">工具启动</th><td><code translate="no">running</code> 和 <code translate="no">started</code>，并去掉先前的结局和等待；能否自行接着执行（<code translate="no">resumes</code>）；编辑文件时还有文件当时的状态</td><td>是，只读工具除外</td></tr>
 <tr><th scope="row">工具结束</th><td>输出、模型所见的结果、状态、结局、累计的失败及其文本、已加载的工具</td><td>是，在同一个事务里</td></tr>
 <tr><th scope="row">用户在轮次中发言</th><td>一个 <code translate="no">steer</code> part，指向那条消息</td><td>是</td></tr>
 <tr><th scope="row">响应失败并重新请求</th><td>它的 <code translate="no">round</code> 标记为 <code translate="no">failed</code></td><td>是。任何请求都不包含它；其间的 <code translate="no">steer</code> 归入下一次响应</td></tr>
