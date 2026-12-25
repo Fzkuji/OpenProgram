@@ -22,7 +22,7 @@ windows_only = pytest.mark.skipif(sys.platform != "win32", reason="integrity lev
 
 
 @pytest.fixture(scope="session", autouse=True)
-def _what_is_made_here_belongs_to_the_user():
+def _what_is_made_here_belongs_to_the_user(tmp_path_factory):
     """In a terminal of an administrator new files belong to the administrators.
 
     A sandboxed command has no administrator rights, so it could not enter the
@@ -41,6 +41,10 @@ def _what_is_made_here_belongs_to_the_user():
             assert api.SetTokenInformation(token, 4, ctypes.byref(owner), ctypes.sizeof(owner)), ctypes.get_last_error()
 
     set_owner(limit._user_sid())
+    # Tests of other files made these two before; PowerShell needs every folder above the one it starts in.
+    base = tmp_path_factory.getbasetemp()
+    for folder in (base.parent, base):
+        subprocess.run(["icacls", str(folder), "/grant", f"{os.environ['USERNAME']}:(RX)"], check=True, capture_output=True)
     # What is no file, such as a pipe, takes its rights from the token.
     account, descriptor, rights, flag = ctypes.c_wchar_p(), ctypes.c_void_p(), ctypes.c_void_p(), ctypes.c_int32()
     assert api.ConvertSidToStringSidW(ctypes.c_char_p(limit._user_sid()), ctypes.byref(account))
