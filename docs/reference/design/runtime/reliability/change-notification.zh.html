@@ -55,8 +55,9 @@
 <table class="stack fixed">
 <thead><tr><th scope="col">主题</th><th scope="col">什么时候通知</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">turn_ended</code></th><td>键是会话：一个回合的取消令牌第一次退役、对分支的占用被释放，或 Worker 开始关闭（不带键）</td></tr>
+<tr><th scope="row"><code translate="no">turn_ended</code></th><td>键是会话：一个回合的取消令牌第一次退役、它的这次运行的结束已写入存储、对分支的占用被释放，或 Worker 开始关闭（不带键）</td></tr>
 <tr><th scope="row"><code translate="no">session.records</code></th><td>对话的 record 被写入（正在到达的文字除外）；有实时运行在被关注时，其他进程写入它（<code translate="no">record.sqlite</code> 或其 journal 的内容改变）也算。键是会话</td></tr>
+<tr><th scope="row"><code translate="no">session.line_moved</code></th><td>对话中显示的分支变了：它的分支头移到另一条消息，或者消息被删除、撤回、恢复。键是对话。<a href="../../context/occupancy-status.zh.html#when">上下文计数</a>跟随它和 <code translate="no">turn_ended</code></td></tr>
 <tr><th scope="row"><code translate="no">session_rows</code></th><td>存储写入或删除了一个会话（没有键）：<a href="../../ui/sidebar/session-list-scale.zh.html#change">列表的发送线程</a>查看目录的变更日志。键是会话：无论如何都告知这一行</td></tr>
 <tr><th scope="row"><code translate="no">projects</code></th><td>通知窗口重新读取项目：同一个发送线程重新计算每个项目的对话数</td></tr>
 <tr><th scope="row"><code translate="no">memory.checkpoint</code></th><td>手动编辑记忆，让一个历史检查点进入待办</td></tr>

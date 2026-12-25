@@ -773,6 +773,10 @@ def create_app(*, owner_auth=None, port: int = 18100):
             bus_subscriptions.append(bus.subscribe(_push, types={WS_FRAME_EVENT}))
         except Exception as e:  # noqa: BLE001
             _log(f"[startup] event-bus WS forwarder failed: {e}")
+        if _loop is not None:
+            from openprogram.interfaces.server.server_runtime import context_count
+
+            bus_subscriptions.append(context_count.follow(_loop))
         try:
             from openprogram.interfaces.server.transcript import publisher as transcript_publisher
             from openprogram.interfaces.server.ws_delivery import send_to_connection

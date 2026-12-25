@@ -6,6 +6,9 @@ import queue
 from contextlib import contextmanager
 from typing import Any
 
+from openprogram.host._platform import changes
+from openprogram.state.store.session.change_notices import LINE_MOVED_TOPIC
+
 from .. import server as state
 
 _log = logging.getLogger(__name__)
@@ -86,6 +89,8 @@ def _set_active_head(
             old_runtime.close()
         except Exception:
             state._log("_set_active_head: previous runtime could not be closed")
+    # The store said so at its write, before the settings above were the branch's.
+    changes.signal(LINE_MOVED_TOPIC, session_id)
     return True
 
 

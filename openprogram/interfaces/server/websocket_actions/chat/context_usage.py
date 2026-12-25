@@ -2,6 +2,26 @@
 from __future__ import annotations
 
 
+def record_turn_usage(session_id: str, branch_id: str, usage: dict, *, msg_id: str = "",
+                      model: str | None = None, context_window: int | None = None,
+                      ended: bool = False) -> None:
+    """Take what a turn of any kind reports of its requests (``interface_link.context_used``).
+
+    The count is the shown branch's: a turn of another one, also one the person
+    switched away from while it runs, changes nothing here. The usage is kept
+    until the turn's end is counted (``context_count``); that of a request is
+    shown at once.
+    """
+    from openprogram.interfaces.server import server as _s
+
+    conv = _s._sessions.get(session_id)
+    if conv is None or (_s._selected_branch(session_id) or "") != branch_id:
+        return
+    conv["_turn_usage"] = (msg_id, usage)
+    if not ended:
+        _record_context_usage(session_id, msg_id, conv, usage, model=model, context_window=context_window)
+
+
 def _record_context_usage(session_id: str, msg_id: str, conv: dict,
                           usage: dict, *, turn_ended: bool = False,
                           model: str | None = None,
@@ -50,10 +70,6 @@ def _record_context_usage(session_id: str, msg_id: str, conv: dict,
     _s._save_session(session_id)
 
 
-def _record_canonical_context_stats(session_id: str, msg_id: str, conv: dict,
-                                    turn_result) -> None:
-    """Publish the last request after a completed turn."""
-    _record_context_usage(
-        session_id, msg_id, conv,
-        getattr(turn_result, "usage", None) or {}, turn_ended=True,
-    )
+def record_ended_turn(session_id: str, conv: dict, msg_id: str, usage: dict) -> None:
+    """Publish the last request of a turn that ended, with its reply on the branch."""
+    _record_context_usage(session_id, msg_id, conv, usage, turn_ended=True)

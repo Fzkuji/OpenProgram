@@ -254,13 +254,38 @@ def _read_failed(session_id, exc: Exception):
     return OperationError("session_read_failed", scope="session", retryable=True)
 
 
+def _count_is_behind(conv: dict, stats: dict, head_id) -> bool:
+    """Whether the last count is of another line than the one that ends at ``head_id``.
+
+    Every move made here is announced (``_context_rev``). A record saved before
+    this process opened the conversation has no such number: the message it ends
+    at says whether the branch moved since, which is then noted for every reader."""
+    from openprogram.interfaces.server.server_runtime.context_stats import _counted_head, is_behind, note_change
+
+    if is_behind(conv):
+        return True
+    if "_context_rev" in stats or not head_id or stats.get("head_id") in (None, _counted_head(conv["id"])):
+        return False
+    note_change(conv)
+    return True
+
+
+def _stored_stats(breakdown: dict) -> dict:
+    """The numbers of the ring from a stored count (``context_record``)."""
+    used = int(breakdown.get("total_used") or breakdown.get("input_used") or 0)
+    return {"context_usage_version": 2, "total_used": used, "basis": "estimated", "estimated": used,
+            "head_id": breakdown.get("head_id")}
+
+
 def _context_stats_for_load(conv: dict, head_id=None):
     """Current-version context stats, the numbers of the ring: ``(stats, refresh_after_load)``.
 
     A breakdown not in memory is read from the count stored for ``head_id``
     (``token_accounting.context_record``), so opening a conversation counts
     nothing; only a conversation with no usable stored count is counted
-    after the load, once, and stored."""
+    after the load, once, and stored. When the branch moved since the last
+    count, the count stored for ``head_id`` is shown, or none until the one
+    that is on its way is sent (``context_count``)."""
     # A record saved by an older version carries what the count is made of.
     _stats = {key: value for key, value in (conv.get("_last_context_stats") or {}).items() if key != "breakdown"}
     # The window belongs to the model, not to the saved record: resolve it
@@ -269,6 +294,14 @@ def _context_stats_for_load(conv: dict, head_id=None):
     from openprogram.interfaces.server.server_runtime.context_stats import with_window
     from openprogram.interfaces.server import server as _s
     window = _s._conv_context_window(conv)
+    if _stats and _count_is_behind(conv, _stats, head_id):
+        from openprogram.interfaces.server.server_runtime import context_count
+        from openprogram.runtime.context.token_accounting import context_record
+        stored = context_record.at_head(conv["id"], head_id) if head_id else None
+        if stored is None:
+            return {}, not context_count.pending(conv["id"])
+        # Not kept: the next count carries the last one's difference from its estimate over.
+        return {**with_window(_stored_stats(stored), window), "type": "context_stats"}, False
     # A record that scaled its estimate by a ratio (``calibration``), or
     # whose measurement the window cannot hold, was taken from a count of
     # several summed passes: it is worked out again from the graph.
@@ -289,8 +322,7 @@ def _context_stats_for_load(conv: dict, head_id=None):
     if _bd:
         conv["_last_context_breakdown"] = with_window(_bd, window)
         if not _stats:
-            used = int(_bd.get("input_used") or 0)
-            _stats = {"context_usage_version": 2, "total_used": used, "basis": "estimated", "estimated": used}
+            _stats = {**_stored_stats(_bd), "_context_rev": int(conv.get("_context_rev") or 0)}
     if _stats:
         _stats = conv["_last_context_stats"] = {**with_window(_stats, window), "type": "context_stats"}
     return _stats, refresh_context_after_load

@@ -23,7 +23,6 @@ from ..compare import columns_begin
 from ..compare import columns_begun
 from ..compare import start_columns
 from .session_agent import _db_agent_id
-from .context_usage import _record_context_usage
 from .attachments import _persist_attachments_async
 from .attachments import _attachments_for_dispatch
 from .attachments import files_of_this_computer
@@ -820,13 +819,9 @@ def _build_user_msg(req: _ChatRequest, msg_id: str, parsed: dict,
     return user_msg
 
 
-def _agent_event_sink(_s, session_id: str, msg_id: str, conv: dict,
-                      side_branch_id: str | None = None, branch_id: str | None = None):
+def _agent_event_sink(_s, session_id: str, msg_id: str, branch_id: str | None = None):
     """Broadcast a turn's frames, each naming the branch the turn runs on, so
-    a client draws them only while that branch is selected. Context usage
-    goes on the conversation's mirror only while the turn's branch is the
-    selected one; the person may switch away while it runs."""
-    branch_id = side_branch_id or branch_id
+    a client draws them only while that branch is selected."""
 
     def _on_agent_event(env: dict) -> None:
         data = env.get("data") or {}
@@ -839,21 +834,6 @@ def _agent_event_sink(_s, session_id: str, msg_id: str, conv: dict,
                 env = {**env, "data": data}
         if branch_id and isinstance(env.get("data"), dict):
             env = {**env, "data": {**data, "branch_id": branch_id}}
-        if data.get("type") == "context_usage":
-            if side_branch_id or (branch_id and _s._selected_branch(session_id) not in (None, branch_id)):
-                return  # that branch's, not the selected one's
-            try:
-                _record_context_usage(
-                    session_id, msg_id, conv, data.get("usage") or {},
-                    model=data.get("model"),
-                    context_window=data.get("context_window"),
-                )
-            except Exception:
-                import logging
-                logging.getLogger(__name__).exception(
-                    "failed to record in-flight context stats for %s", session_id,
-                )
-            return
         _s._broadcast(json.dumps(env, default=str))
     return _on_agent_event
 
@@ -969,7 +949,7 @@ def _admit_turn(_s, req: _ChatRequest, conv: dict, msg_id: str, run_cfg,
     # writes there whatever the person selects while it runs.
     admitted = req.claim.branch_id or req.initial_branch_id
     _adapter = CanonicalAgentAdapter(
-        event_sink=_agent_event_sink(_s, session_id, msg_id, conv, req.side_branch_id, admitted),
+        event_sink=_agent_event_sink(_s, session_id, msg_id, req.side_branch_id or admitted),
     )
     try:
         _request = build_turn_request(

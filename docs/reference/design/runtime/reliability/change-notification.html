@@ -55,8 +55,9 @@
 <table class="stack fixed">
 <thead><tr><th scope="col">Topic</th><th scope="col">Signalled when</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">turn_ended</code></th><td>Keyed by session: a turn's cancellation token retires the first time, a claim on a branch is released, or the Worker begins shutting down (no key)</td></tr>
+<tr><th scope="row"><code translate="no">turn_ended</code></th><td>Keyed by session: a turn's cancellation token retires the first time, the end of its attempt is stored, a claim on a branch is released, or the Worker begins shutting down (no key)</td></tr>
 <tr><th scope="row"><code translate="no">session.records</code></th><td>A conversation's record is written, arriving text apart; while a live run is watched, also when another process wrote it (<code translate="no">record.sqlite</code> or its journal has other contents). Keyed by session</td></tr>
+<tr><th scope="row"><code translate="no">session.line_moved</code></th><td>What the shown branch of a conversation holds moved: its head went to another message, or messages were deleted, withdrawn or brought back. Keyed by session. The <a href="../../context/occupancy-status.html#when">context count</a> follows it and <code translate="no">turn_ended</code></td></tr>
 <tr><th scope="row"><code translate="no">session_rows</code></th><td>The store wrote or deleted a conversation (no key): the <a href="../../ui/sidebar/session-list-scale.html#change">sender of the list</a> looks at the catalog's change log. Keyed by session: tell this row in any case</td></tr>
 <tr><th scope="row"><code translate="no">projects</code></th><td>The windows are told to read the projects again: the same sender counts the conversations of each project again</td></tr>
 <tr><th scope="row"><code translate="no">memory.checkpoint</code></th><td>A manual memory edit makes a history checkpoint pending</td></tr>

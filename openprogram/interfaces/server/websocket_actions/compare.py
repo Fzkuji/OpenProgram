@@ -129,7 +129,7 @@ def _start_column(_s, session_id: str, comparison_id: str, index: int, column: A
         raise rules.ComparisonError("run_active", _s.RUN_ACTIVE_ERROR)
     try:
         adapter = CanonicalAgentAdapter(
-            event_sink=chat_turn._agent_event_sink(_s, session_id, message_id, {}, branch_id))
+            event_sink=chat_turn._agent_event_sink(_s, session_id, message_id, branch_id))
         admission = adapter.admit(
             request, trusted_actor=authority, user_message_id=message_id,
             assistant_message_id=f"{message_id}_reply", config_snapshot_ref=f"session:{session_id}",
@@ -328,8 +328,6 @@ def _ask_again(_s, db: Any, cmd: dict, comparison_id: str, compare: dict[str, An
             db.delete_branch_tail(session_id, entry["msg_id"])
         except Exception:  # noqa: BLE001 - it stays as a branch
             _log.warning("could not remove the failed turn a retry replaced in %s", session_id, exc_info=True)
-    if followed:
-        _s.refresh_context_stats(session_id)
     announce(_s, session_id, comparison_id)
     return {"id": comparison_id, "message_id": message_id, "model": column.model, "effort": column.effort, **followed}
 
@@ -390,8 +388,8 @@ def _take(cmd: dict) -> dict[str, Any]:
         commit_model(session_id, {"branch_id": branch_id}, provider, model_id, conv,
                      runtime=None, replace_runtime=conv.get("provider_name") != provider)
         write_branch_settings(session_id, {"branch_id": branch_id}, {"thinking_effort": column.get("effort")})
+        _s.refresh_context_stats(session_id)
     rules.mark_taken(db, session_id, comparison_id, index)
-    _s.refresh_context_stats(session_id)
     announce(_s, session_id, comparison_id)
     return {"id": comparison_id, "column": index, **selected, "model": column["model"], "effort": column.get("effort")}
 

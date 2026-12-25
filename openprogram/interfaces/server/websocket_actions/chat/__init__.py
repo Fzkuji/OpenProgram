@@ -11,7 +11,6 @@ existing imports keep working; patch a name in the module that reads it.
 from __future__ import annotations
 
 from .context_usage import _record_context_usage
-from .context_usage import _record_canonical_context_stats
 from .session_agent import _db_agent_id
 from .attachments import MAX_ATTACH_MB
 from .attachments import MAX_ATTACH_BYTES
@@ -58,7 +57,6 @@ ACTIONS = {
 
 __all__ = [
     "_record_context_usage",
-    "_record_canonical_context_stats",
     "_db_agent_id",
     "MAX_ATTACH_MB",
     "MAX_ATTACH_BYTES",
