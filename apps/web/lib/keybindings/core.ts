@@ -24,6 +24,7 @@
  * Pure: no imports but the table, so Node tests and the terminal UI load it
  * as it is. Design: docs/reference/design/ui/keybindings.html.
  */
+import type { Text } from "../i18n/format";
 import table from "../../../../openprogram/state/user/keybinding_actions.json" with { type: "json" };
 
 export type Surface = "web" | "desktop" | "tui";
@@ -278,6 +279,8 @@ export interface ResolveOptions {
   primary?: Primary;
   /** Strokes a surface keeps for itself (the terminal's Ctrl+C). */
   reservedStrokes?: KeyStroke[];
+  /** Words the warnings in the reader's language. */
+  text?: Text;
 }
 
 function parseList(values: string[], primary: Primary): KeySequence[] {
@@ -300,9 +303,10 @@ export function defaultBindings(options: ResolveOptions): ResolvedBindings {
 export function resolveBindings(overrides: unknown, options: ResolveOptions): ResolvedBindings {
   const resolved = defaultBindings(options);
   const { primary } = resolved;
+  const say: Text = options.text ?? ((en) => en);
   if (overrides === undefined || overrides === null) return resolved;
   if (typeof overrides !== "object" || Array.isArray(overrides)) {
-    resolved.warnings.push("keybindings: the file must hold one object of action → key");
+    resolved.warnings.push(say("keybindings: the file must hold one object of action → key", "键盘快捷键：文件必须包含一个“操作 → 按键”的对象"));
     return resolved;
   }
   const own = new Map<string, ActionDef>(actionsFor(options.surfaces).map((a) => [a.id, a]));
@@ -311,16 +315,16 @@ export function resolveBindings(overrides: unknown, options: ResolveOptions): Re
     if (id.startsWith("$")) continue; // "$schema" and comments
     const action = own.get(id);
     if (!action) {
-      if (!BY_ID.has(id)) resolved.warnings.push(`keybindings: unknown action "${id}"`);
+      if (!BY_ID.has(id)) resolved.warnings.push(say(`keybindings: unknown action "${id}"`, `键盘快捷键：没有操作“${id}”`));
       continue;
     }
     if (action.reserved) {
-      resolved.warnings.push(`keybindings: "${id}" cannot be changed`);
+      resolved.warnings.push(say(`keybindings: "${id}" cannot be changed`, `键盘快捷键：“${id}”不能更改`));
       continue;
     }
     const raw = typeof value === "string" ? [value] : Array.isArray(value) ? value : null;
     if (!raw || raw.some((v) => typeof v !== "string")) {
-      resolved.warnings.push(`keybindings: "${id}" needs a key, a list of keys, or "none"`);
+      resolved.warnings.push(say(`keybindings: "${id}" needs a key, a list of keys, or "none"`, `键盘快捷键：“${id}”需要一个按键、一组按键或 "none"`));
       continue;
     }
     const sequences: KeySequence[] = [];
@@ -328,21 +332,21 @@ export function resolveBindings(overrides: unknown, options: ResolveOptions): Re
     for (const text of raw as string[]) {
       if (text.trim().toLowerCase() === "none") continue;
       const sequence = parseSequence(text, primary);
-      if (!sequence) { problem = `cannot read key "${text}"`; break; }
+      if (!sequence) { problem = say(`cannot read key "${text}"`, `无法识别按键“${text}”`); break; }
       if (sequence.length > 1 && !takesChord(action)) {
-        problem = `"${text}" is a chord; this action takes one key`;
+        problem = say(`"${text}" is a chord; this action takes one key`, `“${text}”是组合序列，此操作只接受一个按键`);
         break;
       }
       if (sequence.length > 1 && !hasModifier(sequence[0]!)) {
-        problem = `"${text}": a chord starts with a key held with a modifier`;
+        problem = say(`"${text}": a chord starts with a key held with a modifier`, `“${text}”：组合序列的第一个按键必须带修饰键`);
         break;
       }
       const reserved = (options.reservedStrokes ?? []).find((r) => sequence.some((s) => sameStroke(s, r)));
-      if (reserved) { problem = `${formatTerminal([reserved])} is reserved`; break; }
+      if (reserved) { problem = say(`${formatTerminal([reserved])} is reserved`, `${formatTerminal([reserved])} 已保留`); break; }
       sequences.push(sequence);
     }
     if (problem) {
-      resolved.warnings.push(`keybindings: "${id}": ${problem}`);
+      resolved.warnings.push(say(`keybindings: "${id}": ${problem}`, `键盘快捷键：“${id}”：${problem}`));
       continue;
     }
     resolved.byAction[id] = sequences;

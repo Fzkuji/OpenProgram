@@ -379,7 +379,7 @@ export function onWorkspaceAlignmentResolved(payload: {
     }));
   } catch { /* defensive */ }
   if (!payload?.ok) {
-    showToast(payload?.error || "Workspace alignment failed");
+    showToast(payload?.error || translateText("Workspace alignment failed", "工作目录对齐失败"));
     return;
   }
   if (!payload.session_id) return;

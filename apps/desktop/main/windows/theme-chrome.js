@@ -2,6 +2,7 @@
 
 const fs = require("fs");
 const path = require("path");
+const { text } = require("../app-language");
 
 // Keep these literals aligned with apps/web/lib/prefs/appearance/theme-config.ts.
 // check-theme-contract.mjs compares the two lists.
@@ -416,97 +417,57 @@ function recordThemeEvent(userDataPath, payload = {}) {
 /** The reasons the App shows its waiting page instead of the UI. */
 const WAIT_PHASES = ["waiting", "updating", "port", "silent", "restoring"];
 
-function escapeHtml(text) {
-  return String(text).replace(/[&<>"']/g, (char) => (
+function escapeHtml(value) {
+  return String(value).replace(/[&<>"']/g, (char) => (
     { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[char]
   ));
 }
 
-// The `port` page in English and Chinese; {port}, {holder} and {setting}
-// are filled in. `setting` names where the user set the port.
-const PORT_TEXT = {
-  en: {
-    title: "Port {port} is in use",
-    held: "OpenProgram is set to use port {port}, but {holder} is using it.",
-    wait: "Quit that program and OpenProgram connects by itself.",
-    settings: "Or choose another port for OpenProgram:",
-    env: "Or start OpenProgram without OPENPROGRAM_WEB_PORT, or with a free port in it.",
-    instance: "Or stop the program on that port; this instance's port is fixed in its instance.json.",
-  },
-  zh: {
-    title: "端口 {port} 已被占用",
-    held: "OpenProgram 设定使用端口 {port}，但{holder}正在使用它。",
-    wait: "退出那个程序后，OpenProgram 会自动连上。",
-    settings: "也可以给 OpenProgram 换一个端口：",
-    env: "也可以去掉 OPENPROGRAM_WEB_PORT，或在其中填一个空闲端口后再启动 OpenProgram。",
-    instance: "也可以停掉占用该端口的程序；这个实例的端口写死在它的 instance.json 里。",
-  },
-};
+/** A page's sentences, escaped; what is put into them is escaped with them. */
+const sentence = (en, zh) => escapeHtml(text(en, zh));
 
+/** `detail.setting` names where the user set the port. */
 function portPageBody(c, detail = {}) {
-  const text = PORT_TEXT[detail.chinese ? "zh" : "en"];
-  const fill = (line) => escapeHtml(line)
-    .replaceAll("{port}", escapeHtml(detail.port ?? ""))
-    .replaceAll("{holder}", `<b>${escapeHtml(detail.holder || (detail.chinese ? "另一个程序或账户" : "another program or account"))}</b>`);
+  const port = detail.port ?? "";
+  const holder = `<b>${detail.holder ? escapeHtml(detail.holder) : text("another program or account", "另一个程序或账户")}</b>`;
   const how = detail.setting === "env"
-    ? `<p>${fill(text.env)}</p>`
+    ? sentence("Or start OpenProgram without OPENPROGRAM_WEB_PORT, or with a free port in it.",
+      "也可以去掉 OPENPROGRAM_WEB_PORT，或在其中填一个空闲端口后再启动 OpenProgram。")
     : detail.setting === "instance"
-      ? `<p>${fill(text.instance)}</p>`
-      : `<p>${fill(text.settings)}</p>
+      ? sentence("Or stop the program on that port; this instance's port is fixed in its instance.json.",
+        "也可以停掉占用该端口的程序；这个实例的端口写死在它的 instance.json 里。")
+      : sentence("Or choose another port for OpenProgram:", "也可以给 OpenProgram 换一个端口：");
+  const command = detail.setting === "env" || detail.setting === "instance" ? "" : `
         <pre style="background:${c.surface};padding:0.8em;border-radius:6px">openprogram config set ui.web_port &lt;port&gt;</pre>`;
-  return `<h2>${fill(text.title)}</h2>
-        <p>${fill(text.held)}</p>
-        <p>${fill(text.wait)}</p>
-        ${how}`;
+  return `<h2>${sentence(`Port ${port} is in use`, `端口 ${port} 已被占用`)}</h2>
+        <p>${sentence(`OpenProgram is set to use port ${port}, but {holder} is using it.`,
+    `OpenProgram 设定使用端口 ${port}，但{holder}正在使用它。`).replace("{holder}", () => holder)}</p>
+        <p>${sentence("Quit that program and OpenProgram connects by itself.", "退出那个程序后，OpenProgram 会自动连上。")}</p>
+        <p>${how}</p>${command}`;
 }
 
-// The `silent` page in English and Chinese.
-const SILENT_TEXT = {
-  en: {
-    title: "OpenProgram isn't responding yet",
-    state: "The background process is running but hasn't answered. It may still be starting, or be busy.",
-    wait: "OpenProgram connects by itself as soon as it answers.",
-    cost: "Restarting the background process stops the replies in progress.",
-    restart: "Restart background process",
-  },
-  zh: {
-    title: "OpenProgram 暂时没有响应",
-    state: "后台进程正在运行，但没有应答。它可能还在启动，或者正忙。",
-    wait: "它一应答，OpenProgram 就会自动连上。",
-    cost: "重启后台进程会停止正在生成的回复。",
-    restart: "重启后台进程",
-  },
-};
-
-function silentPageBody(c, detail = {}) {
-  const text = SILENT_TEXT[detail.chinese ? "zh" : "en"];
-  return `<h2>${text.title}</h2>
-        <p>${text.state}</p>
-        <p>${text.wait}</p>
-        <p>${text.cost}</p>
+function silentPageBody(c) {
+  return `<h2>${text("OpenProgram isn't responding yet", "OpenProgram 暂时没有响应")}</h2>
+        <p>${text("The background process is running but hasn't answered. It may still be starting, or be busy.",
+    "后台进程正在运行，但没有应答。它可能还在启动，或者正忙。")}</p>
+        <p>${text("OpenProgram connects by itself as soon as it answers.", "它一应答，OpenProgram 就会自动连上。")}</p>
+        <p>${text("Restarting the background process stops the replies in progress.", "重启后台进程会停止正在生成的回复。")}</p>
         <style>button:disabled{opacity:.5;cursor:default}</style>
-        <button type="button" onclick="this.disabled=true;window.openprogramDesktop.restartWorker().then((done)=>{this.disabled=done})" style="font:inherit;color:inherit;background:${c.surface};border:1px solid ${c.border};border-radius:8px;height:30px;padding:0 10px;font-size:14px;font-weight:500">${text.restart}</button>`;
+        <button type="button" onclick="this.disabled=true;window.openprogramDesktop.restartWorker().then((done)=>{this.disabled=done})" style="font:inherit;color:inherit;background:${c.surface};border:1px solid ${c.border};border-radius:8px;height:30px;padding:0 10px;font-size:14px;font-weight:500">${text("Restart background process", "重启后台进程")}</button>`;
 }
 
-// The `restoring` page in English and Chinese.
-const RESTORING_TEXT = {
-  en: {
-    title: "Restoring the backup",
-    state: "The present state is saved first, then the backup takes its place. A large profile takes minutes.",
-    wait: "OpenProgram opens by itself when it is done. Leave the computer on until then.",
-  },
-  zh: {
-    title: "正在恢复备份",
-    state: "先保存当前状态，再用备份替换它。数据较多时需要几分钟。",
-    wait: "完成后 OpenProgram 会自动打开，在此之前请不要关闭电脑。",
-  },
-};
+function updatingPageBody() {
+  return `<h2>${text("Updating OpenProgram...", "正在更新 OpenProgram…")}</h2>
+        <p>${text("An installer is replacing the App and its backend.", "安装程序正在替换 App 及其后台。")}</p>
+        <p>${text("OpenProgram will reconnect automatically when it finishes.", "完成后 OpenProgram 会自动重新连接。")}</p>`;
+}
 
-function restoringPageBody(detail = {}) {
-  const text = RESTORING_TEXT[detail.chinese ? "zh" : "en"];
-  return `<h2>${text.title}</h2>
-        <p>${text.state}</p>
-        <p>${text.wait}</p>`;
+function restoringPageBody() {
+  return `<h2>${text("Restoring the backup", "正在恢复备份")}</h2>
+        <p>${text("The present state is saved first, then the backup takes its place. A large profile takes minutes.",
+    "先保存当前状态，再用备份替换它。数据较多时需要几分钟。")}</p>
+        <p>${text("OpenProgram opens by itself when it is done. Leave the computer on until then.",
+    "完成后 OpenProgram 会自动打开，在此之前请不要关闭电脑。")}</p>`;
 }
 
 /**
@@ -523,9 +484,7 @@ function buildErrorPageHtml(chrome, workerCommand, phase = "waiting", detail = {
   const c = chrome || chromeForTheme("beige-dark");
   const shown = WAIT_PHASES.includes(phase) ? phase : "waiting";
   const body = shown === "updating"
-    ? `<h2>Updating OpenProgram...</h2>
-        <p>An installer is replacing the App and its backend.</p>
-        <p>OpenProgram will reconnect automatically when it finishes.</p>`
+    ? updatingPageBody()
     : shown === "port"
       ? portPageBody(c, detail)
       // A backend start takes a moment: the window keeps the App's own
@@ -533,9 +492,9 @@ function buildErrorPageHtml(chrome, workerCommand, phase = "waiting", detail = {
       // that does not come up is restarted, one that stays silent gets the
       // `silent` page, and an App on the managed shell offers its recovery page.
       : shown === "silent"
-        ? silentPageBody(c, detail)
+        ? silentPageBody(c)
         : shown === "restoring"
-          ? restoringPageBody(detail)
+          ? restoringPageBody()
           : "";
   // Restarting to update, the window shows the picture of the UI it had
   // (`detail.snapshot`, a data URL) until the new UI replaces it, fading out

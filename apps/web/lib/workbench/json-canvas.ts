@@ -9,6 +9,8 @@
  * one it was given alone. Array order is z-order, first drawn first.
  */
 
+import { translateText } from "../i18n/index.ts";
+
 export type CanvasSide = "top" | "right" | "bottom" | "left";
 export type CanvasEnd = "none" | "arrow";
 
@@ -69,10 +71,10 @@ export function parseCanvas(source: string): { doc: CanvasDoc; error: null } | {
   } catch (failure) {
     return { doc: null, error: failure instanceof Error ? failure.message : String(failure) };
   }
-  if (!value || typeof value !== "object" || Array.isArray(value)) return { doc: null, error: "A canvas file holds one JSON object." };
+  if (!value || typeof value !== "object" || Array.isArray(value)) return { doc: null, error: translateText("A canvas file holds one JSON object.", "画布文件只包含一个 JSON 对象。") };
   const raw = value as Record<string, unknown>;
-  if (raw.nodes !== undefined && !Array.isArray(raw.nodes)) return { doc: null, error: "\"nodes\" must be an array." };
-  if (raw.edges !== undefined && !Array.isArray(raw.edges)) return { doc: null, error: "\"edges\" must be an array." };
+  if (raw.nodes !== undefined && !Array.isArray(raw.nodes)) return { doc: null, error: translateText("\"nodes\" must be an array.", "“nodes”必须是数组。") };
+  if (raw.edges !== undefined && !Array.isArray(raw.edges)) return { doc: null, error: translateText("\"edges\" must be an array.", "“edges”必须是数组。") };
   return { doc: { ...raw, nodes: (raw.nodes ?? []) as CanvasNode[], edges: (raw.edges ?? []) as CanvasEdge[] }, error: null };
 }
 

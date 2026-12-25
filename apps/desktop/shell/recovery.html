@@ -15,39 +15,40 @@
     <p class="notice" id="notice" role="status" hidden></p>
     <section class="section">
       <div class="heading">
-        <h3>Pick a version to start with</h3>
-        <p>These are the versions kept on this computer. OpenProgram restarts with the one you pick.</p>
+        <h3 data-zh="选择要启动的版本">Pick a version to start with</h3>
+        <p data-zh="这些是保留在这台电脑上的版本。OpenProgram 会以你选择的版本重新启动。">These are the versions kept on this computer. OpenProgram restarts with the one you pick.</p>
       </div>
       <div class="card" id="versions"></div>
     </section>
     <section class="section">
-      <div class="heading"><h3>If none of these work</h3></div>
+      <div class="heading"><h3 data-zh="如果都不能用">If none of these work</h3></div>
       <div class="card">
         <div class="row" id="app-update" hidden>
           <div class="field-content">
-            <div class="field-title" id="app-update-title">Download the latest OpenProgram</div>
-            <div class="field-desc">Downloads only what changed in the new App and puts it in place of this one. Your conversations and files stay as they are.</div>
+            <div class="field-title" id="app-update-title" data-zh="下载最新的 OpenProgram">Download the latest OpenProgram</div>
+            <div class="field-desc" data-zh="只下载新 App 中有变化的部分，并用它替换当前的 App。你的对话和文件保持不变。">Downloads only what changed in the new App and puts it in place of this one. Your conversations and files stay as they are.</div>
           </div>
-          <div class="controls"><button class="btn btn-elevated" type="button" id="download-app">Download</button></div>
+          <div class="controls"><button class="btn btn-elevated" type="button" id="download-app" data-zh="下载">Download</button></div>
         </div>
         <div class="row">
           <div class="field-content">
-            <div class="field-title">Log file</div>
-            <div class="field-desc">What went wrong, for whoever helps you fix it. <span class="mono" id="log-path"></span></div>
+            <div class="field-title" data-zh="日志文件">Log file</div>
+            <div class="field-desc"><span data-zh="出错的原因，供帮你解决问题的人查看。">What went wrong, for whoever helps you fix it.</span> <span class="mono" id="log-path"></span></div>
           </div>
-          <div class="controls"><button class="btn btn-elevated" type="button" id="copy-log">Copy path</button></div>
+          <div class="controls"><button class="btn btn-elevated" type="button" id="copy-log" data-zh="复制路径">Copy path</button></div>
         </div>
         <div class="row">
           <div class="field-content">
-            <div class="field-title">Restore the built-in copy</div>
-            <div class="field-desc">Use this only when the code folder is empty. It puts back the code that came with the App and never overwrites code that is already there.</div>
+            <div class="field-title" data-zh="恢复内置副本">Restore the built-in copy</div>
+            <div class="field-desc" data-zh="仅在代码文件夹为空时使用。它会放回 App 自带的代码，从不覆盖已有的代码。">Use this only when the code folder is empty. It puts back the code that came with the App and never overwrites code that is already there.</div>
           </div>
-          <div class="controls"><button class="btn btn-elevated" type="button" id="restore">Restore</button></div>
+          <div class="controls"><button class="btn btn-elevated" type="button" id="restore" data-zh="恢复">Restore</button></div>
         </div>
       </div>
     </section>
   </div>
 </main>
+<script src="page.js"></script>
 <script src="recovery-page.js"></script>
 </body>
 </html>

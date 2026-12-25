@@ -10,13 +10,14 @@
 <body class="centered">
 <main class="shell">
   <div class="shell-inner shell-center">
-    <h2 id="title">Setting up OpenProgram...</h2>
-    <p class="shell-copy" id="copy">Unpacking the files it needs to run. This happens once, takes about a minute, and needs nothing from you.</p>
-    <div class="progress" id="bar" role="progressbar" aria-valuenow="0" aria-valuemin="0" aria-valuemax="100" aria-label="Setup progress"><span id="fill"></span></div>
+    <h2 id="title" data-zh="正在设置 OpenProgram…">Setting up OpenProgram...</h2>
+    <p class="shell-copy" id="copy" data-zh="正在解压运行所需的文件。只需进行一次，大约需要一分钟，无需你做任何操作。">Unpacking the files it needs to run. This happens once, takes about a minute, and needs nothing from you.</p>
+    <div class="progress" id="bar" role="progressbar" aria-valuenow="0" aria-valuemin="0" aria-valuemax="100" aria-labelledby="title"><span id="fill"></span></div>
     <p class="progress-text" id="percent">0%</p>
-    <div class="retry" id="retry-row" hidden><button class="btn btn-default" type="button" id="retry">Try again</button></div>
+    <div class="retry" id="retry-row" hidden><button class="btn btn-default" type="button" id="retry" data-zh="重试">Try again</button></div>
   </div>
 </main>
+<script src="page.js"></script>
 <script src="setup-page.js"></script>
 </body>
 </html>

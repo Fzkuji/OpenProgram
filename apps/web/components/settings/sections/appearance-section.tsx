@@ -322,6 +322,7 @@ export function AppearanceSection() {
               </div>
             </FieldGroup>
             <div className={styles.effectsPreviewBackground} aria-hidden="true">
+              {/* one language: a sample of the letters */}
               <span className={styles.effectsPreviewBackdrop}>Aa 123 • Aa 123</span>
               <div className={styles.effectsPreviewTab} style={DRAG_SURFACE_STYLE}>
                 <svg viewBox="0 0 16 16" width="16" height="16" fill="none">

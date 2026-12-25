@@ -13,6 +13,7 @@ import { useEffect } from "react";
 import { wsRequest } from "@/lib/net/ws/ws-request";
 import { onReconnected } from "@/lib/net/ws/change-bus";
 import { branchWorktree, type WorktreeRow } from "./worktree-model";
+import { translateText } from "@/lib/i18n";
 
 interface SessionWorktrees {
   sourceRepo: string | null;
@@ -95,7 +96,7 @@ type Reply = { worktree_id?: string | null; status?: string | null; error?: stri
 async function act(sessionId: string, action: string, payload: Record<string, unknown>, responseType: string, worktreeId: string): Promise<string | null> {
   const reply = await wsRequest<Reply>(action, payload, responseType, (data) => data.worktree_id === worktreeId, 120000);
   void refreshSessionWorktrees(sessionId);
-  if (!reply) return "No reply from the worker.";
+  if (!reply) return translateText("No reply from the worker.", "后端没有响应。");
   return reply.error ?? null;
 }
 
@@ -106,7 +107,7 @@ export async function createBranchWorktree(sessionId: string, branchId: string |
     (data) => data.session_id === sessionId, 120000,
   );
   void refreshSessionWorktrees(sessionId);
-  if (!reply) return "No reply from the worker.";
+  if (!reply) return translateText("No reply from the worker.", "后端没有响应。");
   return reply.error ?? null;
 }
 

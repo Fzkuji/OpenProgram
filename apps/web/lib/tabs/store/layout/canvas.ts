@@ -3,6 +3,7 @@ import type { CenterTabsState } from "../types";
 import { commitCenterTabsState } from "../core";
 import { findCenterTabGroup, placeDockedTabs, ungroupCenterTab } from "../../center-tab-groups";
 import { dockLayout, leaves, rowLayout, sanitizeLayout } from "../../canvas/canvas-layout";
+import { translateText } from "../../../i18n/index.ts";
 
 export function canvasActions(set: StoreApi<CenterTabsState>["setState"]): Pick<CenterTabsState, "setCanvas" | "previewCanvas" | "dockCanvas"> {
   return {
@@ -13,7 +14,7 @@ export function canvasActions(set: StoreApi<CenterTabsState>["setState"]): Pick<
       let tabs = s.tabs;
       if (!memberIds.length) {
         const existing = s.tabs.find(t => t.canvasAnchor && t.id === targetId);
-        const anchor = existing ?? { id: `canvas-empty:${crypto.randomUUID()}`, kind: "ntp" as const, title: "Layout", canvasAnchor: true };
+        const anchor = existing ?? { id: `canvas-empty:${crypto.randomUUID()}`, kind: "ntp" as const, title: translateText("Layout", "布局"), canvasAnchor: true };
         if (!existing) tabs = [...tabs, anchor];
         memberIds.push(anchor.id);
       }

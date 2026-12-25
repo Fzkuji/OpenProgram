@@ -4,6 +4,8 @@ const os = require("node:os");
 const path = require("node:path");
 
 const themeChrome = require("../../main/windows/theme-chrome");
+const { createAppLanguage } = require("../../main/app-language");
+const speak = (language) => createAppLanguage({ filePath: "", systemLocale: language });
 
 function checkBackgroundMapUsesRealHexes() {
   assert.equal(themeChrome.backgroundForTheme("beige-dark"), "#191918");
@@ -212,18 +214,21 @@ function checkErrorPageAndListingUseThemeSurface() {
   assert.equal(themeChrome.waitPagePhase(updatingUrl), "updating");
   assert.equal(themeChrome.isErrorPageUrl(updatingUrl), true);
   // A live worker that stays silent: the page says so and offers the restart.
-  for (const [chinese, label] of [[false, "Restart background process"], [true, "重启后台进程"]]) {
-    const silentUrl = themeChrome.buildErrorPageUrl(chrome, "", "silent", { chinese });
+  for (const [language, label] of [["en", "Restart background process"], ["zh", "重启后台进程"]]) {
+    speak(language);
+    const silentUrl = themeChrome.buildErrorPageUrl(chrome, "", "silent");
     assert.equal(themeChrome.waitPagePhase(silentUrl), "silent");
     assert.match(decodeURIComponent(silentUrl), new RegExp(`restartWorker\\(\\)[^]*>${label}</button>`));
   }
   // A worker that restores a backup: the page says so and offers no restart, which would reverse it.
-  for (const [chinese, title] of [[false, "Restoring the backup"], [true, "正在恢复备份"]]) {
-    const restoring = themeChrome.buildErrorPageUrl(chrome, "", "restoring", { chinese });
+  for (const [language, title] of [["en", "Restoring the backup"], ["zh", "正在恢复备份"]]) {
+    speak(language);
+    const restoring = themeChrome.buildErrorPageUrl(chrome, "", "restoring");
     assert.equal(themeChrome.waitPagePhase(restoring), "restoring");
     assert.match(decodeURIComponent(restoring), new RegExp(title));
     assert.doesNotMatch(decodeURIComponent(restoring), /<button/);
   }
+  speak("en");
   assert.doesNotMatch(html, /<button/, "an ordinary start shows no button");
   // A page built before the marker existed is still the waiting page.
   const legacy = "data:text/html;charset=utf-8," + encodeURIComponent("<h2>Waiting for backend to start...</h2>");

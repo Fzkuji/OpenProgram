@@ -230,12 +230,14 @@ async function offerMoveToApplications({ app, dialog }, {
   sharedFolderWritable = canWrite("/Applications"),
   copyBundle = (source, target) => execFileSync("/usr/bin/ditto", [source, target]),
 } = {}) {
+  const text = store.textFor(app);
   const bundle = appBundle(executable);
   const { response } = await dialog.showMessageBox({
     type: "question",
-    message: "Move OpenProgram to Applications?",
-    detail: "It's running from a temporary place right now. In Applications it stays available after this window closes and can update itself.",
-    buttons: ["Move to Applications", "Not Now"],
+    message: text("Move OpenProgram to Applications?", "将 OpenProgram 移到“应用程序”？"),
+    detail: text("It's running from a temporary place right now. In Applications it stays available after this window closes and can update itself.",
+      "它目前从临时位置运行。移到“应用程序”后，关闭此窗口仍可使用，并且能自行更新。"),
+    buttons: [text("Move to Applications", "移到“应用程序”"), text("Not Now", "暂不")],
     defaultId: 0,
     cancelId: 1,
   });
@@ -264,8 +266,9 @@ async function offerMoveToApplications({ app, dialog }, {
   } catch (error) {
     await dialog.showMessageBox({
       type: "warning",
-      message: "OpenProgram couldn't be moved to Applications.",
-      detail: `${error.message}\n\nIt will keep running from here. You can drag it to Applications in Finder.`,
+      message: text("OpenProgram couldn't be moved to Applications.", "无法将 OpenProgram 移到“应用程序”。"),
+      detail: `${error.message}\n\n${text("It will keep running from here. You can drag it to Applications in Finder.",
+        "它会继续从这里运行。你可以在访达中将它拖到“应用程序”。")}`,
     });
     return "failed";
   }

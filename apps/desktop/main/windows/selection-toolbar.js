@@ -20,6 +20,7 @@
 
 const fs = require("node:fs");
 const nodePath = require("node:path");
+const { text } = require("../app-language");
 const { systemDarkArgument } = require("./system-appearance");
 
 const FILE_NAME = "selection-toolbar.json";
@@ -96,7 +97,6 @@ function createSelectionToolbar({
   notify = () => {},
   onChange = () => {},
   onHidden = () => {}, // it is hidden and leads nowhere else: the App can be without a window now
-  chinese = () => false,
   platform = process.platform,
   processId = process.pid,
   setTimeout: later = setTimeout,
@@ -119,7 +119,7 @@ function createSelectionToolbar({
 
   const live = () => Boolean(win && !win.isDestroyed());
   const fromToolbar = (event) => live() && event?.sender === win.webContents;
-  const say = (en, zh, page = "") => notify(chinese() ? zh : en, page);
+  const say = (en, zh, page = "") => notify(text(en, zh), page);
 
   function forPage() {
     if (!run) return null;

@@ -2,6 +2,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { spawn } = require("node:child_process");
+const { text } = require("../app-language");
 
 const MAX_HISTORY_IMPORT = 5000;
 const MAX_BOOKMARK_IMPORT = 10000;
@@ -313,11 +314,11 @@ async function readBookmarks(profilePath) {
   }
   let bookmarkCount = 0;
   const rootLabels = {
-    bookmark_bar: "Bookmarks bar",
-    other: "Other bookmarks",
-    synced: "Mobile bookmarks",
+    bookmark_bar: text("Bookmarks bar", "书签栏"),
+    other: text("Other bookmarks", "其他书签"),
+    synced: text("Mobile bookmarks", "移动设备书签"),
   };
-  const walk = (node, fallbackTitle = "Folder", depth = 0) => {
+  const walk = (node, fallbackTitle = text("Folder", "文件夹"), depth = 0) => {
     if (!node || typeof node !== "object" || bookmarkCount >= MAX_BOOKMARK_IMPORT || depth > 64) {
       return null;
     }

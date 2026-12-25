@@ -5,6 +5,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const { execFile } = require("node:child_process");
+const { text } = require("../app-language");
 const { resolveTerminalCommand, resolveWslTerminalCommand, windowsProgramName } = require("./terminal-command");
 
 const FILE_NAME = "terminal-shell.json";
@@ -41,7 +42,7 @@ function windowsShells(env, exists) {
   ]), ["-NoLogo"]);
   add("powershell", "Windows PowerShell",
     first([join(systemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe")]), ["-NoLogo"]);
-  add("cmd", "Command Prompt",
+  add("cmd", text("Command Prompt", "命令提示符"),
     first([join(systemRoot, "System32", "cmd.exe"), env.ComSpec || env.COMSPEC || ""]), ["/d"]);
   const gitRoots = folders.filter((folder) => exists(join(folder, "git.exe")))
     .flatMap((folder) => [join(folder, ".."), join(folder, "..", "..")]);

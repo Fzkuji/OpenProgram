@@ -52,6 +52,22 @@ tester.run("no-shell-route-subscription", rule("no-shell-route-subscription"), {
   ],
 });
 
+tester.run("one-language", words.rules["one-language"], {
+  valid: [
+    `showToast(translateText("Stopped.", "已停止。"));`,
+    `const kinds = [{ id: "a", label: "Notes", zh: "笔记" }, ["b", "Files", "文件"]];`,
+    `const view = <Row title={zh ? "设置" : "Settings"}><kbd>Esc</kbd>{text("Loading", "正在加载")}</Row>;`,
+    `const row = { label: "Codex" }; // one language: a product's name`,
+    `const error = new Error("no such row"); const state = { status: "still running" };`,
+  ],
+  invalid: [
+    { code: `showToast("Stopped.");`, errors: [{ messageId: "half", data: { text: "Stopped." } }] },
+    { code: `const view = <button aria-label="Close panel">Close</button>;`, errors: [{ messageId: "half" }, { messageId: "half" }] },
+    { code: `showToast(failed ? "It failed" : translateText("Done", "完成"), { tone: "error" });`, errors: [{ messageId: "half" }] },
+    { code: "const row = { title: `${n} files` };", errors: [{ messageId: "half", data: { text: "… files" } }] },
+  ],
+});
+
 tester.run("own-format", words.rules["own-format"], {
   valid: [
     `const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;`,

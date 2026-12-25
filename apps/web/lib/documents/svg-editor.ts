@@ -1,6 +1,7 @@
 "use client";
 import type { DocumentController } from "@/lib/files/document/document-controller";
 import type { RichDocumentEditor } from "@/lib/files/document/document-types";
+import { translateText } from "@/lib/i18n";
 
 export interface SvgFidelityReport {
   warnings: string[];
@@ -164,7 +165,7 @@ export async function createBoundSvgEditor(options: {
   frame.style.cssText = "position:relative;flex:none;margin:auto;background:#ffffff;box-shadow:0 1px 6px rgba(0,0,0,0.12);";
   const canvasEl = document.createElement("canvas");
   canvasEl.setAttribute("role", "img");
-  canvasEl.setAttribute("aria-label", "SVG vector editor canvas");
+  canvasEl.setAttribute("aria-label", translateText("SVG vector editor canvas", "SVG 矢量编辑画布"));
   frame.append(canvasEl);
   surface.append(frame);
   options.container.replaceChildren(surface);

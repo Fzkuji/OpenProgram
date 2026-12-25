@@ -1,6 +1,7 @@
 "use client";
 import type { DocumentController } from "@/lib/files/document/document-controller";
 import { assertEncodedRaster, validateRasterDecoded } from "./raster-format";
+import { translateText } from "@/lib/i18n";
 
 type Crop = { left: number; top: number; width: number; height: number };
 type Point = { x: number; y: number };
@@ -64,7 +65,7 @@ class NativeRasterEditor {
     this.frame.style.cssText = "position:relative;flex:none;line-height:0;";
     this.canvas = document.createElement("canvas");
     this.canvas.setAttribute("role", "img");
-    this.canvas.setAttribute("aria-label", "Image editor canvas");
+    this.canvas.setAttribute("aria-label", translateText("Image editor canvas", "图片编辑画布"));
     this.canvas.style.cssText = "display:block;width:100%;height:100%;object-fit:contain;";
     this.annotationElement = document.createElement("canvas");
     this.annotationElement.setAttribute("aria-hidden", "true");

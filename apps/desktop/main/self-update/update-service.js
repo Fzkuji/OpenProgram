@@ -4,6 +4,7 @@ const crypto = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
 const { Readable } = require("node:stream");
+const { text } = require("../app-language");
 
 const REPOSITORY = "Fzkuji/OpenProgram";
 const LATEST_URL = `https://api.github.com/repos/${REPOSITORY}/releases/latest`;
@@ -664,27 +665,30 @@ function looksLikeNetworkError(message) {
 
 function errorDescription(error, activity) {
   const message = error instanceof Error ? error.message : String(error);
-  if (error?.httpStatus === 403 || error?.httpStatus === 429) {
+  if (error?.httpStatus === 403 || error?.httpStatus === 429 || /\bHTTP 429\b/.test(message)) {
     return {
       errorKind: "rate-limited",
-      error: "GitHub is limiting update checks from this network right now. Try again in about an hour.",
+      error: text("GitHub is limiting update checks from this network right now. Try again in about an hour.",
+        "GitHub 暂时限制了来自此网络的更新检查，请约一小时后再试。"),
     };
   }
   if (error?.transient) {
     return activity === "download"
       ? {
         errorKind: "network",
-        error: "The download stopped before it finished. Start it again and it will continue where it left off.",
+        error: text("The download stopped before it finished. Start it again and it will continue where it left off.",
+          "下载中断。重新开始后会从中断处继续。"),
       }
       : {
         errorKind: "network",
-        error: "OpenProgram couldn't reach the update server. Check your internet connection and try again.",
+        error: text("OpenProgram couldn't reach the update server. Check your internet connection and try again.",
+          "OpenProgram 无法连接更新服务器。请检查网络连接后重试。"),
       };
   }
   if (looksLikeNetworkError(message)) {
     return {
       errorKind: "network",
-      error: "OpenProgram couldn't reach GitHub right now. Try again in a moment.",
+      error: text("OpenProgram couldn't reach GitHub right now. Try again in a moment.", "OpenProgram 暂时无法连接 GitHub，请稍后重试。"),
     };
   }
   return { errorKind: "failed", error: message };
@@ -861,8 +865,8 @@ function parseUpgradeOutcome(output, exitCode, errorOutput = "") {
   return {
     ok: exitCode === 0,
     detail: exitCode === 0 ? ""
-      : said ? `The update stopped: ${said.slice(0, 400)}`
-        : `The update stopped with code ${exitCode}. Try again from Settings.`,
+      : said ? text(`The update stopped: ${said.slice(0, 400)}`, `更新已停止：${said.slice(0, 400)}`)
+        : text(`The update stopped with code ${exitCode}. Try again from Settings.`, `更新已停止（代码 ${exitCode}）。请在设置中重试。`),
   };
 }
 
@@ -1698,7 +1702,7 @@ class DesktopUpdateService {
     ) {
       return { release, status: release.status, needsNewShell: null };
     }
-    const needsNewShell = "This update needs a newer OpenProgram App.";
+    const needsNewShell = text("This update needs a newer OpenProgram App.", "此更新需要更新版本的 OpenProgram App。");
     let stable = null;
     try {
       stable = await this.resolveStable();
@@ -1968,7 +1972,7 @@ class DesktopUpdateService {
       if (generation !== this.channelGeneration || this.disposed) return this.getState();
       this.noteShellSwap(outcome);
       if (waitingFor(outcome, WAITING_FOR_SHELL)) return this.needNewShell(release, outcome, generation);
-      if (!outcome.ok) throw new Error(outcome.detail || "The update could not be applied.");
+      if (!outcome.ok) throw new Error(outcome.detail || text("The update could not be applied.", "无法应用此更新。"));
       // The code needs the new App staged beside this one: it runs after Restart to update.
       if (outcome.prepared === true) return this.markPrepared(release, outcome.result);
       this.settleVersionOutcome(release, outcome);
@@ -2017,7 +2021,7 @@ class DesktopUpdateService {
           if (generation !== this.channelGeneration || this.disposed) return this.getState();
           this.noteShellSwap(outcome);
           if (waitingFor(outcome, WAITING_FOR_SHELL)) return this.needNewShell(release, outcome, generation);
-          if (!outcome.ok) throw new Error(outcome.detail || "The update could not be prepared.");
+          if (!outcome.ok) throw new Error(outcome.detail || text("The update could not be prepared.", "无法准备此更新。"));
           if (outcome.prepared === true) return this.markPrepared(release, outcome.result);
           // Nothing to prepare: already running it, or this computer's runtime is not published yet.
           this.settleVersionOutcome(release, outcome);
@@ -2068,7 +2072,7 @@ class DesktopUpdateService {
    * brings it in place where it can; otherwise the installer is offered.
    */
   async needNewShell(release, outcome, generation = this.channelGeneration) {
-    const needsNewShell = outcome.detail || "This update needs a newer OpenProgram App.";
+    const needsNewShell = outcome.detail || text("This update needs a newer OpenProgram App.", "此更新需要更新版本的 OpenProgram App。");
     this.publish({ needsNewShell });
     if (await this.runFullUpdate(release, generation)) return this.getState();
     if (generation !== this.channelGeneration || this.disposed) return this.getState();
@@ -2287,7 +2291,7 @@ class DesktopUpdateService {
           ...this.restartState("app"),
           errorKind: "failed",
           errorActivity: "install",
-          error: failure,
+          error: errorDescription(failure, "install").error,
         });
       }
       return this.getState();
@@ -2307,8 +2311,8 @@ class DesktopUpdateService {
       if (outcome.ok && outcome.prepared === true && outcome.applied === false) {
         return this.markPrepared(release, outcome.result?.version);
       }
-      if (!outcome.ok) failure = outcome.detail || "The update could not be applied.";
-      else if (outcome.applied === false) failure = outcome.detail || "The prepared update was not applied.";
+      if (!outcome.ok) failure = outcome.detail || text("The update could not be applied.", "无法应用此更新。");
+      else if (outcome.applied === false) failure = outcome.detail || text("The prepared update was not applied.", "已准备好的更新未能应用。");
       else {
         // Up to date: a swap brought only a new App shell, which is running already.
         switched = !waitingFor(outcome, "up_to_date");
@@ -2328,7 +2332,7 @@ class DesktopUpdateService {
         ...this.restartState("app"),
         errorKind: "failed",
         errorActivity: "install",
-        error: failure,
+        error: errorDescription(failure, "install").error,
       });
       return this.getState();
     }
@@ -2435,7 +2439,7 @@ class DesktopUpdateService {
     this.publish({ status: "installing", progress: null, error: null, errorKind: null, errorActivity: null });
     const failure = await fileMatches(file, release.asset)
       ? await this.installPackage(file).catch((error) => error.message)
-      : "The downloaded update changed on disk. Download it again.";
+      : text("The downloaded update changed on disk. Download it again.", "下载的更新文件在磁盘上已被更改，请重新下载。");
     if (failure) {
       this.prepared = null;
       this.publish({ status: "error", readyVersion: null, errorKind: "failed", errorActivity: "install", error: failure });

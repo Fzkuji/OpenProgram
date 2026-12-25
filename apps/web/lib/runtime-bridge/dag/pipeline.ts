@@ -89,6 +89,7 @@ import {
   setVisibleIds,
 } from "./store/globals";
 import { mainAgentShape } from "./render/agent-look";
+import { translateText } from "@/lib/i18n";
 
 // Which session the panel currently shows (undefined = never rendered).
 // First render after a session switch gets the ``dag-enter`` fade-in;
@@ -284,7 +285,7 @@ export function render(graphIn: GNode[], headIdIn: string | null): void {
   if (!graph || !graph.length) {
     const empty = document.createElement("div");
     empty.className = "history-empty";
-    empty.textContent = "No messages yet.";
+    empty.textContent = translateText("No messages yet.", "还没有消息。");
     detachCanvas();
     body.replaceChildren(empty);
     _resetTooltip();

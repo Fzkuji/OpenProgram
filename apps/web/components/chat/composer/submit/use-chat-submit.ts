@@ -23,6 +23,7 @@
  * free at once. The send queue waits until the server releases the turn.
  * Server cancelled still wins on reload.
  */
+import { sayStopNotSent, sayStopRequested } from "@/lib/chat/run/stop-notices";
 import { executionStops, sendStops } from "@/lib/chat/run/stop-records";
 import { sendExecutionCancel, sendRequestCancel } from "@/lib/execution/cancel-execution";
 import { getPendingUserRequestId, type SendRejection } from "@/lib/chat/send/pending-user-text";
@@ -118,6 +119,11 @@ export function draftOf(owner: string | null): string {
   const drafts = useSessionStore.getState().composerDrafts;
   return (owner ? drafts[owner] : drafts.__new__) ?? "";
 }
+
+const sayStillPreparing = () => showToast(translateText(
+  "An earlier message is still preparing. This draft was not sent; send it again when preparation finishes.",
+  "上一条消息仍在准备中，这份草稿没有发送。请在准备完成后重新发送。",
+), { tone: "error" });
 
 /** A command given while a turn runs goes beside it, outside the wait of an
  *  ordinary send. The Worker answers it only when it did not take it. */
@@ -341,15 +347,15 @@ export function useChatSubmit({
     );
     if (invocation.kind === "invalid") {
       useSessionStore.getState().openFnForm(invocation.fn, invocation.prefill);
-      showToast(`Invalid function call: ${invocation.error}`, { tone: "error" });
+      showToast(translateText(`Invalid function call: ${invocation.error}`, `函数调用无效：${invocation.error}`), { tone: "error" });
       return true;
     }
     if (invocation.kind === "valid") {
       if (pendingImages.length > 0 || pendingDocs.length > 0) {
-        showToast(
+        showToast(translateText(
           "Attachments cannot be added to a direct function call. Remove them or send a normal message.",
-          { tone: "error" },
-        );
+          "直接调用函数时不能添加附件。请移除附件，或发送普通消息。",
+        ), { tone: "error" });
         return false;
       }
       const accepted = dispatchFunction(invocation.fn, invocation.kwargs);
@@ -456,8 +462,8 @@ export function useChatSubmit({
     if (running || awaitingRelease || waits) {
       if (submitted.recording) {
         showToast(running || awaitingRelease
-          ? "Send the recording after the current turn finishes."
-          : "Not connected. Send the recording after the connection is back.", { tone: "error" });
+          ? translateText("Send the recording after the current turn finishes.", "请在当前轮次结束后再发送录音。")
+          : translateText("Not connected. Send the recording after the connection is back.", "未连接。请在连接恢复后再发送录音。"), { tone: "error" });
         return false;
       }
       if ((!trimmed && pendingImages.length === 0 && pendingDocs.length === 0) || !submitOwnerKey) return false;
@@ -474,7 +480,7 @@ export function useChatSubmit({
         images: pendingImages.map(({ id }) => id), docs: pendingDocs.map(({ id }) => id) });
       if (!own && preparingSends.has(submitOwnerKey)) {
         if (preparingSends.get(submitOwnerKey)!.intent !== intent) {
-          showToast("An earlier message is still preparing. This draft was not sent; send it again when preparation finishes.", { tone: "error" });
+          sayStillPreparing();
         }
         return false;
       }
@@ -583,7 +589,7 @@ export function useChatSubmit({
     if (previous) {
       if (previous.intent !== intent) {
         previous.preserveDraft = true;
-        showToast("An earlier message is still preparing. This draft was not sent; send it again when preparation finishes.", { tone: "error" });
+        sayStillPreparing();
       }
       return false;
     }
@@ -797,11 +803,11 @@ export function stopSession(
   if (operationCancel) {
     // /compact or a rewind has no execution: Stop names the operation.
     if (!send(operationCancel)) {
-      showToast("Could not send the stop request. Reconnect and try again.", { tone: "error" });
+      sayStopNotSent();
       return;
     }
     holdDrainAfterStop(targetSessionId);
-    showToast("Stop requested. Cancelling the current operation…");
+    sayStopRequested();
     store.setRunningTaskFor(targetSessionId, null, "never");
     return;
   }
@@ -810,12 +816,12 @@ export function stopSession(
     // The run waits on a request: stopping it cancels that run.
     const sent = sendExecutionCancel(send, waiting.executionId, waiting.expectedVersion);
     if (!sent) {
-      showToast("Could not send the stop request. Reconnect and try again.", { tone: "error" });
+      sayStopNotSent();
       return;
     }
     store.dequeueDecision(waiting.id);
     holdDrainAfterStop(targetSessionId, waiting.executionId);
-    showToast("Stop requested. Cancelling the current operation…");
+    sayStopRequested();
     return;
   }
   const executionId = task?.execution_id || "";
@@ -849,7 +855,8 @@ export function stopSession(
     const sent = sendExecutionCancel(send, executionId, typeof expectedVersion === "number" ? expectedVersion : 0, commandId);
     if (!sent) {
       delete executionStops[commandId];
-      showToast("Could not send the stop request. The task may still be running; reconnect and try again.", { tone: "error" });
+      showToast(translateText("Could not send the stop request. The task may still be running; reconnect and try again.",
+        "停止请求没有发出，任务可能仍在运行。请重新连接后再试。"), { tone: "error" });
       // Keep the task, reply and queue intact so Stop remains retryable.
       return;
     }
@@ -877,7 +884,7 @@ export function stopSession(
     holdSteeringForStop(targetSessionId);
     holdDrainAfterStop(targetSessionId, executionId);
   }
-  if (task) showToast("Stop requested. Cancelling the current operation…");
+  if (task) sayStopRequested();
   // 2. Patch the live assistant to cancelled. Keep streamed text.
   //    Only the server-issued execution identity can identify the exact
   //    assistant message. A message id is not an execution owner.

@@ -6,6 +6,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { ENTRIES, createExplorerMenu, label, readEntry, registryFile } = require("../../main/windows/explorer-menu");
+const { createAppLanguage } = require("../../main/app-language");
 const { createWindowPins } = require("../../main/windows/window-shell");
 
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "op-explorer-menu-"));
@@ -13,11 +14,12 @@ process.on("exit", () => fs.rmSync(scratch, { recursive: true, force: true }));
 const EXE = path.join(scratch, "App Folder", "OpenProgram.exe");
 const OTHER = path.join(scratch, "Other", "OpenProgram.exe");
 const SAMPLE = ENTRIES[1][0];
+const speak = (language) => createAppLanguage({ filePath: "", systemLocale: language });
 
-function computer({ setting = "menu.json", offered = true, chinese = { on: false }, registry = { keys: new Map() }, broken = false, executable = EXE } = {}) {
+function computer({ setting = "menu.json", offered = true, registry = { keys: new Map() }, broken = false, executable = EXE } = {}) {
   const calls = [];
   const menu = createExplorerMenu({
-    offered, executable, settingPath: path.join(scratch, setting), chinese: () => chinese.on,
+    offered, executable, settingPath: path.join(scratch, setting),
     env: { SystemRoot: "C:\\Windows" }, temporary: () => scratch,
     execFileImpl(program, args, options, done) {
       assert.equal(program, "C:\\Windows\\System32\\reg.exe");
@@ -40,11 +42,12 @@ function computer({ setting = "menu.json", offered = true, chinese = { on: false
       done(null);
     },
   });
-  return { menu, calls, registry, chinese };
+  return { menu, calls, registry };
 }
 
 function theRegistryFile() {
-  const text = registryFile("C:\\Program Files\\OpenProgram\\OpenProgram.exe", true);
+  speak("zh");
+  const text = registryFile("C:\\Program Files\\OpenProgram\\OpenProgram.exe");
   assert.ok(text.includes('@="\\"C:\\\\Program Files\\\\OpenProgram\\\\OpenProgram.exe\\" \\"--open-path=%1\\""'));
   assert.ok(text.includes('@="用 OpenProgram 打开"'));
   assert.equal(text.match(/^\[HKEY_CURRENT_USER/gm).length, 8, "four entries, each with its command");
@@ -59,14 +62,15 @@ function theRegistryFile() {
 }
 
 async function theAppKeepsThem() {
+  speak("en");
   const first = computer();
   assert.equal(first.menu.state(), true, "on without a choice");
   await first.menu.refresh();
   assert.equal(first.registry.keys.size, 4);
-  assert.equal(readEntry(first.registry.keys.get(SAMPLE)).label, label(false));
+  assert.equal(readEntry(first.registry.keys.get(SAMPLE)).label, label());
   await first.menu.refresh();
   assert.deepEqual(first.calls, ["export", "import", "export"], "nothing is written that is already there");
-  first.chinese.on = true;
+  speak("zh");
   await first.menu.refresh();
   assert.equal(readEntry(first.registry.keys.get(SAMPLE)).label, "用 OpenProgram 打开");
 

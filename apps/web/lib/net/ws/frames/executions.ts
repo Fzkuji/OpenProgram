@@ -9,6 +9,7 @@ import { shouldReleaseAfterExecution } from "@/lib/net/execution/execution-recov
 import { handleRunningTaskClear, restoreForegroundExecutionTask } from "@/lib/net/ws/frames/runs";
 import { useSessionStore } from "@/lib/session-store";
 import type { Frame, FrameHandlers } from "./frame";
+import { translateText } from "@/lib/i18n";
 
 const TERMINAL = new Set(["cancelled", "completed", "failed", "interrupted", "error", "done"]);
 
@@ -108,7 +109,7 @@ function updateExecution(msg: Frame, recovered: boolean): void {
         delete executionStops[commandId];
       }
     }
-    if (stopped && execution.status === "cancelled") showToast("Stopped.");
+    if (stopped && execution.status === "cancelled") showToast(translateText("Stopped.", "已停止。"));
   }
   // The terminal execution frame releases the composer; the reply's
   // own terminal row reaches the chat as a transcript update. An old
@@ -199,7 +200,9 @@ export function handleExecutionCommandUpdated(frame: unknown): void {
 
   // Rejections are broadcast to every tab; only the tab that sent the
   // command reports it (a steer's own row shows its outcome).
-  if (pending) showToast(`Execution request failed: ${command.rejection_code || "unknown error"}`, { tone: "error" });
+  if (pending) showToast(command.rejection_code
+    ? translateText(`Execution request failed: ${command.rejection_code}`, `执行请求失败：${command.rejection_code}`)
+    : translateText("Execution request failed.", "执行请求失败。"), { tone: "error" });
   const snapshot = command.latest_snapshot;
   const snapshotExecutionId = typeof snapshot?.execution_id === "string"
     ? snapshot.execution_id : "";

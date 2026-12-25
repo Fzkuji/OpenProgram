@@ -161,6 +161,7 @@ export function EventTaskFields({ event, cron, sources, failed, onEvent, onCron,
           </Button>
         </span>
       </label>
+      {/* one language: an example to type */}
       <label>{text("File names (optional)", "文件名（可选）")}<Input value={event.pattern ?? ""} placeholder="*.pdf, *.docx" onChange={(e) => change({ pattern: e.target.value })} /></label>
       <Check checked={!!event.subfolders} onChange={(subfolders) => change({ subfolders })} label={text("Include subfolders", "包含子文件夹")} />
       <Check checked={!!event.task_files} onChange={(task_files) => change({ task_files })} label={text("Also files that recurring, one-time and webhook tasks save", "也包括周期任务、单次任务和 webhook 任务保存的文件")} />

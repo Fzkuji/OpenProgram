@@ -62,7 +62,7 @@ function createDisplayOverlays({ BrowserWindow, nativeTheme, screen, overlayUiOr
     if (existing && !existing.win.isDestroyed?.()) return existing;
     const win = new BrowserWindow({
       ...display.bounds,
-      title: "OpenProgram Live Control",
+      title: "OpenProgram Live Control", // one language: a window without a frame or a taskbar button shows no title
       frame: false,
       transparent: true,
       show: false,

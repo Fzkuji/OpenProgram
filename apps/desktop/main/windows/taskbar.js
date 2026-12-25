@@ -7,6 +7,8 @@
 // same state. A window without a button (not shown yet) drops what is set on
 // it, so the state is applied again each time a window is shown.
 
+const { text } = require("../app-language");
+
 const BADGE_SIZE = 32;
 const BADGE_COLOR = [0xc4, 0x2b, 0x1c]; // red, green, blue
 
@@ -46,9 +48,9 @@ function badgeBitmap(count) {
       if (edge > 0) put(x, y, BADGE_COLOR, Math.min(1, edge));
     }
   }
-  const text = badgeText(count);
-  const scale = text.length > 1 ? 2 : 3;
-  const width = (text.length * 6 - 1) * scale;
+  const digits = badgeText(count);
+  const scale = digits.length > 1 ? 2 : 3;
+  const width = (digits.length * 6 - 1) * scale;
   const left = Math.round((BADGE_SIZE - width) / 2);
   const top = Math.round((BADGE_SIZE - 7 * scale) / 2);
   [...text].forEach((character, index) => {
@@ -67,30 +69,29 @@ function badgeBitmap(count) {
 }
 
 /**
- * `appWindows()` lists the App's windows; `chinese()` says whether the App is
- * in Chinese. Returns null where there is no Windows taskbar.
+ * `appWindows()` lists the App's windows. Returns null where there is no Windows taskbar.
  */
-function createTaskbar({ nativeImage, appWindows, chinese = () => false, platform = process.platform }) {
+function createTaskbar({ nativeImage, appWindows, platform = process.platform }) {
   if (platform !== "win32") return null;
   let busy = false;
   let waiting = 0;
   const badges = new Map();
 
   function badge(count) {
-    const text = badgeText(count);
-    if (!badges.has(text)) {
-      badges.set(text, nativeImage.createFromBitmap(badgeBitmap(count), {
+    const digits = badgeText(count);
+    if (!badges.has(digits)) {
+      badges.set(digits, nativeImage.createFromBitmap(badgeBitmap(count), {
         width: BADGE_SIZE, height: BADGE_SIZE, scaleFactor: 2,
       }));
     }
-    return badges.get(text);
+    return badges.get(digits);
   }
 
   function apply(win) {
     if (win.isDestroyed()) return;
     // A value above 1 is the bar without an amount; -1 takes the bar away.
     win.setProgressBar(busy ? 2 : -1);
-    const spoken = chinese() ? `${waiting} 个对话需要处理` : `${waiting} waiting for you`;
+    const spoken = text(`${waiting} waiting for you`, `${waiting} 个对话需要处理`);
     win.setOverlayIcon(waiting ? badge(waiting) : null, waiting ? spoken : "");
   }
 

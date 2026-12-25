@@ -223,7 +223,7 @@ export function ContextBadge({ sessionId }: ContextBadgeProps) {
           event.preventDefault();
           setPanelOpen(!wasOpen);
         }}
-        aria-label="Context usage"
+        aria-label={translateText("Context usage", "上下文用量")}
       >
         {/* The ring already fills its 16 px box (CSS sizes the svg); the
             box grows to 18 px on hover like every composer icon. */}

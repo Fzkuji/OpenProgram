@@ -13,15 +13,12 @@ import {
   waitForOwnerAuthBootstrap,
 } from "@/lib/net/auth/owner-auth-bootstrap";
 
-export const OWNER_AUTH_FAILURE =
-  "Owner authentication failed. Open a new authenticated URL and try again.";
-
 const DESKTOP_AUTO_RETRY_MS = 3_000;
 
 type BoundaryFailure =
   | { kind: "desktop" }
-  | { kind: "pairing"; message: string }
-  | { kind: "browser"; message: string };
+  | { kind: "pairing" }
+  | { kind: "browser" };
 
 export interface OwnerAuthBoundaryProps {
   children: ReactNode;
@@ -58,14 +55,14 @@ export function OwnerAuthBoundary({
       (error: unknown) => {
         if (!active) return;
         if (error instanceof Error && error.message === PAIRING_FAILURE) {
-          setFailed({ kind: "pairing", message: PAIRING_FAILURE });
+          setFailed({ kind: "pairing" });
           return;
         }
         if (isDesktop()) {
           setFailed({ kind: "desktop" });
           return;
         }
-        setFailed({ kind: "browser", message: OWNER_AUTH_FAILURE });
+        setFailed({ kind: "browser" });
       },
     );
     return () => {
@@ -140,7 +137,9 @@ export function OwnerAuthBoundary({
               ? text("Pairing link unavailable", "配对链接已失效")
               : text("Authentication required", "需要重新认证")}
           </h1>
-          <p className="mt-2 text-fs-sm text-text-secondary">{failed.message}</p>
+          <p className="mt-2 text-fs-sm text-text-secondary">{failed.kind === "pairing"
+            ? text("This pairing link has expired or was already used. Create a new one on the computer.", "此配对链接已过期或已被使用。请在电脑上新建一个。")
+            : text("Owner authentication failed. Open a new authenticated URL and try again.", "身份认证失败。请打开新的认证链接后重试。")}</p>
         </div>
       </main>
     );

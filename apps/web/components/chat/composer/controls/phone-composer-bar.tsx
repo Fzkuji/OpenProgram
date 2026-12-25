@@ -368,6 +368,7 @@ function PhoneSettingsRows({ model, permission, permissionLabel, showEffort, hea
       </Navbar>
       <List strong inset dividersIos>
         {simple && !harness.harness ? null : <PickRow
+          // one language: the term
           title="Harness"
           value={harness.harness ?? OPENPROGRAM_HARNESS}
           groups={[{ options: [

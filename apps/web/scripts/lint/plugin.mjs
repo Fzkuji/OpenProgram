@@ -8,6 +8,7 @@
 import noLayoutReadInLayoutEffect from "./rules/no-layout-read-in-layout-effect.mjs";
 import noLocalStorageWrite from "./rules/no-local-storage-write.mjs";
 import noShellRouteSubscription from "./rules/no-shell-route-subscription.mjs";
+import oneLanguage from "./rules/one-language.mjs";
 import ownFormat from "./rules/own-format.mjs";
 
 /** Parts that stay mounted across routes (see components/app-shell.tsx). */
@@ -34,6 +35,6 @@ const plugin = {
   },
 };
 
-export const words = { meta: { name: "words" }, rules: { "own-format": ownFormat } };
+export const words = { meta: { name: "words" }, rules: { "one-language": oneLanguage, "own-format": ownFormat } };
 
 export default plugin;

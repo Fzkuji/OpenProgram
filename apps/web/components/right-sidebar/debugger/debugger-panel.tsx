@@ -237,7 +237,7 @@ export function DebuggerPanel({
     return (
       <section className={styles.panel} aria-label={text("Execution details", "执行详情")}>
         {!sessionId ? <SidebarNotice>{text("Run a message to see its execution here.", "发送消息后可在此查看执行记录。")}</SidebarNotice>
-          : fetchedAt ? <SidebarNotice>No executions in this conversation.</SidebarNotice> : null}
+          : fetchedAt ? <SidebarNotice>{text("No executions in this conversation.", "此对话没有执行记录。")}</SidebarNotice> : null}
       </section>
     );
   }

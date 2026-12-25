@@ -32,8 +32,8 @@ import { ImportSetupSection } from "./import-setup-section";
 type Agent = "claude-code" | "codex";
 
 const AGENTS: { id: Agent; label: string }[] = [
-  { id: "claude-code", label: "Claude Code" },
-  { id: "codex", label: "Codex" },
+  { id: "claude-code", label: "Claude Code" }, // one language: a product's name
+  { id: "codex", label: "Codex" }, // one language: a product's name
 ];
 
 export function ImportSettings() {

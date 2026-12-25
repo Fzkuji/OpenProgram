@@ -8,6 +8,7 @@
 // as long as the bar is open. When the bar reports the result (stopped or
 // discarded) it closes, the asking window comes back and hears the result on
 // "recording:finished".
+const { text } = require("../app-language");
 const { systemDarkArgument } = require("./system-appearance");
 
 // The bar's own size, and the transparent room around it for the popover
@@ -111,7 +112,7 @@ function createRecordingBar({ BrowserWindow, ipcMain, path, screen, uiOrigin, ow
     win.on("closed", () => {
       if (bar === win) bar = null;
       // Closed without a result (crash, quit): bring the window back anyway.
-      if (owner) deliver({ id, summary: null, error: "The recording bar closed." });
+      if (owner) deliver({ id, summary: null, error: text("The recording bar closed.", "录制条已关闭。") });
     });
     if (browser) pages.start(id);
     win.loadURL(`${uiOrigin()}/menu-overlay/recording-bar?${query}`).catch(() => {});

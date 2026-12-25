@@ -54,7 +54,7 @@ const eslintConfig = defineConfig([
     files: ["app/**", "components/**", "lib/**"],
     ignores: ["lib/i18n/format.ts"],
     plugins: { words },
-    rules: { "words/own-format": "error" },
+    rules: { "words/one-language": "error", "words/own-format": "error" },
   },
   {
     // The one module that writes localStorage.

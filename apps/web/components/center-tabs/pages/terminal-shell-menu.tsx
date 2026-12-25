@@ -67,6 +67,7 @@ export function TerminalShellMenu({ api, current, preset = "shell" }: {
       <DropdownMenuTrigger asChild>
         <Button type="button" variant="ghost" size="sm" className="min-w-0 shrink-0 gap-1 px-1.5"
           aria-label={text("Shell of this terminal", "此终端的 shell")}>
+          {/* one language: a product's name */}
           <strong>{preset === "claude" ? "Claude Code" : current || text("Terminal", "终端")}</strong>
           <ChevronDown className="size-3.5" aria-hidden="true" />
         </Button>

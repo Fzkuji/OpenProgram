@@ -154,19 +154,17 @@ test("an action that throws reports Update check failed with the message in the 
   await view.unmount();
 });
 
-test("raw curl timeouts in settings row show concise network guidance without raw URL", async () => {
+test("the row shows the App's reason of a failed download as it words it", async () => {
   const bridge = installBridge(updateState());
   const view = await mount();
   await view.act(() => bridge.push(updateState({
     status: "error",
     errorActivity: "download",
-    error: "https://github.com/Fzkuji/OpenProgram/releases/download/updates/channel.json could not be read (curl exit 28: curl: (28) Failed to connect to github.com port 443 after 15006 ms: Timeout was reached)",
+    error: "OpenProgram couldn't reach GitHub right now. Try again in a moment.",
   })));
   const line = status(view.container);
   assert.equal(line.textContent, "Download failed");
-  assert.ok(view.container.textContent.includes("Couldn't reach GitHub right now. Try again in a moment."));
-  assert.equal(view.container.textContent.includes("curl exit 28"), false);
-  assert.equal(view.container.textContent.includes("https://github.com"), false);
+  assert.ok(view.container.textContent.includes("OpenProgram couldn't reach GitHub right now. Try again in a moment."));
   await view.unmount();
 });
 

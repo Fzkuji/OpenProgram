@@ -338,6 +338,7 @@ export function GoalDetails({ sessionId, goal, historical = false }: { sessionId
         aria-label={blockAt ? chipHint : text("Open Goal details", "打开 Goal 详情")}
       >
         <SolarIcon name="target" size={16} fit="fill" className="workdir-icon" />
+        {/* one language: the term */}
         <span className="badge-short">Goal · {stopPending ? text("Stop not confirmed", "停止未确认") : restLabel || currentStep || statusLabel(goal.status, zh, goal.phase)}{progress ? ` · ${progress}` : null}</span>
       </button></HoverTip> : null}
       <Dialog open={open} onOpenChange={(value) => { setOpen(value); if (!value) setConfirmCancel(false); }}>
@@ -350,7 +351,7 @@ export function GoalDetails({ sessionId, goal, historical = false }: { sessionId
             <DialogTitle>{text("Goal details", "Goal 详情")}</DialogTitle>
             <DialogDescription>
               {goal.goal_id ? `${goal.goal_id.slice(0, 8)} · ` : ""}
-              {text("revision", "修订")} {goal.revision ?? 1} · version {goal.version ?? 0}
+              {text("revision", "修订")} {goal.revision ?? 1} · {text("version", "版本")} {goal.version ?? 0}
             </DialogDescription>
           </DialogHeader>
 

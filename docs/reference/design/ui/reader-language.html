@@ -1,6 +1,6 @@
 <title>The language of OpenProgram's own sentences: design</title>
 <meta name="description" content="How the Worker, the command line and the chat channels learn which language a person reads, and which texts never depend on it.">
-<meta name="covers" content="openprogram/host/language.py openprogram/state/user/language.py openprogram/interfaces/server/client_language.py openprogram/interfaces/channels/inbound/_language.py openprogram/interfaces/server/websocket_actions/files/reasons.py openprogram/interfaces/cli/language.py openprogram/interfaces/cli/help_language.py scripts/generators/cli_help_zh.py apps/cli/src/i18n.ts apps/cli/src/utils/languageSetting.ts apps/web/lib/i18n/format.ts apps/web/scripts/lint/rules/own-format.mjs">
+<meta name="covers" content="openprogram/host/language.py openprogram/state/user/language.py openprogram/interfaces/server/client_language.py openprogram/interfaces/channels/inbound/_language.py openprogram/interfaces/server/websocket_actions/files/reasons.py openprogram/interfaces/cli/language.py openprogram/interfaces/cli/help_language.py scripts/generators/cli_help_zh.py apps/cli/src/i18n.ts apps/cli/src/utils/languageSetting.ts apps/web/lib/i18n/format.ts apps/web/scripts/lint/rules/own-format.mjs apps/web/scripts/lint/rules/one-language.mjs apps/web/scripts/lint/texts.mjs apps/desktop/main/app-language.js apps/desktop/main/menu-language.js apps/desktop/tests/check-texts.js apps/cli/tests/rendering/translation.test.ts">
 <h1>The language of OpenProgram's own sentences: design</h1>
 <p>A sentence of the Worker is written in English and Chinese where it is used: <code translate="no">tr("Stopped.", "已停止。")</code>. Which one comes out depends on who asked, not on the process.</p>
 
@@ -30,6 +30,22 @@
 <tr><th scope="row">Post without a request</th><td>A question or a notice in a chat asks for the language of that chat</td></tr>
 </tbody>
 </table>
+
+<h2 id="both-languages">Both languages at the place of use</h2>
+<table class="stack fixed">
+<thead><tr><th scope="col">Client</th><th scope="col">How it chooses</th><th scope="col">What reports a text in one language</th></tr></thead>
+<tbody>
+<tr><th scope="row">Web page</th><td><code translate="no">text(en, zh)</code> of <code translate="no">useTranslation</code>; <code translate="no">translateText(en, zh)</code> outside a component</td><td>The lint rule <code translate="no">words/one-language</code></td></tr>
+<tr><th scope="row">Desktop App</th><td><code translate="no">text(en, zh)</code> of <code translate="no">apps/desktop/main/app-language.js</code>. The items a menu takes from Electron get their Chinese in <code translate="no">apps/desktop/main/menu-language.js</code></td><td><code translate="no">npm run check:texts</code></td></tr>
+<tr><th scope="row">Shell of the App</th><td><code translate="no">textFor(app)</code> of <code translate="no">apps/desktop/shell/store.js</code> and <code translate="no">apps/desktop/shell/page.js</code>. They read the same file, because an older shell can run newer code</td><td>The same check</td></tr>
+<tr><th scope="row">Terminal interface</th><td><code translate="no">tr(en, zh)</code> of <code translate="no">apps/cli/src/i18n.ts</code></td><td><code translate="no">apps/cli/tests/rendering/translation.test.ts</code></td></tr>
+</tbody>
+</table>
+<ul>
+<li>All three ask one finder, <code translate="no">apps/web/scripts/lint/texts.mjs</code>. The Chinese stands beside a text when it is the next argument or list element, the other branch of a condition, or <code translate="no">zh</code> of the same object.</li>
+<li>The web page and the desktop App are reported where a text certainly reaches a person: the text of an element, a label, title, tip, placeholder, description, message or error, and the argument of a call that shows it. The terminal interface is reported for every sentence, with a list of exceptions in its test.</li>
+<li>A text that is the same in every language has a comment with the reason on its line or the line above: <code translate="no">// one language: a product's name</code>. A file of such texts has <code translate="no">// one language in this file: names of browsers</code> once.</li>
+</ul>
 
 <h2>Help of the command line</h2>
 <p>The parser holds its texts in English. Their Chinese comes from the catalogue of the reference pages, <code translate="no">scripts/docs_site/reference_zh.json</code>; <code translate="no">python -m scripts.generators.cli_help_zh</code> writes what the help needs into the package. A test fails on a text without Chinese. Lines are broken by terminal cells, because <code translate="no">argparse</code> counts characters.</p>
@@ -65,5 +81,5 @@
 </table>
 
 <h2>Implementation status</h2>
-<p>Implemented as described. In English only: log lines, texts for models, JSON, the plain chat, <code translate="no">openprogram setup</code>, and the answers of the commands the <a href="../../../interfaces/cli.html#language">command line page</a> does not name.</p>
-<p>Not implemented: the phone App still shows a refused message from a Chinese table of its own in <code translate="no">TelegramWorld.swift</code>, not the generated <code translate="no">messageZh</code>, and shows a <a href="../providers/reliability/error-taxonomy-propagation.html#implementation-status">failed reply</a> by its English text.</p>
+<p>Implemented as described. An error thrown in the code of a client is not reported, and some of them are shown in English. In English only: log lines, texts for models, JSON, the plain chat, <code translate="no">openprogram setup</code>, and the answers of the commands the <a href="../../../interfaces/cli.html#language">command line page</a> does not name.</p>
+<p>Not implemented: the phone App still shows a refused message from a Chinese table of its own in <code translate="no">TelegramWorld.swift</code>, not the generated <code translate="no">messageZh</code>.</p>

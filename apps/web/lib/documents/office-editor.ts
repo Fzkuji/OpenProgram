@@ -4,6 +4,7 @@ import type { DocumentController, } from "@/lib/files/document/document-controll
 import type { RichDocumentEditor } from "@/lib/files/document/document-types";
 import type { EditorKind, EditorSelection } from "./editor-selection";
 import { fidelityCheckable, incompleteRead, type IncompleteRead } from "./office-fidelity";
+import { translateText } from "@/lib/i18n";
 
 export interface OfficeEditorInstance extends RichDocumentEditor {
   save(targetExt?: string, options?: { commitPendingInput?: boolean }): Promise<File>;
@@ -205,8 +206,8 @@ export async function convertOfficeDocument(controller: DocumentController, byte
   signal.throwIfAborted();
   if (!availability.available) {
     const disabled = availability.reason === OFFICE_EDITOR_DISABLED;
-    const failure = new Error(disabled ? "Turn on ONLYOFFICE in Applications before converting this file."
-      : "Install Office document support before converting this file.");
+    const failure = new Error(disabled ? translateText("Turn on ONLYOFFICE in Applications before converting this file.", "请先在“应用”中启用 ONLYOFFICE，再转换此文件。")
+      : translateText("Install Office document support before converting this file.", "请先安装 Office 文档支持，再转换此文件。"));
     failure.name = disabled ? "OfficeDisabledError" : "OfficeNotInstalledError";
     throw failure;
   }

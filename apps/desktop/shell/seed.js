@@ -24,7 +24,7 @@ const LOCKED_FILE_DELAY_MS = 250;
 const UNPACKED_PER_ARCHIVE_BYTE = 4;
 const DISK_MARGIN_BYTES = 512 * 1024 * 1024;
 
-class SeedError extends Error {}
+class SeedError extends store.ShownError {}
 
 function readSeedManifest(seedDirectory) {
   try {
@@ -365,6 +365,8 @@ function assertDiskSpace(root, manifest, archives, { statfs, partial = false } =
       `OpenProgram needs about ${formatGigabytes(needed)} of free disk space to finish setting up, ` +
       `and this disk has ${formatGigabytes(free)} free, ${formatShortfall(needed - free)} short. ` +
       "Free up some space, then try again.",
+      `OpenProgram 完成设置大约需要 ${formatGigabytes(needed)} 可用磁盘空间，此磁盘可用 ${formatGigabytes(free)}，` +
+      `还差 ${formatShortfall(needed - free)}。请腾出一些空间后重试。`,
     );
   }
 }
@@ -390,6 +392,7 @@ function assertSeedable(root) {
     throw new SeedError(
       `${root} already holds files that are not a version store (${shown}). ` +
       "Move them somewhere else, then try again.",
+      `${root} 中已有不属于版本存储的文件（${shown}）。请将它们移到别处后重试。`,
     );
   }
 }
@@ -632,18 +635,19 @@ async function adopt({
 
 /**
  * The recovery page's "Restore the built-in copy": only ever fills an empty
- * `repo/`, and leaves every version already on disk alone.
+ * `repo/`, and leaves every version already on disk alone. `message` is in
+ * English and Chinese.
  */
 async function restoreBuiltIn({ root, seedDirectory, onProgress, platform, spawnProcess }) {
   if (!store.repoIsEmpty(root)) {
-    return { restored: false, message: "The code folder isn't empty, so nothing was changed." };
+    return { restored: false, message: ["The code folder isn't empty, so nothing was changed.", "代码文件夹不为空，因此未做任何更改。"] };
   }
   if (!fs.existsSync(path.join(seedDirectory, "seed.json"))) {
-    return { restored: false, message: "This App has no built-in copy to restore." };
+    return { restored: false, message: ["This App has no built-in copy to restore.", "此 App 没有可恢复的内置副本。"] };
   }
   fs.writeFileSync(path.join(root, ".seeding"), `${process.pid}\n`);
   await seed({ root, seedDirectory, onProgress, platform, spawnProcess, restoring: true });
-  return { restored: true, message: "The built-in copy is back. Restarting." };
+  return { restored: true, message: ["The built-in copy is back. Restarting.", "内置副本已恢复，正在重新启动。"] };
 }
 
 module.exports = {

@@ -123,7 +123,7 @@ export function MemoryDocument({ path, url, title, badge, meta, leading, scrollT
     try {
       const response = await fetch(url);
       const data = await response.json() as FileReply;
-      if (!response.ok) throw new Error(errorDetailText(data.error, "Could not load memory"));
+      if (!response.ok) throw new Error(errorDetailText(data.error, text("Could not load memory", "无法加载记忆")));
       setLatest(data.content ?? ""); setMode("history");
     } catch (error) { setError(String(error)); }
   }
@@ -136,7 +136,7 @@ export function MemoryDocument({ path, url, title, badge, meta, leading, scrollT
         body: JSON.stringify({ path, revision, base_content: draft.state.base }),
       });
       const data = await response.json() as FileReply & { warning?: unknown };
-      if (!response.ok) throw new Error(errorDetailText(data.error, "Could not restore version"));
+      if (!response.ok) throw new Error(errorDetailText(data.error, text("Could not restore version", "无法恢复版本")));
       draft.undoStack.push(draft.state.content);
       draft.redoStack = [];
       draft.editVersion++;

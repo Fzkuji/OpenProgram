@@ -4,6 +4,7 @@ const net = require("net");
 const os = require("os");
 const path = require("path");
 
+const { createAppLanguage } = require("../../main/app-language");
 const webPort = require("../../main/worker/web-port");
 const themeChrome = require("../../main/windows/theme-chrome");
 
@@ -74,7 +75,8 @@ async function main() {
   assert.match(english, /PID 4242: &lt;other&gt;\.exe/);
   assert.match(english, /openprogram config set ui\.web_port/);
   assert.doesNotMatch(english, /Waiting for backend/);
-  const chinese = themeChrome.buildErrorPageHtml(chrome, "", "port", { ...detail, chinese: true });
+  createAppLanguage({ filePath: "", systemLocale: "zh" });
+  const chinese = themeChrome.buildErrorPageHtml(chrome, "", "port", detail);
   assert.match(chinese, /端口 18555 已被占用/);
   const url = themeChrome.buildErrorPageUrl(chrome, "", "port", { ...detail, setting: "env" });
   assert.equal(themeChrome.waitPagePhase(url), "port");

@@ -1,5 +1,6 @@
 // Pure formatting helpers: HTML escaping, token counts and the usage footer
 // label.
+import type { Text } from "../i18n/format";
 
 /** HTML-escape arbitrary text for safe interpolation into innerHTML. */
 export function escHtml(s: unknown): string {
@@ -56,13 +57,14 @@ interface UsageText {
 /** Build the compact "X in · Y out" string + tooltip from a usage record.
  * The backend already normalizes `input_tokens` to "new" tokens for every
  * provider. Returns `null` when usage is empty. */
-function buildUsageText(usage: Usage | null | undefined): UsageText | null {
+function buildUsageText(usage: Usage | null | undefined, text: Text): UsageText | null {
   // 只在 usage 完全没有时不渲染. 全零也照样显示 ("0 in · 0 out") —
   // 一个会话有 zustand store entry 就说明它接过 broadcast (哪怕值是 0,
   // 比如失败 turn 之后), 用户至少能看到统计区是活的, 不会怀疑功能挂了.
   if (!usage) {
     return null;
   }
+  const said = (count: number, en: string, zh: string) => `${fmtTokenNum(count)} ${text(en, zh)}`;
   const base = usage.input_tokens || 0;
   const cached = usage.cache_read || 0;
   const cacheWrite = usage.cache_create || 0;
@@ -73,34 +75,34 @@ function buildUsageText(usage: Usage | null | undefined): UsageText | null {
   // "X in · Y out" 短版本. tooltip 永远是完整 breakdown.
   const parts: string[] = [];
   if (cached > 0 || cacheWrite > 0) {
-    parts.push(fmtTokenNum(base) + " in");
-    if (cached > 0) parts.push(fmtTokenNum(cached) + " cache");
-    if (cacheWrite > 0) parts.push(fmtTokenNum(cacheWrite) + " write");
-    parts.push(fmtTokenNum(outTok) + " out");
+    parts.push(said(base, "in", "输入"));
+    if (cached > 0) parts.push(said(cached, "cache", "缓存"));
+    if (cacheWrite > 0) parts.push(said(cacheWrite, "write", "写入"));
+    parts.push(said(outTok, "out", "输出"));
   } else {
-    parts.push(fmtTokenNum(total) + " in");
-    parts.push(fmtTokenNum(outTok) + " out");
+    parts.push(said(total, "in", "输入"));
+    parts.push(said(outTok, "out", "输出"));
   }
   const short = parts.join(" · ");
 
   // tooltip: 完整 breakdown + 模型名 (如果有)
   const detail: string[] = [];
-  if (base > 0) detail.push(fmtTokenNum(base) + " base in");
-  if (cached > 0) detail.push(fmtTokenNum(cached) + " cache hit");
-  if (cacheWrite > 0) detail.push(fmtTokenNum(cacheWrite) + " cache write");
-  detail.push(fmtTokenNum(outTok) + " out");
+  if (base > 0) detail.push(said(base, "base in", "基础输入"));
+  if (cached > 0) detail.push(said(cached, "cache hit", "缓存命中"));
+  if (cacheWrite > 0) detail.push(said(cacheWrite, "cache write", "缓存写入"));
+  detail.push(said(outTok, "out", "输出"));
   return { text: short, tooltip: detail.join(" · ") };
 }
 
 /** Render the usage label HTML used in the message footer. */
-export function formatUsageFooterLabel(usage: Usage | null | undefined): string {
-  const result = buildUsageText(usage);
+export function formatUsageFooterLabel(usage: Usage | null | undefined, text: Text): string {
+  const result = buildUsageText(usage, text);
   if (!result) return "";
   const tiers = usage?.service_tiers || [];
   const counts = [
-    ["Fast served", tiers.filter((t) => t === "priority" || t === "fast").length],
-    ["Standard served", tiers.filter((t) => t === "default").length],
-    ["Speed unconfirmed", tiers.filter((t) => t === "unreported").length],
+    [text("Fast served", "快速服务"), tiers.filter((t) => t === "priority" || t === "fast").length],
+    [text("Standard served", "标准服务"), tiers.filter((t) => t === "default").length],
+    [text("Speed unconfirmed", "速度未确认"), tiers.filter((t) => t === "unreported").length],
   ].filter(([, count]) => Number(count) > 0).map(([label, count]) => `${label}: ${count}`);
   if (counts.length) result.text += " · " + counts.join(" · ");
   const tip = ' title="' + escAttr(result.tooltip) + '"';

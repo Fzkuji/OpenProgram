@@ -31,6 +31,7 @@ import { pasteStore } from "../paste/paste-store";
 import { holdMeasureWhilePanesMove, paneMotion } from "./hold-measure";
 import { ComposerVim } from "./vim-keys";
 import type { VimMode } from "@/lib/vim/vim";
+import { translateText } from "@/lib/i18n";
 
 /** Marks a dispatch that mirrors the `value` prop, so it isn't echoed back. */
 const External = Annotation.define<boolean>();
@@ -77,8 +78,8 @@ class ChipWidget extends WidgetType {
     icon.className = "cm-md-chip-icon";
     icon.textContent = this.chip.kind === "paste" ? "¶" : "@";
     icon.setAttribute("aria-hidden", "true");
-    el.append(icon, document.createTextNode(this.missing ? "Pasted · lost" : this.chip.label));
-    if (this.missing) el.title = "Pasted content was lost. Delete this chip, then paste again.";
+    el.append(icon, document.createTextNode(this.missing ? translateText("Pasted · lost", "已粘贴 · 已丢失") : this.chip.label));
+    if (this.missing) el.title = translateText("Pasted content was lost. Delete this chip, then paste again.", "粘贴的内容已丢失。请删除此标记后重新粘贴。");
     else if (this.preview) el.title = this.preview;
     return el;
   }

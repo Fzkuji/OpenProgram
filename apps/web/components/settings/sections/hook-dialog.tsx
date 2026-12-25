@@ -148,6 +148,7 @@ export function HookDialog({ hook, onSave, onClose }: {
           {about.tool && !cursor ? (
             <div className="flex flex-col gap-2">
               <Label htmlFor="hook-if">{text("Only for calls like (a permission rule)", "仅用于这类调用（权限规则）")}</Label>
+              {/* one language: an example to type */}
               <Input type="text" id="hook-if" className="font-mono" spellCheck={false} placeholder="Bash(git *)"
                 value={entry.if ?? ""} onChange={(e) => set({ if: e.target.value })} />
             </div>

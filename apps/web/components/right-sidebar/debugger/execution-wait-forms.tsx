@@ -81,6 +81,7 @@ export function ExecutionWaitForms({ waits, onRespond }: { waits: DurableWait[];
           ) : wait.kind === "human_takeover" ? (
             <Textarea aria-label={text("Takeover response", "接管答复")} value={waitValues[waitKey(wait)] || ""} onChange={(event) => setWaitValues((current) => ({ ...current, [waitKey(wait)]: event.target.value }))} placeholder={'{"action": "handback"}'} disabled={!onRespond || pendingWaits.has(waitKey(wait))} />
           ) : wait.kind === "ask_many" || wait.request?.multi ? (
+            // one language: the form of the answer
             <Textarea aria-label={text("Multi-item answer", "多项答复")} value={waitValues[waitKey(wait)] || ""} onChange={(event) => setWaitValues((current) => ({ ...current, [waitKey(wait)]: event.target.value }))} placeholder={'["answer 1", ["answer 2"]]'} disabled={!onRespond || pendingWaits.has(waitKey(wait))} />
           ) : wait.request?.options?.length ? (
             <SimpleSelect aria-label={text("Answer choice", "选择答复")} placeholder={text("Choose an answer", "选择一个答复")} value={waitValues[waitKey(wait)] || ""} onValueChange={(value) => setWaitValues((current) => ({ ...current, [waitKey(wait)]: value }))} disabled={!onRespond || pendingWaits.has(waitKey(wait))} options={wait.request.options.map((option) => ({ value: option, label: option }))} />

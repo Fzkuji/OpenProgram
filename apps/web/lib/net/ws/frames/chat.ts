@@ -222,7 +222,7 @@ export function wsHandleChatAck(data: ChatAckData): void {
       const pending = getPendingUserText(sid) || "";
       useSessionStore.getState().upsertConversation(conversationSummary({
         id: sid,
-        title: "New conversation",
+        title: "New conversation", // one language: the Worker's own placeholder, shown as "New chat" (tab-label.ts)
         preview: pending.trim().replace(/\s+/g, " ").slice(0, 80) || null,
         created_at: Date.now() / 1000,
         private: isPrivateChat(sid),
@@ -366,7 +366,7 @@ export function wsHandleChatResponse(data: ChatResponseData): void {
     return;
   }
   if (data.type === "error" && typeof data.retry_request_id === "string") {
-    settleFunctionRetry(data.session_id || "", data.retry_request_id, String(data.content || "Retry failed"));
+    settleFunctionRetry(data.session_id || "", data.retry_request_id, String(data.content || translateText("Retry failed", "重试失败")));
     return;
   }
   // `run_active` is a REJECTION of a turn that never started, not the end

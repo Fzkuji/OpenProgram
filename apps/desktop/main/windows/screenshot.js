@@ -12,6 +12,7 @@
 // appears at once. A pin is a small window of its own
 // (/menu-overlay/screenshot-pin) that the main process moves, zooms and
 // fades as the page asks.
+const { text } = require("../app-language");
 const { systemDarkArgument } = require("./system-appearance");
 
 const SHORTCUT = "CommandOrControl+Shift+2";
@@ -52,11 +53,11 @@ function windowsForDisplay(listing, display, toDip) {
 }
 
 /** A file name for a saved screenshot: "Screenshot 2026-11-24 10.39.20.png". */
-function screenshotName(date, chinese) {
+function screenshotName(date) {
   const pad = (n) => String(n).padStart(2, "0");
   const stamp = `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} `
     + `${pad(date.getHours())}.${pad(date.getMinutes())}.${pad(date.getSeconds())}`;
-  return `${chinese ? "截图" : "Screenshot"} ${stamp}.png`;
+  return `${text("Screenshot", "截图")} ${stamp}.png`;
 }
 
 /** The pin's new bounds after zooming to `scale`, keeping the point under the cursor where it is. */
@@ -75,7 +76,7 @@ function zoomedBounds(bounds, size, scale, anchor) {
 
 function createScreenshot({
   app, BrowserWindow, Menu, ipcMain, globalShortcut, desktopCapturer, screen, clipboard, dialog,
-  nativeImage, path, fs, uiOrigin, fetchJson, targetWindow, ownsPage = () => true, chinese = () => false, platform = process.platform,
+  nativeImage, path, fs, uiOrigin, fetchJson, targetWindow, ownsPage = () => true, platform = process.platform,
   systemPreferences = null, requestScreenPermission = null,
   setTimeout: later = setTimeout, setInterval: every = setInterval, clearInterval: stopEvery = clearInterval,
 }) {
@@ -246,7 +247,7 @@ function createScreenshot({
     let folder;
     try { folder = app.getPath("pictures"); } catch (_error) { folder = app.getPath("home"); }
     const result = await dialog.showSaveDialog({
-      defaultPath: path.join(folder, screenshotName(new Date(), chinese())),
+      defaultPath: path.join(folder, screenshotName(new Date())),
       filters: [{ name: "PNG", extensions: ["png"] }],
     });
     if (result.canceled || !result.filePath) return false;
@@ -306,7 +307,7 @@ function createScreenshot({
     if (win.isMinimized()) win.restore();
     win.show();
     win.focus();
-    win.webContents.send("screenshot:attach", { id: `${Date.now()}`, png, name: screenshotName(new Date(), false) });
+    win.webContents.send("screenshot:attach", { id: `${Date.now()}`, png, name: screenshotName(new Date()) });
     return true;
   }
 
@@ -443,12 +444,12 @@ function createScreenshot({
   ipcMain.on("screenshot:pin-menu", (event, labels) => {
     const record = pinFor(event);
     if (!record || record.win.isDestroyed()) return;
-    const label = (key, fallback) => String(labels?.[key] || fallback).slice(0, 60);
+    const label = (key) => String(labels?.[key] ?? "").slice(0, 60);
     Menu.buildFromTemplate([
-      { label: label("copy", "Copy"), click: () => clipboard.writeImage(nativeImage.createFromBuffer(record.png)) },
-      { label: label("save", "Save…"), click: () => { void save(record.png).catch(() => {}); } },
+      { label: label("copy"), click: () => clipboard.writeImage(nativeImage.createFromBuffer(record.png)) },
+      { label: label("save"), click: () => { void save(record.png).catch(() => {}); } },
       {
-        label: label("actualSize", "Actual size"),
+        label: label("actualSize"),
         click: () => {
           record.scale = 1;
           const [x, y] = record.win.getPosition();
@@ -456,7 +457,7 @@ function createScreenshot({
         },
       },
       { type: "separator" },
-      { label: label("close", "Close"), click: () => record.win.close() },
+      { label: label("close"), click: () => record.win.close() },
     ]).popup({ window: record.win });
   });
 

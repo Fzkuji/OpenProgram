@@ -294,6 +294,7 @@ function AgentForm({ agent, onClose, onSaved }: { agent?: AddedAgent; onClose: (
         >
           <div className="flex flex-col gap-1.5">
             <Label htmlFor="acp-name">{text("Name", "名称")}</Label>
+            {/* one language: an example to type */}
             <Input id="acp-name" value={name} onChange={(e) => setName(e.target.value)} placeholder="Qwen Code" />
           </div>
           <div className="flex flex-col gap-1.5">
@@ -303,6 +304,7 @@ function AgentForm({ agent, onClose, onSaved }: { agent?: AddedAgent; onClose: (
               className="font-mono"
               value={command}
               onChange={(e) => setCommand(e.target.value)}
+              // one language: an example to type
               placeholder="qwen --acp"
             />
             <FieldDescription>
