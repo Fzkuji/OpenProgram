@@ -24,7 +24,7 @@ turn on the branch, the message sent again, or a rewind past the reply.
 A run of a scheduled task is run again the same way, on the task's branch,
 unless the task was run, switched off or deleted meanwhile. A sub-agent, an
 always-on Agent's check-in and a single answer asked for by a program (the
-command line, the API, MCP, A2A) are not continued (:data:`NOT_CONTINUED`):
+command line, the API, MCP, A2A) or by a paired computer are not continued (:data:`NOT_CONTINUED`):
 the reply says who goes on instead.
 """
 from __future__ import annotations
@@ -69,7 +69,7 @@ WAITING, CANCELLED, OFF, STOPPED, EXPIRED, FAILED = (
 #: whoever asked for this one answer (``one_shot``).
 NOT_CONTINUED = "not_continued"
 #: Callers that wait for one answer and are gone when the limit resets.
-_ONE_ANSWER = frozenset({"cli", "api", "mcp", "a2a"})
+_ONE_ANSWER = frozenset({"cli", "api", "mcp", "a2a", "mesh"})
 
 PROMPT = (
     "The usage limit that ended the previous turn has reset. Continue from where it stopped, using the saved "

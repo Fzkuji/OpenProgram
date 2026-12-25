@@ -84,10 +84,11 @@ def start_recovery_turn(store, execution, event):
         refusal = continuation.check(store, execution, new_id, request)
         if refusal is not None:
             return refusal
-        # It answers the same message: the Goal, a comparison and the count
-        # of limit continuations go on with it.
-        same = {name: request[name] for name in ("goal_context", "goal_trigger", "goal_previous_execution",
-                                                 "compare", "limit_continuation") if name in request}
+        # It answers the same message: the Goal, a comparison, the count of
+        # limit continuations, the note of a run no one watches and a quiet
+        # end go on with it.
+        same = {name: request[name] for name in ("goal_context", "goal_trigger", "goal_previous_execution", "compare",
+                                                 "limit_continuation", "run_note", "quiet_finish") if name in request}
         from openprogram.runtime.permissions.identity import HANDOFF_TURNS
         if request.get("automation") in HANDOFF_TURNS:
             # A chain knows the first turn's message; a second restart keeps it.

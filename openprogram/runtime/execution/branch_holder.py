@@ -361,7 +361,8 @@ def in_the_way(store: Any, execution: ExecutionRecord) -> Holder | None:
 
 
 def taken(store: Any, session_id: str, branch_id: str | None = None) -> bool:
-    """Whether a turn that nobody typed has to wait for the branch: somebody has it, or a restart has still to decide whether a turn of the
+    """Whether a turn that nobody typed has to wait for the branch: somebody
+    has it, or a restart has still to decide whether a turn of the
     conversation goes on, which a new turn would supersede."""
     from .recovery.restart import conversation_settling
     return holder(store, session_id, branch_id) is not None or conversation_settling(store, session_id)

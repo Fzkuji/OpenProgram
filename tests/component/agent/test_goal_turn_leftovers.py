@@ -204,6 +204,8 @@ def test_a_request_of_a_goal_that_changed_is_refused(runtime):
 class _Executions:
     """The execution store as ``start_recovery_turn`` reads it."""
 
+    tables = SimpleNamespace(ensure_session=lambda _session_id: None)
+
     def __init__(self, interrupted, running, requests):
         self.records = {interrupted.execution_id: interrupted}
         self.running = running
@@ -233,7 +235,7 @@ class _Executions:
         return list(self.running)
 
 
-def _restart(monkeypatch, *, running_branch=None, goal=None, own_branch="branch-own"):
+def _restart(monkeypatch, *, running_branch=None, goal=None, own_branch="branch-own", **cut):
     """Continue an interrupted turn of ``own_branch`` while another turn may
     run on ``running_branch``; what ``start_recovery_turn`` answers."""
     import openprogram.programs.tools.planning.goal as goals
@@ -248,7 +250,7 @@ def _restart(monkeypatch, *, running_branch=None, goal=None, own_branch="branch-
         reason_code="owner_lost", status_version=5, current_attempt_id=None, created_at=1.0)
     running = []
     requests = {"exec-cut": {"source": "web", "user_text": "work", "user_msg_id": "u1",
-                             "branch_id": own_branch, "interaction": None}}
+                             "branch_id": own_branch, "interaction": None, **cut}}
     if running_branch:
         running.append(SimpleNamespace(
             execution_id="exec-running", session_id=SID, status=ExecutionStatus.RUNNING,
@@ -283,6 +285,14 @@ def test_a_turn_on_another_branch_does_not_hold_a_restart_continuation_back(monk
     outcome, admitted = _restart(monkeypatch, running_branch="branch-other")
     assert outcome == "new_turn_admitted"
     assert admitted[0]["payload"]["request"]["branch_id"] == "branch-own"
+
+
+def test_a_restart_continuation_keeps_what_the_message_it_answers_was_marked_with(monkeypatch):
+    marks = {"run_note": "No one is watching.", "quiet_finish": True, "limit_continuation": {"message_id": "u1", "count": 2}}
+    _outcome, admitted = _restart(monkeypatch, **marks, attachments=[{"type": "image"}], notice=[{"id": "j1"}])
+    request = admitted[0]["payload"]["request"]
+    assert {name: request[name] for name in marks} == marks
+    assert request["restart_resume"] and "attachments" not in request and "notice" not in request
 
 
 def test_a_turn_on_the_same_branch_supersedes_a_restart_continuation(monkeypatch):
