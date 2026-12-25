@@ -148,10 +148,15 @@ class Backend:
         if action == "changes_since":
             # Nothing changes while a scenario runs: the page reads nothing again.
             return [{"type": "changes_since", "data": {"complete": True, "changes": []}}]
+        if action == "my_devices_view":
+            return [{"type": "my_devices_view", "data": {"request_id": request_id, "action": action, "devices": [],
+                                                         "questions": [], "news": [], "removed_by": ""}}]
         if action == "list_branches":
             return [world.branches_list(session)]
         if action == "get_session_glance":
-            return [{"type": "session_glance", "data": {"session_id": session, "request_id": request_id}}]
+            return [{"type": "session_glance", "data": {
+                "turns": 1, "prompt": "", "reply": "", "started_at": None, "completed_at": None, "tool": None,
+                "steps": None, "question": "", "session_id": session, "request_id": request_id, "action": action}}]
         if action == "project_file_tree":
             return [world.file_tree(message)]
         recorded = self.ws.get("replies", {}).get(action)

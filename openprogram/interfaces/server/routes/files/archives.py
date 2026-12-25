@@ -25,12 +25,14 @@ import tarfile
 import zipfile
 from pathlib import Path
 
-from fastapi import HTTPException
+from fastapi import Depends, HTTPException
 from fastapi.responses import JSONResponse, Response
 
 from openprogram.host._platform.filesystem import filesystem_path
 from openprogram.host._platform.language import tr
 from openprogram.state import attachments as _attach
+
+from .limited_callers import refuse_outside_projects
 
 #: Entries returned by one listing; a larger archive says it was cut.
 LIST_MAX_ENTRIES = 5000
@@ -167,12 +169,12 @@ def read_member(target: Path, member: str) -> bytes:
 def register(app) -> None:
     import asyncio
 
-    @app.get("/api/archive-list")
+    @app.get("/api/archive-list", dependencies=[Depends(refuse_outside_projects)])
     async def archive_list(path: str, session_id: str = "", project_id: str = ""):
         target = _target(path, session_id, project_id)
         return JSONResponse(content=await asyncio.to_thread(list_archive, target))
 
-    @app.get("/api/archive-member")
+    @app.get("/api/archive-member", dependencies=[Depends(refuse_outside_projects)])
     async def archive_member(path: str, member: str, session_id: str = "", project_id: str = ""):
         target = _target(path, session_id, project_id)
         data = await asyncio.to_thread(read_member, target, member)

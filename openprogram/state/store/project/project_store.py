@@ -944,6 +944,7 @@ def resolve_project(path: str | Path | None = None, *, name: str | None = None,
         if machine.remote_files:
             folder_trust.begin()
             return _resolve_remote_project(machine, str(path), name)
+        machine_id = machine.id
 
     p = Path(path).expanduser()
     resolved_p = p.resolve()
@@ -960,7 +961,7 @@ def resolve_project(path: str | Path | None = None, *, name: str | None = None,
         existing = next((project for project in _here_projects()
                          if Path(project.path).expanduser().resolve() == resolved_p), None)
         if existing is not None:
-            if existing.machine_id != machine_id:
+            if _machine_now(existing.machine_id) != machine_id:
                 where = _machine_label(existing.machine_id)
                 raise ProjectStoreError(tr(f"this folder is already the project “{existing.name}”, which runs on {where}",
                                            f"这个文件夹已经是项目“{existing.name}”，该项目在{where}上运行"))
@@ -1025,6 +1026,12 @@ def working_directory_project(cwd: str | os.PathLike) -> str | None:
         return None
 
 
+def _machine_now(machine_id: str) -> str:
+    """The id a project's machine has now: its entry may have become part of another one."""
+    machine = None if machine_id == LOCAL_MACHINE_ID else host_facts.machine(machine_id)
+    return machine.id if machine is not None else machine_id
+
+
 def _machine_label(machine_id: str) -> str:
     if machine_id == LOCAL_MACHINE_ID:
         return tr("this computer", "这台电脑")
@@ -1048,8 +1055,8 @@ def _resolve_remote_project(machine, path: str, name: str | None) -> Project:
         raise ProjectStoreError(tr(f"not a folder on {machine.name}: {path}", f"{machine.name} 上没有这个文件夹：{path}"))
     with registry.changing():
         existing = next((project for project in list_projects()
-                         if not project.is_default and project.machine_id == machine.id
-                         and project.path == folder), None)
+                         if not project.is_default and project.path == folder
+                         and _machine_now(project.machine_id) == machine.id), None)
         if existing is not None:
             return _reopened(existing.id, name) if existing.hidden else existing
         pid = _new_project_id()

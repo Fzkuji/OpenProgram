@@ -24,6 +24,7 @@ picks packages), ``front`` (giving the front back to the application the user is
 ``keychain`` (the one way to macOS' keychain, by an act of the person),
 ``timer_resolution`` (the fine system timer a Windows Worker asks for),
 ``scheduled_task`` (what a Windows scheduled task runs, without a window),
-``clipboard`` (copying text), ``json_codec`` (large JSON, with exact rules)
+``clipboard`` (copying text), ``language`` (the language a person reads, and the system's),
+``json_codec`` (large JSON, with exact rules)
 and ``asyncio``.
 """

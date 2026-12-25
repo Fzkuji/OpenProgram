@@ -41,10 +41,14 @@ function clean(value: string): string {
  *  `isFunction` says whether a name is a function the message box would call. */
 export function withoutActions(text: string, isFunction: (name: string) => boolean = () => true): string {
   let out = text.replace(/\[(attachment\s*:)/gi, "[ $1");
-  const quiet = quietRanges(out);
-  out = out.replace(MENTION_TOKEN, (whole: string, lead: string, _quoted: string | undefined, _bare: string | undefined, at: number) =>
-    quiet.some(([from, to]) => at + lead.length >= from && at + lead.length < to)
-      ? whole : `${lead}\`${whole.slice(lead.length)}\``);
+  // Again until nothing changes: a quoted mention can hold another one, which counts once the outer one is text.
+  for (let before = ""; before !== out;) {
+    before = out;
+    const quiet = quietRanges(out);
+    out = out.replace(MENTION_TOKEN, (whole: string, lead: string, _quoted: string | undefined, _bare: string | undefined, at: number) =>
+      quiet.some(([from, to]) => at + lead.length >= from && at + lead.length < to)
+        ? whole : `${lead}\`${whole.slice(lead.length)}\``);
+  }
   // A command or a call is one only at the very start.
   out = out.replace(/^\/[^\s`]*/, (command) => `\`${command}\``);
   return out.replace(/^([A-Za-z_][\w.-]*)(?=\s*\()/, (name) => (isFunction(name) ? `\`${name}\`` : name));

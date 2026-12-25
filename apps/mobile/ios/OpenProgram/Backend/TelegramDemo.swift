@@ -177,8 +177,7 @@ extension TelegramWorld {
                 "new_string": "with bucket.lock:\n    if bucket.recent(window) >= limit:\n        raise RateLimited()\n    bucket.add(now())",
             ],
             "created_at": Double(now - 30),
-        ], orderIndex: 0) {
-            chat1.waitOrder[wait.id] = 0
+        ]) {
             chat1.waits.append(wait)
         }
 

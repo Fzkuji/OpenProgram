@@ -15,6 +15,7 @@ import styles from "./scheduler-page.module.css";
 
 const READ_AGAIN_MS = 10_000;
 
+/** Another task or language starts afresh: the caller gives it a key of both. */
 export function EventTaskActivity({ taskId, enabled, checked }: {
   taskId: string;
   enabled: boolean;
@@ -31,8 +32,6 @@ export function EventTaskActivity({ taskId, enabled, checked }: {
   useEffect(() => {
     const controller = new AbortController();
     let timer = 0;
-    setState(null);
-    setSaid(null);
     const read = async () => {
       try {
         setState(await readState(taskId, zh, controller.signal));

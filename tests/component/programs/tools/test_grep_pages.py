@@ -83,7 +83,7 @@ def test_any_file_name_is_read_whole(tmp_path):
     assert text.count("\n--\n") == 2
     counts = "\n".join(_search(grep._run_rg, tmp_path, "count"))
     assert all(f"{tmp_path / name}:1" in counts for name in names)
-    assert _search(grep._run_rg, tmp_path / names[2], "count") == ["1"]
+    assert _search(grep._run_rg, tmp_path / names[2], "count") == [f"{tmp_path / names[2]}:1"]
 
 
 @needs_rg

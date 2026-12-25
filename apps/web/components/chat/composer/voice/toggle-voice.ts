@@ -1,12 +1,12 @@
 import { showToast } from "@/lib/format-utils/toast";
 import { translateText } from "@/lib/i18n";
 import { useLiveControlStore } from "@/lib/live-control/live-control-store";
-import { endVoiceConversation, startVoiceConversation, useVoiceConversation } from "@/lib/voice/conversation";
+import { endVoiceConversation, startVoiceConversation, useVoiceConversation } from "@/lib/voice/on-demand";
 
 /** Start a voice conversation with `chat`, or end the one it has: the shortcut and `/voice`. */
 export function toggleVoiceConversation(chat: string): void {
   if (useVoiceConversation.getState().chat === chat) {
-    endVoiceConversation();
+    void endVoiceConversation();
     return;
   }
   if (useLiveControlStore.getState().active) {

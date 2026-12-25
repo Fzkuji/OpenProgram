@@ -15,6 +15,7 @@ from openprogram.interfaces.server.server_runtime.broadcasts import _broadcast
 from openprogram.interfaces.server.ws_delivery import QueuedWebSocket
 from openprogram.runtime.harnesses.claude_code.client import ClaudeProcess
 from openprogram.runtime.harnesses.codex.client import AppServer
+from tests.support.owner_client import OWNER_SCOPE
 
 
 def test_broadcast_parses_json_once_across_multiple_sockets(monkeypatch):
@@ -28,6 +29,8 @@ def test_broadcast_parses_json_once_across_multiple_sockets(monkeypatch):
         return real_loads(raw)
 
     class _DummyWS:
+        scope = OWNER_SCOPE
+
         def __init__(self, loop):
             self.sent = []
             self.managed = QueuedWebSocket(self, loop)

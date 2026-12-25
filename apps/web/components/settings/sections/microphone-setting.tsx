@@ -31,8 +31,11 @@ function useMicrophones(): [MediaDeviceInfo[], () => void] {
   const [found, setFound] = useState<MediaDeviceInfo[]>([]);
   const read = useCallback(() => {
     void navigator.mediaDevices?.enumerateDevices?.()
-      .then((all) => setFound(all.filter((one) =>
-        one.kind === "audioinput" && one.deviceId && one.deviceId !== DEFAULT && one.deviceId !== "communications")))
+      .then((all) => {
+        const named = all.filter((one) =>
+          one.kind === "audioinput" && one.deviceId && one.deviceId !== DEFAULT && one.deviceId !== "communications");
+        setFound((shown) => (shown.length || named.length ? named : shown));
+      })
       .catch(() => {});
   }, []);
   useEffect(() => {

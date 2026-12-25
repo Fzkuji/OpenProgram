@@ -2,7 +2,7 @@
 
 /** The files of a folder that instruct the agent or run something by themselves, and what the person said about
  *  them (openprogram/state/store/project/folder_trust.py, `/api/folder-trust`). */
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { useTranslation } from "@/lib/i18n";
 import { jsonFetch } from "@/lib/net/fetch-client";
@@ -50,27 +50,27 @@ export const kindName = (kind: TrustKind, text: Text): string => ({
   plugins: text("Plugins to load", "要加载的插件"),
   settings: text("Settings of an outside agent; can hold hooks and permissions", "外部 Agent 的设置，可能包含 hook 和权限"),
   servers: text("MCP servers to start", "要启动的 MCP 服务器"),
-  skill: text("Skill", "Skill"),
+  skill: text("Skill", "技能"),
   script: text("Script that is run", "会运行的脚本"),
-  setup: text("Command that prepares a new worktree; offered to you, not run by itself", "准备新 worktree 的命令；只会提供给您选择，不会自动运行"),
+  setup: text("Command that prepares a new worktree; offered to you, not run by itself", "准备新 worktree 的命令；只会提供给你选择，不会自动运行"),
 })[kind];
 
 /** What was said about the folder, in a sentence. */
 export function reviewWords(review: FolderReview, text: Text): string {
-  if (review.by === "setting") return text("New folders are not reviewed; the files of every folder are used. Skills, commands and agents are used once you trust them.", "未开启新文件夹的查看，所有文件夹中的文件都会使用。技能、命令和 Agent 在您信任之后才使用。");
+  if (review.by === "setting") return text("New folders are not reviewed; the files of every folder are used. Skills, commands and agents are used once you trust them.", "未开启新文件夹的查看，所有文件夹中的文件都会使用。技能、命令和 Agent 在你信任之后才使用。");
   if (review.state === "all") {
-    return review.by === "update" ? text("This folder was in use before files were reviewed; its files are used. Skills, commands and agents are used once you trust them.", "这个文件夹在此功能推出之前就在使用，其中的文件会使用。技能、命令和 Agent 在您信任之后才使用。")
+    return review.by === "update" ? text("This folder was in use before files were reviewed; its files are used. Skills, commands and agents are used once you trust them.", "这个文件夹在此功能推出之前就在使用，其中的文件会使用。技能、命令和 Agent 在你信任之后才使用。")
       : text("Every file is used, later ones too.", "使用所有文件，包括以后新增的。");
   }
   if (review.state === "off") return text("None of these files is used, and nothing is asked.", "不使用其中任何文件，也不再询问。");
   if (review.pending.length) {
     return text(review.pending.length === 1 ? "1 file waits for your review and is not used." : `${review.pending.length} files wait for your review and are not used.`,
-      `${review.pending.length} 个文件等待您查看，目前不使用。`);
+      `${review.pending.length} 个文件等待你查看，目前不使用。`);
   }
   const left = review.declined?.length ?? 0;
   const parts = [
-    review.agreed.length ? text(`${review.agreed.length === 1 ? "1 file is" : `${review.agreed.length} files are`} used as you agreed.`, `按您的同意使用 ${review.agreed.length} 个文件。`) : "",
-    left ? text(`${left === 1 ? "1 file is" : `${left} files are`} left out as you chose.`, `按您的选择不使用 ${left} 个文件。`) : "",
+    review.agreed.length ? text(`${review.agreed.length === 1 ? "1 file is" : `${review.agreed.length} files are`} used as you agreed.`, `按你的同意使用 ${review.agreed.length} 个文件。`) : "",
+    left ? text(`${left === 1 ? "1 file is" : `${left} files are`} left out as you chose.`, `按你的选择不使用 ${left} 个文件。`) : "",
   ].filter(Boolean);
   if (!parts.length && review.computer && !review.engine) {
     return text(`The files on ${review.computer} are looked at when an outside agent works there. OpenProgram itself reads none of them.`,
@@ -81,15 +81,26 @@ export function reviewWords(review: FolderReview, text: Text): string {
 }
 
 /** The review of a folder, read again when an answer or a file changes it. `engine`: the provider of the outside
- *  agent chosen for the chat, whose own files count then; `place` changes when the chat works in another folder. */
-export function useFolderReview(target: FolderTarget | null, engine = "", place = "") {
+ *  agent chosen for the chat, whose own files count then; `place` changes when the chat works in another folder.
+ *  `given`: the caller reads it, now and after a change (null while it does). */
+export function useFolderReview(target: FolderTarget | null, engine = "", place = "", given?: FolderReview | null) {
   const { text } = useTranslation();
-  const [review, setReview] = useState<FolderReview | null>(null);
+  const [review, setReview] = useState<FolderReview | null>(given ?? null);
+  const own = given === undefined;
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const key = target ? [target.session_id ?? "", target.project_id ?? "", engine, place].join("\n") : "";
+  const [drawn, setDrawn] = useState({ key, own, given });
+  if (drawn.key !== key || drawn.own !== own || drawn.given !== given) {
+    setDrawn({ key, own, given });
+    if (drawn.key !== key || drawn.own !== own) {
+      if (own) setReview(null);
+      setError(null);
+    }
+    if (given !== undefined && drawn.given !== given) setReview(given);
+  }
   const current = useRef({ key, target, engine });
-  current.current = { key, target, engine };
+  useLayoutEffect(() => { current.current = { key, target, engine }; });
   const newest = useRef(0);
 
   const refresh = useCallback(async () => {
@@ -107,9 +118,7 @@ export function useFolderReview(target: FolderTarget | null, engine = "", place 
   }, []);
 
   useEffect(() => {
-    setReview(null);
-    setError(null);
-    if (!key) return;
+    if (!key || !own) return;
     void refresh();
     const read = () => void refresh();
     window.addEventListener("project-changed", read);
@@ -118,8 +127,9 @@ export function useFolderReview(target: FolderTarget | null, engine = "", place 
       window.removeEventListener("project-changed", read);
       window.removeEventListener("op:git-changed", read);
     };
-  }, [key, refresh]);
-  useChanged("folder_trust", refresh);
+  }, [key, own, refresh]);
+  useChanged("folder_trust", () => (own ? refresh() : undefined));
+  useEffect(() => { if (given !== undefined) newest.current += 1; }, [given]);
 
   /** All of the text of one waiting file, of which the review has the beginning. */
   const whole = useCallback(async (path: string): Promise<PendingFile> => {

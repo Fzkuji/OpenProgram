@@ -61,6 +61,68 @@ def _names(folder, paths):
     return sorted(os.path.relpath(path, folder).replace(os.sep, "/") for path in paths)
 
 
+# --- a project above the limits, and files that are not on this computer ------------------
+
+@pytest.fixture
+def ten_files(monkeypatch):
+    """A snapshot covers at most ten files."""
+    monkeypatch.setattr(store_module, "MAX_FILES", 10)
+    monkeypatch.setitem(listing.list_folder.__kwdefaults__, "max_files", 10)
+
+
+def _large(folder):
+    """A checkout with results Git ignores, and an ignored folder that alone is above the limit."""
+    _checkout(folder, {".gitignore": b"refs/\nresults/\nhalf/\n", "a": b"a"})
+    _put(folder, {"results/best": b"1", **{f"refs/{n}/f": b"%d" % n for n in range(20)},
+                  **{f"half/{n}": b"%d" % n for n in range(7)}})
+
+
+def test_large_ignored_folders_are_left_out_of_a_large_project(store, project, ten_files):  # noqa: F811
+    _large(project)
+    with _turn(store, "u1", "a1", "ROOT"):
+        _command(project, lambda: ((project / "results/best").unlink(), (project / "refs/3/f").write_bytes(b"new")))
+    plan = plan_rewind("s", "u1")
+    # The ignored results are covered, because they still fit.
+    assert list(_observed(plan)) == ["best"]
+    assert (plan["snapshot_left_out"], plan["no_snapshots"]) == (["half", "refs"], [])
+    [row] = [row for row in snapshots.usage() if row["folder"] == str(project)]
+    assert (row["left_out"], row["refused"]) == (["half", "refs"], None)
+    # Also for a Worker that starts later: two snapshots always cover the same folders.
+    later = store_module.ProjectSnapshots(str(project))
+    assert later.take().notes.left_out["refs"] == "ignored"
+    # Once Git no longer ignores it, a folder that fits is covered.
+    shutil.rmtree(project / "refs")
+    _put(project, {".gitignore": b"half/\n", "refs/mine": b"m"})
+    later._left_out_asked = float("-inf")
+    assert set(_held(project, later.take())) == {".gitignore", "a", "refs/mine"}
+
+
+def test_a_folder_left_out_while_a_command_runs_is_no_change(store, project, ten_files, monkeypatch):  # noqa: F811
+    _checkout(project, {".gitignore": b"refs/\n", "a": b"a"})
+    _put(project, {f"refs/{n}": b"%d" % n for n in range(7)})
+    before = _take(project)
+    (project / "refs/3").unlink()
+    _put(project, {"a": b"b", **{f"new{n}": b"n" for n in range(3)}})
+    monkeypatch.setattr(store_module.ProjectSnapshots, "_present", staticmethod(
+        lambda path: pytest.fail(f"read {path}") if os.path.exists(path) else {"kind": "absent"}))
+    opened = snapshots.open_store(project)
+    changes = opened.changes(before, opened.take(after=True))
+    assert _names(project, [change.path for change in changes.files]) == ["a", "new0", "new1", "new2", "refs/3"]
+
+
+def test_what_is_only_online_is_left_out(store, project, monkeypatch):  # noqa: F811
+    _put(project, {"here": b"h", "online": b"o", "folder/below": b"b"})
+    online = {(project / name).stat().st_ino for name in ("online", "folder")}
+    monkeypatch.setattr(listing, "content_is_away", lambda info: info.st_ino in online)
+    before = _take(project)
+    assert _held(project, before) == {"here": b"h"}
+    assert before.notes.left_out == {"folder": "away", "online": "away"}
+    # One whose content is moved off the computer later is no change, and is not read to see that.
+    online.add((project / "here").stat().st_ino)
+    monkeypatch.setattr(store_module.ProjectSnapshots, "_present", staticmethod(lambda path: pytest.fail(f"read {path}")))
+    assert snapshots.open_store(project).changes(before, _take(project)).files == []
+
+
 # --- contents -----------------------------------------------------------------
 
 def test_contents_are_stored_byte_for_byte(store, project):  # noqa: F811
@@ -690,6 +752,26 @@ def test_the_largest_store_gives_way_first(store, project, tmp_path):  # noqa: F
     assert opened.repository.size() < limit
     assert not contents.is_kept(first) or first["digest"] in contents.available([first])
     assert _held(project, _take(project)) == _files(project)
+
+
+def test_the_store_of_a_removed_worktree_goes_before_those_of_projects(store, project, tmp_path, monkeypatch):  # noqa: F811
+    base = store_module.stores_folder()
+    worktree, moved = base.parent / "worktrees" / "wt_1", tmp_path / "moved"
+    for folder in (project, worktree, moved):
+        _put(folder, {"a": b"0"})
+        _changed(folder, os.urandom(300_000 if folder is project else 100_000))
+    stores = {folder: snapshots.open_store(folder) for folder in (project, worktree, moved)}
+    retention.expire_all(base)
+    assert len(retention.stores(base)) == 3
+    for folder in (worktree, moved):
+        shutil.rmtree(folder)
+    retention.expire_all(base)
+    assert {each.root for each in retention.stores(base)} == {stores[project].root, stores[moved].root}
+
+    limit = stores[project].stored.size() + 1000
+    monkeypatch.setattr(retention, "_GONE_DAYS", 0)
+    retention.bound_total(base, limit)
+    assert not stores[moved].complete() and len(snapshots.history(project)) == 1
 
 
 def test_what_a_running_command_started_from_stays(store, project):  # noqa: F811

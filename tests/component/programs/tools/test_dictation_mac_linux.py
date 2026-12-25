@@ -63,6 +63,7 @@ def macbook(monkeypatch):
                                    CGEventSourceKeyState=lambda _source, code: code == 2)
     monkeypatch.setattr(mac_screen, "_frameworks", lambda: (None, Accessibility(state), quartz, None))
     monkeypatch.setattr(mac_screen, "backend", lambda: Driver())
+    monkeypatch.setattr(mac_screen, "bundle_path", lambda _pid: "/Applications/Editor.app")
     monkeypatch.setattr(mac, "_bring_forward", lambda pid: (state.done.append(("front", pid)), setattr(state, "front", pid)))
     return state
 
@@ -88,6 +89,38 @@ def test_a_mac_program_that_takes_no_text_gets_none(macbook, change, reason):
         setattr(macbook, name, value)
     assert mac.insert("hello") == {"inserted": False, "reason": reason}
     assert macbook.done == []
+
+
+@pytest.mark.parametrize("framework, attribute", [
+    ("Electron Framework", "AXManualAccessibility"), ("Google Chrome Framework", "AXEnhancedUserInterface")])
+@pytest.mark.parametrize("before", [None, {"AXRole": "AXWindow"}])
+def test_a_chromium_program_is_asked_for_its_page(macbook, monkeypatch, tmp_path, framework, attribute, before):
+    data = tmp_path / "Slack.app" / "Contents" / "Frameworks" / f"{framework}.framework" / "Resources" / "icudtl.dat"
+    data.parent.mkdir(parents=True)
+    data.write_bytes(b"")
+    monkeypatch.setattr(mac_screen, "bundle_path", lambda _pid: str(tmp_path / "Slack.app"))
+    field, macbook.field, asked, waits = {**macbook.field, "AXSelectedText": "old"}, before, [], []
+
+    def ask(_self, element, name, value):
+        asked.append((element, name, value))
+        return -25205     # Electron says so and does it
+
+    def wait(_seconds):
+        waits.append(1)
+        if len(waits) == 2:
+            macbook.field = field
+    monkeypatch.setattr(Accessibility, "AXUIElementCreateApplication", lambda _self, pid: f"app {pid}", raising=False)
+    monkeypatch.setattr(Accessibility, "AXUIElementSetAttributeValue", ask, raising=False)
+    monkeypatch.setattr(mac.time, "sleep", wait)
+    assert mac.target()["selection"] == "old"
+    assert asked == [("app 7", attribute, True)] and len(waits) == 2
+    assert mac.insert("hello")["inserted"] and len(asked) == 1, "it is not asked when it already tells"
+
+    macbook.field = before
+    clock = iter(range(100))
+    monkeypatch.setattr(mac.time, "monotonic", lambda: next(clock))
+    monkeypatch.setattr(mac.time, "sleep", lambda _seconds: None)
+    assert mac.target()["refused"] == "unreadable", "a page that never tells"
 
 
 def test_a_field_that_stays_as_it_was_took_nothing(macbook):

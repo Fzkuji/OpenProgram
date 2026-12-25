@@ -537,14 +537,14 @@ def test_memory_status_contract_has_no_commitments(scheduler_env):
 
 def test_scheduler_rest_api_crud_omits_frozen_execution_spec(scheduler_env):
     from fastapi import FastAPI
-    from fastapi.testclient import TestClient
     from openprogram.runtime.scheduler import service
     from openprogram.interfaces.server.routes.execution import scheduler as routes
+    from tests.support.owner_client import owner_client
 
     tmp_path, _schedule = scheduler_env
     app = FastAPI()
     routes.register(app)
-    client = TestClient(app)
+    client = owner_client(app)
     created = client.post("/api/scheduler/tasks", json={
         "title": "Daily brief",
         "type": "recurring",

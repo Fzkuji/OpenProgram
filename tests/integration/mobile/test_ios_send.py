@@ -22,6 +22,7 @@ import json
 import os
 from pathlib import Path
 import queue
+import re
 import shutil
 import socket
 import subprocess
@@ -96,6 +97,10 @@ def _build_client(out: Path) -> None:
     # Which thoughts are translated, without the call that does it.
     thinking = (BACKEND / "TelegramThinkingTranslation.swift").read_text(encoding="utf-8")
     (out / "TelegramThinkingTranslation.swift").write_text(thinking[:thinking.index("extension TelegramServer {")], encoding="utf-8")
+    # Who the phone says it is, without the store of its computers and the system's Keychain.
+    store = (BACKEND.parent / "ComputerStore.swift").read_text(encoding="utf-8")
+    (out / "ThisPhone.swift").write_text(
+        "import Foundation\n" + store[store.index("/// This phone, as it says"):store.index("/// Device credentials, one Keychain item")], encoding="utf-8")
     # An extension in the same file reaches the decoder and the frames that
     # wait for a socket, which the app keeps private.
     connection = (BACKEND / "ComputerConnection.swift").read_text(encoding="utf-8")
@@ -113,9 +118,9 @@ extension ComputerConnection {
     for command in (
         [*compiler, "-parse-as-library", "-emit-module", "-module-name", "TelegramApi", "module.swift"],
         [*compiler, "-I", ".", *(str(HERE / f"{name}.swift") for name in ("main", "StandIns", "TelegramApi")),
-         "TelegramMedia.swift", "TelegramUploads.swift", "ComputerConnection.swift", "TelegramRequest.swift", "TelegramThinkingTranslation.swift",
+         "TelegramMedia.swift", "TelegramUploads.swift", "ThisPhone.swift", "ComputerConnection.swift", "TelegramRequest.swift", "TelegramThinkingTranslation.swift",
          *(str(BACKEND / f"{name}.swift") for name in (
-             "AppLanguage", "PairingLink", "TelegramCatalogue", "TelegramComputerNames", "TelegramProjectComputers", "TelegramGlance", "TelegramLoadFailure", "TelegramObjects", "TelegramReplyMark", "TelegramWritten", "TelegramTurnChoices", "TelegramLive", "TelegramArrangement", "TelegramSearch", "TelegramDemo", "Computers", "ComputerReach", "TelegramWorld", "TelegramTranscript", "TelegramKept",
+             "AppLanguage", "PairingLink", "TelegramCatalogue", "TelegramComputerNames", "TelegramProjectComputers", "TelegramGlance", "TelegramLoadFailure", "TelegramObjects", "TelegramReplyMark", "TelegramWritten", "TelegramTurnChoices", "TelegramLive", "TelegramArrangement", "TelegramSearch", "TelegramDemo", "Computers", "ComputerReach", "MyDevices", "TelegramWorld", "TelegramTranscript", "TelegramKept",
              "TelegramToolResults", "TelegramSettings", "TelegramToolWords", "TelegramApproval", "TelegramWaitItem", "TelegramWaits", "TelegramPassage", "TelegramQuotes", "TelegramEdits", "TelegramFileLinks", "TelegramIdentity", "Wire.generated")), "-o", "client.new"],
     ):
         built = subprocess.run(command, cwd=out, capture_output=True, text=True, timeout=110)
@@ -132,7 +137,7 @@ def proof(credential: str, path: str, state: str) -> dict:
     _, device, secret = credential.split(".")
     assert asked["device"] == device
     message = (b"openprogram-device-challenge-v1\0" + base64.urlsafe_b64decode(asked["nonce"] + "=")
-               + b"\0" + state.encode())
+               + b"\0" + state.encode() + (b"\0" + asked["at"].encode() if "at" in asked else b""))
     code = hmac.digest(hashlib.sha256(secret.encode()).digest(), message, "sha256")
     return {"device": state, "proof": base64.urlsafe_b64encode(code).decode().rstrip("=")}
 
@@ -192,12 +197,16 @@ class Worker:
         # The linked computers it leads to, by the path of their passage.
         self.linked: dict[str, Worker] = {}
         self.same_as: str | None = None
+        # What each question for its agent programs named; None: all of them.
+        self.harnesses: list[str | None] = []
         # Its agents; None: they are not found.
         self.agents: list[dict] | None = None
         # The settings it lists, and what it says to a change: nothing at first.
         self.settings: list[dict] = []
         self.changed: list[dict] = []
         self.outputs: list[dict] = []
+        # What the phone said of itself.
+        self.introduced: list[dict] = []
         self.models: dict | None = None
         self.output: dict = {}
         self._late: set[asyncio.Task] = set()
@@ -341,6 +350,9 @@ class Worker:
             self.outputs.append(cmd)
             names = {name: cmd[name] for name in ("session_id", "message_id", "node_id", "request_id")}
             return [{"type": "full_tool_output", "data": {**names, **self.output}}]
+        if action == "my_devices":
+            self.introduced.append(cmd)
+            return [{"type": "my_devices", "data": {"me": self.host or {}}}]
         if action == "get_settings":
             return [{"type": "settings", "data": self.settings}]
         if action == "set_setting":
@@ -353,6 +365,10 @@ class Worker:
             return self._change(cmd)
         if action == "list_models" and self.models is not None:
             return [{"type": "models_list", "data": self.models}]
+        if action == "list_harnesses":
+            self.harnesses.append(cmd.get("harness"))
+            rows = [{"id": name, "label": name, "installed": True, "provider": name, "models": [{"id": "m"}]} for name in ("codex", "claude-code")]
+            return [{"type": "harnesses_list", "data": {"action": action, "request_id": cmd["request_id"], "harnesses": [row for row in rows if cmd.get("harness") in (None, row["id"])]}}]
         if action == "get_run_state":
             self.asked += 1
             return [self.run_state()] if self.run is not None else []
@@ -421,7 +437,8 @@ class Worker:
 class Phone:
     def __init__(self, binary: Path, origin: str | list[str], home: Path, heartbeat: float | None = None,
                  restart_hold: str | None = None, speed: float | None = None, retry: str | None = None,
-                 wait_limit: float | None = None, credential: str | None = None) -> None:
+                 wait_limit: float | None = None, credential: str | None = None,
+                 join: str | None = None) -> None:
         self.events: list[dict] = []
         self.credential = credential
         self._lines: queue.Queue = queue.Queue()
@@ -434,6 +451,7 @@ class Phone:
                 **({"CLOCK_SPEED": str(speed)} if speed else {}),
                 **({"RETRY_SECONDS": retry} if retry else {}),
                 **({"WAIT_LIMIT_SECONDS": str(wait_limit)} if wait_limit else {}),
+                **({"JOIN_SECONDS": join} if join else {}),
                 **({"CREDENTIAL": credential} if credential else {})})
         self._reader = threading.Thread(target=self._read, daemon=True)
         self._reader.start()
@@ -2156,6 +2174,82 @@ def test_a_linked_computer_is_reached_once_the_paired_one_proved_itself(again):
         omen.close()
 
 
+# -- Who the phone is ------------------------------------------------------
+
+
+def test_the_phone_names_itself_by_one_permanent_id(again, tmp_path):
+    """Once per connection and the same for every computer and run; a Worker that does not ask is told nothing."""
+    new, other = (Worker(lambda cmd, number: [ack(cmd)], capabilities=("repeat_send", "my_devices"), host={"id": name, "name": name})
+                  for name in ("h1", "h2"))
+    old = Worker(lambda cmd, number: [ack(cmd)], host={"id": "h3", "name": "h3"})
+    try:
+        phone = again([new.origin, other.origin, old.origin], retry="0.05")
+        assert wait_until(lambda: new.introduced and other.introduced)
+        [said] = new.introduced
+        assert said["me"] == {"id": said["me"]["id"], "kind": "phone", "name": "iPhone 15", "system": "ios", "machine": "", "profile": ""}
+        assert re.fullmatch("[0-9a-f]{32}", said["me"]["id"]) and other.introduced == [said]
+        new.drop()
+        assert wait_until(lambda: len(new.introduced) == 2)
+        # Sent after anything the phone says on its own once it is connected.
+        phone.do("send", on="three", chat="c", text="hello", **{"as": "m"})
+        phone.until("sent", taken=True)
+        phone.close()
+        again(new.origin)
+        assert wait_until(lambda: len(new.introduced) == 3)
+        assert new.introduced == [said] * 3 and old.introduced == []
+        # Another phone is another.
+        kept = tmp_path / "keychain" / "this-phone"
+        assert kept.read_text() == said["me"]["id"]
+        kept.unlink()
+        new.drop()
+        assert wait_until(lambda: len(new.introduced) == 4)
+        assert new.introduced[3]["me"]["id"] == kept.read_text() != said["me"]["id"]
+    finally:
+        for worker in (new, other, old):
+            worker.close()
+
+
+@pytest.mark.parametrize("state", ["locked", "full"])
+def test_a_phone_whose_keychain_is_closed_makes_no_id_it_would_not_keep(again, tmp_path, state):
+    keychain = tmp_path / "keychain"
+    keychain.mkdir()
+    (keychain / state).touch()
+    if state == "locked":
+        (keychain / "this-phone").write_text("a" * 32)
+    worker = Worker(lambda cmd, number: [ack(cmd)], capabilities=("repeat_send", "my_devices"))
+    try:
+        phone = again(worker.origin, retry="0.05")
+        assert wait_until(lambda: on(phone, "one") >= {"c"})
+        phone.do("send", on="one", chat="c", text="hello", **{"as": "m"})
+        phone.until("sent", taken=True)
+        assert worker.introduced == []
+        (keychain / state).unlink()
+        worker.drop()
+        assert wait_until(lambda: worker.introduced)
+        assert worker.introduced[0]["me"]["id"] == (keychain / "this-phone").read_text()
+        assert state == "full" or worker.introduced[0]["me"]["id"] == "a" * 32
+    finally:
+        worker.close()
+
+
+def test_the_phone_does_not_name_itself_through_another_computer(again):
+    """There it is signed in as the computer in between: the id would be written on that one's entry."""
+    omen = Worker(lambda cmd, number: [ack(cmd)], capabilities=("repeat_send", "my_devices"), host={"id": "h2", "name": "Omen"})
+    studio = Worker(lambda cmd, number: [], capabilities=("machine_passage", "my_devices"), host={"id": "h1", "name": "Mac Studio"})
+    studio.linked["/via/omen-pc"] = omen
+    try:
+        phone = again(studio.origin)
+        assert wait_until(lambda: "c" in on(phone, "via-h2"))
+        phone.do("send", on="via-h2", chat="c", text="hello", **{"as": "m"})
+        phone.until("sent", taken=True)
+        assert (len(studio.introduced), omen.introduced) == (1, [])
+        phone.do("computer", id="via-h2", origin=omen.origin)
+        assert wait_until(lambda: omen.introduced == studio.introduced)
+    finally:
+        studio.close()
+        omen.close()
+
+
 def test_offline_telegram_is_never_given_a_point_it_has_passed(client_binary, tmp_path):
     """It skips what comes at one, so the account's updates go on past the last run's however many those were."""
     def sequence(phone: Phone, **fields) -> tuple[int, int]:
@@ -2206,6 +2300,20 @@ def test_offline_the_newer_credential_goes_to_the_older_entry(offline):
     said = changed(phone, "learn", "d2", host="h1")
     assert (said["gone"], said["moved"]) == (["d2"], ["d2", "d1"])
     assert [item["id"] for item in said["computers"]] == ["d1"]
+
+
+def test_offline_the_key_a_computer_proved_decides_which_one_it_is(offline):
+    phone = offline()
+    for id_, host in (("d1", "h1"), ("d2", "h2"), ("d3", "h3")):
+        changed(phone, "pair", id_, addresses=[f"https://{id_}.example"], host=host)
+    changed(phone, "learn", "d1", key="A")
+    # The same key under another permanent id, as after a repair of the data folder.
+    said = changed(phone, "learn", "d2", key="A")
+    assert (said["gone"], said["moved"]) == (["d2"], ["d2", "d1"])
+    # A copy of its data folder says its id, and has a key of its own.
+    changed(phone, "learn", "d3", key="B")
+    said = changed(phone, "learn", "d3", host="h2")
+    assert said["gone"] == [] and [item["id"] for item in said["computers"]] == ["d1", "d3"]
 
 
 def test_offline_linked_computers_come_and_go_with_the_one_they_are_linked_to(offline):
@@ -3173,3 +3281,13 @@ def test_the_models_come_as_they_are_read(connect):
     phone.do("models", chat="c")
     assert phone.until("models")["models"] in ([], ["used:a", "used:b"])
     assert phone.until("models", complete=True)["models"] == ["used:a", "used:b"]
+
+
+def test_the_models_of_a_chat_in_an_outside_agent_come_from_that_agent_alone(connect):
+    phone, server = connect(lambda cmd, number: [], speed=10)
+    server.models = {"provider": "used", "models": ["a"]}
+    server.push({"type": "session_updated", "data": {"id": "c", "harness": "codex", "title": "Outside"}})
+    assert wait_until(lambda: phone.shown("c")["title"] == "Outside")
+    phone.do("models", chat="c")
+    assert phone.until("models", complete=True)["models"] == ["codex:m", "used:a"]
+    assert server.harnesses == ["codex"]

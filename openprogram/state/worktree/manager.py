@@ -5,6 +5,7 @@ Implements ``docs/design/runtime/agent-worktree.md`` Part 4 step 2:
   * :meth:`create_worktree` — ``git worktree add`` + persist
   * :meth:`merge_worktree` — ``git merge`` (ff-only / squash / no-ff)
   * :meth:`discard_worktree` — ``git worktree remove --force`` + branch -D
+  * ``results.put_away`` — what Git ignores in it goes to the trash first
   * :meth:`get_worktree` / :meth:`list_worktrees`
 
 Safety: every create call validates that the prospective
@@ -25,6 +26,7 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 from openprogram.host._platform.language import Both, chinese_of
+from openprogram.host._platform.lean_imports import on_use
 from openprogram.host._platform.process_ownership import run_with_deadline
 from openprogram.state import paths as state_paths
 from openprogram.state.facts import host as host_facts
@@ -45,6 +47,8 @@ from openprogram.state.worktree.types import (
     is_terminal,
     mint_worktree_id,
 )
+
+results = on_use("openprogram.state.worktree.results")
 
 
 def _broadcast_worktree_status(wt: Worktree) -> None:
@@ -101,7 +105,7 @@ class WorktreeError(Exception):
 
 
 def _unknown(worktree_id: str) -> WorktreeError:
-    return WorktreeError(Both(f"unknown worktree {worktree_id!r}", f"没有工作树 {worktree_id!r}"))
+    return WorktreeError(Both(f"unknown worktree {worktree_id!r}", f"没有 worktree {worktree_id!r}"))
 
 
 def _run_git(*args: str, cwd: str) -> tuple[int, str, str]:
@@ -130,6 +134,21 @@ def _stop_commands_in(path: str) -> None:
         host_facts.leave_folder(path)
     except Exception:  # noqa: BLE001 - git says itself what it cannot remove
         logger.warning("commands in %s not stopped", path, exc_info=True)
+
+
+def _forget_snapshots(path: str) -> None:
+    """The project snapshots of a worktree go with its folder. While a turn that works in it runs they stay, and the
+    daily pass over the snapshots removes them."""
+    from openprogram.state.store.snapshot import project_snapshots
+
+    if os.path.lexists(path):
+        return
+    try:
+        project_snapshots.delete(project_snapshots.open_store(path).name)
+    except KeyError:
+        pass    # none were taken in it
+    except (project_snapshots.NoSnapshot, OSError):
+        logger.info("the snapshots of %s are removed later", path, exc_info=True)
 
 
 def _is_git_repo(path: str) -> bool:
@@ -285,7 +304,7 @@ class WorktreeManager:
                     Both(f"pr_worktree_exists: PR #{pr_number} already has worktree "
                          f"{existing.id} at {existing.worktree_path} "
                          f"(status={existing.status.value}).",
-                         f"pr_worktree_exists: PR #{pr_number} 已有工作树 {existing.id}，位于 {existing.worktree_path}"
+                         f"pr_worktree_exists: PR #{pr_number} 已有 worktree {existing.id}，位于 {existing.worktree_path}"
                          f"（status={existing.status.value}）。")
                 )
 
@@ -340,7 +359,7 @@ class WorktreeManager:
                 raise WorktreeError(
                     Both("worktree_in_sessions_dir: worktree path would land in "
                          "OpenProgram's own storage",
-                         "worktree_in_sessions_dir: 工作树的路径会位于 OpenProgram 自己的存储位置")
+                         "worktree_in_sessions_dir: worktree 的路径会位于 OpenProgram 自己的存储位置")
                 )
             path.parent.mkdir(parents=True, exist_ok=True)
             if path.exists():
@@ -479,9 +498,9 @@ class WorktreeManager:
 
     def holds_work(self, wt: Worktree) -> bool:
         """Whether removing the worktree and its branch would lose something:
-        a commit of its own, on its branch or checked out in it, or a change
-        that is not committed. True as well when git does not say, and for the
-        commits of a worktree whose directory is gone."""
+        a commit of its own, on its branch or checked out in it, a change that
+        is not committed, or a result Git ignores. True as well when git does
+        not say, and for the commits of a worktree whose directory is gone."""
         base = wt.base_sha or wt.base_ref or "HEAD"
         try:
             if os.path.isdir(wt.worktree_path or ""):
@@ -490,7 +509,7 @@ class WorktreeManager:
                 if rc != 0 or out.strip():
                     return True
                 rc, out, _ = _run_git("rev-list", "--count", f"{base}..HEAD", cwd=wt.worktree_path)
-                if rc != 0 or (out.strip() or "0") != "0":
+                if rc != 0 or (out.strip() or "0") != "0" or results.of(wt):
                     return True
             branch = f"refs/heads/{wt.branch_name}"
             rc, out, _ = _run_git("rev-list", "--count", f"{base}..{branch}", "--", cwd=wt.source_repo)
@@ -533,7 +552,7 @@ class WorktreeManager:
             raise WorktreeError(
                 Both(f"owner_running: the helper {running} still works in worktree {wt.id}; "
                      f"{action} it once that helper has finished, or stop the helper first.",
-                     f"owner_running: 子 Agent {running} 仍在工作树 {wt.id} 中工作，请等它结束，或先停止它。")
+                     f"owner_running: 子 Agent {running} 仍在 worktree {wt.id} 中工作，请等它结束，或先停止它。")
             )
 
     def merge_worktree(
@@ -571,7 +590,9 @@ class WorktreeManager:
         On failure the worktree status returns to ``active`` with an
         ``error`` field populated. On success it moves to ``merged``,
         the worktree directory is removed, and (optionally) the branch
-        is deleted.
+        is deleted. What Git ignores in it, such as the results of an
+        experiment, is not merged: it goes to the trash and is named in
+        ``results`` (``results.put_away``).
         """
         wt = load_worktree(worktree_id)
         if wt is None:
@@ -580,7 +601,7 @@ class WorktreeManager:
             raise WorktreeError(
                 Both(f"worktree {worktree_id} is in status {wt.status.value}; "
                      "merge only allowed from active.",
-                     f"工作树 {worktree_id} 的状态是 {wt.status.value}，只有 active 状态可以合并。")
+                     f"worktree {worktree_id} 的状态是 {wt.status.value}，只有 active 状态可以合并。")
             )
         if not owner_done:
             self._refuse_while_owner_runs(wt, "merge")
@@ -618,7 +639,7 @@ class WorktreeManager:
             raise WorktreeError(
                 Both(f"other_branch: the worktree has {head.strip() or 'another commit'} checked out, whose commits are "
                      f"not on its branch {wt.branch_name}. Bring them to that branch, then merge.",
-                     f"other_branch: 工作树当前检出的是 {head.strip() or '另一个提交'}，它的提交不在工作树的分支 {wt.branch_name} 上。"
+                     f"other_branch: worktree 当前检出的是 {head.strip() or '另一个提交'}，它的提交不在 worktree 的分支 {wt.branch_name} 上。"
                      "请先把这些提交移到该分支，再合并。")
             )
 
@@ -686,7 +707,7 @@ class WorktreeManager:
                 # Move back to active so the caller can retry / discard.
                 wt.error = f"{code}: {msg}"
                 self._transition(wt, WorktreeStatus.ACTIVE)
-                why = {"merge_conflict": "更改与检出目录冲突，工作树保持不变", "not_fast_forward": "检出目录已有新的提交，无法快进合并"}
+                why = {"merge_conflict": "更改与检出目录冲突，worktree 保持不变", "not_fast_forward": "检出目录已有新的提交，无法快进合并"}
                 raise WorktreeError(Both(wt.error, f"{code}: {why.get(code, '合并失败')}：{msg}"))
 
             # Capture the merge sha + diff size for audit.
@@ -707,16 +728,18 @@ class WorktreeManager:
             # Remove the worktree directory itself; safe to do here
             # since we already verified clean above.
             _stop_commands_in(wt.worktree_path)
-            rc_rm, _, err_rm = _run_git(
-                "worktree", "remove", wt.worktree_path,
-                cwd=wt.source_repo,
-            )
-            if rc_rm != 0:
-                # Force-remove rather than leaving a half-state.
-                _run_git(
-                    "worktree", "remove", "--force", wt.worktree_path,
+            if results.put_away(wt):
+                rc_rm, _, err_rm = _run_git(
+                    "worktree", "remove", wt.worktree_path,
                     cwd=wt.source_repo,
                 )
+                if rc_rm != 0:
+                    # Force-remove rather than leaving a half-state.
+                    _run_git(
+                        "worktree", "remove", "--force", wt.worktree_path,
+                        cwd=wt.source_repo,
+                    )
+                _forget_snapshots(wt.worktree_path)
 
             if delete_branch:
                 _run_git(
@@ -752,11 +775,15 @@ class WorktreeManager:
         force: bool = False,
         delete_branch: bool = True,
         owner_done: bool = False,
+        keep_results: bool | None = None,
     ) -> Worktree:
         """Tear down the worktree without merging.
 
         ``force=False`` (default) refuses to discard a dirty worktree;
         the caller has to set ``force=True`` to drop uncommitted work.
+        ``keep_results`` moves what Git ignores in it to the trash, like
+        :meth:`merge_worktree`. It is on unless ``force`` is, and whoever
+        discards for a person turns it on with ``force`` too.
         Refused, forced or not, while the helper Job it belongs to has not
         ended; ``owner_done``: the caller knows it has (its end, a spawn
         that failed to start).
@@ -779,19 +806,21 @@ class WorktreeManager:
                 raise WorktreeError(
                     Both("worktree_dirty: uncommitted changes in "
                          f"{wt.worktree_path}; pass force=True to drop them.",
-                         f"worktree_dirty: {wt.worktree_path} 中有未提交的更改；要丢弃它们，请强制丢弃这个工作树。")
+                         f"worktree_dirty: {wt.worktree_path} 中有未提交的更改；要丢弃它们，请强制丢弃这个 worktree。")
                 )
 
         _stop_commands_in(wt.worktree_path)
-        # Run remove. force=True maps to --force on git side too.
-        rm_args: tuple[str, ...] = ("worktree", "remove", wt.worktree_path)
-        if force:
-            rm_args = ("worktree", "remove", "--force", wt.worktree_path)
-        rc, _, err = _run_git(*rm_args, cwd=wt.source_repo)
-        if rc != 0:
-            # If the worktree directory was already gone (user nuked
-            # it manually) git's ``prune`` cleans up — re-run.
-            _run_git("worktree", "prune", cwd=wt.source_repo)
+        if not (not force if keep_results is None else keep_results) or results.put_away(wt):
+            # Run remove. force=True maps to --force on git side too.
+            rm_args: tuple[str, ...] = ("worktree", "remove", wt.worktree_path)
+            if force:
+                rm_args = ("worktree", "remove", "--force", wt.worktree_path)
+            rc, _, err = _run_git(*rm_args, cwd=wt.source_repo)
+            if rc != 0:
+                # If the worktree directory was already gone (user nuked
+                # it manually) git's ``prune`` cleans up — re-run.
+                _run_git("worktree", "prune", cwd=wt.source_repo)
+            _forget_snapshots(wt.worktree_path)
 
         if delete_branch:
             _run_git(
@@ -877,12 +906,12 @@ class WorktreeManager:
         if wt.status != WorktreeStatus.ACTIVE:
             raise WorktreeError(
                 Both(f"worktree {worktree_id!r} must be active to open PR (got {wt.status.value})",
-                     f"工作树 {worktree_id!r} 必须处于 active 状态才能创建 PR（当前是 {wt.status.value}）")
+                     f"worktree {worktree_id!r} 必须处于 active 状态才能创建 PR（当前是 {wt.status.value}）")
             )
         wt_dir = Path(wt.worktree_path)
         if not wt_dir.is_dir():
             raise WorktreeError(Both(f"worktree directory missing: {wt.worktree_path!r}",
-                                     f"工作树的文件夹不存在：{wt.worktree_path!r}"))
+                                     f"worktree 的文件夹不存在：{wt.worktree_path!r}"))
 
         if preflight_gate is not None:
             gate_res = preflight_gate(wt)
@@ -926,7 +955,7 @@ class WorktreeManager:
                     raise WorktreeError(Both(f"git commit failed: {cm_err}", f"git commit 失败：{cm_err}"))
             elif not allow_dirty:
                 raise WorktreeError(Both("worktree has uncommitted changes and commit_message was not provided",
-                                         "工作树中有未提交的更改，但没有提供提交说明"))
+                                         "worktree 中有未提交的更改，但没有提供提交说明"))
 
         if push:
             push_rc, _, push_err = _run_git("push", "-u", "origin", "--", wt.branch_name, cwd=wt.worktree_path)
@@ -992,7 +1021,7 @@ class WorktreeManager:
                     raise WorktreeError(
                         Both(f"illegal worktree transition {current_status.value} → "
                              f"{new_status.value} (worktree {wt.id})",
-                             f"工作树 {wt.id} 不能从 {current_status.value} 状态变为 {new_status.value}")
+                             f"worktree {wt.id} 不能从 {current_status.value} 状态变为 {new_status.value}")
                     )
                 wt.status = new_status
                 if is_terminal(new_status) and wt.completed_at is None:

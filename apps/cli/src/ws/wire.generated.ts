@@ -192,11 +192,39 @@ export interface ChatCommand {
   peer?: string;
 }
 
+export interface MyDevicesCommand {
+  action: "my_devices";
+  request_id?: string;
+  me?: Record<string, string>;
+  key?: string;
+  nonce?: string;
+  bind?: string;
+  card?: Record<string, string>;
+  mine?: boolean | null;
+  list?: Record<string, unknown>;
+}
+
+export interface MyDevicesViewCommand {
+  action: "my_devices_view";
+  request_id?: string;
+}
+
+export interface MyDevicesEditCommand {
+  action: "my_devices_edit";
+  do: "add" | "remove" | "yes" | "no" | "connect_all" | "only" | "start_again" | "leave";
+  request_id?: string;
+  key?: string;
+  of?: string;
+  keys?: string[];
+  lost?: boolean;
+}
+
 export interface ServerHost {
   id: string;
   machine: string;
   name: string;
   system: string;
+  profile?: string;
 }
 
 export interface ServerIdentity {
@@ -427,6 +455,78 @@ export interface HistoryFragment {
   final: boolean;
 }
 
+export interface DeviceList {
+  id: string;
+  was: string[];
+  facts: Record<string, string>[];
+  good: string[];
+  cards: Record<string, string>[];
+  seen: Record<string, number>;
+  heard?: Record<string, string[]>;
+  again?: string[];
+  join?: string[];
+  adopt?: boolean;
+  part?: number[];
+}
+
+export interface MyDevicesAnswer {
+  me?: Record<string, string>;
+  key?: string;
+  nonce?: string;
+  sig?: string;
+  card?: Record<string, string>;
+  mine?: boolean | null;
+  list?: DeviceList;
+  copy_of?: string;
+  request_id?: string;
+  action?: string;
+}
+
+export interface MyDevice {
+  key: string;
+  name: string;
+  kind: string;
+  system?: string;
+  label?: string;
+  here?: boolean;
+  in: boolean;
+  row_ids?: string[];
+  machine_id?: string;
+  reach?: string;
+  again?: boolean;
+  waits?: boolean;
+  unaware?: string[];
+  added?: Record<string, unknown> | null;
+  ways?: Record<string, string>[];
+}
+
+export interface MyDevicesQuestion {
+  t: "add" | "remove" | "connect" | "mine" | "moved" | "again";
+  of: string;
+  id?: string;
+  on?: string;
+  by?: string;
+  names?: string[];
+  devices?: Record<string, unknown>[];
+  name?: string;
+}
+
+export interface MyDevicesNews {
+  t: "added" | "kept_out" | "joined";
+  of: string;
+  id: string;
+  on: string;
+  by: string;
+}
+
+export interface MyDevicesView {
+  devices: MyDevice[];
+  questions: MyDevicesQuestion[];
+  news: MyDevicesNews[];
+  removed_by: string;
+  token?: string;
+}
+
 export interface ChatAckFrame {
   seq?: number;
   type: "chat_ack";
@@ -482,6 +582,16 @@ export interface QuestionRejectedFrame {
 export interface HistoryFragmentFrame {
   type: "history_fragment";
   data: HistoryFragment;
+}
+
+export interface MyDevicesFrame {
+  type: "my_devices";
+  data: MyDevicesAnswer;
+}
+
+export interface MyDevicesViewFrame {
+  type: "my_devices_view";
+  data: MyDevicesView;
 }
 
 /** Codes that prove a send ran nothing (interfaces/send_refusal.py). Any other code leaves it unknown. */

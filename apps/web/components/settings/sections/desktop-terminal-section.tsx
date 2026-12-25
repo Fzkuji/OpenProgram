@@ -72,8 +72,8 @@ export function DesktopTerminalSection() {
       {keep !== null ? (
         <SettingsRow label={text("Keep terminal text after a restart", "重启后保留终端文本")} htmlFor="desktop-terminal-keep-text"
           description={text(
-            "Terminals show their earlier text and start in the folder they were last in. Turning this off deletes what is kept.",
-            "终端会显示之前的文本，并在上次所在的文件夹中启动。关闭后会删除已保留的内容。",
+            "Terminals show their earlier text and start in the folder they were last in. What they print, passwords and keys included, is stored on this computer. Turning this off deletes what is kept.",
+            "终端会显示之前的文本，并在上次所在的文件夹中启动。终端输出的内容（包括其中的密码和密钥）会存储在这台电脑上。关闭后会删除已保留的内容。",
           )}>
           <Switch id="desktop-terminal-keep-text" checked={keep}
             onCheckedChange={(next) => save(() => setKeep(next), () => setKeep(keep), api.keepText?.(next).then((result) => {

@@ -6,8 +6,12 @@ import shlex
 from typing import Any
 
 from openprogram.host._platform.language import current, told
+from openprogram.host._platform.lean_imports import on_use
 
-from . import control, export, notes, state
+from . import control, notes, state
+
+# Loaded when a report is saved as a file, not with the tools.
+export = on_use(f"{__package__}.export")
 
 HELP = """/research <question> — plan in-depth research, show the plan, then write a report with sources
 /research --now <question> — research at once, without showing the plan first

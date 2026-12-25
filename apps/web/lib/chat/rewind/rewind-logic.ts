@@ -4,7 +4,7 @@
  * merges with a draft, and the wording for each cause.
  */
 
-import { besideLine, noSnapshotLine, PROJECT_REASONS, type SnapshotFacts } from "../../files/project-snapshots.ts";
+import { besideLine, leftOutLine, noSnapshotLine, PROJECT_REASONS, type SnapshotFacts } from "../../files/project-snapshots.ts";
 import { duplicateNamePrefixes } from "../../projects/duplicate-names.ts";
 
 export type Text = (en: string, zh: string) => string;
@@ -314,9 +314,9 @@ export function shellGapLine(gaps: readonly string[], text: Text): string {
     : "";
 }
 
-/** Why there were no snapshots, and who else worked in the folder: a line for each. */
+/** Why there were no snapshots, what they leave out, and who else worked in the folder: a line for each. */
 export function snapshotLines(plan: RewindPlan | null | undefined, text: Text): string[] {
-  return [noSnapshotLine(plan, text), besideLine(plan?.beside, text)].filter(Boolean);
+  return [noSnapshotLine(plan, text), leftOutLine(plan?.snapshot_left_out, text), besideLine(plan?.beside, text)].filter(Boolean);
 }
 
 export function noCodeLine(reason: string | null, text: Text): string {

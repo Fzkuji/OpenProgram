@@ -154,6 +154,7 @@ def test_claude_code_harness_runs_on_a_launch_file(home, monkeypatch) -> None:
     monkeypatch.setattr("openprogram.state.settings.setting_value", lambda key: {})
     turn = object.__new__(cc_engine.ClaudeTurn)
     turn.machine = None  # this computer
+    turn.cwd = None
     turn.model_id = "openprogram:deepseek/pro"
     turn.req = SimpleNamespace(thinking_effort=None, permission_mode="bypass", session_id="s1")
     monkeypatch.setattr(turn.__class__, "_listed_efforts", lambda self: None)

@@ -102,9 +102,11 @@
 <tr><th scope="row">样式表</th><td>按我们写的内容交给浏览器，并加上 Safari 需要的前缀。Turbopack 为旧浏览器做的改写已关闭（<code translate="no">lightningCssFeatures</code>）：它把 <code translate="no">light-dark()</code> 换成变量，这些变量只跟随样式表里设置的 <code translate="no">color-scheme</code>。</td></tr>
 <tr><th scope="row">浮层窗口</th><td>menu-overlay 窗口没有外壳，各自只载入自己导入的模块。</td></tr>
 <tr><th scope="row">第一屏</th><td>一种窗口的代码：手机 App 或桌面外壳，先按设备选定再请求（<code translate="no">app/(shell)/layout.tsx</code>）。桌面外壳的右侧面板打开在运行记录或资源上时，还有这个视图：<code translate="no">loadAppShell</code> 在外壳绘制前先读它，所以它和外壳一起出现，不会晚到。</td></tr>
-<tr><th scope="row">提前读</th><td>标签页面板、右侧面板的运行记录和资源视图、回退对话框和选择器、分屏里的第二个对话是外壳部件（<code translate="no">apps/web/components/shell-part.tsx</code>）。</td></tr>
+<tr><th scope="row">提前读</th><td>标签页面板、右侧面板的运行记录和资源视图、回退对话框和选择器、分屏里的第二个对话、输入框上方的卡片（<code translate="no">components/chat/composer/composer-cards.tsx</code>），以及文件、分支和消息的对话框，都是外壳部件（<code translate="no">apps/web/components/shell-part.tsx</code>）。是否显示由单独的小模块决定（<code translate="no">side-question-state.ts</code>、<code translate="no">compare-state.ts</code>）。</td></tr>
+<tr><th scope="row">对话的文件夹</th><td>项目命令、待审查的文件、网页预览和隐藏的密钥由一个请求取回：<code translate="no">GET /api/chat-folder</code>（<code translate="no">lib/projects/chat-folder.ts</code>），在首屏之后发出。各个控件在有内容可显示时才载入；文件夹没有这些内容时，对话不会重画。</td></tr>
 <tr><th scope="row">顺序</th><td>首屏不显示的内容要等对话列表到达；页面打开着一个对话时，还要等这个对话到达（<code translate="no">lib/net/startup-ready.ts</code>，最多等十秒）。这些内容是：斜杠菜单的命令、回退标记、对话的资源、实时控制一行、原生窗口的状态。输入斜杠时立即读取命令。之后，部件在空闲时每次读两个，间隔 150 ms；从 600 ms 后起，外壳的路由也每次预取两个，与部件并行。左侧导航在空闲时一次性读各页的首批数据与代码（<code translate="no">lib/abilities/page-prefetch.ts</code>）。</td></tr>
-<tr><th scope="row">第一次打开</th><td>读过的部件在打开它的那一帧画出。<code translate="no">next/dynamic</code> 和 <code translate="no">React.lazy</code> 即使代码已到也先画替身：每次第一次打开都有一两帧空面板。轮到之前就被打开的部件立刻读，替身先占位；挂在看不见处的（<code translate="no">active={false}</code>）等轮到它；读失败的在下次打开时再读。</td></tr>
+<tr><th scope="row">链接</th><td>左侧导航和设置里的链接自己不预取：20 个设置页曾随第一页多取 0.9 MB。</td></tr>
+<tr><th scope="row">第一次打开</th><td>读过的部件在打开它的那一帧画出。<code translate="no">next/dynamic</code> 和 <code translate="no">React.lazy</code> 即使代码已到也先画替身：每次第一次打开都有一两帧空面板。轮到之前就被打开的部件立刻读，替身先占位；挂在看不见处的（<code translate="no">active={false}</code>）或关闭着的（<code translate="no">open={false}</code>）等轮到它；读失败的在下次打开时再读。</td></tr>
 <tr><th scope="row">留在启动时</th><td>带 KaTeX 和 highlight.js 的 Markdown、输入框的 CodeMirror 和 Solar 图标的图形（<code translate="no">components/solar-icons/bodies.ts</code>，158 KB）。第一屏画它们，或者第一屏的某个菜单在打开的那一帧画它们；晚到的话，消息或菜单显示之后还会变。142 个图标里 107 个由外壳自己的代码用到；只有页面用到的 34 KB 留在一起。</td></tr>
 </tbody>
 </table>

@@ -1564,13 +1564,17 @@ def _add_web_and_settings_commands(sub):
         "--label", default=None,
         help="Name for the device (default: its browser and system)",
     )
+    p_web_pair.add_argument(
+        "--only-this-computer", action="store_true",
+        help="The device is not one of yours: it opens this computer and does not join your devices",
+    )
     p_web_devices = web_sub.add_parser(
         "devices", help="List paired devices, or revoke one",
     )
     p_web_devices.add_argument("--json", action="store_true", help="Emit JSON")
     devices_sub = p_web_devices.add_subparsers(dest="devices_verb", metavar="verb")
     p_web_devices_revoke = devices_sub.add_parser(
-        "revoke", help="Sign a paired device out and forget it",
+        "revoke", help="Sign a paired device out and forget it; one of your devices is removed from all of them",
     )
     p_web_devices_revoke.add_argument("device_id", help="Device id from `web devices`")
 

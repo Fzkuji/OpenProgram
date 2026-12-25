@@ -128,41 +128,23 @@ class SafePointsOperations:
                 "unsupported_command",
                 f"safe point cannot consume {command.kind.value}",
             )
-        cancelled = self._arrive_superseded_safe_point(
-            attempt_id=attempt_id,
-            generation=generation,
-            command_id=command_id,
-        )
+        arrival = dict(attempt_id=attempt_id, generation=generation, command_id=command_id)
+        cancelled = self._arrive_superseded_safe_point(**arrival)
         if cancelled is not None:
             return cancelled
-        if command.kind is CommandKind.STEP:
-            return self._arrive_step_safe_point(
-                attempt_id=attempt_id,
-                generation=generation,
-                command_id=command_id,
-                expected_execution_version=expected_execution_version,
-                fragment=fragment,
-            )
-        if command is not None and command.kind is CommandKind.PAUSE:
-            return self._arrive_pause_safe_point(
-                attempt_id=attempt_id,
-                generation=generation,
-                command_id=command_id,
-                expected_execution_version=expected_execution_version,
-                fragment=fragment,
-            )
-        if command is not None and command.kind is CommandKind.STEER:
-            return self._arrive_steer_safe_point(
-                attempt_id=attempt_id,
-                generation=generation,
-                command_id=command_id,
-                expected_execution_version=expected_execution_version,
-                fragment=fragment,
-            )
-        raise AttemptConflict(
-            "unsupported_command",
-            f"safe point cannot consume {command.kind.value}",
-        )
+        arrive = {
+            CommandKind.STEP: self._arrive_step_safe_point,
+            CommandKind.PAUSE: self._arrive_pause_safe_point,
+            CommandKind.STEER: self._arrive_steer_safe_point,
+        }[command.kind]
+        try:
+            return arrive(**arrival, expected_execution_version=expected_execution_version, fragment=fragment)
+        except AttemptConflict:
+            # A stop accepted since the look above took this command's place.
+            cancelled = self._arrive_superseded_safe_point(**arrival)
+            if cancelled is None:
+                raise
+            return cancelled
 
 
     def _arrive_superseded_safe_point(

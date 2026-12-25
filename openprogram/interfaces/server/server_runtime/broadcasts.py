@@ -228,26 +228,26 @@ def _ws_allows_broadcast(
     session_id: str | None,
     workspace_id: str | None = None,
 ) -> bool:
-    scope = getattr(ws, "scope", None)
-    if not isinstance(scope, dict):
-        return True
-    req_state = scope.get("state")
-    if not isinstance(req_state, dict):
-        return True
-    from openprogram.state.authority import SCOPED_SPEAKER_KINDS
+    """The owner hears every frame; a limited caller only those of its workspace
+    or its conversation, and none when it is bound to neither."""
+    from openprogram.interfaces.server.rbac import limited_access
 
-    authority = req_state.get("authority")
-    if not isinstance(authority, dict) or authority.get("speaker_kind") not in SCOPED_SPEAKER_KINDS:
+    scope = getattr(ws, "scope", None)
+    if not limited_access(scope):
         return True
+    state = scope.get("state") if isinstance(scope, dict) else None
+    authority = state.get("authority") if isinstance(state, dict) else None
+    if not isinstance(authority, dict):
+        return False
     ws_tenant = authority.get("workspace_id")
     if isinstance(ws_tenant, str) and ws_tenant:
         frame_ws = workspace_id if workspace_id is not None else _resolve_frame_workspace(envelope, session_id)
         if frame_ws != ws_tenant:
             return False
-    bound_session = req_state.get("session_id")
-    if isinstance(bound_session, str) and bound_session and (session_id is None or session_id != bound_session):
-        return False
-    return True
+    bound_session = state.get("session_id")
+    if isinstance(bound_session, str) and bound_session:
+        return session_id == bound_session
+    return bool(ws_tenant)
 
 
 def _deliver_prepared_to_local_ws(

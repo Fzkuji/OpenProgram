@@ -208,7 +208,8 @@ async function checkFocusedRoutingAndCleanup() {
   const chinese = (items) => items.flatMap((item) => [item, ...(item.submenu ? chinese(item.submenu) : [])]);
   speak("zh");
   testContext.hooks.buildMenu();
-  for (const item of chinese(testContext.menuTemplate).filter(({ type }) => type !== "separator")) {
+  // The first menu of a Mac bears the name of the App, which has none.
+  for (const item of chinese(testContext.menuTemplate).filter(({ type, label }) => type !== "separator" && label !== "OpenProgram")) {
     testContext.assert.match(String(item.label), /[\u4e00-\u9fff]/, `${item.label ?? item.role} has a Chinese label`);
   }
   speak("en");

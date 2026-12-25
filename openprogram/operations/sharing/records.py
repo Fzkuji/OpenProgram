@@ -31,7 +31,7 @@ CONVERSATION, PAGE = "conversation", "page"
 #: How long a link lives when nothing else is said, and the longest a time can be.
 DEFAULT_HOURS = 24
 MAX_HOURS = 24 * 365
-MIN_PASSWORD, MAX_PASSWORD = 4, 200
+MIN_PASSWORD, MAX_PASSWORD = 6, 200
 MAX_NAMES = 200
 #: A visitor who typed the password is let in for this long, then asked again.
 GRANT_SECONDS = 12 * 3600
@@ -342,7 +342,8 @@ def grant(share: Share, visitor: str) -> str:
 
 def granted(share: Share, visitor: str, held: str) -> bool:
     until, _, mark = held.partition(".")
-    if not until.isdigit() or len(until) > 12 or int(until) < time.time():
+    # A visitor writes the address: anything but the digits and letters of grant() is no grant.
+    if not held.isascii() or not until.isdigit() or len(until) > 12 or int(until) < time.time():
         return False
     return hmac.compare_digest(mark, _mark(share, visitor, int(until)))
 

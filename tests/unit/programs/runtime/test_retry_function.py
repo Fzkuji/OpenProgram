@@ -21,6 +21,7 @@ from openprogram.state.store.session.nodes import Call, ROLE_CODE, ROLE_USER
 from openprogram.interfaces.server.websocket_actions import chat
 from tests.support.claims import give_back, have
 from tests.support.conversations import HeldStore
+from tests.support.owner_client import OWNER_SCOPE
 
 
 def _code(name, input, seq, *, caller="ROOT", predecessor="ROOT"):
@@ -39,6 +40,8 @@ class _FakeDB(HeldStore):
 
 
 class _FakeWS:
+    scope = OWNER_SCOPE
+
     def __init__(self):
         self.sent = []
 

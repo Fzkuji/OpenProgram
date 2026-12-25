@@ -1,6 +1,8 @@
 """``openprogram remote-access <verb>`` CLI commands."""
 from __future__ import annotations
 
+import math
+import time
 from typing import Any
 
 from openprogram.host._platform.language import tr
@@ -10,6 +12,7 @@ from openprogram.interfaces.cli.commands._output import emit_error, emit_json
 
 def _offline_status() -> dict[str, Any]:
     from openprogram.host.security import remote_access as ways
+    from openprogram.host.security import ways_in
     from openprogram.interfaces.server import lan_listener
     from openprogram.operations.worker.lifecycle import resolve_worker_port
 
@@ -24,6 +27,7 @@ def _offline_status() -> dict[str, Any]:
             "configured": ways.anywhere_configured(),
             **ways.anywhere.status(),
         },
+        "own": ways_in.own_configured(),
     }
 
 
@@ -44,8 +48,18 @@ def _print_status(payload: dict[str, Any], *, as_json: bool) -> int:
     if lan.get("warning"):
         line(tr("LAN warning:", "同一 Wi-Fi 警告："), lan["warning"])
     line(tr("Anywhere:", "任何地方："), tr(f"state={state}  address={address}", f"状态：{state}  地址：{address}"))
+    expires = anyw.get("expires")
+    days = max(0, math.ceil((expires - time.time()) / 86400)) if expires else None
+    if days is not None and days <= 14:
+        print(tr(f"Anywhere stops in {days} day{'' if days == 1 else 's'}. Sign in again.", f"“任何地方”将在 {days} 天后停用，请重新登录。") if days
+              else tr("Anywhere has stopped: the sign-in to Tailscale ran out. Sign in again.", "“任何地方”已停用：Tailscale 登录已过期，请重新登录。"))
     if anyw.get("login_url"):
         line(tr("Login URL:", "登录链接："), anyw["login_url"])
+    if (anyw.get("on") or anyw.get("configured")) and not lan.get("on"):
+        print(tr("Switch on Same Wi-Fi too, so your devices still work at home if Tailscale is unavailable: ",
+                 "建议也打开“同一 Wi-Fi”：Tailscale 不可用时，你的设备在家里仍能连上：") + "openprogram remote-access set --lan on")
+    if payload.get("own"):
+        line(tr("Own address:", "自己的地址："), ", ".join(payload["own"]))
     if payload.get("worker_running") is False:
         print(tr("(Worker is not running; changes take effect on next worker start.)", "（Worker 未运行；更改在下次启动 Worker 时生效。）"))
     return 0

@@ -7,7 +7,7 @@ import time
 from typing import Any, Iterable, Optional
 
 from openprogram.host._platform.language import said, tr
-from openprogram.state.user import output_style
+from openprogram.state import output_style
 
 from .found import (
     APPS, COMMAND, HOOK, INSTRUCTIONS, MCP, MEMORY, PLUGIN, PRESENT, RULE_FILE, SETTING, SKILL, TAKEN, UPDATE, Found,

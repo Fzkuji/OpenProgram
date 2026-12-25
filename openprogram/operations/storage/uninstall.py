@@ -178,13 +178,11 @@ def _stop(problems: list[str]) -> bool:
 
 
 def _disconnect() -> list[str]:
-    from openprogram.host._platform.keychain import explicit_act
     from openprogram.models.gateway.agents import cli_follow, engine
 
     for desktop in cli_follow.FOLLOWERS:
         cli_follow.leave(desktop)
-    with explicit_act():
-        return engine.disconnect_all()
+    return engine.disconnect_all()
 
 
 def _remove_command(command: Path, problems: list[str]) -> None:

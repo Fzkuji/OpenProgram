@@ -56,6 +56,8 @@ def machine(request, tmp_path):
     folders = [str(programs), str(shell), str(shell.parent / "usr" / "bin"), "/usr/bin", "/bin"]
     if git := shutil.which("git"):
         folders.append(str(Path(git).parent))
+        # Git Bash reads Git's own ``bin`` as its ``/bin``, where no ``git`` is; ``cmd`` has one too.
+        folders.append(str(Path(git).parents[1] / "cmd"))
     folders = [folder for folder in folders if folder == str(programs) or not shutil.which("rg", path=folder)]
     environment = {**os.environ, "PATH": os.pathsep.join(folders), "HOME": str(tmp_path),
                    "GIT_CEILING_DIRECTORIES": str(tmp_path)}
@@ -120,6 +122,8 @@ def test_text_is_found_in_the_same_files(machine):
 
 def test_text_in_another_encoding_is_found(machine):
     """The programs there read every file as UTF-8, so such a file is searched on this computer."""
+    if machine.shell("command -v rg || printf 1 | grep -P 1")[0]:
+        pytest.skip("neither ripgrep nor a grep that reads Perl's syntax: such files are not told apart (search.not_utf_8)")
     root = Path(machine.root)
     (root / "gbk.py").write_bytes("# coding: gbk\nname = '单位'\n".encode("gbk"))
     (root / "utf8.txt").write_text("单位\n", encoding="utf-8", newline="")

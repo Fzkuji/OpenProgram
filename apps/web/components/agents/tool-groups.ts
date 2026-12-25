@@ -16,7 +16,7 @@ export const TOOL_GROUPS = [
   ["jobs", "Jobs & Schedules", "任务与调度"],
   ["code", "Code Intelligence", "代码分析"],
   ["mcp", "MCP Discovery", "MCP 发现"],
-  ["worktree", "Worktrees", "工作树"],
+  ["worktree", "Worktrees", "Worktree"],
   ["interaction", "User Interaction", "用户交互"],
   ["runtime", "Runtime", "运行时"],
   ["other", "Other", "其他"],

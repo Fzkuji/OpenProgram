@@ -22,9 +22,9 @@ import { useCenterTabs } from "@/lib/tabs/center-tabs-store";
 import { useSessionStore } from "@/lib/session-store";
 import { watchPrivateChats } from "@/lib/chat/private-chat-end";
 import { useRewindStore } from "@/lib/chat/rewind/rewind-store";
-import { useOwnComputers } from "@/lib/own-computers/own-computers";
+import { useOwnComputers } from "@/lib/own-computers/own-computers-state";
 import { useReplyNote } from "@/lib/knowledge/note-from-reply";
-import { useShareDialog } from "@/lib/share/shared-links";
+import { useShareDialog } from "@/lib/share/share-dialog-state";
 import { isLocalConversation } from "@/lib/chat/run/local-running";
 import {
   installNativeWindowBridge,
@@ -39,7 +39,7 @@ import { startAttentionBridge } from "@/lib/desktop/attention";
 import { showNamedConversation } from "@/lib/desktop/small-window-holders";
 import { useAppLanguage } from "@/lib/desktop/use-app-language";
 import { useInterfaceSync } from "@/lib/interface-view/use-interface-sync";
-import { openChatLink } from "@/lib/chat/chat-link/open-chat-link";
+import { isChatRoute, useChatShown } from "@/lib/tabs/navigation/chat-shown";
 import { openSession, reopenActiveSessionRoute } from "@/lib/tabs/navigation/open-session";
 import { renderHistoryGraph } from "@/lib/runtime-bridge/dag";
 import { initOverlayScrollbars } from "@/lib/runtime-bridge/dom/scrollbar";
@@ -58,6 +58,7 @@ const WARM_ROUTES = [
   "/applications",
   "/skills",
   "/settings/providers",
+  "/settings/harnesses",
   "/memory",
   "/tasks",
   "/history",
@@ -110,14 +111,11 @@ const ShareDialog = shellPart(() => import("./share/share-dialog").then((m) => m
 const ReplyNoteDialog = dynamic(() => import("./knowledge/reply-note-dialog").then((m) => m.ReplyNoteDialog), { ssr: false });
 const RewindPicker = shellPart(() => import("./chat/rewind/rewind-picker").then((m) => m.RewindPicker));
 
-export function isChatRoute(pathname: string) {
-  return pathname === "/chat" || pathname.startsWith("/s/");
-}
-
 /** Runs the app under either window and returns the route. */
 export function useAppCore(): string {
   const router = useAppRouter();
   const pathname = usePathname();
+  useEffect(() => { useChatShown.setState({ shown: isChatRoute(pathname) }); }, [pathname]);
   useLayoutEffect(() => {
     if (completeTabRouteNavigation(pathname)) return;
     useCenterTabs.getState().recordRouteNavigation(pathname);
@@ -128,7 +126,6 @@ export function useAppCore(): string {
   // Desktop notifications open their session; keep-awake follows running sessions.
   useEffect(() => startAttentionBridge((sessionId) => { void showNamedConversation(sessionId, openSession); }), []);
   useAppLanguage();
-  useInterfaceSync();
   useEffect(() => { installNativeWindowBridge(); }, []);
 
   // CLI / deep-link session launch (`/chat?open_session=<id>`): strip the query
@@ -152,7 +149,7 @@ export function useAppCore(): string {
     const url = new URL(link);
     for (const key of ["new", "message", "project", "model"]) url.searchParams.delete(key);
     window.history.replaceState(window.history.state, "", `${url.pathname}${url.search}${url.hash}`);
-    void openChatLink(link);
+    void import("@/lib/chat/chat-link/open-chat-link").then((m) => m.openChatLink(link));
   }, []);
 
   // Background warm-up. Wait until startup settles, then pace the shell parts and
@@ -375,6 +372,11 @@ export function AfterStartup({ now = false, children }: { now?: boolean; childre
   return settled || now ? children : null;
 }
 
+/** The two view settings, and the question of the first start which view fits. */
+function InterfaceSync() {
+  return useInterfaceSync() ? <AfterStartup><ViewQuestion /></AfterStartup> : null;
+}
+
 /** App-wide notices and the dialogs a page opens through a store, on every
  *  route of the desktop window and of the phone. */
 export function AppNotices() {
@@ -385,13 +387,13 @@ export function AppNotices() {
   const addingNote = useReplyNote((s) => s.text !== null);
   return (
     <>
+      <InterfaceSync />
       <ToastHost />
       <ConnectionBanner />
       <AfterStartup>
         <BuiltinAgentLanguage />
         <VersionNotices />
         <DiskNotices />
-        <ViewQuestion />
       </AfterStartup>
       {continues ? <ContinueElsewhere /> : null}
       {hasRewindFlow ? <RewindDialog /> : null}

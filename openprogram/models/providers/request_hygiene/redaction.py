@@ -37,6 +37,7 @@ import threading
 import time
 import weakref
 from collections import OrderedDict
+from functools import lru_cache
 from typing import Any, AsyncIterator, Callable, Iterable, Iterator, NamedTuple
 
 from pydantic import BaseModel
@@ -445,6 +446,16 @@ def misnamed_placeholder(arguments: Any) -> str:
     return ""
 
 
+@lru_cache(maxsize=None)
+def _read_fields(model: type[BaseModel]) -> tuple[str, ...]:
+    """The fields of ``model`` that are walked, worked out once for the class."""
+    return tuple(name for name in model.model_fields if name not in _SKIP_FIELDS)
+
+
+#: What holds no text and nothing else to walk.
+_NO_TEXT = (type(None), bool, int, float)
+
+
 def map_strings(value: Any, fn: Callable[[str], str]) -> Any:
     """A copy of ``value`` with ``fn`` applied to every model-visible string
     (pydantic models, dicts and lists walked; model fields named in
@@ -454,9 +465,7 @@ def map_strings(value: Any, fn: Callable[[str], str]) -> Any:
         return value if new == value else new
     if isinstance(value, BaseModel):
         update = {}
-        for name in type(value).model_fields:
-            if name in _SKIP_FIELDS:
-                continue
+        for name in _read_fields(type(value)):
             old = getattr(value, name)
             new = map_strings(old, fn)
             if new is not old:
@@ -477,9 +486,8 @@ def _strings(value: Any) -> Iterator[str]:
     if isinstance(value, str):
         yield value
     elif isinstance(value, BaseModel):
-        for name in type(value).model_fields:
-            if name not in _SKIP_FIELDS:
-                yield from _strings(getattr(value, name))
+        for name in _read_fields(type(value)):
+            yield from _strings(getattr(value, name))
     elif isinstance(value, dict):
         for item in value.values():
             yield from _strings(item)
@@ -488,32 +496,35 @@ def _strings(value: Any) -> Iterator[str]:
             yield from _strings(item)
 
 
-def _model_texts(value: Any, field: str = "") -> Iterator[tuple[str, str]]:
+def _model_texts(value: Any, texts: list[tuple[str, str]] | None = None) -> list[tuple[str, str]]:
     """``(name, text)`` of every string secrets are looked for in, as
     :func:`map_strings` walks them; ``name`` is the dict key a string stands
     under, or empty. Signed thinking is left out: a value the model made up
     there was the provider's own already, and changing it breaks the
     signature. A value known from elsewhere is still replaced in it. Files
-    in base64 are left out too."""
+    in base64 are left out too. ``texts``: the list they are added to."""
+    texts = [] if texts is None else texts
     if isinstance(value, str):
-        if not (value.startswith("data:") and ";base64," in value[:200]):
-            yield field, value
-    elif isinstance(value, BaseModel):
-        if getattr(value, "thinking_signature", None):
-            return
-        for name in type(value).model_fields:
-            if name not in _SKIP_FIELDS:
-                yield from _model_texts(getattr(value, name))
+        parts = [("", value)]
     elif isinstance(value, dict):
         if value.get("signature") and "thinking" in value or value.get("thought") and value.get("thoughtSignature"):
-            return
-        file = any(name in value for name in ("mime_type", "mimeType", "media_type"))
-        for name, item in value.items():
-            if name not in _SEALED_NAMES and not (file and name == "data"):
-                yield from _model_texts(item, name if isinstance(name, str) else "")
+            return texts
+        file = "mime_type" in value or "mimeType" in value or "media_type" in value
+        parts = [(name if isinstance(name, str) else "", item) for name, item in value.items()
+                 if name not in _SEALED_NAMES and not (file and name == "data")]
     elif isinstance(value, list):
-        for item in value:
-            yield from _model_texts(item)
+        parts = [("", item) for item in value]
+    elif isinstance(value, BaseModel) and not value.__dict__.get("thinking_signature"):
+        parts = [("", getattr(value, name)) for name in _read_fields(type(value))]
+    else:
+        return texts
+    for name, item in parts:
+        if isinstance(item, str):
+            if not (item.startswith("data:") and ";base64," in item[:200]):
+                texts.append((name, item))
+        elif not isinstance(item, _NO_TEXT):
+            _model_texts(item, texts)
+    return texts
 
 
 def _unfinished_tail(text: str) -> int:
@@ -641,14 +652,21 @@ def redacted_text(text: str) -> str:
 
 def _sealed(value: Any) -> bool:
     """Whether a request carries text only its provider can read."""
-    if isinstance(value, BaseModel):
-        return any(getattr(value, name, None) for name in ("thinking_signature", "encrypted_content")) or any(
-            _sealed(getattr(value, name)) for name in type(value).model_fields if name not in _SKIP_FIELDS)
     if isinstance(value, dict):
-        return bool(value.get("encrypted_content") or value.get("signature") or value.get("thoughtSignature")) \
-            or any(_sealed(item) for item in value.values() if isinstance(item, (dict, list, BaseModel)))
-    if isinstance(value, list):
-        return any(_sealed(item) for item in value)
+        if value.get("encrypted_content") or value.get("signature") or value.get("thoughtSignature"):
+            return True
+        parts: Iterable[Any] = value.values()
+    elif isinstance(value, list):
+        parts = value
+    elif isinstance(value, BaseModel):
+        if value.__dict__.get("thinking_signature") or value.__dict__.get("encrypted_content"):
+            return True
+        parts = [getattr(value, name) for name in _read_fields(type(value))]
+    else:
+        return False
+    for part in parts:
+        if not isinstance(part, (str, *_NO_TEXT)) and _sealed(part):
+            return True
     return False
 
 

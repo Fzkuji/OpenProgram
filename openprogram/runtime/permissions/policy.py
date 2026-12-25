@@ -139,11 +139,12 @@ def match_rule(rules, tool_name: str, args: dict, *, shell: str | None = None,
     if rules is None:
         return None, None
     from openprogram.runtime.permissions.rule import (
-        allowed_by, holds_for, is_command, parse_command, parse_rule, pattern_matches, rule_aliases,
+        allowed_by, earlier_rule_keys, holds_for, is_command, parse_command, parse_rule, pattern_matches, rule_aliases,
     )
     command = isinstance(args, dict) and is_command(tool_name, args, shell)
     value = None  # 惰性求值：只在遇到 per-pattern 规则时解析参数
     aliases: tuple[str, ...] = ()
+    earlier: tuple[str, ...] = ()
     pages, sites = True, None  # The addresses a page tool's call touches; ``pages`` is False for any other tool.
     # A deny rule for rm, mv or cp meets a command whose text hides what runs
     # and that may be one of them: asked about, not refused (as Codex does).
@@ -178,11 +179,11 @@ def match_rule(rules, tool_name: str, args: dict, *, shell: str | None = None,
             if value is None:
                 value = parse_command(tool_name, args)
                 aliases = rule_aliases(tool_name, args) if value is not None else ()
+                earlier = earlier_rule_keys(tool_name, args) if value is not None else ()
             if behavior != "allow" and any(pattern_matches(rv.pattern, alias) for alias in aliases):
                 return behavior, raw
-            if value is not None and pattern_matches(
-                rv.pattern, value, allow=(behavior == "allow"),
-            ):
+            if value is not None and any(pattern_matches(rv.pattern, named, allow=(behavior == "allow"))
+                                         for named in (value, *earlier)):
                 return behavior, raw
     return None, None
 

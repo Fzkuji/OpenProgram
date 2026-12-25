@@ -4,6 +4,13 @@ import { useSessionStore } from "@/lib/session-store";
 
 /** What the page asks or tells the Worker about its conversation list. */
 
+/** The fields of a row the page reads (`frames/session-list.ts`, `app-activity.ts`); the Worker sends no other. */
+export const SESSION_LIST_FIELDS = [
+  "id", "title", "created_at", "updated_at", "sort_at", "sort_since", "channel", "harness", "model", "account_id",
+  "peer", "peer_display", "source", "origin", "agent_id", "preview", "pinned", "archived", "group", "status", "unread",
+  "project", "project_id", "machine_id", "not_converted", "app_activity",
+] as const;
+
 /** Up to where the last page 1 told what changed in the list; empty before the first. In memory only: the rows kept
  *  for the next start are replaced by its first answer. */
 let listStamp = "";
@@ -17,6 +24,7 @@ export function requestFirstPage(connection: { send(request: Record<string, unkn
   connection.send({
     action: "list_sessions",
     history_version: HISTORY_PROTOCOL,
+    fields: SESSION_LIST_FIELDS,
     include_archived: false,
     limit: 150,
     since: listStamp,
@@ -37,6 +45,7 @@ export function requestMoreSessions(opts?: {
     sock.send(JSON.stringify({
       action: "list_sessions",
       history_version: 3,
+      fields: SESSION_LIST_FIELDS,
       include_archived: true,
     }));
     return true;
@@ -53,6 +62,7 @@ export function requestMoreSessions(opts?: {
     sock.send(JSON.stringify({
       action: "list_sessions",
       history_version: 3,
+      fields: SESSION_LIST_FIELDS,
       include_archived: store.archivedLoaded,
       project_id: opts.projectId,
       limit: opts.limit ?? 50,
@@ -71,6 +81,7 @@ export function requestMoreSessions(opts?: {
   sock.send(JSON.stringify({
     action: "list_sessions",
     history_version: 3,
+    fields: SESSION_LIST_FIELDS,
     include_archived: store.archivedLoaded,
     limit: opts?.limit ?? 100,
     before_ts: beforeTs,

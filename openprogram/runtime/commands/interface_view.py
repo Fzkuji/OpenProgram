@@ -17,7 +17,7 @@ HIDE_SETTING = "interface.hide_personal"
 
 SIMPLE_TEXT = ("Simple view on. Steps are told in ordinary words; branches, diffs, tool details, worktrees and "
                "terminals are left out. /simple-view again shows everything.")
-SIMPLE_ZH = "已打开简洁视图。步骤用平常的话说明，不显示分支、差异、工具细节、工作树和终端。再次输入 /simple-view 显示全部。"
+SIMPLE_ZH = "已打开简洁视图。步骤用平常的话说明，不显示分支、差异、工具细节、worktree 和终端。再次输入 /simple-view 显示全部。"
 FULL_TEXT = "Simple view off. Everything is shown."
 FULL_ZH = "已关闭简洁视图，显示全部内容。"
 HIDDEN_TEXT = ("Personal information hidden: your name, e-mail addresses, account labels and computer names are "

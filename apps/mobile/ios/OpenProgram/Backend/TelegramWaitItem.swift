@@ -40,7 +40,6 @@ final class TelegramWaitItem {
     }
 
     let id: String
-    let orderIndex: Int
     let sessionId: String
     var kind: String
     var executionId: String
@@ -78,13 +77,12 @@ final class TelegramWaitItem {
     var closed = false
     var resolvedSummary: String?
 
-    init?(from dict: [String: Any], orderIndex: Int) {
+    init?(from dict: [String: Any]) {
         guard let id = dict["id"] as? String, !id.isEmpty,
               let sessionId = dict["session_id"] as? String, !sessionId.isEmpty else {
             return nil
         }
         self.id = id
-        self.orderIndex = orderIndex
         self.sessionId = sessionId
         self.kind = (dict["kind"] as? String) ?? "question"
         self.executionId = (dict["execution_id"] as? String) ?? ""
@@ -297,6 +295,11 @@ final class TelegramWaitItem {
     func refresh(from dict: [String: Any]) {
         self.expectedVersion = max(self.expectedVersion, (dict["expected_version"] as? Int) ?? 0)
         self.waitGeneration = max(self.waitGeneration, (dict["wait_generation"] as? Int) ?? 0)
+    }
+
+    /// The button that opens a protected form.
+    static var fillTitle: String {
+        return Self.isChinese ? "填写" : "Fill In"
     }
 
     /// Says that `summary` was not accepted and why. `code` is the computer's
@@ -582,7 +585,7 @@ final class TelegramWaitItem {
         let decline = Content.Button(title: zh ? "拒绝回答" : "Decline", payload: "\(name):decline")
         if self.secureForm != nil {
             content.parts.append(.hint(zh ? "请用下面的按钮填写。发到聊天里的文字会交给 Agent。" : "Use the button below. Text sent to the chat goes to the agent."))
-            content.rows.append([Content.Button(title: zh ? "填写" : "Fill In", payload: "\(name):form")])
+            content.rows.append([Content.Button(title: Self.fillTitle, payload: "\(name):form")])
             content.rows.append([decline])
             return
         }

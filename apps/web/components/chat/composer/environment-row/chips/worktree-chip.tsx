@@ -201,8 +201,8 @@ export function WorktreeChip() {
           destructive
           title={text("Discard this worktree?", "丢弃这个 worktree？")}
           description={text(
-            `Deletes ${confirmDiscard.worktree_path} and its branch ${confirmDiscard.branch_name}, with ${fileCount(confirmDiscard)}. This can't be undone; the checkout is not touched.`,
-            `会删除 ${confirmDiscard.worktree_path} 和分支 ${confirmDiscard.branch_name}（${fileCount(confirmDiscard)}），无法撤销；工作目录不受影响。`,
+            `Deletes ${confirmDiscard.worktree_path} and its branch ${confirmDiscard.branch_name}, with ${fileCount(confirmDiscard)}. This can't be undone; files Git ignores go to the trash, and the checkout is not touched.`,
+            `会删除 ${confirmDiscard.worktree_path} 和分支 ${confirmDiscard.branch_name}（${fileCount(confirmDiscard)}），无法撤销；被 Git 忽略的文件会移到回收站，工作目录不受影响。`,
           )}
           confirmLabel={text("Discard", "丢弃")}
           onCancel={() => setConfirmDiscard(null)}

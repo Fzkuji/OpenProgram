@@ -79,6 +79,8 @@ test("the page follows a backup it did not start, cancels it, and says why the l
   assert.match(document.body.textContent, /The last backup was not made.*It was cancelled\./);
   assert.equal(document.querySelector('[role="alert"]'), null);
   assert.ok(button("Create backup"));
+  // A long path breaks anywhere, so it does not run under the button beside it.
+  assert.equal([...document.querySelectorAll("span")].find((one) => one.textContent === "/state/backups").className, "[overflow-wrap:anywhere]");
 
   page = reply({ last_backup: { kind: "auto", started_at: 1, finished_at: 2, ok: false, code: "disk_full", error: "full" } });
   await act(() => refreshSettings("/api/backups"));

@@ -20,6 +20,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import shutil
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
@@ -55,6 +56,22 @@ OWN_SETTINGS = (
 _RULES, _DISABLED, _SHORTCUTS, _SKILLS_OFF = "tools.permission_rules", "tools.disabled", "keybindings", "skills.disabled"
 _EXTRA = {_RULES: ("Permission rules", "权限规则"), _DISABLED: ("Tools switched off", "关闭的工具"),
           _SKILLS_OFF: ("Skills switched off", "关闭的技能"), _SHORTCUTS: ("Keyboard shortcuts", "键盘快捷键")}
+
+#: Also a secret by its last word: ``PGPASSWORD`` has no mark before it, ``MYSQL_PWD`` a short one.
+_SECRET_NAME = re.compile(r"(?i)(?:password|passwd|passphrase|passcode|secret|token|apikey|credentials?|authorization|cookie"
+                          r"|(?:^|[-_])(?:pwd|pass|pw|auth))$")
+_QUOTES = "\"'`,;()[]{}"
+#: ``name=value`` and ``name: value``, also inside a longer text; the value without its quotes.
+_GIVEN = re.compile(r"""([A-Za-z][\w.-]*)["']?\s*[=:]\s*["']?([^\s"',;&]*)""")
+#: Programs with a short option for the password, that option, and whether it also takes the next word;
+#: after ``mysql -p`` that is the database. ``login`` is that of ``docker``, ``helm`` and ``az``.
+_PASSWORD_OPTIONS = (
+    (re.compile(r"mysql(?:dump|admin|import|check|show|slap|binlog|pump|sh)?|mariadb(?:-\w+)?"), "-p", False),
+    (re.compile(r"sshpass|mycli|mongo(?:sh|dump|restore|import|export|stat|top|files)?|cqlsh|cypher-shell|login"), "-p", True),
+    (re.compile(r"sqlcmd|bcp|mssql-cli"), "-P", True),
+    (re.compile(r"redis-cli|valkey-cli"), "-a", True),
+    (re.compile(r"ldap\w+"), "-w", True),
+)
 
 #: Longer texts and skills stay on their computer.
 MAX_TEXT_BYTES = 1024 * 1024
@@ -203,6 +220,42 @@ def _has_secret(text: str) -> bool:
     return bool(find_secrets(text))
 
 
+def _names_secret(name: str) -> bool:
+    """Whether what goes by this name is a secret, however plain it looks: ``API_KEY``, ``PGPASSWORD``, ``MYSQL_PWD``."""
+    from openprogram.state.secrets.removal import is_secret_field_name
+    return is_secret_field_name(name) or bool(_SECRET_NAME.search(name))
+
+
+def _command_has_secret(text: str) -> bool:
+    """Whether a command, an address or a connection text gives a value to a name of a secret: ``--password x``,
+    ``PASSWORD=x``, ``Authorization: x``, or to the password option of a program: ``mysql -px``. A reference such as ``${DB_PASSWORD}`` is none."""
+    from openprogram.operations.app_import.servers import looks_secret
+
+    if looks_secret(text) or any(looks_secret(word) for word in text.split()):
+        return True
+    given = [(found[1], found[2]) for found in _GIVEN.finditer(text)]
+    words = [word.strip(_QUOTES) for word in text.split()]
+    given += [(word.lstrip("-"), value) for word, value in zip(words, words[1:])
+              if word.startswith("-") and "$" not in word and not value.startswith("-")]
+    return any(_is_given(value) and _names_secret(name) for name, value in given) or any(map(_is_given, _short_passwords(words)))
+
+
+def _is_given(value: str) -> bool:
+    return bool(value) and not value.startswith(("$", "%"))
+
+
+def _short_passwords(words: list[str]) -> Iterator[str]:
+    """What the words of a command give to the password option of a program before it (``_PASSWORD_OPTIONS``)."""
+    options: dict[str, bool] = {}
+    for at, word in enumerate(words):
+        if options.get(word) and at + 1 < len(words) and not words[at + 1].startswith("-"):
+            yield words[at + 1]
+        elif word[:2] in options:
+            yield word[2:].lstrip("=" + _QUOTES + "\\")
+        program = re.split(r"[\\/]", word)[-1].removesuffix(".exe")
+        options.update({option: next_word for names, option, next_word in _PASSWORD_OPTIONS if names.fullmatch(program)})
+
+
 def _short(text: str) -> str:
     from openprogram.state.secrets.removal import remove_secrets
     line = " ".join(remove_secrets(text[:2000]).split())
@@ -242,8 +295,10 @@ class _Settings:
     @staticmethod
     def _item(name: str, value: Any, label: str, label_zh: str, keys: bool) -> Item:
         text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
-        held = "key_inside" if not keys and _has_secret(text) else ""
-        return Item(SETTINGS, name, value, label, label_zh, _short(text), held)
+        # Hooks and permission rules hold commands.
+        inside = name in ("hooks", _RULES) and _command_has_secret(text)
+        held = "key_inside" if not keys and (inside or _has_secret(text)) else ""
+        return Item(SETTINGS, name, value, label, label_zh, "" if inside else _short(text), held)
 
     def write(self, name: str, content: Any) -> None:
         from openprogram.state import settings
@@ -411,7 +466,7 @@ class _Instructions(_Texts):
         super().__init__(INSTRUCTIONS, "output-styles/")
 
     def root(self) -> Path:
-        from openprogram.state.user import output_style
+        from openprogram.state import output_style
         return output_style.user_dir()
 
     def read(self, keys: bool) -> Iterator[Item]:
@@ -517,25 +572,18 @@ class _Skills:
 
 def _split_server(entry: dict[str, Any]) -> tuple[dict[str, Any], dict[str, str], bool]:
     """A stored server without its secrets, the secrets by their place, and whether one is in its command or address."""
-    from openprogram.operations.app_import.servers import looks_secret
-    from openprogram.state.secrets.removal import is_secret_field_name
-
     clean = json.loads(json.dumps(entry))
     secrets: dict[str, str] = {}
     for part in ("env", "headers"):
         for name, value in list((clean.get(part) or {}).items()):
-            if value and (is_secret_field_name(name) or name.lower() in ("authorization", "cookie", "proxy-authorization")
-                          or looks_secret(str(value))):
+            if value and (_names_secret(name) or _command_has_secret(str(value))):
                 secrets[f"{part}/{name}"] = value
                 del clean[part][name]
     for name in ("token", "client_secret"):
         if (clean.get("auth") or {}).get(name):
             secrets[f"auth/{name}"] = clean["auth"].pop(name)
-    fixed = [str(part) for part in clean.get("command") or ()] + [str(clean.get("url") or "")]
-    options = [part.partition("=") for part in fixed if part.startswith("-")]
-    inside = any(looks_secret(part) for part in fixed if part) or any(
-        value and is_secret_field_name(name.lstrip("-")) for name, _, value in options)
-    return clean, secrets, inside
+    fixed = (" ".join(map(str, clean.get("command") or ())), str(clean.get("url") or ""))
+    return clean, secrets, any(map(_command_has_secret, fixed))
 
 
 def _absolute(path: str) -> bool:
@@ -603,16 +651,14 @@ class _Servers:
 # --- model services ----------------------------------------------------------------
 
 def _split_service(row: dict[str, Any]) -> tuple[dict[str, Any], dict[str, str]]:
-    from openprogram.state.secrets.removal import is_secret_field_name
-
     clean = json.loads(json.dumps(row))
     secrets: dict[str, str] = {}
     for name in list(clean):
         if name == "headers" and isinstance(clean[name], dict):
             for header, value in list(clean[name].items()):
-                if is_secret_field_name(header) or _has_secret(str(value)):
+                if _names_secret(header) or _has_secret(str(value)):
                     secrets[f"headers/{header}"] = str(clean[name].pop(header))
-        elif isinstance(clean[name], str) and clean[name] and is_secret_field_name(name):
+        elif isinstance(clean[name], str) and clean[name] and _names_secret(name):
             secrets[f"/{name}"] = clean.pop(name)
     return clean, secrets
 
@@ -660,7 +706,7 @@ class _Services:
             except ValueError:
                 host = ""
             held = "paired_sign_in" if row.get("kind") else "local_service" if is_loopback_host(host) else (
-                "key_inside" if not keys and _has_secret(address) else "")
+                "key_inside" if not keys and _command_has_secret(address) else "")
             yield Item(MODELS, name, clean, str(row.get("label") or name), shown=_short(address), held=held,
                        secrets=tuple(place.partition("/")[2] for place in secrets))
 

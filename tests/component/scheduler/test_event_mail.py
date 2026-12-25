@@ -189,3 +189,20 @@ def test_an_account_and_its_secret(tmp_path, monkeypatch):
         with pytest.raises(event_accounts.AccountError, match=wrong) as refused:
             event_accounts.add(fields)
         assert re.search("[一-鿿]", refused.value.zh)
+
+
+@pytest.mark.parametrize("sender, fits", [
+    (b"Boss <boss@corp.com>", True),
+    (b"BOSS@Corp.com", True),
+    (b'"boss@corp.com" <x@evil.example>', False),
+    (b"boss@corp.com <x@evil.example>", False),
+    (b"=?utf-8?q?boss=40corp=2Ecom=2C?= <x@evil.example>", False),
+    (b"boss@corp.com, x@evil.example", False),
+    (b"boss@corp.com.evil.example", False),
+    (b"", False),
+])
+@pytest.mark.parametrize("wanted", ["boss@corp.com", "@corp.com", "nobody, @corp.com"])
+def test_a_filter_with_an_address_is_compared_with_the_real_one(sender, fits, wanted):
+    found = mail._parsed(b"From: " + sender + b"\r\nSubject: from boss@corp.com\r\n\r\nHello")
+    wrong = mail.why_not({"from": wanted}, found["from"], found["addresses"], found["subject"], found["body"])
+    assert (wrong is None) is fits

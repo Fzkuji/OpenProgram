@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 const { summarizeToolGroup, livePhrase } = await import("../../components/chat/messages/execution/tool-group-summary.ts");
-const { plainParameters, plainRequest } = await import("../../lib/interface-view/plain-words.ts");
+const { plainParameters, plainRequest } = await import("../../lib/interface-view/plain-request.ts");
 const { personalMatcher } = await import("../../lib/interface-view/personal-text.ts");
 
 const en = (text) => text;

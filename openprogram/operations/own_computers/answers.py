@@ -58,15 +58,16 @@ def _kinds(asked: Any, keys: bool) -> list[str]:
     return [kind for kind in items.KINDS if isinstance(asked, list) and kind in asked and (keys or kind != items.KEYS)]
 
 
-def catalog(asked: Any, *, keys: bool = False, installation: str = "") -> dict[str, Any]:
-    """The items of these kinds, without their content. ``installation`` is who asks."""
-    keys = keys and gives_keys()
+def catalog(asked: Any, *, keys: bool = False, installation: str = "", own: bool = True) -> dict[str, Any]:
+    """The items of these kinds, without their content. ``installation`` is who asks, and ``own`` whether it is one of
+    the person's own computers: no other one gets keys."""
+    keys = keys and own and gives_keys()
     unreadable: list[str] = []
     found = items.read(_kinds(asked, keys), keys=keys, unreadable=unreadable)
     return {
         "items": {ident: item.listed() for ident, item in found.items()},
         "unreadable": unreadable, "settings": items.known_settings(),
-        "keys": keys, "name": here.own_name(), "installation": kept.installation(),
+        "keys": keys, "yours": own, "name": here.own_name(), "installation": kept.installation(),
         # The person turned it on there too: the two would carry out the same differences against each other.
         "shares_with_you": any(row.get("on") and installation and row.get("installation") == installation
                                for row in kept.computers().values()),

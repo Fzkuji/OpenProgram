@@ -1,5 +1,5 @@
-"""Persistent memory, conversation reading and in-depth research."""
+"""Persistent memory, knowledge collections, conversation reading and in-depth research."""
 
-from . import memory, read_conversation, research
+from . import collections, memory, read_conversation, research
 
-__all__ = ["memory", "read_conversation", "research"]
+__all__ = ["collections", "memory", "read_conversation", "research"]

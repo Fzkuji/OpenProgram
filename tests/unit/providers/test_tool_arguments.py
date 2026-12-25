@@ -57,7 +57,7 @@ def test_a_line_break_in_a_string_is_that_line_break() -> None:
     ('"ls -la"', ["a JSON string, not an object"]), ("[1]", ["a JSON array, not an object"]),
     ("ls -la", ["You wrote:\nls -la"]),
     ('```json\n{"a": oops}\n```', ["line 2, column 7"]),
-    ('{"a":' * 5000, ["nested too deeply", "characters left out"]),
+    ('{"a":' * 100_000, ["nested too deeply", "characters left out"]),
 ])
 def test_what_cannot_be_read_is_told_with_its_place(text: str, said: list[str]) -> None:
     read = read_tool_arguments(text)

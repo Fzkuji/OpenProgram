@@ -145,7 +145,7 @@ export function TaskDialog({ board, task, onSave, onClose }: {
       {board.project.worktrees && (!simple || task?.worktree === false) && (
         <Field orientation="horizontal">
           <FieldContent>
-            <FieldLabel htmlFor={`${id}-worktree`}>{text("Work in a git worktree of its own", "在独立的 git 工作树中工作")}</FieldLabel>
+            <FieldLabel htmlFor={`${id}-worktree`}>{text("Work in a git worktree of its own", "在独立的 git worktree 中工作")}</FieldLabel>
             <FieldDescription>
               {text("Its changes reach the project when you accept the task. Turn it off to work in the project folder itself.",
                 "改动在你验收后才进入项目。关闭后直接在项目文件夹中工作。")}

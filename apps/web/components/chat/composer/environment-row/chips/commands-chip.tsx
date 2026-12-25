@@ -1,12 +1,12 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { useBoundChat } from "@/components/chat/top-bar/bound-chat";
+import type { FolderTarget, ProjectCommands } from "@/lib/projects/project-commands";
 import { CommandList } from "@/components/project-commands/command-list";
-import { onOpenProjectCommands, openProjectCommands } from "@/components/project-commands/open-commands";
 import { RunDialog } from "@/components/project-commands/run-dialog";
-import { useChatFolder } from "@/components/project-commands/use-chat-folder";
+import { Turning } from "@/components/ui/spinner";
 import { SolarIcon } from "@/components/solar-icons";
 import { buttonVariants } from "@/components/ui/button";
 import { MENU_PANEL } from "@/components/ui/menu/menu-styles";
@@ -15,7 +15,6 @@ import { HoverTip, TipBody } from "@/components/ui/tooltip";
 import { addToDraft } from "@/lib/chat/add-to-draft";
 import { showToast } from "@/lib/format-utils/toast";
 import { useTranslation } from "@/lib/i18n";
-import { useShortcut } from "@/lib/keybindings/use-keybindings";
 import { PREPARE } from "@/lib/projects/project-commands";
 import { useProjectCommands } from "@/lib/projects/use-project-commands";
 import { useSessionStore } from "@/lib/session-store";
@@ -25,24 +24,33 @@ import { cn } from "@/lib/utils";
  *  person's own, with how the last run of each stands, and what installs a new
  *  worktree's packages. Drawn when the project has any. On the phone, where a
  *  conversation's details hold the whole list, only what runs, failed or is
- *  still to be prepared has a chip (`quiet`). */
-export function CommandsChip({ quiet = false }: { quiet?: boolean }) {
+ *  still to be prepared has a chip (`quiet`). `given`: the commands, read by
+ *  its caller; `ask`: what `/run` or the shortcut asks for, a new object each time. */
+export function CommandsChip({ quiet = false, target, place, chat, given, ask }: {
+  quiet?: boolean; target: FolderTarget | null; place: string; chat: string | null;
+  given?: ProjectCommands | null; ask?: { name: string } | null;
+}) {
   const { text } = useTranslation();
   const { sessionId } = useBoundChat();
-  const { target, place, chat } = useChatFolder();
-  const state = useProjectCommands(target, place);
+  const state = useProjectCommands(target, place, given);
   const [open, setOpen] = useState(false);
   const [output, setOutput] = useState<string | null>(null);
   const { shown, error, run } = state;
   /** What `/run` asked for before the commands were read. */
   const asked = useRef<string | null>(null);
+  const [drawnChat, setDrawnChat] = useState(chat);
+  if (drawnChat !== chat) {
+    setDrawnChat(chat);
+    setOutput(null);
+    setOpen(false);
+  }
 
   useEffect(() => {
     const close = () => setOpen(false);
     window.addEventListener("topbar-close-menus", close);
     return () => window.removeEventListener("topbar-close-menus", close);
   }, []);
-  useEffect(() => { setOutput(null); setOpen(false); asked.current = null; }, [chat]);
+  useEffect(() => { asked.current = null; }, [chat]);
   const answer = useCallback((name: string) => {
     if (!target) return showToast(text("This chat works in no project folder.", "此对话不在任何项目文件夹中工作。"), { tone: "warn" });
     if (!shown) {
@@ -70,16 +78,20 @@ export function CommandsChip({ quiet = false }: { quiet?: boolean }) {
     }
     else setOpen(true);
   }, [target, shown, error, run, quiet, sessionId, text]);
-  useEffect(() => onOpenProjectCommands(chat, answer), [chat, answer]);
+  const latest = useRef(answer);
+  useLayoutEffect(() => { latest.current = answer; });
+  const answered = useRef<object | null>(null);
+  useEffect(() => {
+    if (!ask || answered.current === ask) return;
+    answered.current = ask;
+    latest.current(ask.name);
+  }, [ask]);
   useEffect(() => {
     const name = asked.current;
     if (name === null || (!shown && !error)) return;
     asked.current = null;
     answer(name);
   }, [shown, error, answer]);
-
-  const focused = useSessionStore((s) => chat !== null && chat === (s.activeChatKey ?? s.currentSessionId));
-  useShortcut("chat.projectCommands", () => focused && openProjectCommands(), focused);
 
   const prepare = shown?.prepare;
   const running = shown?.commands.filter((item) => item.run?.status === "running") ?? [];
@@ -113,8 +125,9 @@ export function CommandsChip({ quiet = false }: { quiet?: boolean }) {
               <button type="button" className={cn(buttonVariants({ variant: "elevated", size: "sm" }), "status-badge", bad && "text-[var(--accent-orange)]")}
                 data-technical={matters ? undefined : ""} aria-label={text("Commands of this project", "此项目的命令")}
                 data-commands-chip={preparing || running.length ? "running" : bad ? "failed" : due ? "due" : "idle"}>
-                <SolarIcon name={preparing || running.length ? "refresh" : bad ? "danger-triangle" : "programming"} size={16} fit="fill" aria-hidden="true"
-                  className={preparing || running.length ? "animate-spin motion-reduce:animate-none" : undefined} />
+                <Turning active={Boolean(preparing || running.length)}>
+                  <SolarIcon name={preparing || running.length ? "refresh" : bad ? "danger-triangle" : "programming"} size={16} fit="fill" aria-hidden="true" />
+                </Turning>
                 <span className="badge-short max-w-[160px] truncate">{label}</span>
               </button>
             </PopoverTrigger>

@@ -566,13 +566,15 @@ def restore(key: str, *, store=None) -> dict[str, Any]:
     return listed
 
 
-def purge(key: Optional[str] = None) -> int:
-    """Erase a trashed session for good (every one with no key); how many were erased."""
+def purge(key: Optional[str] = None, *, before: Optional[float] = None) -> int:
+    """Erase a trashed session for good (every one with no key, or those deleted ``before`` then); how many were erased."""
     if key is not None:
         remove_tree(_folder(key))
         return 1
     count = 0
     for entry in trash():
+        if before is not None and (entry.get("deleted") or 0) > before:
+            continue
         try:
             remove_tree(_folder(entry["key"]))
             count += 1

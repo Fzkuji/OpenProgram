@@ -65,13 +65,26 @@ def _execution_ended(execution_id: str) -> bool:
     return time.time() - (execution.terminal_at or execution.updated_at) >= GOAL_SETTLE_GRACE_S
 
 
+def _set_by_another(goal: dict) -> bool:
+    """Whether the turn that set the Goal, or its last one, had less than the owner's rights. A wake
+    starts turns as the owner, so such a Goal waits for a person instead."""
+    from openprogram.runtime.execution import default_store
+    turns = {(goal.get("creation_execution_context") or {}).get("execution_id"), goal.get("execution_id")}
+    for execution_id in filter(None, turns):
+        source = default_store().get_execution_input(execution_id)
+        if source is not None and (source.trusted_actor or {}).get("authority_tier", "owner") != "owner":
+            return True
+    return False
+
+
 def _goal_has_no_runner(goal: dict | None, *, ended: str | None = None) -> bool:
     """An active unattended Goal nothing will continue. ``ended`` names a turn
     known to be over, for the moment its row may not say so yet. A Goal turn
     that finished and was accounted is continued by the Goal itself."""
     if (not goal or goal.get("status") != "active" or goal.get("stop_requested")
             or goal.get("origin") not in UNATTENDED_GOAL_ORIGINS
-            or goal.get("continuation_restart") is not None):
+            or goal.get("continuation_restart") is not None
+            or _set_by_another(goal)):
         return False
     execution_id = goal.get("execution_id")
     if not execution_id or execution_id == ended:
@@ -95,7 +108,7 @@ def _resumes_by_itself(session_id: str, goal: dict) -> bool:
     return (goal.get("origin") in UNATTENDED_GOAL_ORIGINS and goal.get("status") == "paused_recoverable"
             and goal.get("pause_reason") in AUTOMATIC_RESUME_REASONS
             and int(goal.get("automatic_resumes") or 0) < AUTOMATIC_GOAL_RESUMES
-            and not goals.budget_exhausted(goal)
+            and not goals.budget_exhausted(goal) and not _set_by_another(goal)
             and goals.goal_execution_state(goal, session_id)["status"] not in ("cancelled", "unavailable"))
 
 

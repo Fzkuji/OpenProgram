@@ -15,7 +15,7 @@ from tests.support.repository import ROOT, tracked_source_files
 
 FOLDERS = ("openprogram", "apps", "scripts", "examples", "website")
 #: Files that start a browser on a profile OpenProgram made, with the arguments above.
-OWN = {"openprogram/host/backend/visual_runtime.py"}
+OWN = {"openprogram/host/backend/visual_runtime.py", "openprogram/host/resources/page_pdf.py"}
 #: The same in a skill's script, which runs without OpenProgram and names both arguments itself.
 OWN_SCRIPTS = {"openprogram/extensions/skills/builtin/office-files/scripts/convert.py"}
 #: Files that start a browser with the person's own key, each with the reason.

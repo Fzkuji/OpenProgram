@@ -10,7 +10,7 @@ import { HoverTip, TipBody } from "@/components/ui/tooltip";
 import { desktopBridge } from "@/lib/desktop/bridge/bridge-api";
 import { chooseAction } from "@/components/ui/confirm-dialog";
 import {
-  followKeptDrafts, openWebPreview, previewErrorText, reachesPreviews, readWebPreviews, startWebPreview, stopWithDraft,
+  openWebPreview, previewErrorText, reachesPreviews, readWebPreviews, startWebPreview, stopWithDraft,
   type FoundPreview, type WebPreview,
 } from "@/lib/execution/web-preview";
 import { showToast } from "@/lib/format-utils/toast";
@@ -20,6 +20,8 @@ import { useChanged } from "@/lib/net/ws/changes";
 import { useSessionStore } from "@/lib/session-store";
 import { cn } from "@/lib/utils";
 import { useBoundChat } from "../../../top-bar/bound-chat";
+
+type Previews = { previews: WebPreview[]; found?: FoundPreview[] };
 
 /** How often a starting server is asked for its address. */
 const STARTING_MS = 1000;
@@ -32,27 +34,29 @@ const RUNNING = new Set(["starting", "ready"]);
  *  installed first, once the user agrees. Previews the Agent started are the
  *  same ones, and those of a chat that was not sent yet become the
  *  conversation's with its first message.
- *  Drawn only for a project that has such a command. */
-export function PreviewChip() {
+ *  Drawn only for a project that has such a command, with what its caller read (`given`). */
+export function PreviewChip({ given }: { given: Previews | null }) {
   const { sessionId: conversationId, chatKey } = useBoundChat();
   // A draft's key is the id its conversation gets.
   const sessionId = conversationId ?? (chatKey?.startsWith("local_") ? chatKey : null);
-  return <ChatPreviews key={sessionId} sessionId={sessionId} conversationId={conversationId} chatKey={chatKey} />;
+  return <ChatPreviews key={sessionId} sessionId={sessionId} conversationId={conversationId} chatKey={chatKey} given={given} />;
 }
 
 /** The chip of one chat; another chat gets one of its own. */
-function ChatPreviews({ sessionId, conversationId, chatKey }: {
-  sessionId: string | null; conversationId: string | null; chatKey: string | null;
+function ChatPreviews({ sessionId, conversationId, chatKey, given }: {
+  sessionId: string | null; conversationId: string | null; chatKey: string | null; given: Previews | null;
 }) {
   const { text } = useTranslation();
   const projectId = useSessionStore((s) => (!conversationId && chatKey ? s.pendingProjectsByChat[chatKey] ?? null : null));
-  const [found, setFound] = useState<FoundPreview[]>([]);
-  const [previews, setPreviews] = useState<WebPreview[]>([]);
+  const [found, setFound] = useState<FoundPreview[]>(given?.found ?? []);
+  const [previews, setPreviews] = useState<WebPreview[]>(given?.previews ?? []);
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   /** The preview this window started and shows once its server answers. */
-  const awaited = useRef<string | null>(null);
+  const [awaited, setAwaited] = useState<string | null>(null);
+  /** The page to show beside the chat, a new object each time. */
+  const [arrived, setArrived] = useState<WebPreview | null>(null);
   /** False once the chat was left: the menu that is drawn then is another one's. */
   const shown = useRef(true);
   useEffect(() => {
@@ -60,30 +64,35 @@ function ChatPreviews({ sessionId, conversationId, chatKey }: {
     return () => { shown.current = false; };
   }, []);
 
+  const take = useCallback((read: Previews) => {
+    if (read.found) setFound(read.found);
+    setPreviews(read.previews);
+  }, []);
   const refresh = useCallback(async (find: boolean) => {
     if (!sessionId) return;
     const read = await readWebPreviews(sessionId, find, projectId);
-    if (!shown.current) return;
-    if (read.found) setFound(read.found);
-    setPreviews(read.previews);
-    const ready = read.previews.find((item) => item.id === awaited.current && item.status !== "starting");
-    if (!ready) return;
-    awaited.current = null;
-    // A browser blocks a window opened without a click; there the menu opens it.
-    if (ready.status === "ready" && desktopBridge()) {
-      setOpen(false);
-      openWebPreview(sessionId, ready);
-    } else setOpen(true);
-  }, [sessionId, projectId]);
+    if (shown.current) take(read);
+  }, [sessionId, projectId, take]);
 
-  useEffect(() => {
-    awaited.current = null;
-    const read = () => void refresh(true).catch(() => undefined);
-    read();
-    window.addEventListener("project-changed", read);
-    return () => window.removeEventListener("project-changed", read);
-  }, [refresh]);
-  useChanged("web_preview", () => refresh(false), sessionId ? [sessionId] : []);
+  const [drawnProject, setDrawnProject] = useState(projectId);
+  if (drawnProject !== projectId) {
+    setDrawnProject(projectId);
+    setAwaited(null);
+  }
+  const [taken, setTaken] = useState(given);
+  if (taken !== given) {
+    setTaken(given);
+    if (given) take(given);
+  }
+  const answered = awaited === null ? undefined : previews.find((item) => item.id === awaited && item.status !== "starting");
+  if (answered) {
+    setAwaited(null);
+    // A browser blocks a window opened without a click; there the menu opens it.
+    const opens = answered.status === "ready" && Boolean(desktopBridge());
+    setOpen(!opens);
+    if (opens) setArrived({ ...answered });
+  }
+  useEffect(() => { if (sessionId && arrived) openWebPreview(sessionId, arrived); }, [sessionId, arrived]);
 
   const starting = previews.some((item) => item.status === "starting");
   const running = previews.filter((item) => RUNNING.has(item.status));
@@ -95,7 +104,6 @@ function ChatPreviews({ sessionId, conversationId, chatKey }: {
     return () => clearInterval(timer);
   }, [starting, refresh]);
 
-  useEffect(followKeptDrafts, []);
   useEffect(() => {
     if (!conversationId && sessionId && running.length) stopWithDraft(sessionId);
   }, [conversationId, sessionId, running.length]);
@@ -138,7 +146,7 @@ function ChatPreviews({ sessionId, conversationId, chatKey }: {
     const { preview } = await startWebPreview(sessionId, item.name, { projectId, install });
     if (!conversationId) stopWithDraft(sessionId, !shown.current);
     if (!shown.current) return;
-    awaited.current = preview.id;
+    setAwaited(preview.id);
     setPreviews((rows) => [preview, ...rows.filter((row) => row.id !== preview.id)]);
   });
   const stop = (item: WebPreview) => act(item.id, () => stopProcess(item.id, sessionId));

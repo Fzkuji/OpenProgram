@@ -362,7 +362,7 @@ def test_any_execution_that_ends_has_its_run_pages_closed(monkeypatch):
     browser = SimpleNamespace(tabs=SimpleNamespace(close_run_tabs_soon=closed.append))
     monkeypatch.setattr(services, "lookup", lambda name: browser if name == "browser" else None)
     monkeypatch.setattr(chat, "after_terminal", lambda executions, execution: None)
-    execution_hooks._settle_terminal(None, SimpleNamespace(execution_id="exec_9", status=ExecutionStatus.CANCELLED))
+    execution_hooks._settle_terminal(None, SimpleNamespace(session_id="", execution_id="exec_9", status=ExecutionStatus.CANCELLED))
     assert closed == ["exec_9"]
 
 

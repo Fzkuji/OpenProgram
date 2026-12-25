@@ -61,7 +61,12 @@ final class ComputerStore: ObservableObject {
         }
         NotificationCenter.default.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { _ in
             let server = TelegramServer.shared
-            server.queue.async { server.catalogue.rest() }
+            // iOS lets it be done before it suspends the app.
+            let task = MainActor.assumeIsolated { UIApplication.shared.beginBackgroundTask() }
+            server.queue.async {
+                server.catalogue.rest()
+                DispatchQueue.main.async { UIApplication.shared.endBackgroundTask(task) }
+            }
         }
         NotificationCenter.default.addObserver(forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main) { _ in
             let server = TelegramServer.shared
@@ -87,19 +92,11 @@ final class ComputerStore: ObservableObject {
             do {
                 let paired = try await Self.redeem(code: link.code, at: origin, timeout: timeout)
                 var next = list
-                let id = next.pair(Computer(id: paired.deviceID, name: paired.name, addresses: addresses, host: paired.host?.id, system: paired.host?.system))
-                let route = ComputerRoute(base: origin, token: paired.token, through: nil)
-                let replaced = credential(for: id)
-                guard Keychain.set(paired.token, for: id) else {
-                    revoke([paired.token], at: [route])
+                guard let id = take(&next, Computer(id: paired.deviceID, name: paired.name, addresses: addresses, host: paired.host?.id, system: paired.host?.system), token: paired.token, at: origin) else {
                     throw PairingError.notStored
                 }
-                defaults.set(origin, forKey: "address.v1." + id)
-                set(next)
-                if let replaced {
-                    // The computer would list this phone twice, and the old credential would still open it.
-                    revoke([replaced], at: [route])
-                }
+                let server = TelegramServer.shared
+                server.queue.async { server.catalogue.devices.paired(id) }
                 return next.computers.first { $0.id == id }!
             } catch let error as PairingError where !error.canRetry {
                 throw error
@@ -108,6 +105,32 @@ final class ComputerStore: ObservableObject {
             }
         }
         throw PairingError.unreachable(addresses)
+    }
+
+    /// The computer gave the phone this credential: its entry in `next`, new or known. Nil: the Keychain did not
+    /// take it, and the computer is asked to forget it.
+    private func take(_ next: inout ComputerList, _ computer: Computer, token: String, at origin: String) -> String? {
+        let id = next.pair(computer)
+        let route = ComputerRoute(base: origin, token: token, through: nil)
+        let replaced = credential(for: id)
+        guard Keychain.set(token, for: id) else {
+            revoke([token], at: [route])
+            return nil
+        }
+        defaults.set(origin, forKey: "address.v1." + id)
+        set(next)
+        if let replaced {
+            // The computer would list this phone twice, and the old credential would still open it.
+            revoke([replaced], at: [route])
+        }
+        return id
+    }
+
+    /// A computer of the person's list the phone never met gave it a credential.
+    func join(_ computer: Computer, token: String, at origin: String) {
+        guard !list.computers.contains(where: \.isDemo) else { return }
+        var next = list
+        _ = take(&next, computer, token: token, at: origin)
     }
 
     /// Probes every pairing route in parallel with a short timeout and picks the first reachable one (preferring LAN if it answers within 300ms).
@@ -156,7 +179,7 @@ final class ComputerStore: ObservableObject {
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         // No Origin: the computer answers a native client with the credential, not a cookie.
-        request.httpBody = try JSONSerialization.data(withJSONObject: ["code": code, "label": "OpenProgram on " + (MTApiEnvironment(deviceModelName: nil).deviceModel ?? "iPhone")])
+        request.httpBody = try JSONSerialization.data(withJSONObject: ["code": code, "label": "OpenProgram on " + ThisPhone.name])
         let (data, response) = try await ComputerReach.session.data(for: request)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         if status == 401 { throw PairingError.refused }
@@ -191,8 +214,16 @@ final class ComputerStore: ObservableObject {
         }
     }
 
-    /// The person removed a computer: it is asked to forget this phone too.
-    func forget(_ id: String) {
+    /// The person removed the computer with this device key.
+    func forget(key: String) {
+        if let id = list.computers.first(where: { $0.key == key })?.id {
+            forget(id, isTold: true)
+        }
+    }
+
+    /// The person removed a computer: it is asked to forget this phone too. `isTold`: it was one of their devices, and
+    /// hears of it from the others too.
+    func forget(_ id: String, isTold: Bool = false) {
         guard let computer = list.computers.first(where: { $0.id == id }) else { return }
         let routes = list.routes(of: computer, credential: credential).filter { $0.through == nil }
         let token = credential(for: id)
@@ -202,6 +233,7 @@ final class ComputerStore: ObservableObject {
         guard let token, !computer.isLinked, !computer.isDemo else { return }
         let name = computer.displayName
         revoke([token], at: routes) { [weak self] in
+            guard !isTold else { return }
             self?.say(AppLanguage.isChinese
                 ? "\(name) 没有回应，它的设备列表里仍有这台手机。请在那台电脑的 设置 → 设备 中移除它。"
                 : "\(name) did not answer and still lists this phone. Remove it there in Settings → Devices.")
@@ -269,14 +301,39 @@ final class ComputerStore: ObservableObject {
         var next = list
         let host = server.host
         let change = next.learn(id, host: host?.id, name: host?.name, system: host?.system, version: server.version)
+        learned(next, change)
+    }
+
+    /// A connected computer proved its device key.
+    func learn(_ id: String, key: String) {
+        var next = list
+        let change = next.learn(id, key: key)
+        learned(next, change)
+    }
+
+    private func learned(_ next: ComputerList, _ change: ComputerList.Change) {
         // Two entries were one computer: it gave the phone two credentials, and one of them is left.
         let before = (change.gone + (change.moved.map { [$0.to] } ?? [])).compactMap(credential)
         set(next, change)
-        if let stays = change.moved?.to ?? (change.gone.isEmpty ? nil : next.computers.first(where: { $0.host == host?.id })?.id),
+        if let stays = change.stays,
            let computer = list.computers.first(where: { $0.id == stays }) {
             let kept = credential(for: stays)
             revoke(before.filter { $0 != kept }, at: list.routes(of: computer, credential: credential))
         }
+    }
+
+    /// The person said whether the computer is one of their own; nil: they are to be asked.
+    func own(_ id: String, _ mine: Bool?) {
+        var next = list
+        next.own(id, mine)
+        set(next)
+    }
+
+    /// The newest card of a computer names these ways to it.
+    func move(_ key: String, to ways: [String], answering: String?) {
+        var next = list
+        next.move(key, to: ways, answering: answering)
+        set(next)
     }
 
     /// The computers linked to one of the phone's, as that one lists them.
@@ -313,6 +370,29 @@ final class ComputerStore: ObservableObject {
 
     func reached(_ id: String, at address: String) {
         defaults.set(address, forKey: "address.v1." + id)
+    }
+}
+
+/// This phone, as it says to a computer who it is.
+enum ThisPhone {
+    /// The permanent id's own Keychain item, beside the credentials.
+    private static let account = "this-phone"
+
+    static var name: String { return MTApiEnvironment(deviceModelName: nil).deviceModel ?? "iPhone" }
+
+    /// The permanent id: made once and kept when the app is updated, deleted or paired again. It is random and
+    /// not in a backup, so another phone has another. Nil while the Keychain cannot be read or does not take it:
+    /// then none is said, as one that is not kept would be another phone the next time.
+    static var id: String? {
+        if Keychain.isMissing(for: self.account) {
+            Keychain.set(UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased(), for: self.account)
+        }
+        return Keychain.get(for: self.account)
+    }
+
+    /// `me` of the action `my_devices`.
+    static var introduction: [String: Any]? {
+        return self.id.map { ["id": $0, "kind": "phone", "name": self.name, "system": "ios", "machine": "", "profile": ""] }
     }
 }
 

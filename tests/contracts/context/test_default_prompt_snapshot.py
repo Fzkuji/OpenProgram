@@ -77,7 +77,8 @@ def _render() -> tuple[str, list[dict], dict]:
     from openprogram.runtime.context.token_accounting.budget import BudgetAllocator, _estimate_one_tool
 
     apply_default_deferral()
-    tools = agent_tools(toolset="full")
+    # A turn has the search of knowledge collections only while there is one.
+    tools = [tool for tool in agent_tools(toolset="full") if tool.name != "search_knowledge"]
     resident, _catalog = split_tools_for_dispatch(tools, loaded=())
     agent = SimpleNamespace(id="main", name="Assistant", identity=None,
                             system_prompt="", skills={}, always_on={})

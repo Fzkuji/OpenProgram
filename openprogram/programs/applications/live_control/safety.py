@@ -302,7 +302,7 @@ class SafetyGate:
                     label = str(lookup(cmd, frame) or "").strip()
                 except Exception:
                     label = ""
-            elif frame is not None and sys.platform == "darwin":
+            elif frame is not None and not self.windows and sys.platform == "darwin":
                 label = await asyncio.to_thread(_mac_control_name_at, cmd, frame)
             elif frame is not None and self.windows and self.live:
                 label = await asyncio.to_thread(_windows_control_name_at, cmd, frame, self.elements)

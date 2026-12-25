@@ -25,6 +25,7 @@ import { showToast } from "@/lib/format-utils/toast";
 import { useTranslation } from "@/lib/i18n";
 import { checkHarness, harnessQueryKey, listHarnesses } from "@/lib/models/harness-listing";
 import { isAddedAgent, startProblem, type Harness } from "@/lib/models/harnesses";
+import { dropAddressParam, useAddressParam } from "@/lib/nav/address-param";
 import { HttpError, jsonFetch } from "@/lib/net/fetch-client";
 import {
   ACP_AGENTS_KEY, ACP_AGENTS_URL, sentVariables, variablesOf, type AddedAgent, type Variable,
@@ -44,15 +45,15 @@ export function AcpAgents() {
 
   // `?edit=<id>`: the chat's notice of an agent that cannot start opens it here.
   const agents = added.data?.agents;
-  useEffect(() => {
-    const url = new URL(window.location.href);
-    const wanted = url.searchParams.get("edit");
-    if (!wanted || !agents) return;
-    url.searchParams.delete("edit");
-    window.history.replaceState(window.history.state, "", url);
-    const agent = agents.find((one) => one.id === wanted);
+  const edit = useAddressParam("edit");
+  const wanted = agents ? edit : null;
+  const [followed, setFollowed] = useState<string | null>(null);
+  if (followed !== wanted) {
+    setFollowed(wanted);
+    const agent = agents?.find((one) => one.id === wanted);
     if (agent) setForm({ agent });
-  }, [agents]);
+  }
+  useEffect(() => { if (wanted) dropAddressParam("edit"); }, [wanted]);
 
   async function reread() {
     await Promise.all([

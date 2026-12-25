@@ -66,6 +66,12 @@ def test_a_path_built_in_steps_counts(graphs, path: str, test: str) -> None:
     assert path not in selection.uncovered
 
 
+def test_a_web_file_the_terminal_imports_through_another_selects_its_suite(graphs) -> None:
+    files, known = graphs
+    path = "apps/web/lib/git/hosts.ts"
+    assert select([path], ROOT, files, known).cli_changes == [path]
+
+
 def test_a_selection_costs_under_three_seconds_once_the_files_are_read(graphs) -> None:
     """It ran twice per gate and parsed 4,700 files each time: 17 seconds of processor time."""
     files, _known = graphs

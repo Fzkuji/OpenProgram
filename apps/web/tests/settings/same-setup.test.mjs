@@ -27,6 +27,7 @@ window.fetch = (...args) => globalThis.fetch(...args);
 globalThis.__asked = [];
 const { act, createElement: h } = await import("react");
 const { SameSetupSection } = await import("../../components/settings/devices/same-setup-section.tsx");
+const { notAskedWords } = await import("../../lib/own-computers/own-computers.ts");
 const { noticeWords, reasonWords, said, standingWords, useOwnComputers } = await import("../../lib/own-computers/own-computers.ts");
 const en = (english) => english;
 const zh = (_english, chinese) => chinese;
@@ -70,6 +71,16 @@ test("a computer that is paired while the page is open appears", async () => {
   await settle();
   assert.match(view.container.textContent, /Laptop.*Not shared/);
   await act(async () => useMachines.setState({ items: [] }));
+});
+
+test("a computer nobody has said whose it is waits for that answer", async () => {
+  answers({ computers: [], not_asked: [{ id: "laptop", name: "Laptop" }] });
+  view = await render(h(SameSetupSection));
+  await settle();
+  assert.match(view.container.textContent, /Laptop.*Is it yours\? Answer the question above/);
+  assert.equal(view.container.querySelectorAll("button").length, 0);
+  assert.match(notAskedWords("Laptop", zh), /Laptop 是你的吗/);
+  assert.match(noticeWords("not_mine_there", "Laptop", en), /not among your devices on Laptop/);
 });
 
 test("turning it on first shows what would change, and sends the choices", async () => {

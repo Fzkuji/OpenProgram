@@ -999,12 +999,13 @@ def _runs_beside_their_messages(monkeypatch):
         store = session_database.default_db()
         shared = isinstance(store, SessionStore) and store._explicit_root
         chosen = store if shared else own(records)
-        if chosen is not getattr(records, "_chosen_by_test", chosen):
+        before = getattr(records, "_chosen_by_test", chosen)
+        records._chosen_by_test = chosen    # first: making the tables asks for the sessions as well
+        if chosen is not before:
             # The test named its session store after the first run. What was read stays known: the other
             # folder is no backup put back in the place of the first (run_tables._follow).
             for held in run_tables.tables_for(records)._held.values():
                 held.file = None
-        records._chosen_by_test = chosen
         return chosen
 
     monkeypatch.setattr(RunRecords, "sessions", property(sessions))

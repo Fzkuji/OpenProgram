@@ -237,7 +237,7 @@ test("the shortcut, the command, the menu, the card and the columns are wired", 
   const table = JSON.parse(readFileSync(new URL("../../../../../openprogram/state/user/keybinding_actions.json", import.meta.url), "utf8"));
   assert.deepEqual(table.actions.find((action) => action.id === "chat.compareModels")?.keys, ["mod+shift+m"]);
   assert.match(read("components/chat/composer/slash/slash-commands.ts"), /name: "\/compare"/);
-  assert.match(read("components/chat/composer/index.tsx"), /<CompareSetupCard /);
+  assert.match(read("components/chat/composer/composer-cards.tsx"), /<CompareSetupCard /);
   assert.match(read("components/chat/composer/controls/controls-cluster.tsx"), /toggleCompare|openCompare/);
   assert.match(read("components/chat/composer/controls/phone-composer-bar.tsx"), /ompare/);
   const rows = read("components/chat/messages/list/rows/message-rows.tsx");

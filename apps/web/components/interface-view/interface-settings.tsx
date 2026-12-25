@@ -2,7 +2,7 @@
 
 /** The two settings of what the windows show, on Settings → General: the
  *  simple or the full view, and hiding personal information on screen. */
-import { useEffect, useState } from "react";
+import { useSyncExternalStore } from "react";
 
 import { Switch } from "@/components/ui/switch";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
@@ -12,13 +12,14 @@ import { setHidePersonal, setSimpleView } from "@/lib/interface-view/save";
 import { useHidePersonal, useSimpleView } from "@/lib/interface-view/store";
 import { SettingsRow } from "../settings/settings-ui";
 
+const never = () => () => {};
+
 export function InterfaceSettings() {
   const { text } = useTranslation();
   const simple = useSimpleView();
   const hidePersonal = useHidePersonal();
   // Known once mounted: the exported page is drawn without a browser.
-  const [covers, setCovers] = useState(true);
-  useEffect(() => { setCovers(coversText()); }, []);
+  const covers = useSyncExternalStore(never, coversText, () => true);
 
   return (
     <>
@@ -27,7 +28,7 @@ export function InterfaceSettings() {
         description={simple
           ? text(
             "Simple: steps are told in ordinary words. Branches, diffs, tool details, worktrees, terminals and technical controls are left out; they come back with the full view.",
-            "简洁：用平常的话说明每一步。不显示分支、差异、工具细节、工作树、终端和技术性控件；切换到完整视图后重新显示。",
+            "简洁：用平常的话说明每一步。不显示分支、差异、工具细节、worktree、终端和技术性控件；切换到完整视图后重新显示。",
           )
           : text(
             "Full: everything is shown. The simple view is for work without code; it changes what the windows show, not what the Agent does.",

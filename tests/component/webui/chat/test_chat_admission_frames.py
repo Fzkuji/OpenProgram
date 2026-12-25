@@ -13,6 +13,7 @@ import json
 import types
 
 import pytest
+from tests.support.owner_client import OWNER_SCOPE
 
 from openprogram.runtime.execution.branch_holder import take
 from openprogram.runtime.execution.model import ExecutionStatus
@@ -24,6 +25,8 @@ chat = _holder.chat
 
 
 class _FakeWS:
+    scope = OWNER_SCOPE
+
     def __init__(self) -> None:
         self.sent: list[dict] = []
 

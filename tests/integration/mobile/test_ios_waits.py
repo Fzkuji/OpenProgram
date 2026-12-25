@@ -5,12 +5,15 @@ The client is the one ``test_ios_send`` builds, with ``TelegramWaits.swift`` and
 """
 from __future__ import annotations
 
+import time
+
 import pytest
 
 from openprogram.runtime.permissions.approvals.card_text import card_fields
 from tests.integration.mobile.test_ios_send import (  # noqa: F401
     Phone,
     Worker,
+    again,
     client_binary,
     connect,
     pytestmark,
@@ -216,3 +219,35 @@ def test_a_declined_question_is_told_to_the_computer(connect):  # noqa: F811
     assert wait.buttons == ["Decline"]
     wait.press("Decline")
     assert "answer" not in wait.sent()
+
+
+@pytest.mark.parametrize(("address", "plain"), [
+    ("http://192.168.1.20:18109", True), ("http://studio.local:18109", True), ("http://127.0.0.1:18109", False),
+    ("http://100.101.102.103:18109", False), ("https://studio.example.ts.net", False)])
+def test_a_protected_form_knows_when_others_can_read_the_way_to_the_computer(connect, address, plain):  # noqa: F811
+    phone, _server = connect(lambda cmd, number: [])
+    phone.do("plain", address=address)
+    assert phone.until("plain")["plain"] is plain
+
+
+def test_a_request_after_a_new_start_does_not_take_the_place_of_an_earlier_one(connect, again):  # noqa: F811
+    def place(phone: Phone, request: str, at: float) -> int:
+        def asked() -> dict | None:
+            # A phone that is not connected yet hears nothing: the Worker says it again.
+            server.push({"type": "question.asked", "data": {
+                "id": request, "session_id": "c", "kind": "ask", "execution_id": "e", "wait_generation": 1,
+                "expected_version": 1, "prompt": request, "options": [], "multi": False, "allow_custom": True, "detail": "",
+                "schema": {}, "questions": [], "allowed_scopes": ["once"], "created_at": at, "expires_at": 0}})
+            phone.do("messages", chat="c")
+            return next((message for message in phone.until("messages")["messages"] if message["buttons"]), None)
+        assert wait_until(asked)
+        return asked()["id"]
+
+    phone, server = connect(lambda cmd, number: [])
+    first = place(phone, "first", 2_000_000_000.0)
+    time.sleep(0.3)  # The numbers are on the disk.
+    phone.close()
+    phone = again(server.origin)
+    phone.do("read", chat="c")
+    phone.until("read", found=True)
+    assert place(phone, "second", 2_000_000_100.0) > first

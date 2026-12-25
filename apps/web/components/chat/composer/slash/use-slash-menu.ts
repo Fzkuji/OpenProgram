@@ -139,7 +139,6 @@ export function useSlashMenu({ input, textareaRef, send, openContextPanel, bound
         : setComposerInputFor(boundSessionId, value),
     [boundSessionId, setComposerInputUnbound, setComposerInputFor],
   );
-  const skills = useSkills((s) => s.skills);
   const skillChanges = useSkills((s) => s.changes);
 
   // Unified slash-command list — plugin + user + project layers
@@ -147,6 +146,8 @@ export function useSlashMenu({ input, textareaRef, send, openContextPanel, bound
   // ``/api/plugins/commands`` is also fetched as a fallback for any
   // host that hasn't restarted onto the new registry yet.
   const [unifiedCommands, setUnifiedCommands] = useState<UnifiedCommand[]>([]);
+  // Only the fallback below draws the skills themselves.
+  const skills = useSkills((s) => (unifiedCommands.length > 0 ? null : s.skills));
   const [pluginCommands, setPluginCommands] = useState<PluginCommand[]>([]);
   const [untrustedSkills, setUntrustedSkills] = useState<UntrustedSkill[]>([]);
 
@@ -237,7 +238,7 @@ export function useSlashMenu({ input, textareaRef, send, openContextPanel, bound
   // We keep the legacy path as a fallback for hosts that haven't
   // restarted onto the Phase-3 backend yet.
   const skillCommands = useMemo<SlashCommand[]>(() => {
-    if (unifiedCommands.length > 0) return [];
+    if (!skills) return [];
     return skills
       .filter((s) => s.enabled && s.trusted !== false)
       .map<SlashCommand>((s) => ({
@@ -250,7 +251,7 @@ export function useSlashMenu({ input, textareaRef, send, openContextPanel, bound
           return true;
         },
       }));
-  }, [skills, unifiedCommands]);
+  }, [skills]);
 
   // Unified registry — every entry is invoked by POSTing to
   // ``/api/commands/invoke`` which resolves + renders + returns the

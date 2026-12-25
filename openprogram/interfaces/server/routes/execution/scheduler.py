@@ -8,6 +8,8 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
 from openprogram.host._platform.language import chinese_of
+from openprogram.interfaces.server.caller import authority_of
+
 from . import event_tasks as event_routes
 
 
@@ -39,6 +41,11 @@ def _error(message: str | ValueError, status: int = 400) -> JSONResponse:
     )
 
 
+def _may_schedule(request: Request) -> bool:
+    """A task runs later as the owner, when no caller is there to check any more."""
+    return authority_of(request.scope)["authority_tier"] == "owner"
+
+
 async def _body(request: Request) -> dict[str, Any] | None:
     try:
         value = await request.json()
@@ -62,6 +69,8 @@ def register(app) -> None:
         payload = await _body(request)
         if payload is None:
             return _error("request body must be a JSON object")
+        if not _may_schedule(request):
+            return _error("forbidden", 403)
         try:
             from openprogram.runtime.permissions.authority import local_owner_authority
 
@@ -97,6 +106,8 @@ def register(app) -> None:
         payload = await _body(request)
         if payload is None:
             return _error("request body must be a JSON object")
+        if not _may_schedule(request):
+            return _error("forbidden", 403)
         try:
             from openprogram.runtime.permissions.authority import local_owner_authority
 

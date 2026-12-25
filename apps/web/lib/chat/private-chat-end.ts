@@ -11,8 +11,8 @@
  * (openprogram/interfaces/server/server_runtime/private_chats.py).
  */
 import { isPrivateChat, setPrivateChat, subscribePrivateChats } from "@/lib/chat/private-chats";
-import { forgetComparisons } from "@/lib/chat/compare/compare-models";
-import { forgetSideQuestions } from "@/lib/chat/side-question";
+import { forgetComparisons } from "@/lib/chat/compare/compare-state";
+import { forgetSideQuestions } from "@/lib/chat/side-question-state";
 import { getSocket } from "@/lib/net/ws/socket";
 import { wsRequest } from "@/lib/net/ws/ws-request";
 import { useSessionStore } from "@/lib/session-store";

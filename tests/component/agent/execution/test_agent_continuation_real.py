@@ -23,14 +23,11 @@ from tests.support.claims import give_back
 
 class _WebSocket:
     def __init__(self) -> None:
-        from openprogram.runtime.permissions.authority import owner_authority
+        from openprogram.runtime.permissions.authority import local_owner_authority
 
         self.frames: list[dict] = []
-        self.scope = {
-            "state": {
-                "authority": owner_authority("owner/install/0123456789abcdef"),
-            },
-        }
+        # The owner of this installation: a live permission change counts only for turns of that owner.
+        self.scope = {"state": {"authority": local_owner_authority()}}
 
     async def send_text(self, value: str) -> None:
         self.frames.append(json.loads(value))
@@ -502,6 +499,38 @@ def _question_action(harness, action: str, question_id: str, **payload):
             },
         )
     )
+
+
+def test_a_stop_accepted_while_a_pause_before_the_first_call_is_written_stops_the_turn(real_agent_chat, monkeypatch):
+    from openprogram.runtime.conversation.production_driver.safe_points import _AgentSafePointHook
+
+    h, actor = real_agent_chat, {"surface": "test"}
+    look, pause = _AgentSafePointHook._pause_before_dispatch, h.control.pause_before_first_effect
+
+    def request(make):
+        thread = threading.Thread(target=lambda: asyncio.run(make()))
+        thread.start()
+        thread.join(30)
+
+    def after_a_pause(hook, service):
+        execution = h.store.get_execution(hook.attempt.execution_id)
+        if execution.status is ExecutionStatus.RUNNING:
+            request(lambda: h.control.request_pause(
+                command_id="pause", execution_id=execution.execution_id,
+                expected_version=execution.status_version, actor=actor))
+        return look(hook, service)
+
+    def after_a_stop(**arrival):
+        request(lambda: h.control.request_cancel(
+            command_id="stop", execution_id=h.execution_id, actor=actor, reason_code="user_cancelled"))
+        return pause(**arrival)
+
+    monkeypatch.setattr(_AgentSafePointHook, "_pause_before_dispatch", after_a_pause)
+    monkeypatch.setattr(h.control, "pause_before_first_effect", after_a_stop)
+    execution = _chat(h)
+    _wait(lambda: _cancelled_chat_is_finalized(h, execution.execution_id),
+          detail=lambda: h.store.get_execution(execution.execution_id).to_dict())
+    assert h.provider.call_count == 0
 
 
 def test_provider_pause_resume_reuses_saved_terminal_answer(real_agent_chat):

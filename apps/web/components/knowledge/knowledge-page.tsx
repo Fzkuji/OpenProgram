@@ -31,13 +31,17 @@ export function KnowledgePage({ query = "", reloadNonce }: { query?: string; rel
   const { text } = useTranslation();
   const [list, setList] = useState<KnowledgeList | null>(() => lastKept<KnowledgeList>(KNOWLEDGE_KEY) ?? null);
   const [refused, setRefused] = useState<string | null>(null);
-  const [opened, setShown] = useState<string | null>(useSearchParams()?.get("collection") ?? null);
   const [creating, setCreating] = useState(false);
   const lifetime = useRef<AbortController | null>(null);
 
   // The address names the collection that is open, for a reload and for links to it.
   const asked = useSearchParams()?.get("collection") ?? null;
-  useEffect(() => { setShown(asked); }, [asked]);
+  const [opened, setShown] = useState(asked);
+  const [followed, setFollowed] = useState(asked);
+  if (followed !== asked) {
+    setFollowed(asked);
+    setShown(asked);
+  }
   const setOpened = useCallback((id: string | null) => {
     setShown(id);
     const url = new URL(window.location.href);
@@ -127,7 +131,7 @@ export function KnowledgePage({ query = "", reloadNonce }: { query?: string; rel
             {matching.length ? null : <ManageEmptyState compact icon={<SearchIcon size={20} />} title={text("No matching collections", "没有匹配的知识库")} />}
           </section>
         ) : (
-          <ManageEmptyState icon={<BookOpenText size={20} />} title={text("Give your conversations something to look up", "让对话可以查阅您的资料")}
+          <ManageEmptyState icon={<BookOpenText size={20} />} title={text("Give your conversations something to look up", "让对话可以查阅你的资料")}
             description={text(
               "A collection holds files, folders, web pages and notes. Conversations search it and link the page, sheet or line an answer comes from.",
               "知识库包含文件、文件夹、网页和笔记。对话会搜索它，并链接到答案所在的页、工作表或行。",

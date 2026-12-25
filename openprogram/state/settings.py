@@ -139,7 +139,7 @@ def _output_styles() -> list[str]:
     with the trusted ones of the folder it runs in. Best-effort: a broken
     discovery degrades to just ``default``."""
     try:
-        from openprogram.state.user.output_style import DEFAULT_STYLE, list_styles
+        from openprogram.state.output_style import DEFAULT_STYLE, list_styles
         names = sorted(n for n in list_styles(os.getcwd()) if n != DEFAULT_STYLE)
         return [DEFAULT_STYLE] + names
     except Exception:
@@ -488,12 +488,13 @@ SETTINGS: list[SettingSpec] = [
         key="own_computers.give_keys", path=("own_computers", "give_keys"), group="Security",
         label="Let my paired computers copy the keys here", widget="toggle",
         apply=APPLY_LIVE, default=False,
-        help="A computer you paired with this one can keep its setup the same as here. With this on, and only when "
-             "Keys is chosen there and the connection is encrypted, that includes the API keys of model services and "
-             "the secrets of MCP servers. Sign-ins are never copied. Off: the keys stay on this computer.",
+        help="Another computer of yours that is paired with this one can keep its setup the same as here. With this "
+             "on, and only when Keys is chosen there and the connection is encrypted, that includes the API keys of "
+             "model services and the secrets of MCP servers. A computer that is not among your devices gets none. "
+             "Sign-ins are never copied. Off: the keys stay on this computer.",
         label_zh="允许我配对的电脑复制这里的密钥",
-        help_zh="与这台电脑配对的电脑可以保持与这里相同的配置。打开后，如果那台电脑选择了“密钥”且连接已加密，"
-                "模型服务的 API 密钥和 MCP 服务器的机密也包括在内。登录状态从不复制。关闭时，密钥只留在这台电脑上。",
+        help_zh="与这台电脑配对的、你自己的其他电脑可以保持与这里相同的配置。打开后，如果那台电脑选择了“密钥”且连接已加密，"
+                "模型服务的 API 密钥和 MCP 服务器的机密也包括在内。不在你的设备中的电脑不会得到。登录状态从不复制。关闭时，密钥只留在这台电脑上。",
     ),
     SettingSpec(
         key="projects.auto_generate_logo",
@@ -1192,7 +1193,7 @@ SETTINGS: list[SettingSpec] = [
              "and the other agents that run in it. A scheduled task's run starts again then. "
              "The reply's card shows the time and cancels it.",
         label_zh="用量限制重置后继续",
-        help_zh="默认开启。套餐用量或速率限制中断了回复、并且给出重置时间时，对话到时间后自动继续，连续最多三次，重启后仍然有效。对 OpenProgram 自己的模型和在其中运行的 Claude Code、Codex 等 agent 都有效。定时任务的那一次运行也会重新开始。回复的卡片会显示时间，也可以在那里取消。",
+        help_zh="默认开启。套餐用量或速率限制中断了回复、并且给出重置时间时，对话到时间后自动继续，连续最多三次，重启后仍然有效。对 OpenProgram 自己的模型和在其中运行的 Claude Code、Codex 等 Agent 都有效。定时任务的那一次运行也会重新开始。回复的卡片会显示时间，也可以在那里取消。",
     ),
     SettingSpec(
         key="context.auto_compact_percent", path=("context", "auto_compact_percent"),
@@ -1639,8 +1640,8 @@ SETTINGS: list[SettingSpec] = [
              "Off: they take effect at once in every folder, except its skills, slash commands and agents, "
              "which wait until you trust them.",
         help_zh="首次打开的文件夹可能带有给 Agent 下指令或会运行程序的文件：AGENTS.md、斜杠命令、Agent，"
-                "以及外部 Agent 的设置、hook 和 MCP 服务器。您查看清单并同意之前，它们不生效；文件有改动时会再次询问。"
-                "关闭后，它们在任何文件夹中都立即生效；但技能、斜杠命令和 Agent 仍要等您信任之后才生效。",
+                "以及外部 Agent 的设置、hook 和 MCP 服务器。你查看清单并同意之前，它们不生效；文件有改动时会再次询问。"
+                "关闭后，它们在任何文件夹中都立即生效；但技能、斜杠命令和 Agent 仍要等你信任之后才生效。",
     ),
     SettingSpec(
         key="sandbox.mode", path=("sandbox", "mode"), group="Sandbox",
@@ -1899,7 +1900,7 @@ SETTINGS: list[SettingSpec] = [
              "Holds in the web page, the desktop App, on the phone and in the terminal; the Agent works "
              "the same way in both. /simple-view switches.",
         label_zh="视图",
-        help_zh="简洁：用平常的话说明每一步，不显示分支、差异、工具细节、工作树、终端和技术性控件。完整：全部显示。"
+        help_zh="简洁：用平常的话说明每一步，不显示分支、差异、工具细节、worktree、终端和技术性控件。完整：全部显示。"
                 "对网页、桌面 App、手机和终端界面都有效；Agent 的工作方式在两种视图里相同。/simple-view 可以切换。",
     ),
     SettingSpec(

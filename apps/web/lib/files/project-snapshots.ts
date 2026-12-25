@@ -21,6 +21,8 @@ export interface BesideConversation { session_id: string | null; title: string |
 export interface SnapshotFacts {
   no_snapshots?: NoSnapshotReason[];
   snapshot_limits?: SnapshotLimits;
+  /** The large folders that are not covered because the project's Git ignores them. */
+  snapshot_left_out?: string[];
   beside?: BesideConversation[];
 }
 
@@ -34,6 +36,8 @@ export interface SnapshotProject {
   last: number | null;
   /** Why there are none for now. */
   refused: NoSnapshotReason | null;
+  /** The large folders that are not covered because the project's Git ignores them. */
+  left_out?: string[];
 }
 
 export type SnapshotMode = "snapshots" | "scan" | "compare";
@@ -86,6 +90,16 @@ export function noSnapshotLine(facts: SnapshotFacts | null | undefined, text: Te
   ].join(text(" ", ""));
 }
 
+/** The folders whose changes no snapshot shows, or "". */
+export function leftOutLine(folders: readonly string[] | undefined, text: Text): string {
+  return folders?.length
+    ? text(
+      `Changes in ${folders.join(", ")} are not listed: large folders that Git ignores are left out of the project's snapshots.`,
+      `${folders.join("、")} 里的改动没有列出：被 Git 忽略的大文件夹不在项目快照的范围内。`,
+    )
+    : "";
+}
+
 /** The other conversations that worked in the folder at the same time, or "". */
 export function besideLine(beside: readonly BesideConversation[] | undefined, text: Text): string {
   if (!beside?.length) return "";
@@ -116,6 +130,9 @@ export function projectLine(
     format.bytes(project.bytes),
     text(`changes of ${project.turns} ${project.turns === 1 ? "turn" : "turns"}`, `${project.turns} 轮的改动`),
     ...(project.last ? [text(`last snapshot ${format.date(project.last)}`, `最近一次快照 ${format.date(project.last)}`)] : []),
+    ...(project.left_out?.length
+      ? [text(`left out, large and ignored by Git: ${project.left_out.join(", ")}`, `未包含被 Git 忽略的大文件夹：${project.left_out.join("、")}`)]
+      : []),
     ...(refused ? [refused] : []),
   ].join(" · ");
 }

@@ -6,6 +6,7 @@ import subprocess
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
@@ -46,6 +47,8 @@ class Model:
         self.answer = "Done: it works."
         self.gate: threading.Event | None = None
         self.prompts: list[str] = []
+        #: What went to the model beside each prompt; the conversation does not show it.
+        self.notes: list[str] = []
         self.work = None
         self.error: Exception | None = None
 
@@ -58,6 +61,7 @@ def model(monkeypatch: pytest.MonkeyPatch):
     def loop(*, req, history, on_event, cancel_event, **_):
         from openprogram.state.worktree.manager import get_manager
 
+        state.notes.append(req.application_note or "")
         state.prompts.append(req.user_text)
         while state.gate is not None and not state.gate.wait(0.05):
             if cancel_event is not None and cancel_event.is_set():
@@ -127,7 +131,8 @@ def test_a_started_task_works_in_its_own_worktree_and_is_merged_when_it_is_accep
     assert started["session_id"]
     row = _reach(project, first, "review")
     assert row["result"] == "Done: it works." and row["changes"]["names"] == ["b.txt"]
-    assert "Put two into b.txt." in model.prompts[0] and "worktree" in model.prompts[0]
+    # The conversation shows the task as it was written; how to work on it goes beside the message.
+    assert model.prompts[0] == "Write b\n\nPut two into b.txt." and "Do not merge it" in model.notes[0]
     assert not (Path(project.path) / "b.txt").exists()
 
     service.act(project.id, "accept", {"item_id": first})
@@ -138,7 +143,29 @@ def test_a_started_task_works_in_its_own_worktree_and_is_merged_when_it_is_accep
     service.act(project.id, "start", {"item_id": second})
     _reach(project, second, "review")
     # The next task is told what the one it builds on reported.
-    assert "Write b: Done: it works." in model.prompts[1]
+    assert "Write b: Done: it works." in model.notes[1]
+
+
+def test_an_accepted_task_names_the_results_git_ignores(project, model):
+    folder = Path(project.path)
+    (folder / ".gitignore").write_text("runs/\n", encoding="utf-8")
+    _git(folder, "add", "-A")
+    _git(folder, "commit", "-q", "-m", "ignore")
+
+    def work(worktree, _text):
+        (worktree / "runs").mkdir()
+        (worktree / "runs" / "loss.txt").write_text("0.1", encoding="utf-8")
+        (worktree / "b.txt").write_text("two\n", encoding="utf-8")
+
+    model.work = work
+    item = _add(project, "Train")
+    service.act(project.id, "start", {"item_id": item})
+    _reach(project, item, "review")
+    service.act(project.id, "accept", {"item_id": item})
+    changes = _row(project, item)["changes"]
+    assert changes["worktree_status"] == "merged" and changes["names"] == ["b.txt"]
+    assert changes["results"] == ["runs"] and changes["results_at"] == "trash"
+    assert not Path(changes["path"]).exists() and not (folder / "runs").exists()
 
 
 def test_the_worktree_of_a_task_is_prepared_for_its_conversation(project, model, monkeypatch):
@@ -344,6 +371,23 @@ def test_an_agent_takes_a_task_itself_and_reports(project, model):
     assert "Mine" in _work_board_impl("board", project_id=project.id).text
 
 
+def test_what_a_limited_callers_agent_writes_waits_for_a_person(project, monkeypatch):
+    from openprogram.programs.tools.planning.work_board.work_board import _work_board_impl
+    from openprogram.runtime.agent.turns import request
+
+    started: list[str] = []
+    monkeypatch.setattr(runs, "start", lambda _project, item: started.append(tasks.board_of(project.id).get_item(item).title))
+    monkeypatch.setattr(runs, "pump_soon", lambda _project: None)
+    service.act(project.id, "settings", {"auto_start": True, "max_parallel": 8})
+    tiers = {"The owner's agent": "owner", "A key's agent": "paired"}
+    for title, tier in tiers.items():
+        monkeypatch.setattr(request, "get_turn_request", lambda tier=tier: SimpleNamespace(authority_tier=tier))
+        for action in ("add", "create"):
+            assert not _work_board_impl(action, project_id=project.id, title=f"{title}: {action}").is_error
+    runs.pump(project.id)
+    assert started == ["The owner's agent: add", "The owner's agent: create"]
+
+
 # ── what must not be lost, and what happens in between ───────────────
 
 
@@ -508,7 +552,7 @@ def test_a_reopened_task_keeps_its_report_and_the_next_run_is_told(project, mode
     assert _row(project, item)["result"] == "Done: it works."
     service.act(project.id, "start", {"item_id": item})
     _reach(project, item, "review")
-    assert "An earlier run of this task reported:\nDone: it works." in model.prompts[-1]
+    assert "An earlier run of this task reported:\nDone: it works." in model.notes[-1]
 
 
 def test_two_windows_start_a_task_once(project, model):

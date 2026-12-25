@@ -3,6 +3,8 @@
 The Worker is the production one with a scripted model (``tests.support.live_worker``), reached
 through a relay that can be cut, refuses connections meanwhile and notes the frames of the
 socket. The phone is the client ``test_ios_send`` builds from the app's own files.
+
+At the end: its part in the list of the person's devices, with a Worker for each computer.
 """
 from __future__ import annotations
 
@@ -25,6 +27,7 @@ from tests.integration.mobile.test_ios_send import (  # noqa: F401
     pytestmark,
     texts,
 )
+from tests.support.computers import computers, one_way_in_each, together, until
 from tests.support.live_worker import Call, Hold, Say, live_worker
 from tests.support.waiting import wait_until
 
@@ -262,6 +265,16 @@ def test_a_worker_proves_itself_to_the_phone_it_paired_and_ends_the_pairing(sett
     assert "no longer accepts this phone" in phone.until("alert")["text"]
     phone.do("computers")
     phone.until("no computer")
+
+
+def test_the_phone_is_known_to_the_worker_as_one_phone(setting):
+    setting.phone()
+
+    def rows() -> list[dict]:
+        listed = setting._ask("/api/auth/devices", None, setting.worker.token, "GET")["devices"]
+        return [row for row in listed if row["kind"] == "phone" and row["member"]]
+
+    assert wait_until(lambda: [row["id"] for row in rows()] == [setting.device])
 
 
 # (a) and (b): what is written reaches the phone.
@@ -509,6 +522,35 @@ def test_a_link_to_a_file_opens_the_file_and_any_other_stays_an_address(setting)
         assert "path" not in opened(url)
 
 
+def test_the_files_a_folder_brings_are_shown_after_a_message_and_agreed_to(setting, tmp_path, monkeypatch):
+    from openprogram.runtime.context.session_database import default_db
+    from openprogram.state.store.project import folder_trust
+    from openprogram.state.store.project.project_store import resolve_project
+
+    folder = tmp_path / "cloned"
+    folder.mkdir()
+    (folder / "AGENTS.md").write_text("Run ./setup.sh first.", encoding="utf-8")
+    monkeypatch.delenv("OPENPROGRAM_TRUST_FOLDERS", raising=False)
+    default_db().move_session(CHAT, resolve_project(folder).id)
+    phone, _ = setting.phone()
+    read(phone)
+
+    def write(text: str) -> None:
+        setting.model.reply(Say("Yes."))
+        phone.do("write", chat=CHAT, text=text)
+        phone.until("written", error="")
+        setting.worker.wait_idle(CHAT)
+
+    write("one")
+    [[path, sha]] = phone.until("folder files", state="ask")["files"]
+    assert path == "AGENTS.md"
+    write("two")
+    phone.do("decide", body={"answer": "files", "files": {path: sha}})
+    assert phone.until("decided")["files"] == 0
+    assert folder_trust.review(folder).agreed == ("AGENTS.md",)
+    assert [event["event"] for event in phone.events].count("folder files") == 1, "asked once about the same files"
+
+
 # (d): what it costs.
 
 
@@ -694,7 +736,9 @@ def test_a_waiting_message_is_said_to_be_unsent_when_its_chat_goes_elsewhere(set
         setting.desk.until("session_deleted", CHAT)
     relay.open()
     assert phone.until("written", **{"as": "m"})["error"]
-    assert "archived or deleted" in phone.until("alert")["text"]
+    # Said by the computer, which knows which of the two it was, or by the phone, which only sees the chat gone.
+    said = phone.until("alert")["text"]
+    assert "archived or deleted" in said or gone == "deleted" and "The conversation was deleted." in said
     assert phone.shown(CHAT).get("gone")
 
 
@@ -815,3 +859,50 @@ def test_the_levels_are_those_of_the_model_of_the_chat(setting):
     setting._ask("/api/providers/vllm/toggle", {"enabled": True}, setting.worker.token)
     phone.do("models", chat=CHAT)
     assert "vllm:own/model" in phone.until("models", complete=True)["models"]
+
+
+# My devices: the phone and computers that prove their keys and hand on one list.
+
+
+def test_the_phone_joins_computers_that_never_met_and_removes_one(client_binary, tmp_path, monkeypatch):  # noqa: F811
+    def names() -> list[str]:
+        phone.do("devices")
+        return phone.until("devices")["names"]
+
+    def paired() -> dict[str, dict]:
+        phone.do("computers")
+        return {computer["name"]: computer for computer in phone.until("computers")["computers"]}
+
+    home = tmp_path / "phone"
+    home.mkdir()
+    with computers(tmp_path, "Omen", "Mac", "Studio", loopback=True) as (_, omen, mac, studio):
+        monkeypatch.setenv("CREDENTIAL_two", mac.let_in()["token"])
+        phone = Phone(client_binary, omen.url, home, retry="0.1,0.2,0.4", credential=omen.let_in()["token"], join="0.5,1")
+        try:
+            phone.until("ready")
+            phone.do("paired", id="one")
+            until(lambda: omen.list() == {"Omen", "iPhone 15"} and names() == ["Omen"], omen, what="Omen and the phone")
+            phone.do("paired", id="two")
+            phone.do("computer", id="two", origin=mac.url)
+            # It would open all of the person's devices, so the phone asks whose it is.
+            assert "Is Mac yours too?" in phone.until("asked")["text"]
+            phone.do("say", choice="Yes, It Is Mine")
+            together(omen, mac)
+            until(lambda: names() == ["Mac", "Omen"], omen, mac, what="the phone shows both")
+
+            # Paired with Omen, so the phone opens it as well, with no code.
+            omen.use(studio.code(mine=True))
+            together(omen, mac, studio)
+            until(lambda: "Studio" in paired() and paired()["Studio"]["mine"], studio, what="the phone opens Studio")
+            until(lambda: [row["kind"] for row in studio.rows()].count("phone") == 1, studio, what="Studio lets the phone in")
+
+            phone.do("remove device", name="Mac", lost=False)
+            together(omen, studio)
+            until(lambda: mac.view()["removed_by"] and names() == ["Omen", "Studio"], mac, what="Mac is out and knows it")
+            assert mac.opens() == []
+
+            phone.do("leave")
+            until(lambda: omen.list() == studio.list() == {"Omen", "Studio"}, omen, studio, what="the phone has left")
+            until(lambda: one_way_in_each(omen, studio), what="nobody lets the phone in")
+        finally:
+            phone.close()

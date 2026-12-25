@@ -115,7 +115,7 @@ def test_one_unreadable_agent_file_leaves_the_others(tmp_path):
 
 def test_plugin_commands_and_output_styles_are_read_the_same_way(tmp_path):
     from openprogram.extensions.plugins import loader
-    from openprogram.state.user import output_style
+    from openprogram.state import output_style
 
     _files(tmp_path)
     plugin = SimpleNamespace(name="p", manifest=SimpleNamespace(root=tmp_path))

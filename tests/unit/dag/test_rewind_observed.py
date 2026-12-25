@@ -322,9 +322,10 @@ def test_a_selected_file_keeps_its_bytes_mode_and_links(store, work):
     assert first.read_text() == "v1\n" and first.samefile(second)
 
 
-@pytest.mark.parametrize("attribute", [0x1000, 0x400000])
-def test_a_file_whose_content_is_online_only_is_not_read(work, monkeypatch, attribute):
-    """Reading it before a command would have OneDrive download it, and the command wait."""
+@pytest.mark.parametrize("mark", [
+    {"st_file_attributes": 0x1000}, {"st_file_attributes": 0x400000}] if os.name == "nt" else [{"st_flags": 0x40000000}])
+def test_a_file_whose_content_is_online_only_is_not_read(work, monkeypatch, mark):
+    """Reading it before a command would have OneDrive or iCloud Drive download it, and the command wait."""
     from openprogram.state.store.snapshot.checkpoint import workspace_scan
 
     path = work / "online.txt"
@@ -333,10 +334,11 @@ def test_a_file_whose_content_is_online_only_is_not_read(work, monkeypatch, attr
     assert workspace_scan.read_seen(str(path), here) == b"content"
     info = os.lstat(path)
     names = ("st_mode", "st_dev", "st_ino", "st_size", "st_mtime_ns", "st_ctime_ns")
-    online = SimpleNamespace(st_file_attributes=attribute, **{name: getattr(info, name) for name in names})
-    monkeypatch.setattr(workspace_scan.os, "lstat", lambda _path: online)
-    monkeypatch.setattr(workspace_scan.os, "open", lambda *_a, **_k: pytest.fail("opened"))
-    assert workspace_scan.read_seen(str(path), workspace_scan.seen_now(str(path))) is None
+    online = SimpleNamespace(**mark, **{name: getattr(info, name) for name in names})
+    with monkeypatch.context() as patched:  # Not until the end of the test: pytest itself uses them.
+        patched.setattr(workspace_scan.os, "lstat", lambda _path, **_k: online)
+        patched.setattr(workspace_scan.os, "open", lambda *_a, **_k: pytest.fail("opened"))
+        assert workspace_scan.read_seen(str(path), workspace_scan.seen_now(str(path))) is None
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows file attributes")

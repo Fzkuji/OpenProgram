@@ -176,13 +176,14 @@ def test_the_plain_terminal_chat_says_the_same():
     from openprogram.interfaces.cli.repl.handlers import _rewind_facts
 
     assert _rewind_facts({"no_snapshots": [], "beside": [], "observed": [{"path": "a", "reason": "no_backup"}]}) == []
-    blocked, large, small, beside = _rewind_facts({
+    blocked, large, small, left_out, beside = _rewind_facts({
         "no_snapshots": ["too_large"], "snapshot_limits": {"files": 50_000, "bytes": 2 << 30, "scanned_bytes": 512 << 10},
-        "beside": [{"session_id": "x", "title": "Tidy up"}, {"session_id": None, "title": None}],
+        "snapshot_left_out": ["refs", "data"], "beside": [{"session_id": "x", "title": "Tidy up"}, {"session_id": None, "title": None}],
         "observed": [{"path": "/p/src/a", "reason": "in_the_way", "blocker": "/p/src", "blocker_kind": "link"}],
     })
     assert blocked == "/p/src/a: a link is now at /p/src. Move or rename it, then rewind again."
     assert "50,000 files or 2 GB" in large and "512 KB" in small
+    assert left_out.startswith("Changes in refs, data are not listed")
     assert '"Tidy up", one that is private or deleted' in beside
 
 

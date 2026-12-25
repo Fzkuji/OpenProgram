@@ -174,6 +174,25 @@ def test_a_model_that_fails_leaves_the_others_and_is_asked_again(chat):
     assert [(c["model"], c["effort"]) for c in _ended(h, first)] == [("p/one", "high"), ("q/three", "low")]
 
 
+def test_a_limited_caller_asks_again_with_its_own_rights(chat):
+    from openprogram.interfaces.server.websocket_actions.compare import handle_compare_retry
+
+    h = chat
+    first = _asked(h, "p/one", "p/two")
+    _ended(h, first)
+    ws = _real._WebSocket()
+    ws.scope["state"]["authority"].update(
+        speaker_kind="api_key", speaker_id="key/1", speaker_display="A script", principal_id="user/script",
+        authority_tier="paired", interaction="non-interactive")
+    asyncio.run(handle_compare_retry(ws, {
+        "action": "compare_retry", "session_id": h.session_id, "message_id": first, "column": 1}))
+    again = ws.frames[-1]["data"]
+    assert again["ok"], again
+    _ended(h, first)
+    asked = h.sessions.transcript_rows(h.session_id, [again["message_id"]])[0]
+    assert (asked["speaker_kind"], asked["authority_tier"], asked["principal_id"]) == ("api_key", "paired", "user/script")
+
+
 def test_one_or_all_are_stopped(chat):
     h = chat
     h.answers.held.update({"one", "two", "three"})
@@ -221,6 +240,23 @@ def test_the_models_are_offered_again_but_not_from_a_private_chat(chat):
     assert [c.model for c in chat.kept[0].columns] == ["p/one", "p/two"]
     chat.kept.clear()
     chat.sessions.update_session(chat.session_id, private=True)
+    _ended(chat, _asked(chat, "p/one", "p/two"))
+    assert chat.kept == []
+
+
+def test_the_models_a_limited_caller_compares_are_not_offered_to_the_owner(chat, monkeypatch):
+    from tests.support.owner_client import OWNER_SCOPE
+
+    key = {**OWNER_SCOPE["state"]["authority"], "speaker_kind": "api_key", "principal_id": "user/script",
+           "authority_tier": "paired", "interaction": "non-interactive"}
+    new = _real._WebSocket
+
+    def of_a_key():
+        ws = new()
+        ws.scope = {"state": {"authority": key}}
+        return ws
+
+    monkeypatch.setattr(_real, "_WebSocket", of_a_key)
     _ended(chat, _asked(chat, "p/one", "p/two"))
     assert chat.kept == []
 

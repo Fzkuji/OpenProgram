@@ -8,7 +8,7 @@ own listeners, and Same Wi-Fi (``lan_listener.py``), are not involved.
 
 :func:`apply` brings them in line with the links there are. While there is one,
 a task looks every quarter of a minute whether this computer joined another
-network, and ends a link when its time is over. Import this module off the
+network, and ends a link when its time is over or its conversation is gone. Import this module off the
 event loop: nothing else needs it while there is no link.
 """
 from __future__ import annotations
@@ -54,8 +54,6 @@ class _State:
     follower: asyncio.Task | None = None
     #: The network and the ways the listeners were last brought in line with.
     seen: tuple[object, ...] = ()
-    #: Whether links to conversations deleted while no Worker ran have been ended.
-    swept: bool = False
     #: Why a way that is wanted has no listener: ``port_taken``.
     problem: str = ""
 
@@ -157,9 +155,7 @@ async def apply(worker_port: int = 0) -> None:
     state = _here()
     async with state.lock:
         state.worker_port = worker_port or state.worker_port
-        if not state.swept:
-            state.swept = True
-            await asyncio.to_thread(_end_deleted)
+        await asyncio.to_thread(_end_deleted)
         links = await asyncio.to_thread(_links) if records.any_kept() else []
         wanted: dict[str, str] = {}
         if links:
@@ -224,7 +220,8 @@ def _look(links: list[records.Share]) -> tuple[object, ...]:
 
 
 def _end_deleted() -> None:
-    """End the links to conversations that were deleted while no Worker ran."""
+    """End the links to conversations that were deleted without a word to this Worker: while none ran, by the
+    command line, or with a whole workspace."""
     if records.any_kept():
         from openprogram.interfaces.server.server import _session_deleted
 
@@ -246,6 +243,7 @@ async def _follow(state: _State) -> None:
 
 async def _followed(state: _State) -> float | None:
     """One look; how long until the next, or ``None`` when there is no link any more."""
+    await asyncio.to_thread(_end_deleted)
     links = await asyncio.to_thread(records.active)
     if not links:
         await apply()

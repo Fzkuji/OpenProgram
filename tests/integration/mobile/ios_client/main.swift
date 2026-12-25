@@ -21,6 +21,9 @@ var touched: Set<String> = []
 /// How often Telegram was told to read the tabs over the projects again.
 var tabsAgain = 0
 
+/// What the person is asked about their devices.
+var question: DeviceQuestion?
+
 func say(_ event: [String: Any]) {
     let data = try! JSONSerialization.data(withJSONObject: event, options: .sortedKeys)
     FileHandle.standardOutput.write(data + Data("\n".utf8))
@@ -116,7 +119,7 @@ func change(_ command: [String: Any]) {
     case "pair":
         _ = list.pair(Computer(id: id, name: command["name"] as? String ?? id, addresses: command["addresses"] as! [String], host: host))
     case "learn":
-        changed = list.learn(id, host: host, name: nil, system: nil, version: "1")
+        changed = list.learn(id, host: host, name: nil, system: nil, version: "1", key: command["key"] as? String)
     case "link":
         changed = list.link(through: id, (command["machines"] as! [[String: String]]).map {
             ComputerList.Machine(id: $0["id"]!, name: $0["name"]!, host: $0["host"], system: nil)
@@ -360,6 +363,13 @@ func run(_ command: [String: Any]) {
         world.stop(chat!)
     case "answer":
         world.answerWait(chat!.waits.first { $0.id == command["wait"] as? String }!, in: chat!, answer: command["answer"]!, summary: "Approved")
+    case "plain":
+        say(["event": "plain", "plain": ComputerReach.isPlain(command["address"] as! String)])
+    case "decide":
+        // What the person says about the files of the folder that were shown last.
+        FolderTrustAlert.answer!(command["body"] as! [String: Any]) { next in
+            say(["event": "decided", "state": next?["state"] ?? "", "files": (next?["pending"] as? [Any])?.count ?? -1])
+        }
     case "press":
         // A button under a message of the chat, by its title.
         let title = command["button"] as! String
@@ -435,10 +445,41 @@ func run(_ command: [String: Any]) {
             let list = ComputerStore.shared.list.computers
             queue.async {
                 say(["event": "computers", "states": catalogue.worlds.map { catalogue.state(of: $0) }, "computers": list.map { computer in
-                    ["id": computer.id, "name": computer.name, "host": computer.host ?? "", "linked": computer.isLinked, "passages": computer.passages.count] as [String: Any]
+                    ["id": computer.id, "name": computer.name, "host": computer.host ?? "", "linked": computer.isLinked, "passages": computer.passages.count,
+                     "key": computer.key ?? "", "mine": computer.mine.map { $0 as Any } ?? NSNull(), "addresses": computer.addresses] as [String: Any]
                 }])
             }
         }
+    case "signatures":
+        // What is signed, and whose signature counts, in the fixture the computers are tested with too.
+        let given = try! JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: command["file"] as! String))) as! [String: Any]
+        let all = (given["signatures"] as! [[String: Any]]) + (given["refused"] as! [[String: Any]])
+        let own = DeviceKey.key!
+        say(["event": "signatures", "key": own,
+             "bytes": all.map { DeviceKey.bytes($0["purpose"] as! String, $0["fields"] as! [String]).map(DeviceCredential.text) ?? "" },
+             "right": all.map { DeviceKey.check($0["key"] as! String, $0["sig"] as! String, $0["purpose"] as! String, $0["fields"] as! [String]) },
+             "own": DeviceKey.check(own, DeviceKey.sign("hello", "a", "b")!, "hello", ["a", "b"]),
+             "numbers": (given["envelopes"] as! [[String: Any]]).map { DeviceEnvelope($0["envelope"])!.number },
+             "cards": (given["envelopes"] as! [[String: Any]]).map { DeviceCard(DeviceEnvelope($0["envelope"])!).map { [$0.key, $0.name] + $0.ways } ?? [] }])
+    case "paired":
+        // The person scanned the computer's code.
+        catalogue.devices.paired(command["id"] as! String)
+    case "devices":
+        // The Devices screen, beside the computers of the phone.
+        say(["event": "devices", "names": TelegramGlance.devices.values.sorted(), "others": catalogue.devices.others.map { [$0.device.name, $0.state, $0.note] },
+             "notes": catalogue.worlds.reduce(into: [String: String]()) { $0[$1.computer.id] = catalogue.devices.note(of: $1) }])
+    case "say":
+        let choice = question!.choices.first(where: { $0.title == command["choice"] as? String })!
+        question = nil
+        choice.run()
+    case "remove device":
+        // As the Devices screen does (TelegramComputers.swift).
+        let hash = TelegramGlance.devices.first(where: { $0.value == command["name"] as? String })!.key
+        let key = catalogue.devices.key(of: hash)!
+        catalogue.devices.remove(key, lost: command["lost"] as? Bool ?? false)
+        DispatchQueue.main.async { ComputerStore.shared.forget(key: key) }
+    case "leave":
+        say(["event": "left", "told": catalogue.devices.leave()])
     case "withdraw":
         world.withdraw(command["random"] as! Int64)
     case "reached":
@@ -587,6 +628,10 @@ if let given = ProcessInfo.processInfo.environment["RETRY_SECONDS"] {
 if let given = ProcessInfo.processInfo.environment["WAIT_LIMIT_SECONDS"].flatMap(Double.init) {
     TelegramWorld.waitLimit = given
 }
+if let given = ProcessInfo.processInfo.environment["JOIN_SECONDS"] {
+    MyDevices.pauses = given.split(separator: ",").map { Double($0)! }
+    MyDevices.secondTry = MyDevices.pauses[0]
+}
 // Every address here is of this machine: by its name it stands for a remote one.
 ComputerReach.localhostIsRemote = true
 TelegramKept.delay = 0.1
@@ -594,6 +639,10 @@ server.registerLive()
 server.registerArrangement()
 server.registerSearch()
 server.registerWaits()
+catalogue.asks = { asked in
+    question = asked
+    say(["event": "asked", "text": asked.text, "choices": asked.choices.map(\.title), "guarded": asked.choices.filter(\.isGuarded).map(\.title)])
+}
 catalogue.forgotten = { say(["event": "forgotten", "files": $0.sorted()]) }
 let sync = catalogue.touched
 catalogue.touched = {
@@ -640,7 +689,10 @@ DispatchQueue.global().async {
         let command = try! JSONSerialization.jsonObject(with: Data(line.utf8)) as! [String: Any]
         queue.async { run(command) }
     }
-    // The test is over, however it ended.
-    exit(0)
+    // The person leaves the app, and iOS ends it; or the test is over, however it ended.
+    queue.async {
+        catalogue.rest()
+        exit(0)
+    }
 }
 dispatchMain()

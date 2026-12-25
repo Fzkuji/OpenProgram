@@ -4,13 +4,14 @@
  * and keeps the App's tray menu in step. Mounted once by the app
  * (components/app-core.tsx), in the desktop's window and in the phone's.
  */
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { desktopBridge } from "@/lib/desktop/bridge/bridge-api";
 import { registerShortcut } from "@/lib/keybindings/registry";
 import { onChanged } from "@/lib/net/ws/change-bus";
-import { revalidateSettings, useSettingsData } from "@/lib/prefs/settings-cache";
+import { followSettings, revalidateSettings, useSettingsData } from "@/lib/prefs/settings-cache";
+import { INTERFACE_URL } from "./keys";
 import { setPersonalNames, startPersonalCover } from "./personal-cover";
-import { INTERFACE_URL, toggleHidePersonal, toggleSimpleView } from "./save";
+import { toggleHidePersonal, toggleSimpleView } from "./save";
 import {
   acceptSaved,
   followOtherWindows,
@@ -30,8 +31,9 @@ export interface InterfaceAnswer {
   offer?: boolean;
 }
 
-export function useInterfaceSync(): void {
-  const answer = useSettingsData<InterfaceAnswer>(INTERFACE_URL);
+/** Whether to ask which view fits; it stays so once it was. */
+export function useInterfaceSync(): boolean {
+  const [offered, setOffered] = useState(false);
   const hidePersonal = useHidePersonal();
   const simple = useSimpleView();
   const names = useSettingsData<{ names?: string[] }>(hidePersonal ? PERSONAL_NAMES_URL : null);
@@ -44,11 +46,12 @@ export function useInterfaceSync(): void {
     return () => { stopCover(); stopFollowing(); };
   }, []);
 
-  useEffect(() => {
-    if (!answer?.settings) return;
-    const value = (key: string) => answer.settings?.find((row) => row.key === key)?.value;
+  useEffect(() => followSettings<InterfaceAnswer>(INTERFACE_URL, ({ settings, offer }) => {
+    if (offer) setOffered(true);
+    if (!settings) return;
+    const value = (key: string) => settings.find((row) => row.key === key)?.value;
     acceptSaved({ simple: value(VIEW_SETTING) === "simple", hidePersonal: value(HIDE_SETTING) === true });
-  }, [answer]);
+  }), []);
 
   useEffect(() => {
     if (hidePersonal && names?.names) setPersonalNames(names.names);
@@ -79,4 +82,6 @@ export function useInterfaceSync(): void {
     if (name === "simple") void toggleSimpleView();
     if (name === "hidePersonal") void toggleHidePersonal();
   }), []);
+
+  return offered;
 }

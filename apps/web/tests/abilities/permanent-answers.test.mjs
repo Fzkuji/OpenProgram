@@ -64,6 +64,10 @@ test("an answer forgotten while it is read is asked for again, and only the new 
   assert.equal(lastKept("/api/t"), "new");
 });
 
+test("a read is called without arguments, so its own defaults hold", async () => {
+  assert.equal(await readKept("/api/t", async (source = "own") => source), "own");
+});
+
 test("retrySoon schedules nothing for a permanent answer", async () => {
   let runs = 0;
   await quietly(() => retrySoon("store", () => { runs += 1; }, httpError(400)));

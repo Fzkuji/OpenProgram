@@ -7,26 +7,16 @@ import { presentTool } from "@/components/chat/messages/execution/tool-presentat
 import { waitWords } from "@/lib/chat/transcript/model/call-state";
 import { type ConversationWork, type Routine, type RoutineRun, type TaskRunOutcome, type TaskRunSummary } from "@/lib/chat/conversation-work";
 import { outcomeLabel } from "@/components/agents/always-on-labels";
-import { eventWords } from "@/components/scheduler/event-task-model";
+import { eventWords } from "@/components/scheduler/event-words";
 import type { ProgressLook } from "./program-progress";
-import { whenChanges } from "@/lib/clock/use-now";
 import { formatElapsed } from "@/lib/format-utils/elapsed";
 import { dateText, daysSince, dayText, type Text } from "@/lib/i18n/format";
+import { duration } from "./duration";
 import type { Tone } from "./running-rows";
 
+export * from "./duration";
+
 export const LIVE = ["queued", "running", "pausing", "cancelling"];
-
-/** When `duration` of a running time next reads differently. */
-export const DURATION_CADENCE = whenChanges(elapsed => duration(elapsed / 1000, en => en));
-
-export function duration(seconds: number, text: Text): string {
-  const s = Math.max(0, Math.round(seconds));
-  if (s < 60) return text(`${s} s`, `${s} 秒`);
-  const m = Math.round(s / 60);
-  if (m < 60) return text(`${m} min`, `${m} 分钟`);
-  const h = Math.floor(m / 60), rest = m % 60;
-  return rest ? text(`${h} h ${rest} min`, `${h} 小时 ${rest} 分`) : text(`${h} h`, `${h} 小时`);
-}
 
 /** On a row: the time of day for today, the day before that. */
 export function when(seconds: number, text: Text): string {

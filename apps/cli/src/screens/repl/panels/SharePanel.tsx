@@ -121,9 +121,9 @@ function Links({ data, say, close, reload, makeNew, change }: {
 function PasswordInput({ say, onSubmit, onCancel }: { say: PanelProps['say']; onSubmit: (value: string) => void; onCancel: () => void }) {
   return (
     <LineInput
-      label={tr("Password for the link", '链接的密码')} hint={tr("At least 4 characters. Empty means none.", '至少 4 个字符。留空表示不设密码。')} mask
+      label={tr("Password for the link", '链接的密码')} hint={tr("At least 6 characters. Empty means none.", '至少 6 个字符。留空表示不设密码。')} mask
       onSubmit={(value) => {
-        if (value && value.length < 4) say(tr('The password needs at least 4 characters.', '密码至少需要 4 个字符。'));
+        if (value && value.length < 6) say(tr('The password needs at least 6 characters.', '密码至少需要 6 个字符。'));
         else onSubmit(value);
       }}
       onCancel={onCancel}

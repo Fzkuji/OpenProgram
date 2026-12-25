@@ -20,6 +20,8 @@ _KINDS = {"settings": ("Settings", "设置"), "skills": ("Skills", "技能"), "c
 _NOTICES = {
     "keys_off": ("{name} does not give out its keys. Allow it there: openprogram config set own_computers.give_keys true",
                  "{name} 未允许复制密钥。请在那台电脑上允许：openprogram config set own_computers.give_keys true"),
+    "not_mine_there": ("Keys are left out: this computer is not among your devices on {name}. Say there in Settings > Devices that it is yours.",
+                       "不包含密钥：在 {name} 上，这台电脑不在你的设备中。请在那台电脑的“设置 > 设备”中确认它是你的。"),
     "not_encrypted": ("Keys are left out: {name} is reached without encryption.", "不包含密钥：与 {name} 的连接没有加密。"),
     "unreadable_here": ("{kind}: the file on this computer is damaged, so nothing of it is changed on either one.",
                         "{kind}：这台电脑上的文件已损坏，因此两台电脑上都不改动它。"),
@@ -64,7 +66,7 @@ class _Here:
     """No worker runs: this process does it."""
 
     def ask(self, method: str, path: str = "", body: Any = None) -> dict[str, Any]:
-        from openprogram.operations.own_computers import moves, sharing
+        from openprogram.operations.own_computers import computer, moves, sharing
         from openprogram.operations.own_computers.computer import Away
         from openprogram.operations.own_computers.conversation import NoSuchConversation
         from openprogram.operations.own_computers.departures import CannotGo
@@ -96,7 +98,7 @@ class _Here:
                 conversation.fields(body["session_id"])
                 departures.go_on_here(body["session_id"])
                 return {"session_id": body["session_id"]}
-            return {"computers": sharing.overview(), "runs": sharing.history(), "moves": moves.recent()}
+            return {"computers": sharing.overview(), "not_asked": computer.not_asked(), "runs": sharing.history(), "moves": moves.recent()}
         except (Away, CannotGo, NotPlaced) as exc:
             chinese = in_chinese(getattr(exc, "reason", "") or exc.code, getattr(exc, "name", ""))
             raise _Refused(tr(exc.message, chinese or exc.message)) from exc
@@ -118,11 +120,20 @@ def _service() -> Any:
     return _Here() if endpoint is None else _Worker(endpoint)
 
 
+def _whose(computers: list[dict[str, str]]) -> str:
+    names = tr(" and ", "、").join(computer["name"] for computer in computers)
+    return tr(f"nobody has said yet whether {names} {'is' if len(computers) == 1 else 'are'} yours; answer that in Settings > Devices, "
+              "or pair again if nothing is asked there",
+              f"尚未确认 {names} 是不是你的；请在“设置 > 设备”中回答，如果那里没有提问，请重新配对")
+
+
 def _computer(state: dict[str, Any], named: str | None) -> dict[str, Any]:
     computers = state["computers"]
     if not computers:
-        raise _Refused(tr("no other computer is paired; pair one in Settings > Devices",
-                          "还没有配对其他电脑；请在“设置 > 设备”中配对"))
+        if state["not_asked"]:
+            raise _Refused(_whose(state["not_asked"]))
+        raise _Refused(tr("no other computer of yours is paired; pair one in Settings > Devices",
+                          "还没有配对你的其他电脑；请在“设置 > 设备”中配对"))
     names = tr(", ", "、").join(computer["name"] for computer in computers)
     if named is None:
         if len(computers) == 1:
@@ -169,8 +180,12 @@ def _list(service: Any, args: Any) -> int:
     if args.json:
         emit_json(state)
         return 0
-    if not state["computers"]:
-        print(tr("No other computer is paired. Pair one in Settings > Devices.", "还没有配对其他电脑。请在“设置 > 设备”中配对。"))
+    if state["not_asked"]:
+        said = _whose(state["not_asked"])
+        print(tr(f"{said[0].upper()}{said[1:]}.", f"{said}。"))
+    elif not state["computers"]:
+        print(tr("No other computer of yours is paired. Pair one in Settings > Devices.",
+                 "还没有配对你的其他电脑。请在“设置 > 设备”中配对。"))
     for computer in state["computers"]:
         last = computer["last"] or {}
         checked = _ago(last.get("worked_at"))
@@ -311,7 +326,7 @@ def _choice(args: Any, plan: dict[str, Any]) -> dict[str, Any]:
 def _where(choice: dict[str, Any]) -> str:
     path = choice.get("path")
     return {"forward": tr(f"into the project at {path}", f"放入 {path} 的项目"),
-            "worktree": tr(f"in a worktree beside {path}", f"放在 {path} 旁的工作树中"),
+            "worktree": tr(f"in a worktree beside {path}", f"放在 {path} 旁的 worktree 中"),
             "new": tr(f"in the new folder {path}", f"放入新文件夹 {path}"),
             "none": tr("the conversation alone", "仅移动对话")}[choice["how"]]
 

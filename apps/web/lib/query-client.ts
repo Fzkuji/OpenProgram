@@ -25,6 +25,11 @@ export const SETTINGS_READ = "settings-read";
 /** The first part of the key of a read `lib/abilities/kept-read.ts` keeps. */
 export const KEPT_READ = "kept-read";
 
+const CHAT_FOLDER: QueryKey = ["chat-folder"];
+
+/** What this window tells itself when a chat's folder may hold other files. */
+const FOLDER_EVENTS = ["project-changed", "op:git-changed"] as const;
+
 /** Which cached answers each Worker topic makes old, by key prefix. */
 export const QUERY_TOPICS: Readonly<Record<string, readonly QueryKey[]>> = {
   // config.json: enabled models, providers, Agents' defaults.
@@ -37,6 +42,11 @@ export const QUERY_TOPICS: Readonly<Record<string, readonly QueryKey[]>> = {
   applications: [["applications"]],
   // Reports waiting for the user (lib/agents/pending-inbox.ts).
   inbox: [["always-on-pending"], ["project-board"]],
+  // What a chat's folder and conversation bring (lib/projects/chat-folder.ts).
+  project_commands: [CHAT_FOLDER],
+  folder_trust: [CHAT_FOLDER],
+  web_preview: [CHAT_FOLDER],
+  hidden_secrets: [CHAT_FOLDER],
   // A task of a project's board (lib/projects/project-board.ts); a question of its agent comes with `inbox`.
   project_board: [["project-board"]],
 };
@@ -68,8 +78,8 @@ export function answerIsCurrent(queryKey: QueryKey): boolean {
   return state?.status === "success" && !state.isInvalidated;
 }
 
-/** A hidden window reads its Settings again once it shows. */
-const waitsToShow = (query: Query) => query.queryKey[0] === SETTINGS_READ
+/** A hidden window reads its Settings and its chat's folder again once it shows. */
+const waitsToShow = (query: Query) => (query.queryKey[0] === SETTINGS_READ || query.queryKey[0] === CHAT_FOLDER[0])
   && typeof document !== "undefined" && document.visibilityState === "hidden";
 
 function hasPrefix(queryKey: QueryKey, prefix: QueryKey): boolean {
@@ -96,7 +106,9 @@ export function followQueryTopics(client: QueryClient): () => void {
   };
   const onShown = () => {
     if (document.visibilityState === "hidden") return;
-    void client.refetchQueries({ queryKey: [SETTINGS_READ], type: "active", predicate: (query) => query.state.isInvalidated });
+    for (const queryKey of [[SETTINGS_READ], CHAT_FOLDER]) {
+      void client.refetchQueries({ queryKey, type: "active", predicate: (query) => query.state.isInvalidated });
+    }
   };
   const invalidate = (keys: readonly QueryKey[] | "all") => {
     if (due === null) queueMicrotask(flush);
@@ -113,6 +125,11 @@ export function followQueryTopics(client: QueryClient): () => void {
   if (typeof document !== "undefined") {
     document.addEventListener("visibilitychange", onShown);
     offs.push(() => document.removeEventListener("visibilitychange", onShown));
+  }
+  if (typeof window !== "undefined") {
+    const onFolder = () => invalidate([CHAT_FOLDER]);
+    for (const name of FOLDER_EVENTS) window.addEventListener(name, onFolder);
+    offs.push(() => { for (const name of FOLDER_EVENTS) window.removeEventListener(name, onFolder); });
   }
   return () => { for (const off of offs) off(); };
 }

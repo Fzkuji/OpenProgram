@@ -46,11 +46,12 @@ export function RoutinesList({ query = "", importing, onImport }: {
   const toggleSkill = useSkills((state) => state.toggleSkill);
   const [open, setOpen] = useState<Open>(null);
   useEffect(() => { void fetch(); }, [fetch, changes]);
-  useEffect(() => {
-    if (!asked) return;
-    if (asked.slug) setOpen({ kind: "edit", slug: asked.slug });
-    setAsked(null);
-  }, [asked, setAsked]);
+  const [followed, setFollowed] = useState<typeof asked>(null);
+  if (followed !== asked) {
+    setFollowed(asked);
+    if (asked?.slug) setOpen({ kind: "edit", slug: asked.slug });
+  }
+  useEffect(() => { if (asked) setAsked(null); }, [asked, setAsked]);
 
   const words = query.trim().toLowerCase();
   const shown = useMemo(() => routines.filter((routine) =>

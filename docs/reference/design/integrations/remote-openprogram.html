@@ -95,10 +95,96 @@
 <tr><th scope="row"><code translate="no">id</code></th><td>This OpenProgram: one profile on one computer. Made from the profile's installation id and <code translate="no">machine</code>, so it is the same after a restart, an update, a new address and a new pairing. A data folder copied to another computer gives another id there</td></tr>
 <tr><th scope="row"><code translate="no">machine</code></th><td>The computer: a SHA-256 of the identifier its operating system gives it. The stable and the development OpenProgram on one Mac have one <code translate="no">machine</code> and two ids. Empty when the system gives none</td></tr>
 <tr><th scope="row"><code translate="no">name</code>, <code translate="no">system</code></th><td>What a list shows; the profile's name follows the computer's when it is not the default profile</td></tr>
+<tr><th scope="row"><code translate="no">profile</code></th><td>The profile's name, empty for the default one. An older Worker leaves it out</td></tr>
 </tbody>
 </table>
 <p>Reading it starts no process and never opens the operating system's credential store, so it does not use the mesh identity. The system's own identifier never leaves the computer.</p>
-<p>B keeps A's id as <code translate="no">host_id</code> in the machine's entry. Pairing again finds the entry by it at whatever address, and an entry known to be another OpenProgram is not taken because its old address matches. Without an id, an older Worker's, the address decides.</p>
+<p>One computer is one entry in B's machine list and one line in A's Settings → Devices, however often the two are paired. The development version is a computer of its own. An equal name or address never makes two entries one.</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Case</th><th scope="col">What happens</th></tr></thead>
+<tbody>
+<tr><th scope="row">Pairing again</th><td>B keeps A's id as <code translate="no">host_id</code> and finds the entry by it at whatever address, else by the address when the entry has no id. An id is only said and an address changes hands, so A must also <a href="../ui/remote-web-access.html#device-challenge">prove</a> that it gave the entry's credential. Only a Worker that names no id cannot; there the address decides. The entry keeps its id and name and takes the new credential, and B ends the old one on A. If A does not do that at once, or a copy of the old credential (a model provider's key) could not be renewed, B tries again at its next connection</td></tr>
+<tr><th scope="row">Who B is</th><td>B tells a Worker that names the <code translate="no">my_devices</code> capability its own identity once per connection. A keeps that id with <a href="../ui/remote-web-access.html#paired-devices">B's pairing</a></td></tr>
+<tr><th scope="row">Two entries of one A</th><td>Entries that an older version made are merged when A connects, if A proves that it gave the credentials of both and both have the same <code translate="no">host_id</code> and profile, or one has no id and they share an address. A Worker that names no id is asked for its list of credentials instead; an entry no longer in it is A's when both have the same <code translate="no">ts.net</code> name. The older entry stays; the id of the other goes on naming it in projects, conversations, addresses and permission rules</td></tr>
+<tr><th scope="row">A lost its data</th><td>It is another OpenProgram on the same <code translate="no">machine</code> and profile. B adds it and asks whether to replace the old entry (<code translate="no">merge_machines</code>); two user accounts on one computer look the same. B also asks when an entry without an id may be the computer just added</td></tr>
+<tr><th scope="row">B's data folder is a copy</th><td>It holds the credential of the computer it was copied from. B notes with each credential the computer and profile it was given to (<code translate="no">holder</code>) and never ends one that was given to another. A says so too, B's list shows it, and pairing again gives B a credential of its own. A folder copied from a version without that note is known only once A has said so</td></tr>
+<tr><th scope="row">Removing A</th><td>A computer of <a href="#my-devices">my devices</a> is removed from all of them. Otherwise B ends its own entry on A first; that A no longer accepts the credential counts as ended. When A is not found, A is removed all the same and B says that A may still list it (<code translate="no">still_listed</code>). Model providers at A's addresses stop too, and get the new credential when A is added again. The development version does not copy such credentials and needs its own pairing</td></tr>
+<tr><th scope="row">Sending the credential</th><td>B first has the address <a href="../ui/remote-web-access.html#device-challenge">prove</a> that it is A (<code translate="no">host/machines/proof.py</code>). An address that does not is skipped, unless A has never proved itself, as 1.16.0 cannot. A computer whose key is known is asked with the address, so one that sits there and passes the question on is found out</td></tr>
+</tbody>
+</table>
+
+<h2 id="my-devices">My devices</h2>
+<p>Pairing a device with one of a person's own computers connects it with all: every computer and phone of the list then opens every computer of it, also one it never met. Each computer keeps the list itself and hands it on; there is no server for it and no account.</p>
+<p><ol class="flow">
+  <li><strong>Pair</strong><small>B's code is used on A, as always; the credentials are exchanged</small></li>
+  <li><strong>Prove</strong><small>Each proves its key over that connection</small></li>
+  <li><strong>Add</strong><small>The computer that has a list adds the other, which takes the list over</small></li>
+  <li><strong>Hand on</strong><small>The list goes over every connection of the list</small></li>
+  <li class="flow-end"><strong>Join</strong><small>A gets a credential from C, at an address on C's card; B may be off</small></li>
+</ol>
+</p>
+<p><table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Part</th><th scope="col">Rule</th></tr></thead>
+<tbody>
+<tr><th scope="row">Key</th><td>Every OpenProgram has an Ed25519 key of its own, in <code translate="no">web/device-key.json</code>, on the iPhone in its Keychain. The key is the device in the list: an id, a name, an address, a hardware id or an account decides nothing. A browser has none. One found on another computer (a copied data folder, a repair) is put aside and replaced, and the person is asked which it was. A computer that leaves the list gets a new key and a new owner token, so a copy of its files is of no use once it is paired again. All that is left of the old key is its signature that it was given up, which <code translate="no">/api/auth/hello</code> shows, and whoever is in a list with both keys removes the old one</td></tr>
+<tr><th scope="row">Fact</th><td>The list is made of two kinds of facts, <code translate="no">add</code> and <code translate="no">remove</code>, each signed by the computer that wrote it (<code translate="no">host/my_devices/facts.py</code>). <code translate="no">on</code> is that computer, <code translate="no">by</code> the device that asked for it. Facts are kept and passed on byte for byte, unknown ones too. A phone signs none: it keeps the list unread and hands it on</td></tr>
+<tr><th scope="row">Card</th><td>What a device says of itself, signed by itself: <code translate="no">{key, rev, label, kind, name, system, profile, owner, ways}</code>. <code translate="no">ways</code> are its <a href="#ways-in">addresses</a>, and the card with the higher <code translate="no">rev</code> counts. A changed address is a new card, which goes to every paired device with a proved key, also one outside the list. A device whose <code translate="no">owner</code> is filled is somebody else's and is never added</td></tr>
+<tr><th scope="row">File</th><td><code translate="no">web/my-devices.json</code>: the facts, which of them count here, the cards, the open questions and the news. It holds no secret. The folder <code translate="no">web</code> is in no backup</td></tr>
+<tr><th scope="row">Credential</th><td>The list says who belongs together. What opens a computer is still one <a href="../ui/remote-web-access.html#paired-devices">device credential</a> for each pair, which can be ended singly</td></tr>
+</tbody>
+</table>
+</p>
+<p><h3 id="my-devices-rule">Who is in</h3>
+</p>
+<p>Computers merge their facts. Each judges a fact once, when it hears it, by who is in at that moment (<code translate="no">host/my_devices/rules.py</code>), and what counts goes on counting:</p>
+<p><table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Fact</th><th scope="col">Judgement</th></tr></thead>
+<tbody>
+<tr><th scope="row">Made by devices that are in</th><td>Counts</td></tr>
+<tr><th scope="row">Made by a removed device, known to the one that removed it</th><td>Counts: the devices it had added stay</td></tr>
+<tr><th scope="row">Made by a removed device, not known then</th><td>A question to the person. After a removal with “I lost it” the device is kept out without a question and the page says so</td></tr>
+<tr><th scope="row">Made by a device nobody has introduced</th><td>Waits until somebody does</td></tr>
+<tr><th scope="row">Removes this computer</th><td>Nothing is erased here. The page says who removed it, with OK (forget the others) and “That was not me: start again from this computer”</td></tr>
+</tbody>
+</table>
+</p>
+<p>A removal names the additions it ends. It therefore touches one device only, and a device that is added again is in. One computer writes at most 200 facts and a list holds 2,000; the last fifth of each is for removals.</p>
+<p><h3 id="my-devices-join">Joining and leaving</h3>
+</p>
+<p><table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Case</th><th scope="col">What happens</th></tr></thead>
+<tbody>
+<tr><th scope="row">One of the two has other devices</th><td>The other one joins them. Which side showed the code makes no difference</td></tr>
+<tr><th scope="row">Both have other devices</th><td>One question, at the computer that used the code or on the phone: connect all, or only these two</td></tr>
+<tr><th scope="row">A phone between two computers that never met</th><td>A phone cannot sign, so it asks a computer of its list to add the new one and carries the answer there. When none is reached, it does so at the next contact</td></tr>
+<tr><th scope="row">A computer never met</th><td><code translate="no">POST /api/auth/hello</code>, then <code translate="no">/api/auth/join</code>, at an address on its card, https before http (<a href="../ui/remote-web-access.html#join">Joining without a code</a>). Tried again after 10 minutes, then every hour, and at once when a card changes</td></tr>
+<tr><th scope="row">Which computers are the person's</th><td>One answer for everything: <code translate="no">mine</code> of the machine, and of the device on the other side. Joining the list sets it, and so does the answer to the question. The <a href="own-computers.html#who">same setup and moved conversations</a> go by it too: only a computer with <code translate="no">mine</code> true is offered, and only such a one is given keys</td></tr>
+<tr><th scope="row">Only this computer</th><td>A code made that way gives a pairing outside the list. The others are not told of the device and do not open to it; it can read their names here. Neither a code it makes nor a computer it adds here gives more. Pasting a link and scanning a code say what they give, too</td></tr>
+<tr><th scope="row">Nobody has said yet whose it is</th><td>Each side asks. When one has said yes and the other holds no credential of it, the page there says to say yes on the other as well</td></tr>
+<tr><th scope="row">A computer whose data was lost</th><td>It has a new key and comes in beside its old entry. Every computer that sees one hardware id and profile twice asks once whether the new one replaces the old. Yes removes the old key from the list; the entry in the list of machines keeps its id. Two user accounts on one computer look the same, so both can stay</td></tr>
+<tr><th scope="row">Removed</th><td>At a computer, in the iPhone app or with <code translate="no">openprogram web devices revoke</code>, it is removed from all: every computer ends its credentials and connections when it hears of it, and what was let in with its codes, one after the other, unless that is in the list itself. The page names those that have not confirmed it yet, until the person closes the notice; the computers tell each other who has. Only the owner at a computer, or a device of the list, may do it: another paired device can neither delete such a computer's entry nor merge it away. Switching a computer off in the list is for this computer only</td></tr>
+<tr><th scope="row">Start again from this computer</th><td>A new list with this computer alone. Every credential it gave ends, browsers and the owner token included, and the page lists the devices to pair again. The page that asked is given the new token; every other one ends five seconds later and is opened anew. Several Workers on one data folder keep their token, as each has read it at its start. A pairing that is only this computer's goes on, without a key. It always works at the computer itself, so there is no recovery code</td></tr>
+<tr><th scope="row">A paired browser</th><td>Sees the list and may not change it</td></tr>
+<tr><th scope="row">A phone not seen for 30 days</th><td>No computer gives it a credential until it is paired again. Computers do not expire</td></tr>
+<tr><th scope="row">Development version</th><td>Keeps no list and is in none; it is paired one to one, and does not name <code translate="no">device_keys</code></td></tr>
+</tbody>
+</table>
+</p>
+<p><h3 id="my-devices-older">Computers with an older version</h3>
+</p>
+<p>A device proves its key only to one that names the <code translate="no">device_keys</code> capability. Any other gets the messages it always got and stays paired one to one; the page says that it joins once it is updated.</p>
+<p>Pairings from before the list are asked about once: “Are these yours?”, with the iPhone app and the computers paired in both directions ticked. A computer that was paired with a newer one joins by itself when it is updated.</p>
+<p><h3 id="my-devices-limits">Limits</h3>
+</p>
+<p><ul>
+<li><strong>Full access:</strong> everything in the list can run commands on every computer of it. Whoever controls one computer has its key and credentials. The answer is to remove it, or to start again.</li>
+<li><strong>A computer that is off</strong> still lets a removed device in, until it has heard of the removal.</li>
+<li><strong>A stolen device</strong> can sign removals until it is removed itself. A computer that hears those first drops the devices they name, and these are paired again.</li>
+<li><strong>Same Wi-Fi is plain http:</strong> joining sends a credential there, as pairing does. Https addresses are tried first.</li>
+<li><strong>Away from home without Tailscale</strong> a computer needs an own https address.</li>
+<li><strong>Put back to an older version,</strong> a computer opens the others, but they do not open it: the older version has no key to prove. It is updated again or paired again.</li>
+</ul>
+</p>
 
 <h2 id="passage">The address of A through B</h2>
 <p>A client that shows several computers itself, the phone app, keeps one connection to each. A, when only B reaches it, has the address <code translate="no">&lt;B&gt;/via/&lt;machine&gt;</code>, <code translate="no">&lt;machine&gt;</code> being A's id in B's machine list. What follows goes to A as if the client had asked there: <code translate="no">/via/&lt;machine&gt;/ws</code> is A's WebSocket, <code translate="no">/via/&lt;machine&gt;/files/raw</code> its files (<code translate="no">remote_machines/passage.py</code>).</p>
@@ -163,9 +249,9 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Where</th><th scope="col">Does</th></tr></thead>
 <tbody>
-<tr><th scope="row">Settings → Devices, on A</th><td>Under <strong>Add device</strong> choose <em>Phone or tablet</em> or <em>Another computer → Let it use this one</em>. Phone cameras open only the first URL. An active, permitted Anywhere HTTPS address comes first, with Same Wi-Fi retained in the link. The single-use code refreshes after ten minutes. Rename or revoke paired phones in the device list.</td></tr>
+<tr><th scope="row">Settings → Devices, on A</th><td>Under <strong>Add device</strong> choose <em>Phone or tablet</em> or <em>Another computer → Share this computer</em>. Phone cameras open only the first URL. An active, permitted Anywhere HTTPS address comes first, with Same Wi-Fi retained in the link. The single-use code refreshes after ten minutes. Rename or remove a device in the list. The code says what it gives; <strong>Connect only this computer</strong> below it makes one that stays outside <a href="#my-devices">my devices</a>.</td></tr>
 <tr><th scope="row">Settings → Devices → This computer, on A</th><td><strong>Let paired devices operate this computer</strong>: off by default; on, a paired computer's conversations may operate A with <code translate="no">computer_use</code></td></tr>
-<tr><th scope="row">Settings → Devices, on B</th><td><strong>Add device → Another computer → Show its conversations here</strong>: paste A's link. B redeems it at the first of its addresses that answers and the machine appears with its dot. A connection timeout on the final address gets one retry. If no address works, the error lists each attempt by address without the pairing code.</td></tr>
+<tr><th scope="row">Settings → Devices, on B</th><td><strong>Add device → Another computer → View its chats here</strong>: paste A's link. Under it stands what it gives, with <strong>Connect only this computer</strong>. B redeems it at the first of its addresses that answers and the machine appears with its dot. A connection timeout on the final address gets one retry. If no address works, the error lists each attempt by address without the pairing code.</td></tr>
 <tr><th scope="row">Phone or browser</th><td>Scans A's QR code and is signed in to A; nothing to install</td></tr>
 <tr><th scope="row">Settings → Channels → Add bot → WeChat</th><td>The WeChat QR code drawn in the dialog, with its waiting, scanned, confirmed and expired states, from the existing <code translate="no">start_channel_login</code> action. The terminal command is no longer the only way</td></tr>
 </tbody>
@@ -176,14 +262,17 @@
 <tbody>
 <tr><th scope="row">Same Wi-Fi</th><td>A second listener, in the Worker's process and on the same app, bound to this computer's private network address, whose Origin the running server then answers; <code translate="no">web.lan</code> keeps the choice (<code translate="no">interfaces/server/lan_listener.py</code>). The address is the route's interface, or the addresses this computer's own name resolves to when a proxy tunnel holds the route; only 10/8, 172.16/12 and 192.168/16 count. A new network moves the listener on the next read</td><td>At once; the main bind stays loopback</td></tr>
 <tr><th scope="row">Anywhere</th><td><code translate="no">openprogram-tailnet</code> (Go, <a href="https://github.com/Fzkuji/OpenProgram/tree/main/apps/tailnet">apps/tailnet</a>) in the runtime's <code translate="no">bin/</code>, for an install with versions that of <a href="../runtime/self-update.html#sharing">the base they share</a>, embeds Tailscale through <code translate="no">tsnet</code> and listens with Tailscale Funnel on <code translate="no">https://&lt;name&gt;.&lt;tailnet&gt;.ts.net</code>, a public address with a real certificate. It proxies every request, WebSockets included, to the Worker's loopback port, keeping the Host and setting <code translate="no">X-Forwarded-Proto: https</code>, which owner auth believes from a loopback peer. <code translate="no">web.anywhere</code> keeps the switch</td><td>At once; the bind stays loopback</td></tr>
+<tr><th scope="row">Own address</th><td>Https addresses the owner enters under Settings → Devices, kept in <code translate="no">web.allowed_origins</code>: a domain that leads to this computer. It needs a certificate and a setting in the router or a server, and no company passes the connection on</td><td>At once</td></tr>
 </tbody>
 </table>
+<p><code translate="no">ways_in.current</code> (<code translate="no">host/security/ways_in.py</code>) is the one list of these addresses. Pairing links, cards and the answers to a device that asks for a proof all come from it, so another way in is added there.</p>
+<p>The Worker looks at it every minute and after each switch, and tells the paired devices when it changed (<code translate="no">follow_ways</code> in <code translate="no">routes/identity/remote_access.py</code>). On Windows <code translate="no">ipconfig</code> runs for that only when one of the computer's addresses is another than before. A receiver drops an old address when the card no longer names it and another one has proved itself.</p>
 <p>The Worker runs the sidecar as a child, with this profile's Tailscale identity in <code translate="no">&lt;state&gt;/tailnet</code>, and reads its JSON state lines:</p>
 <ul>
 <li><code translate="no">starting</code></li>
 <li><code translate="no">needs_login</code>, with Tailscale's sign-in link</li>
 <li><code translate="no">needs_funnel</code>, with the admin link that turns on HTTPS and Funnel</li>
-<li><code translate="no">running</code>, with the address, which the running server answers only while it lasts</li>
+<li><code translate="no">running</code>, with the address, which the running server answers only while it lasts, and <code translate="no">expires</code>, the end of the Tailscale sign-in. From 14 days before, the page says so with the link that renews it</li>
 <li><code translate="no">error</code>, with what went wrong</li>
 </ul>
 <p>A pairing link names every address: the first with <code translate="no">#pair=&lt;code&gt;</code>, each other as <code translate="no">&amp;via=&lt;origin&gt;</code>. A browser ignores the rest; another OpenProgram keeps them all and tries them in order on every connection, as T3 Code tries each of a machine's routes.</p>
@@ -211,9 +300,13 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Status</th><th scope="col">Items</th></tr></thead>
 <tbody>
-<tr><th scope="row">Implemented</th><td>Pairing and device credentials, the pairing and device routes, <code translate="no">openprogram web pair</code> and <code translate="no">openprogram web devices</code>. The <code translate="no">openprogram</code> connection method (<code translate="no">host/machines/peer.py</code>), B's connection to A, merged lists, forwarding by conversation and new conversations on A (<code translate="no">interfaces/server/remote_machines/</code>). Operating A with <code translate="no">computer_use</code>, both sides and the switch (<code translate="no">computer_use/providers/paired.py</code>). Settings → Devices with Add device, the paired phones in the list and both ways in (<code translate="no">/api/auth/remote-access</code>), the embedded Tailscale sidecar built for macOS, Linux and Windows, the WeChat QR code</td></tr>
+<tr><th scope="row">Implemented</th><td>Pairing and device credentials, the pairing and device routes, <code translate="no">openprogram web pair</code> and <code translate="no">openprogram web devices</code>. The <code translate="no">openprogram</code> connection method (<code translate="no">host/machines/peer.py</code>), B's connection to A, merged lists, forwarding by conversation and new conversations on A (<code translate="no">interfaces/server/remote_machines/</code>). Operating A with <code translate="no">computer_use</code>, both sides and the switch (<code translate="no">computer_use/providers/paired.py</code>). Settings → Devices with Add device, the paired phones in the list and the three ways in (<code translate="no">/api/auth/remote-access</code>), the embedded Tailscale sidecar built for macOS, Linux and Windows, the WeChat QR code</td></tr>
 <tr><th scope="row">Implemented: for a client with several computers</th><td>The permanent identity (<code translate="no">host.id</code>, <code translate="no">host.machine</code>) and the address of A through B. The <a href="../distribution/mobile-app.html#connected">phone app</a> shows all its computers this way. Tests: <code translate="no">test_computer_identity.py</code> and <code translate="no">test_passage.py</code> in <code translate="no">tests/component/webui/remote_machines/</code></td></tr>
+<tr><th scope="row">Implemented: one entry per computer</th><td>Pairing again, removing, merging and the proof, as in <a href="#identity">Which computer it is</a>. Tests: <code translate="no">tests/integration/webui/test_one_device_one_entry.py</code> and <code translate="no">test_computer_identity.py</code></td></tr>
+<tr><th scope="row">Implemented: my devices</th><td>One list for all devices, joining, removing and own addresses, as in <a href="#my-devices">My devices</a> (<code translate="no">host/my_devices/</code>, <code translate="no">interfaces/server/my_devices_exchange.py</code>, <code translate="no">device_doors.py</code>). Tests: <code translate="no">tests/integration/webui/test_my_devices_story.py</code> with up to four Workers, <code translate="no">tests/component/webui/remote_machines/test_my_devices.py</code>, and for the phone <code translate="no">tests/integration/mobile/test_ios_my_devices.py</code> and <code translate="no">test_ios_live_worker.py</code></td></tr>
 <tr><th scope="row">Implemented: phone</th><td>The Home Screen web app with Web Push from this computer (<code translate="no">interfaces/server/web_push.py</code>, <code translate="no">public/sw.js</code>, Settings → General → Notifications)</td></tr>
+<tr><th scope="row">Not started: teams</th><td>Devices of other people. Present is only what a team needs from the list: a key for each device, the empty <code translate="no">owner</code> on every card, one place that turns a pairing into rights (<code translate="no">rights_of</code> in <code translate="no">device_access.py</code>), and facts and addresses of an unknown kind that are passed on without effect</td></tr>
+<tr><th scope="row">Not started: another way in, encryption at home</th><td>A way in from anywhere that needs neither Tailscale nor an own address. Https on Same Wi-Fi</td></tr>
 <tr><th scope="row">Not started</th><td>Files, @ search and terminal: their WebSocket requests that name the conversation are forwarded like any other, but the HTTP routes still read B's own disk. A native phone shell</td></tr>
 </tbody>
 </table>

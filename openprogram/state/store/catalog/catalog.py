@@ -169,9 +169,9 @@ def row_of(record: Record, db: sqlite3.Connection, id: str, fields: Mapping[str,
     """The row of a conversation. Its cost grows only with the messages since a person last wrote."""
     head = (reading.item(db, "branch", fields.get("branch") or "main") or {}).get("head")
     messages = 0 if head is None else (db.execute("SELECT depth FROM node WHERE n=?", (head,)).fetchone() or (0,))[0]
-    last = db.execute("SELECT created FROM node ORDER BY n DESC LIMIT 1").fetchone()
-    unfinished = db.execute("SELECT EXISTS(SELECT 1 FROM node WHERE ended IS NULL)").fetchone()[0]
-    pages, page = db.execute("SELECT * FROM pragma_page_count, pragma_page_size").fetchone()
+    last, unfinished, pages, page = db.execute(
+        "SELECT (SELECT created FROM node ORDER BY n DESC LIMIT 1), EXISTS(SELECT 1 FROM node WHERE ended IS NULL), "
+        "page_count, page_size FROM pragma_page_count, pragma_page_size").fetchone()
     more = {name: fields[name] for name in SHOWN if fields.get(name) is not None}
     came_from = next((key for key, how_far in sources.items() if not _runs_in(how_far)), None)
     if came_from:
@@ -185,7 +185,7 @@ def row_of(record: Record, db: sqlite3.Connection, id: str, fields: Mapping[str,
         # Something that only wrote messages noted no beginning. Without one a conversation stands in no list.
         created = (db.execute("SELECT created FROM node ORDER BY n LIMIT 1").fetchone() or (None,))[0]
     return (id, fields.get("project"), fields.get("agent_id"), fields.get("source"), plain(fields.get("title")),
-            asked, created, fields.get("updated") or (last[0] if last else created),
+            asked, created, fields.get("updated") or (created if last is None else last),
             *(int(bool(fields.get(name))) for name in ("archived", "pinned", "unread")),
             "running" if unfinished else fields.get("status") or "idle", messages, dumps(more), pages * page, stamp, RULE)
 

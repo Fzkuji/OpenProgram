@@ -44,13 +44,13 @@ import { haptic } from "@/lib/mobile/bridge";
 import { navigate } from "@/lib/nav/navigate";
 import { SolarIcon } from "@/components/solar-icons";
 import { OPENPROGRAM_HARNESS, canEdit, canSetUp, harnessProvider, isHarnessProvider, listedModel, unavailable } from "@/lib/models/harnesses";
-import { openCompare } from "@/lib/chat/compare/compare-models";
-import { setSideQuestionsOpen, useSideQuestions } from "@/lib/chat/side-question";
+import { toggleCompare } from "@/lib/chat/compare/compare-state";
+import { setSideQuestionsOpen, useSideQuestions } from "@/lib/chat/side-question-state";
 import { useScopedSessionId, useSessionScope } from "@/lib/session-store/session-scope";
 
 import { useThinkingEffort } from "./effort/use-thinking-effort";
 import { useBoundSetComposerSettings } from "../state/use-composer-settings";
-import { usePrivateChat } from "../state/use-private-chat";
+import { usePrivateChat, usePrivateChatHint } from "../state/use-private-chat";
 import { useSessionAgentSettings } from "../state/use-session-agent-settings";
 import { useKnowledgeChoice } from "./toggles/use-knowledge-choice";
 import { useModelAvailability } from "./toggles/use-model-availability";
@@ -356,6 +356,7 @@ function PhoneSettingsRows({ model, permission, permissionLabel, showEffort, hea
   const models = useModelChoices(model);
   const knowledge = useKnowledgeChoice(true);
   const privateChat = usePrivateChat();
+  const privateHint = usePrivateChatHint();
   // An outside agent refuses to run while the sandbox is on, so its switch stays reachable then.
   const sandboxBlocks = !!harness.harness && props.sandboxEnabled;
   const askedAside = useSideQuestions((s) => (privateChat.sessionId && s.asked[privateChat.sessionId]?.length) || 0);
@@ -462,7 +463,7 @@ function PhoneSettingsRows({ model, permission, permissionLabel, showEffort, hea
         <ToggleRow title={text("Unattended", "无人值守")} on={props.unattended} flip={props.toggleUnattended} />
         {/* Before the first message; after it, the mark over the input box ends the chat. */}
         {privateChat.chatKey && !privateChat.written ? (
-          <ToggleRow title={text("Private chat", "私密对话")} note={privateChat.detail} on={privateChat.on} flip={privateChat.toggle} />
+          <ToggleRow title={text("Private chat", "私密对话")} note={privateHint} on={privateChat.on} flip={privateChat.toggle} />
         ) : null}
       </List>
       {knowledge.available(harness.harness) && knowledge.collections.length ? (
@@ -484,7 +485,7 @@ function PhoneSettingsRows({ model, permission, permissionLabel, showEffort, hea
             link="#"
             title={text("Compare models", "比较模型")}
             footer={text("Your next message goes to two to four models. You choose the reply to go on with.", "下一条消息会发给两到四个模型，由你选择从哪条回复继续。")}
-            onClick={() => { close(); openCompare(props.chat!); }}
+            onClick={() => { close(); toggleCompare(props.chat!, true); }}
           />
           <ListItem
             link="#"

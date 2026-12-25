@@ -112,6 +112,24 @@ def _leave_folder(folder: str) -> None:
     project_commands.leave_folder(folder)
 
 
+def _move_to_trash(moves: dict[str, str], *, owner: str, run: str, origin: dict[str, Any]) -> None:
+    from openprogram.host._platform.disk_space import bytes_below
+    from openprogram.host.sandbox import recoverable_delete as trash
+    from openprogram.host.sandbox.trash_retention import Policy
+
+    limit = Policy.from_settings().max_bytes
+    if limit and sum(map(bytes_below, moves)) > limit / 2:
+        raise OSError("the trash would soon remove them: together they take more than half of its size limit")
+    scope = trash.TrashScope(owner, run, origin)
+    root = trash.trash_base().joinpath(*scope.segments)
+    try:
+        for path, place in moves.items():
+            trash.move_to_trash(path, trash_root=root, restore_to=place)
+    finally:
+        if root.is_dir():   # also for those that were moved before one could not be
+            trash.write_origin(root, scope)
+
+
 def _validate_web_bind_host(value: Any) -> str | None:
     from openprogram.host.security.backend_endpoint import OwnerAuthError, canonicalize_bind_host
 
@@ -173,6 +191,7 @@ def register() -> None:
         command_runs=_command_runs,
         git_host_request=_git_host_request,
         leave_folder=_leave_folder,
+        move_to_trash=_move_to_trash,
     )
     setting_rules.register("web.host", validate=_validate_web_bind_host)
     setting_rules.register("web.allowed_origins", validate=_validate_web_origins)

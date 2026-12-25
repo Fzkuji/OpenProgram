@@ -24,7 +24,7 @@ from typing import Any, Optional
 
 from openprogram.host._platform import changes
 from openprogram.host._platform.filesystem import PRIVATE_DIRECTORY_MODE, read_json_or_none, remove_tree
-from openprogram.host.machines import list_machines
+from openprogram.host.machines import canonical_id, list_machines
 from openprogram.state import paths
 from openprogram.state.files.private import _private_atomic_update, _private_file_lock
 
@@ -75,17 +75,33 @@ def write_json(path: Path, value: Any) -> None:
 # --- the computers -------------------------------------------------------------
 
 def computers() -> dict[str, dict[str, Any]]:
-    found = _read(_path()).get("computers")
-    return {key: value for key, value in found.items() if isinstance(value, dict)} if isinstance(found, dict) else {}
+    return _by_current_id(_read(_path()).get("computers"))
+
+
+def _by_current_id(found: Any) -> dict[str, dict[str, Any]]:
+    """What is remembered of each computer under the id its entry has now: two entries that turned out to be one
+    computer are one from then on (``machines.merge_machines``). Of two records the one that is on counts, then the
+    one of the entry that stayed."""
+    now = {earlier: machine.id for machine in list_machines() for earlier in machine.also}
+    records: dict[str, dict[str, Any]] = {}
+    for key, value in found.items() if isinstance(found, dict) else ():
+        current = now.get(key, key)
+        if isinstance(value, dict) and (current not in records or (bool(value.get("on")), key == current)
+                                        > (bool(records[current].get("on")), key != current)):
+            records[current] = value
+    return records
 
 
 def computer(machine_id: str) -> dict[str, Any]:
-    return computers().get(machine_id) or {}
+    return computers().get(canonical_id(machine_id)) or {}
 
 
 def update_computer(machine_id: str, change: Callable[[dict[str, Any]], Any]) -> dict[str, Any]:
     """Change what is remembered of one computer, on what the file has now."""
+    machine_id = canonical_id(machine_id)
+
     def update(document: dict[str, Any]) -> None:
+        document["computers"] = _by_current_id(document["computers"])
         kept = document["computers"].get(machine_id)
         kept = document["computers"][machine_id] = kept if isinstance(kept, dict) else {}
         change(kept)

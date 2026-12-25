@@ -18,7 +18,8 @@ import {
 } from "@/components/ui/dialog";
 import { Spinner } from "@/components/ui/spinner";
 import { useTranslation } from "@/lib/i18n";
-import { INTERFACE_URL, saveInterfaceView } from "@/lib/interface-view/save";
+import { saveInterfaceView } from "@/lib/interface-view/save";
+import { INTERFACE_URL } from "@/lib/interface-view/keys";
 import type { InterfaceAnswer } from "@/lib/interface-view/use-interface-sync";
 import { useSettingsData } from "@/lib/prefs/settings-cache";
 

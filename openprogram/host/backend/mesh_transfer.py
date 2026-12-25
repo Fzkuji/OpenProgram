@@ -110,7 +110,8 @@ class Transfer:
     def _send(self) -> None:
         """Write the next piece of the input to the folder there."""
         if not self._folder:
-            code, output, error = self._call("mktemp -d")
+            # The ``mktemp`` of macOS reads ``TMPDIR`` only from a name that is written out.
+            code, output, error = self._call('mktemp -d "${TMPDIR:-/tmp}/op.XXXXXX"')
             if code or not output.strip():
                 self._give_up(code or 1, error)
             self._folder = output.decode("utf-8").strip()

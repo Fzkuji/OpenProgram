@@ -169,7 +169,8 @@ def test_copy_models_shares_keys_but_not_oauth(tmp_path, monkeypatch):
     monkeypatch.setattr(instances.Path, "home", lambda: tmp_path)
     stable = instances.stable_state_dir()
     source = AuthStore(root=stable, carry_over=False)
-    for kind, value in (("oauth", "value-o"), ("api_key", "value-k")):
+    # The last one is of a paired computer: the development version pairs itself.
+    for kind, value in (("oauth", "value-o"), ("api_key", "value-k"), ("api_key", f"opd1.{'a' * 16}.{'b' * 43}")):
         source.add_credential(Credential(provider_id="acme", kind=kind,
                                          payload=CredentialData(kind=kind, auth_value=value)))
     (stable / "config.json").write_text(json.dumps(

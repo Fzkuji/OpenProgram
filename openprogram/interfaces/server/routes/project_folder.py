@@ -5,6 +5,8 @@
     GET  /api/folder-trust         the files that would steer the agent or run something, with their text;
                                    with ``file``, one of them with all of its text
     POST /api/folder-trust         ``{answer: files|always|off|reset, files?: {path: sha256}, declined?: {path: sha256}}``
+    GET  /api/chat-folder          ``{commands, trust, previews, secrets}``: in one answer what a window asks about
+                                   the folder and the conversation it opens; a part the caller may not read is null
 
 The folder is that of the conversation ``session_id``, with its worktree; of
 the project ``project_id`` while the chat was not sent yet; or ``path``, for a
@@ -248,6 +250,38 @@ def _decide(body: dict[str, Any]) -> dict[str, Any]:
     return _review(*about, _text(body, "engine"))
 
 
+def _opened(request: Request, session_id: str, project_id: str, engine: str) -> dict[str, Any]:
+    """What a window draws beside the message box of a chat, each part as its own address answers it.
+
+    A part is ``None`` when the caller may not read it or it cannot be read; the
+    control that needs it asks at its own address, which says why.
+    """
+    from openprogram.interfaces.server.rbac import require_owner_route
+    from openprogram.interfaces.server.routes.execution import web_preview
+
+    def part(scope: str, work) -> Any:
+        if require_owner_route(request, scope)[1] is not None:
+            return None
+        try:
+            status, body = _carried_out(work)
+        except Exception:  # noqa: BLE001 - the other parts are answered all the same
+            _log.warning("a part of what a chat's folder shows was not read", exc_info=True)
+            return None
+        return body if status == 200 else None
+
+    def secrets() -> Any:
+        from openprogram.operations import request_redaction
+
+        return request_redaction.conversation(session_id)
+
+    return {
+        "commands": part("projects:read", lambda: _commands_view(folder_of(session_id, project_id))),
+        "trust": part("projects:read", lambda: _review(session_id, project_id, "", engine)),
+        "previews": web_preview.shown(request, session_id, project_id) if session_id else None,
+        "secrets": part("system:read", secrets) if session_id else None,
+    }
+
+
 def _carried_out(work, *args: Any) -> tuple[int, dict[str, Any]]:
     """The status and the body of the answer; a refusal is ``{"error": sentence, "code": word, "detail"}``."""
     from openprogram.host.web_preview import NotStarted
@@ -309,6 +343,15 @@ def register(app) -> None:
     @router.post("/api/folder-trust")
     async def post_folder_trust(request: Request):
         return await change(_decide, request)
+
+    @router.get("/api/chat-folder")
+    async def get_chat_folder(request: Request, session_id: str = "", project_id: str = "", engine: str = ""):
+        shown = await asyncio.to_thread(_opened, request, session_id, project_id, engine)
+        if not any(shown.values()):
+            _, refused = require_owner_route(request, "projects:read")
+            if refused is not None:
+                return refused
+        return JSONResponse(shown, headers=_NO_STORE)
 
     app.include_router(router)
 

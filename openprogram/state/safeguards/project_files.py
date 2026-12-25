@@ -23,17 +23,12 @@ trust back there takes it from the main checkout as well.
 """
 from __future__ import annotations
 
-import hashlib
 import shlex
 from dataclasses import dataclass
 from pathlib import Path
 
+from openprogram.state.files.text_encoding import text_sha256
 from openprogram.state.safeguards.extension_supply_chain import get_extension_supply_chain_store
-
-
-def text_sha256(text: str) -> str:
-    """What a pin holds."""
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
 @dataclass(frozen=True)
@@ -133,4 +128,4 @@ def withdraw(kind: str, path: str, sha256: str) -> list[str]:
     return taken
 
 
-__all__ = ["ProjectFile", "pin_key", "refusal", "text_sha256", "trust", "withdraw"]
+__all__ = ["ProjectFile", "pin_key", "refusal", "trust", "withdraw"]

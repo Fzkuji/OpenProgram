@@ -11,10 +11,11 @@ import os
 import re
 import stat
 from collections import Counter
-from typing import Callable, Iterable, NamedTuple
+from typing import Callable, Collection, Iterable, NamedTuple
 
+from openprogram.host._platform.cloud_files import content_is_away
 from openprogram.host._platform.filesystem import deep_directory, is_link_metadata
-from openprogram.state.store.snapshot.checkpoint.workspace_scan import _NOT_HERE, SKIP_DIRS
+from openprogram.state.store.snapshot.checkpoint.workspace_scan import SKIP_DIRS
 
 MAX_FILES = 50_000
 MAX_BYTES = 2 * 1024 ** 3
@@ -33,8 +34,9 @@ class TooLarge(Exception):
 class Notes(NamedTuple):
     """What a snapshot does not hold, and what Git does not keep of what it holds. Paths are relative, with ``/``."""
 
-    #: Each path left out, with ``folder``, ``["link", target]``, ``special``, ``name``, ``away`` or
-    #: ``["large", size, mtime]``. A link whose target cannot be read is only ``link``.
+    #: Each path left out, with ``folder``, ``["link", target]``, ``special``, ``name``, ``away``, ``ignored`` or
+    #: ``["large", size, mtime]``. A link whose target cannot be read is only ``link``. ``ignored`` is a large
+    #: folder that the project's Git ignores.
     #: What lies below a folder named here is not known either.
     left_out: dict[str, str | list]
     #: Files and folders that could not be read.
@@ -50,9 +52,11 @@ class Notes(NamedTuple):
 
     def knows(self, path: str) -> bool:
         """Whether the snapshot says what was at ``path``: its content, or that nothing was there."""
-        parts = path.split("/")
-        return not any(name in self.left_out or name in self.unread
-                       for name in ("/".join(parts[:end]) for end in range(1, len(parts) + 1)))
+        return self.why_left_out(path) is None and not any(name in self.unread for name in with_folders(path))
+
+    def why_left_out(self, path: str) -> str | list | None:
+        """The reason ``path``, or a folder above it, is in :attr:`left_out`."""
+        return next((self.left_out[name] for name in with_folders(path) if name in self.left_out), None)
 
     def mode_by_path(self) -> dict[str, str]:
         """The permission bits of the files that do not have :attr:`mode`."""
@@ -81,6 +85,12 @@ class Listing(NamedTuple):
     bytes: int
 
 
+def with_folders(path: str) -> list[str]:
+    """The folders above ``path``, the topmost first, and ``path``."""
+    parts = path.split("/")
+    return ["/".join(parts[:end]) for end in range(1, len(parts) + 1)]
+
+
 def kind_of(reason: str | list | None) -> str | None:
     """The kind of a reason in :attr:`Notes.left_out`."""
     return reason[0] if isinstance(reason, list) else reason
@@ -107,19 +117,23 @@ def _refused(name: str) -> bool:
 
 def list_folder(
     root: str, *, tracked: Callable[[], frozenset[str]], apart: Iterable[str] = (), own: str | None = None,
-    max_files: int = MAX_FILES, max_bytes: int = MAX_BYTES,
+    ignored: Collection[str] = (), max_files: int = MAX_FILES, max_bytes: int = MAX_BYTES,
 ) -> Listing:
     """List what a snapshot of ``root`` covers.
 
     ``tracked`` returns the paths the project's Git tracks; ``apart`` are those
     of them in folders that are left out. ``own`` is the folder below ``root``
-    that holds OpenProgram's data, if there is one. No link is entered.
+    that holds OpenProgram's data, if there is one, and ``ignored`` are folders
+    to leave out because the project's Git ignores them. No link is entered.
     """
     base = str(deep_directory(root))
     own = os.path.normcase(own) if own else None
     files: dict[str, tuple[int, int, int, int]] = {}
     bits: dict[str, int] = {}
-    folder_bits = {"": stat.S_IMODE(os.stat(base).st_mode)} if os.name != "nt" else {}
+    try:
+        folder_bits = {"": stat.S_IMODE(os.stat(base).st_mode)} if os.name != "nt" else {}
+    except FileNotFoundError:
+        folder_bits = {}  # The folder went as a whole: nothing is listed, and what it held is recorded as deleted.
     left_out: dict[str, str | list] = {}
     unread: list[str] = []
     empty: list[str] = []
@@ -154,13 +168,17 @@ def list_folder(
                     elif stat.S_ISDIR(info.st_mode):
                         if name in SKIP_DIRS or (own is not None and os.path.normcase(path) == own):
                             left_out[path] = "folder"
+                        elif path in ignored:
+                            left_out[path] = "ignored"
+                        elif content_is_away(info):
+                            left_out[path] = "away"  # Even listing it would download its entries.
                         else:
                             folders.append(path)
                             if folder_bits:
                                 folder_bits[path] = stat.S_IMODE(info.st_mode)
                     elif not stat.S_ISREG(info.st_mode):
                         left_out[path] = "special"
-                    elif getattr(info, "st_file_attributes", 0) & _NOT_HERE:
+                    elif content_is_away(info):
                         left_out[path] = "away"  # Reading it would download it.
                     elif info.st_size > MAX_FILE_BYTES and path not in tracked():
                         left_out[path] = ["large", info.st_size, info.st_mtime_ns]
@@ -224,4 +242,4 @@ def _ordinary(base: str, path: str, linked: dict[str, bool]) -> os.stat_result |
     return info if stat.S_ISREG(info.st_mode) and not is_link_metadata(info) else None
 
 
-__all__ = ["Listing", "MAX_BYTES", "MAX_FILES", "MAX_FILE_BYTES", "Notes", "TooLarge", "kind_of", "list_folder"]
+__all__ = ["Listing", "MAX_BYTES", "MAX_FILES", "MAX_FILE_BYTES", "Notes", "TooLarge", "kind_of", "list_folder", "with_folders"]

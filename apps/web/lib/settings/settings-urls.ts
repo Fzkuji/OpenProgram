@@ -63,15 +63,15 @@ export function harnessSessionUrl(agent: string, id: string): string {
  *  lightweight-first so bounded prefetching warms quick tabs first without
  *  clogging the Worker or browser connection pool. Import is left out: it
  *  scans the disk for other agents' conversations and setup, so it reads on
- *  its own page only. */
+ *  its own page only. So do the backups, the storage and the shared links,
+ *  which are opened seldom. */
 export function settingsPrefetchReads(now = Date.now()): Array<() => Promise<void>> {
   const usage = usageUrls(now);
   return [
     SETTINGS_URL, SYSTEM_VERSION_URL, FEATURES_URL,
     PROVIDER_STATUS_URL, PROVIDERS_CATALOGUE_URL, PROVIDERS_DETECTED_URL,
     CHANNEL_ACCOUNTS_URL, CHANNEL_BINDINGS_URL, CHANNEL_ACCESS_URL,
-    SEARCH_PROVIDERS_URL, MEMORY_STATUS_URL, VOICE_STATUS_URL, BACKUPS_URL, PROJECT_SNAPSHOTS_URL,
-    STORAGE_URL, "/api/shares",
+    SEARCH_PROVIDERS_URL, MEMORY_STATUS_URL, VOICE_STATUS_URL,
     usage.summary, usage.call_kind,
   ].map((url) => () => prefetchSettings(url));
 }

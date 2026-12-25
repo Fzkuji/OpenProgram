@@ -376,7 +376,7 @@ export function AssistantBubble({ msg: ownMsg, verdict, sessionIdOverride, embed
           <StepExpansionScope view={viewKey ?? bubbleSessionId} row={msg.id}>
           <BackgroundExitStep reply={msg} viewKey={bubbleView} sessionId={bubbleSessionId} />
           <CredentialNotices notices={msg.credentialNotices} />
-          <ModelSwitchNotice tried={msg.modelSwitch} modelRef={msg.modelRef} failed={msg.status === "error"} />
+          {msg.modelSwitch?.length ? <ModelSwitchNotice tried={msg.modelSwitch} modelRef={msg.modelRef} failed={msg.status === "error"} /> : null}
           {effBlocks ? (
             (() => {
 

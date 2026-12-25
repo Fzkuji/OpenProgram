@@ -76,11 +76,13 @@ def _with_counts(counts: dict) -> dict:
 
 def _project_member_ids(project_id: str) -> set[str] | None:
     """The ids of a project's conversations, also of one on a linked computer; None when there is no such project."""
-    from openprogram.interfaces.server.remote_machines.links import split_project_key
+    from openprogram.interfaces.server.remote_machines.links import project_key, split_project_key
     from openprogram.state.store.project import project_store as _ps
 
-    if split_project_key(project_id) is not None:
-        return {row["id"] for row in _linked_rows(set()) if row["project_id"] == project_id}
+    if (linked := split_project_key(project_id)) is not None:
+        # Under the id its computer has now: the asked one may be from before two entries were merged.
+        key = project_key(*linked)
+        return {row["id"] for row in _linked_rows(set()) if row["project_id"] == key}
     return None if _ps.get_project(project_id) is None else set(_ps.conversation_ids(project_id))
 
 
@@ -649,7 +651,7 @@ async def handle_list_sessions(ws, cmd: dict):
     )
     payload: dict = {
         "type": "sessions_list",
-        "data": page["rows"],
+        "data": _with_fields(page["rows"], cmd.get("fields")),
         "append": bool(before_ts is not None or project_id is not None),
         "has_more": page["has_more"],
         "next_cursor": page["next_cursor"],
@@ -659,6 +661,8 @@ async def handle_list_sessions(ws, cmd: dict):
         "project_id": project_id,
         **page.get("beside", {}),
     }
+    if "changed" in payload:
+        payload["changed"] = _with_fields(payload["changed"], cmd.get("fields"))
     if cmd.get("request_id") is not None:
         payload["request_id"] = cmd.get("request_id")
     await ws.send_text(json.dumps(payload, default=str))

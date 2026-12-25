@@ -95,10 +95,96 @@
 <tr><th scope="row"><code translate="no">id</code></th><td>这个 OpenProgram：一台电脑上的一个 profile。由该 profile 的安装 id 和 <code translate="no">machine</code> 算出，重启、更新、换地址、重新配对后都不变。数据目录复制到另一台电脑，在那里得到另一个 id</td></tr>
 <tr><th scope="row"><code translate="no">machine</code></th><td>电脑本身：操作系统给它的标识的 SHA-256。同一台 Mac 上的稳定版和开发版有一个 <code translate="no">machine</code>、两个 id。系统不提供标识时为空</td></tr>
 <tr><th scope="row"><code translate="no">name</code>、<code translate="no">system</code></th><td>列表里显示的内容；不是默认 profile 时，电脑名后面带 profile 名</td></tr>
+<tr><th scope="row"><code translate="no">profile</code></th><td>profile 的名字，默认 profile 为空。较旧的 Worker 不提供这个字段</td></tr>
 </tbody>
 </table>
 <p>读取它不启动进程，也从不打开操作系统的凭据库，所以不使用 mesh 身份。系统自己的标识不离开这台电脑。</p>
-<p>B 把 A 的 id 作为 <code translate="no">host_id</code> 存在这台机器的条目里。重新配对时，不管地址是什么都按它找到原条目；已知属于另一个 OpenProgram 的条目，不会因为旧地址相同就被占用。没有 id（较旧的 Worker）时按地址判断。</p>
+<p>不管两台电脑配对多少次，一台电脑在 B 的机器列表里是一个条目，在 A 的 设置 → 设备 里也只占一行。开发版单独算一台电脑。名字或地址相同，从不会让两个条目合成一个。</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">情况</th><th scope="col">处理</th></tr></thead>
+<tbody>
+<tr><th scope="row">重新配对</th><td>B 把 A 的 id 存为 <code translate="no">host_id</code>，不管地址是什么都按它找到原条目；条目没有 id 时按地址找。id 只是对方的声明，地址也会换主人，所以 A 还必须<a href="../ui/remote-web-access.zh.html#device-challenge">证明</a>条目里的凭据是它发的。只有不提供 id 的 Worker 做不到，这时按地址判断。条目保留 id 和名字，换上新凭据，B 再到 A 上吊销旧凭据。A 当时没有完成，或者旧凭据的副本（模型 provider 的 key）没能更新时，B 在下次连接时再试一次</td></tr>
+<tr><th scope="row">B 是谁</th><td>对声明了 <code translate="no">my_devices</code> 能力的 Worker，B 每条连接说明一次自己的身份。A 把这个 id 存在 <a href="../ui/remote-web-access.zh.html#paired-devices">B 的配对条目</a>里</td></tr>
+<tr><th scope="row">同一个 A 有两个条目</th><td>旧版本留下的两个条目在 A 连上时合并，条件是 A 证明两者的凭据都是它发的，并且两者的 <code translate="no">host_id</code> 和 profile 相同，或者其中一个没有 id 而两者有相同的地址。不提供 id 的 Worker 改为查它的设备列表；列表里已经没有的条目，两者的 <code translate="no">ts.net</code> 名字相同时也算 A 的。较早的条目保留；另一个的 id 在项目、对话、地址和权限规则里仍然指向它</td></tr>
+<tr><th scope="row">A 的数据丢失</th><td>它是同一 <code translate="no">machine</code>、同一 profile 上的另一个 OpenProgram。B 添加它，并询问是否替换旧条目（<code translate="no">merge_machines</code>）；同一台电脑上的两个用户账户看起来也是这样。没有 id 的条目可能就是刚添加的电脑时，B 也会询问</td></tr>
+<tr><th scope="row">B 的数据目录是复制来的</th><td>里面是原来那台电脑的凭据。B 给每个凭据记下它发给了哪台电脑和哪个 profile（<code translate="no">holder</code>），从不吊销发给别人的凭据。A 也会说明这一点，B 的列表显示出来；重新配对后 B 有自己的凭据。从没有这个记录的版本复制来的目录，要等 A 说明后才能认出</td></tr>
+<tr><th scope="row">移除 A</th><td><a href="#my-devices">我的设备</a>里的电脑会从全部设备中移除。其他情况下，B 先结束自己在 A 上的条目；A 已不接受这个凭据也算结束。找不到 A 时照样移除，B 会说明 A 可能仍然列着它（<code translate="no">still_listed</code>）。使用 A 的地址的模型 provider 也随之停用，重新添加 A 后换上新凭据。开发版不复制这类凭据，需要自己配对</td></tr>
+<tr><th scope="row">发送凭据</th><td>B 先让该地址<a href="../ui/remote-web-access.zh.html#device-challenge">证明</a>自己是 A（<code translate="no">host/machines/proof.py</code>）。不能证明的地址会跳过，除非 A 从未证明过自己：1.16.0 做不到。对密钥已知的电脑，询问时带上地址，占着这个地址并转发问题的电脑因此会被发现</td></tr>
+</tbody>
+</table>
+
+<h2 id="my-devices">我的设备</h2>
+<p>设备和一个人自己的任意一台电脑配对，就和这个人的全部设备连上了：列表里的每台电脑和手机都能打开列表里的每台电脑，从没见过的也一样。每台电脑自己保存这个列表并继续传递；没有专门的服务器，也没有账户。</p>
+<p><ol class="flow">
+  <li><strong>配对</strong><small>照常在 A 上使用 B 的配对码，双方交换凭据</small></li>
+  <li><strong>证明</strong><small>双方在这条连接上证明各自的密钥</small></li>
+  <li><strong>添加</strong><small>已有列表的一方添加另一方，另一方接收这个列表</small></li>
+  <li><strong>传递</strong><small>列表经由其中的每条连接传递</small></li>
+  <li class="flow-end"><strong>加入</strong><small>A 在 C 的名片所列的地址上向 C 取得凭据；B 可以关机</small></li>
+</ol>
+</p>
+<p><table class="stack fixed">
+<thead class="sr"><tr><th scope="col">部分</th><th scope="col">规则</th></tr></thead>
+<tbody>
+<tr><th scope="row">密钥</th><td>每个 OpenProgram 有自己的 Ed25519 密钥，存在 <code translate="no">web/device-key.json</code>，iPhone 存在自己的钥匙串里。列表里的设备就是这个密钥：id、名字、地址、硬件标识和账户都不起决定作用。浏览器没有密钥。在另一台电脑上发现的密钥（复制的数据目录、维修）会放到一边，换成新的，并询问是哪一种情况。离开列表的电脑会得到新的密钥和新的所有者令牌，所以它重新配对之后，它的文件副本没有任何用处。旧密钥只留下一条“已放弃”的签名，由 <code translate="no">/api/auth/hello</code> 出示；列表里同时有新旧两个密钥时，会移除旧的</td></tr>
+<tr><th scope="row">事实</th><td>列表由两种事实组成：<code translate="no">add</code> 和 <code translate="no">remove</code>，每条由写它的电脑签名（<code translate="no">host/my_devices/facts.py</code>）。<code translate="no">on</code> 是这台电脑，<code translate="no">by</code> 是提出要求的设备。事实按原字节保存和传递，不认识的也一样。手机不签任何事实：它保存列表但不解读，只负责传递</td></tr>
+<tr><th scope="row">名片</th><td>设备对自己的说明，由它自己签名：<code translate="no">{key, rev, label, kind, name, system, profile, owner, ways}</code>。<code translate="no">ways</code> 是它的<a href="#ways-in">地址</a>，<code translate="no">rev</code> 较大的名片有效。地址变化时写一张新名片，发给每台密钥已证明的配对设备，列表之外的也发。<code translate="no">owner</code> 不为空的设备属于别人，从不加入</td></tr>
+<tr><th scope="row">文件</th><td><code translate="no">web/my-devices.json</code>：全部事实、其中哪些在这里有效、名片、待回答的问题和消息。不含机密。<code translate="no">web</code> 目录不进入任何备份</td></tr>
+<tr><th scope="row">凭据</th><td>列表说明哪些设备属于一起。能打开一台电脑的仍然是每两台之间的一份<a href="../ui/remote-web-access.zh.html#paired-devices">设备凭据</a>，可以单独结束</td></tr>
+</tbody>
+</table>
+</p>
+<p><h3 id="my-devices-rule">哪些设备在列表里</h3>
+</p>
+<p>各台电脑合并彼此的事实。每台在收到一条事实时判断一次，依据是那一刻有哪些设备在列表里（<code translate="no">host/my_devices/rules.py</code>）；已经有效的一直有效：</p>
+<p><table class="stack fixed">
+<thead class="sr"><tr><th scope="col">事实</th><th scope="col">判断</th></tr></thead>
+<tbody>
+<tr><th scope="row">由列表里的设备写下</th><td>有效</td></tr>
+<tr><th scope="row">由已移除的设备写下，移除它的一方当时知道</th><td>有效：它添加过的设备留下</td></tr>
+<tr><th scope="row">由已移除的设备写下，当时不知道</th><td>询问本人。移除时选了“我把它弄丢了”的，不再询问，直接挡在外面，并在页面上说明</td></tr>
+<tr><th scope="row">由没有人介绍过的设备写下</th><td>等到有人介绍它</td></tr>
+<tr><th scope="row">移除的是这台电脑</th><td>这里什么都不删除。页面说明是谁移除的，并给出“好”（忘掉其他设备）和“不是我做的：从这台电脑重新开始”</td></tr>
+</tbody>
+</table>
+</p>
+<p>一次移除写明它结束的是哪些添加。因此它只影响一台设备，重新添加的设备仍在列表里。一台电脑最多写 200 条事实，一个列表最多 2,000 条；两者最后的五分之一只留给移除。</p>
+<p><h3 id="my-devices-join">加入和离开</h3>
+</p>
+<p><table class="stack fixed">
+<thead class="sr"><tr><th scope="col">情况</th><th scope="col">处理</th></tr></thead>
+<tbody>
+<tr><th scope="row">两台中只有一台有其他设备</th><td>另一台加入它们。配对码由哪一边显示没有区别</td></tr>
+<tr><th scope="row">两台各有其他设备</th><td>在使用配对码的电脑上，或在手机上，问一次：全部连接，还是只连接这两台</td></tr>
+<tr><th scope="row">手机连着两台从没见过的电脑</th><td>手机不能签名，所以请列表里的一台电脑添加新的那台，再把结果带过去。一台都连不上时，下次连上再做</td></tr>
+<tr><th scope="row">从没见过的电脑</th><td>在它名片上的地址先 <code translate="no">POST /api/auth/hello</code>，再 <code translate="no">/api/auth/join</code>，https 先于 http（<a href="../ui/remote-web-access.zh.html#join">不用配对码加入</a>）。不成功时 10 分钟后重试，此后每小时一次；名片变化时立即重试</td></tr>
+<tr><th scope="row">哪些电脑是用户自己的</th><td>所有功能使用同一个答复：机器的 <code translate="no">mine</code>，以及另一方设备列表中对应的同一字段。加入列表时会设置它，回答提问时也会。<a href="own-computers.html#who">相同配置和对话移动</a>也以此为准：只提供 <code translate="no">mine</code> 为 true 的电脑，也只有这样的电脑能得到密钥</td></tr>
+<tr><th scope="row">只连接这台电脑</th><td>这样生成的配对码只建立列表之外的配对。其他设备不会知道它，也不会向它打开；它在这里能看到其他设备的名字。它生成的配对码、它在这里添加的电脑，都不会给出更多。粘贴链接和扫码时也会写明给出什么</td></tr>
+<tr><th scope="row">还没有人说过是谁的</th><td>两边各问一次。一边答了“是我的”，而另一边没有它的凭据时，页面会提示到另一台上也确认一次</td></tr>
+<tr><th scope="row">数据丢失的电脑</th><td>它有新的密钥，加入后与旧条目并列。看到同一硬件标识和 profile 出现两次的每台电脑，都会问一次新的是否替换旧的。选替换，旧密钥就从列表移除，机器列表里的条目保留原来的 id。同一台电脑上的两个用户账户看起来也是这样，所以可以都保留</td></tr>
+<tr><th scope="row">移除</th><td>在电脑上、iPhone 应用里或用 <code translate="no">openprogram web devices revoke</code> 移除，就从全部设备中移除：每台电脑得知后结束它的凭据和连接，并逐级结束用它的配对码放进来的设备，除非那台设备自己就在列表里。页面列出还没有确认的电脑，直到本人关掉这条提示；谁已经得知，电脑之间会互相转告。只有电脑前的所有者或列表里的设备可以移除：其他配对设备既不能删除这样一台电脑的条目，也不能把它合并掉。在列表里关闭一台电脑只对本机有效</td></tr>
+<tr><th scope="row">从这台电脑重新开始</th><td>新列表里只有这台电脑。它发出的凭据全部结束，浏览器的和所有者令牌也一样，页面列出需要重新配对的设备。提出这件事的页面会得到新令牌；其他页面五秒后断开，需要重新打开。多个 Worker 共用一个数据目录时令牌不变，因为每个 Worker 都在启动时读取了它。只属于这台电脑的配对继续有效，不再带密钥。在电脑前总能这样做，所以没有恢复码</td></tr>
+<tr><th scope="row">已配对的浏览器</th><td>能看到列表，不能修改</td></tr>
+<tr><th scope="row">30 天没有出现的手机</th><td>重新配对之前，没有电脑给它凭据。电脑不会过期</td></tr>
+<tr><th scope="row">开发版</th><td>没有列表，也不在任何列表里；一对一配对，不声明 <code translate="no">device_keys</code></td></tr>
+</tbody>
+</table>
+</p>
+<p><h3 id="my-devices-older">旧版本的电脑</h3>
+</p>
+<p>设备只向声明了 <code translate="no">device_keys</code> 能力的一方证明密钥。其他版本收到的消息和从前一样，保持一对一配对；页面说明它更新后就能加入。</p>
+<p>对列表出现之前的配对，只问一次“这些是你的吗？”，iPhone 应用和双向配对的电脑已经勾选。和新版本配对过的旧电脑，更新后自动加入。</p>
+<p><h3 id="my-devices-limits">限制</h3>
+</p>
+<p><ul>
+<li><strong>完全的访问：</strong>列表里的每台设备都能在其中每台电脑上运行命令。控制了一台电脑的人就有它的密钥和凭据。办法是移除那台电脑，或重新开始。</li>
+<li><strong>关着的电脑</strong>在得知移除之前，仍会让已移除的设备进入。</li>
+<li><strong>被偷的设备</strong>在自己被移除之前可以签署移除。先收到这些移除的电脑会去掉其中的设备，需要重新配对。</li>
+<li><strong>同一 Wi-Fi 是明文 http：</strong>加入时凭据会从那里经过，和配对时一样。会先尝试 https 地址。</li>
+<li><strong>离开家而没有 Tailscale 时，</strong>电脑需要一个自己的 https 地址。</li>
+<li><strong>退回旧版本的电脑</strong>能打开其他设备，其他设备打不开它：旧版本没有可以证明的密钥。需要重新更新或重新配对。</li>
+</ul>
+</p>
 
 <h2 id="passage">经 B 到 A 的地址</h2>
 <p>自己显示多台电脑的客户端（手机应用）与每台电脑各保持一条连接。只有 B 能到达 A 时，A 的地址是 <code translate="no">&lt;B&gt;/via/&lt;machine&gt;</code>，<code translate="no">&lt;machine&gt;</code> 是 A 在 B 的机器列表里的 id。其后的内容送到 A，如同客户端直接向 A 请求：<code translate="no">/via/&lt;machine&gt;/ws</code> 是 A 的 WebSocket，<code translate="no">/via/&lt;machine&gt;/files/raw</code> 是它的文件（<code translate="no">remote_machines/passage.py</code>）。</p>
@@ -163,9 +249,9 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">位置</th><th scope="col">作用</th></tr></thead>
 <tbody>
-<tr><th scope="row">A 上的设置 → 设备</th><td><strong>添加设备</strong>中选择<em>手机或平板</em>或<em>另一台电脑 → 让它用这台</em>。系统相机只打开二维码的首个地址，因此已启用且获准的“任何地方”HTTPS 地址优先，同一 Wi-Fi 地址仍在链接内。一次性配对码十分钟有效，过期自动更换。可在设备列表中改名或撤销授权。</td></tr>
+<tr><th scope="row">A 上的设置 → 设备</th><td><strong>添加设备</strong>中选择<em>手机或平板</em>或<em>另一台电脑 → 让它用这台</em>。系统相机只打开二维码的首个地址，因此已启用且获准的“任何地方”HTTPS 地址优先，同一 Wi-Fi 地址仍在链接内。一次性配对码十分钟有效，过期自动更换。可在设备列表中改名或移除。配对码下面写明它给出什么；<strong>只连接这台电脑</strong>生成的配对码不进入<a href="#my-devices">我的设备</a>。</td></tr>
 <tr><th scope="row">A 上的设置 → 设备 → 这台电脑</th><td><strong>允许已配对设备操作这台电脑</strong>：默认关闭；打开后，配对电脑上的对话可以用 <code translate="no">computer_use</code> 操作 A</td></tr>
-<tr><th scope="row">B 上的设置 → 设备</th><td><strong>添加设备 → 另一台电脑 → 在这里看它的对话</strong>：粘贴 A 的链接。B 在 A 第一个有响应的地址上兑换，这台机器带着连接点出现。最后一个地址在建立连接时超时会重试一次。若所有地址均失败，错误信息按地址列出原因，不含配对码。</td></tr>
+<tr><th scope="row">B 上的设置 → 设备</th><td><strong>添加设备 → 另一台电脑 → 在这里看它的对话</strong>：粘贴 A 的链接。下面写明它给出什么，并有<strong>只连接这台电脑</strong>。B 在 A 第一个有响应的地址上兑换，这台机器带着连接点出现。最后一个地址在建立连接时超时会重试一次。若所有地址均失败，错误信息按地址列出原因，不含配对码。</td></tr>
 <tr><th scope="row">手机或浏览器</th><td>扫 A 的二维码即登录 A；无需安装</td></tr>
 <tr><th scope="row">设置 → 渠道 → 添加 bot → 微信</th><td>在窗口里画出微信二维码，并显示等待扫码、已扫、已确认、已过期几种状态，用的是现有的 <code translate="no">start_channel_login</code> 操作。终端命令不再是唯一方式</td></tr>
 </tbody>
@@ -176,14 +262,17 @@
 <tbody>
 <tr><th scope="row">同一 Wi-Fi</th><td>在 Worker 进程里、用同一个应用再开一个监听，绑定这台电脑的私有网络地址，运行中的服务器随之接受这个地址的 Origin；<code translate="no">web.lan</code> 记住这个选择（<code translate="no">interfaces/server/lan_listener.py</code>）。地址取路由所走的网卡；代理隧道占着路由时，改取这台电脑自己的名字在本地解析出的地址；只算 10/8、172.16/12 和 192.168/16。换了网络，下次读取时监听会跟着换地址</td><td>立即；主监听仍是回环</td></tr>
 <tr><th scope="row">任何地方</th><td>运行时 <code translate="no">bin/</code> 里的 <code translate="no">openprogram-tailnet</code>（Go，<a href="https://github.com/Fzkuji/OpenProgram/tree/main/apps/tailnet">apps/tailnet</a>；按版本安装时，放在<a href="../runtime/self-update.zh.html#sharing">各版本共用的 base</a> 里）通过 <code translate="no">tsnet</code> 内嵌 Tailscale，用 Tailscale Funnel 在 <code translate="no">https://&lt;名字&gt;.&lt;tailnet&gt;.ts.net</code> 上监听，这是带正式证书的公开地址。它把每个请求（包括 WebSocket）代理到 Worker 的回环端口，保留 Host 并设置 <code translate="no">X-Forwarded-Proto: https</code>，所有者认证信任来自回环地址的这一头。<code translate="no">web.anywhere</code> 记住开关</td><td>立即；监听地址仍是回环</td></tr>
+<tr><th scope="row">自己的地址</th><td>所有者在 设置 → 设备 里填写的 https 地址，存在 <code translate="no">web.allowed_origins</code>：一个通到这台电脑的域名。需要证书，并在路由器或服务器上设置好；不经过任何公司转发</td><td>立即</td></tr>
 </tbody>
 </table>
+<p>这些地址只有一份列表：<code translate="no">ways_in.current</code>（<code translate="no">host/security/ways_in.py</code>）。配对链接、名片，以及对要求证明的设备的回答都取自它，新的连接方式也加在这里。</p>
+<p>Worker 每分钟以及每次开关之后查看一次，有变化就告诉已配对的设备（<code translate="no">routes/identity/remote_access.py</code> 的 <code translate="no">follow_ways</code>）。在 Windows 上，只有这台电脑的地址和之前不同时，才会为此运行 <code translate="no">ipconfig</code>。名片不再列出旧地址，并且另一个地址已经证明自己时，接收方才去掉旧地址。</p>
 <p>Worker 把它作为子进程运行，这个 profile 的 Tailscale 身份放在 <code translate="no">&lt;state&gt;/tailnet</code>，并逐行读取 JSON 状态：</p>
 <ul>
 <li><code translate="no">starting</code></li>
 <li><code translate="no">needs_login</code>，带 Tailscale 登录链接</li>
 <li><code translate="no">needs_funnel</code>，带开启 HTTPS 和 Funnel 的管理后台链接</li>
-<li><code translate="no">running</code>，带地址；只在此期间运行中的服务器接受这个地址</li>
+<li><code translate="no">running</code>，带地址；只在此期间运行中的服务器接受这个地址；另带 <code translate="no">expires</code>，即 Tailscale 登录的到期时间。到期前 14 天起，页面给出提示和续期链接</li>
 <li><code translate="no">error</code>，带出错原因</li>
 </ul>
 <p>配对链接列出所有地址：第一个带 <code translate="no">#pair=&lt;配对码&gt;</code>，其余每个写成 <code translate="no">&amp;via=&lt;origin&gt;</code>。浏览器忽略其余地址；另一台 OpenProgram 全部保存，每次连接都依次尝试，就像 T3 Code 依次尝试一台机器的各条路由。</p>
@@ -211,9 +300,13 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">状态</th><th scope="col">内容</th></tr></thead>
 <tbody>
-<tr><th scope="row">已实现</th><td>配对和设备凭据、配对与设备路由、<code translate="no">openprogram web pair</code> 和 <code translate="no">openprogram web devices</code>。<code translate="no">openprogram</code> 连接方式（<code translate="no">host/machines/peer.py</code>）、B 到 A 的连接、合并列表、按对话转发、在 A 上新建对话（<code translate="no">interfaces/server/remote_machines/</code>）。用 <code translate="no">computer_use</code> 操作 A，两端和开关（<code translate="no">computer_use/providers/paired.py</code>）。设置 → 设备，包括添加设备、列表里的已配对手机和两种连接方式（<code translate="no">/api/auth/remote-access</code>）、为 macOS、Linux 和 Windows 构建的内嵌 Tailscale 子进程、微信二维码</td></tr>
+<tr><th scope="row">已实现</th><td>配对和设备凭据、配对与设备路由、<code translate="no">openprogram web pair</code> 和 <code translate="no">openprogram web devices</code>。<code translate="no">openprogram</code> 连接方式（<code translate="no">host/machines/peer.py</code>）、B 到 A 的连接、合并列表、按对话转发、在 A 上新建对话（<code translate="no">interfaces/server/remote_machines/</code>）。用 <code translate="no">computer_use</code> 操作 A，两端和开关（<code translate="no">computer_use/providers/paired.py</code>）。设置 → 设备，包括添加设备、列表里的已配对手机和三种连接方式（<code translate="no">/api/auth/remote-access</code>）、为 macOS、Linux 和 Windows 构建的内嵌 Tailscale 子进程、微信二维码</td></tr>
 <tr><th scope="row">已实现：供显示多台电脑的客户端使用</th><td>固定身份（<code translate="no">host.id</code>、<code translate="no">host.machine</code>）和经 B 到 A 的地址。<a href="../distribution/mobile-app.zh.html#connected">手机应用</a>用它们同时显示所有电脑。测试：<code translate="no">tests/component/webui/remote_machines/</code> 里的 <code translate="no">test_computer_identity.py</code> 和 <code translate="no">test_passage.py</code></td></tr>
+<tr><th scope="row">已实现：每台电脑一个条目</th><td>重新配对、移除、合并和证明，见<a href="#identity">是哪一台电脑</a>。测试：<code translate="no">tests/integration/webui/test_one_device_one_entry.py</code> 和 <code translate="no">test_computer_identity.py</code></td></tr>
+<tr><th scope="row">已实现：我的设备</th><td>全部设备共用的一个列表、加入、移除和自己的地址，见<a href="#my-devices">我的设备</a>（<code translate="no">host/my_devices/</code>、<code translate="no">interfaces/server/my_devices_exchange.py</code>、<code translate="no">device_doors.py</code>）。测试：<code translate="no">tests/integration/webui/test_my_devices_story.py</code>（最多四个 Worker）、<code translate="no">tests/component/webui/remote_machines/test_my_devices.py</code>，手机部分是 <code translate="no">tests/integration/mobile/test_ios_my_devices.py</code> 和 <code translate="no">test_ios_live_worker.py</code></td></tr>
 <tr><th scope="row">已实现：手机</th><td>主屏幕网页应用，由这台电脑发 Web Push（<code translate="no">interfaces/server/web_push.py</code>、<code translate="no">public/sw.js</code>、设置 → 通用 → 通知）</td></tr>
+<tr><th scope="row">未开始：团队</th><td>别人的设备。现在只有团队需要列表提供的部分：每台设备的密钥、每张名片上为空的 <code translate="no">owner</code>、把配对变成权限的唯一位置（<code translate="no">device_access.py</code> 的 <code translate="no">rights_of</code>），以及不认识的事实和地址只传递、不起作用</td></tr>
+<tr><th scope="row">未开始：另一种连接方式，家里的加密</th><td>既不需要 Tailscale、也不需要自己的地址的远程连接方式。同一 Wi-Fi 上的 https</td></tr>
 <tr><th scope="row">未开始</th><td>文件、@ 搜索和终端：指明对话的 WebSocket 请求会像其他请求一样转发，但 HTTP 路由仍读 B 自己的磁盘。原生手机外壳</td></tr>
 </tbody>
 </table>

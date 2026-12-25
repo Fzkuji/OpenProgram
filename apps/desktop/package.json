@@ -1,6 +1,6 @@
 {
   "name": "openprogram-desktop",
-  "version": "1.16.0",
+  "version": "1.17.0",
   "private": true,
   "description": "Electron desktop shell for OpenProgram",
   "author": "FuzzyKuji",
@@ -121,10 +121,16 @@
       "NSCameraUsageDescription": "OpenProgram accesses the camera when you request camera tasks.",
       "CFBundleDocumentTypes": [
         {
-          "CFBundleTypeName": "Folder or file",
+          "CFBundleTypeName": "Folder",
           "CFBundleTypeRole": "Viewer",
           "LSHandlerRank": "Alternate",
-          "LSItemContentTypes": ["public.folder", "public.data"]
+          "LSItemContentTypes": ["public.folder"]
+        },
+        {
+          "CFBundleTypeName": "File",
+          "CFBundleTypeRole": "Viewer",
+          "LSHandlerRank": "None",
+          "LSItemContentTypes": ["public.data"]
         }
       ]
       }

@@ -23,9 +23,13 @@ from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from typing import Any
 
+from openprogram.host._platform.lean_imports import on_use
 from openprogram.runtime.permissions import found_addresses
 
-from . import ledger, state
+from . import state
+
+# Loaded when a research runs, not with the tools.
+ledger = on_use(f"{__package__}.ledger")
 
 _log = logging.getLogger(__name__)
 

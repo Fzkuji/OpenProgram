@@ -35,7 +35,7 @@ import { fetchBranches, openSessionAtBranch } from "@/lib/runtime-bridge/session
 import { sendRuntimeCommand } from "@/lib/runtime-bridge/session/session-load";
 import { fmtUsd } from "@/components/settings/providers/status/model";
 import { BotGlyph } from "@/components/avatar/bot/bot-glyph";
-import { DURATION_CADENCE, duration } from "@/components/right-sidebar/running/running-format";
+import { DURATION_CADENCE, duration } from "@/components/right-sidebar/running/duration";
 import { useNow } from "@/lib/clock/use-now";
 import { RosterBadge, usageTip } from "@/components/right-sidebar/running/agent-roster";
 import { Badge } from "@/components/ui/badge";

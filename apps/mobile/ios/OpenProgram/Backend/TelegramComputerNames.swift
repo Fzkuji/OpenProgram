@@ -152,7 +152,7 @@ extension TelegramCatalogue {
             }
             self.remarking = false
             self.remarkedAt = ProcessInfo.processInfo.systemUptime
-            TelegramGlance.say(self.worlds.map { TelegramGlance.Computer(id: $0.computer.id, name: self.name(of: $0), isDemo: $0.isDemo, waiting: $0.waitingMessages) }, self.homes())
+            TelegramGlance.say(self.worlds.map { TelegramGlance.Computer(id: $0.computer.id, name: self.name(of: $0), isDemo: $0.isDemo, waiting: $0.waitingMessages) }, self.homes(), self.devices.names)
             self.remarked?(self.marks())
         }
     }

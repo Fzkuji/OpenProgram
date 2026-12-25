@@ -43,7 +43,8 @@ def there(request, tmp_path, monkeypatch):
     box = set_up(request.param, tmp_path, monkeypatch)
     monkeypatch.setattr(claude, "settings_key", lambda: None)
     # The agents installed on this computer are not the machine's.
-    monkeypatch.setenv("PATH", str(shell_folder()))
+    # macOS has ``sh`` in /bin and most of a shell's programs in /usr/bin.
+    monkeypatch.setenv("PATH", os.pathsep.join([str(shell_folder()), *(["/usr/bin"] if os.name != "nt" else [])]))
     status.forget()
     machine_agents.forget()
     models.forget()

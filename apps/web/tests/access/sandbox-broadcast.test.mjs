@@ -25,6 +25,7 @@ globalThis.probeValues={
  recordExecutionCursor:()=>({}),consumeCommandErrorFrame:()=>false,
  createSocketFrameReader:(_ws,inOrder)=>({receive:raw=>inOrder([JSON.parse(raw)]),clear(){}}),
  restoreCachedSessionList:async()=>null,
+ onLocaleChange:()=>()=>{},
  createExecutionRecovery:()=>({dispose(){}}),
  setSocket:s=>{socket=s},getSocket:()=>socket,waitForOwnerAuthBootstrap:async()=>{},
 };

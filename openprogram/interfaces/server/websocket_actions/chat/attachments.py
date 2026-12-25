@@ -200,7 +200,7 @@ def _attachment_name(d: dict, index: int) -> str:
     return f"{stem}-{index}{ext}"
 
 
-def _persist_attachments(session_id: str, incoming: list, text: str) -> str:
+def _persist_attachments(session_id: str, incoming: list, text: str, *, named_here: bool = True) -> str:
     """Keep base64 attachments in the conversation's ``files/``, so the agent's
     own file tools (``pdf`` / ``read`` / ``bash``) can reach them, and rewrite
     (or append) the ``[attachment: name (type, KB)]`` mention in ``text`` to
@@ -217,6 +217,9 @@ def _persist_attachments(session_id: str, incoming: list, text: str) -> str:
     (Files that already live on disk, ``@``-mentions and typed paths, do not
     come here: the frontend emits the absolute path directly, no copy. See
     ``at-mention.ts`` / ``/api/file-resolve``.)
+
+    Without ``named_here`` the files that ``text`` only names stay unread
+    (``files_of_this_computer``).
 
     A save failure rejects the send so the composer can retain the draft.
     """
@@ -257,7 +260,7 @@ def _persist_attachments(session_id: str, incoming: list, text: str) -> str:
                                    source_path=source_path,
                                    saved_version=d.get("type") == "image")
 
-    return files_of_this_computer(session_id, new_text)
+    return files_of_this_computer(session_id, new_text) if named_here else new_text
 
 
 def files_of_this_computer(session_id: str, text: str) -> str:
@@ -269,6 +272,9 @@ def files_of_this_computer(session_id: str, text: str) -> str:
     a file above ``MAX_ATTACH_BYTES``, stays at its place, where those tools read
     it: the conversation notes the place (``attachments.ATTACHED_HERE``). A WSL
     distribution reaches this computer's files itself.
+
+    Only for a message of the owner: a limited caller may name a file here, and
+    may not read it.
     """
     import os
     from pathlib import Path
@@ -314,10 +320,10 @@ def files_of_this_computer(session_id: str, text: str) -> str:
 
 
 async def _persist_attachments_async(session_id: str, incoming: list,
-                                     text: str) -> str:
+                                     text: str, *, named_here: bool = True) -> str:
     """Persist one attachment batch without blocking or cancelling its IO."""
     task = asyncio.create_task(asyncio.to_thread(
-        _persist_attachments, session_id, incoming, text,
+        _persist_attachments, session_id, incoming, text, named_here=named_here,
     ))
     try:
         return await asyncio.shield(task)

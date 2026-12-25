@@ -211,7 +211,7 @@ _AUTHORITY_FIELDS = (
 
 def normalize_authority(value: Mapping[str, Any] | Any) -> dict[str, Any]:
     """Validate and copy authority fields; return {} when incomplete."""
-    raw = value if isinstance(value, Mapping) else {
+    raw = value if isinstance(value, (dict, Mapping)) else {
         key: getattr(value, key, None) for key in _AUTHORITY_FIELDS
     }
     strings = {key: raw.get(key) for key in _AUTHORITY_FIELDS}
@@ -323,7 +323,7 @@ REFUSED_BY_HOOK = "refused_by_hook"
 
 def refused_text(value: Mapping[str, Any] | Any) -> str:
     """What a request says in place of a message a hook refused, ``""`` for any other message."""
-    reason = value.get(REFUSED_BY_HOOK) if isinstance(value, Mapping) else None
+    reason = value.get(REFUSED_BY_HOOK) if isinstance(value, (dict, Mapping)) else None
     return f"[A hook kept this message from you: {reason}]" if reason else ""
 
 

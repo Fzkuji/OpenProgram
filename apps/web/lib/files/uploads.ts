@@ -9,31 +9,13 @@
  * worker hands its bytes on to that machine as they arrive, so the progress
  * is that of the whole way.
  */
-import { create } from "zustand";
-
 import { showToast } from "@/lib/format-utils/toast";
 import { HttpError, jsonFetch } from "@/lib/net/fetch-client";
 import { sendFile } from "@/lib/net/send-file";
 import { freeName } from "./upload-free";
+import { useUploads, type FailedFile, type IncomingFile, type Upload } from "./uploads-state";
 
 type Text = (en: string, zh: string) => string;
-
-/** A file with its path below the folder it is added to. */
-export interface IncomingFile { path: string; file: File }
-export interface FailedFile { path: string; reason: string }
-
-export interface Upload {
-  id: number;
-  projectId: string;
-  folder: string;
-  phase: "checking" | "sending" | "failed";
-  count: number;
-  /** Files whose request is over. */
-  done: number;
-  bytes: number;
-  sent: number;
-  failed: FailedFile[];
-}
 
 /** As the worker's limit (routes/files/upload.py). */
 const MAX_BYTES = 1024 ** 3;
@@ -42,8 +24,6 @@ const NAMES_AT_ONCE = 10_000;
 /** Requests at the same time: each is a connection of its own on an SSH host. */
 const AT_ONCE = 4;
 const SHOW_EVERY_MS = 100;
-
-export const useUploads = create<{ items: Upload[] }>(() => ({ items: [] }));
 
 interface Work { stop: AbortController; retry: IncomingFile[]; text: Text }
 const works = new Map<number, Work>();

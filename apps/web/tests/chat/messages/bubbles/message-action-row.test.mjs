@@ -40,7 +40,7 @@ const routes = [
   [/run\/run-slot$/, 'handlers'], [/lib\/clipboard$/, 'clipboard'],
   [/ui\/tooltip$/, 'tooltip'], [/animated-icons$/, 'icons'], [/use-action-icon-animation$/, 'anim'],
   [/net\/ws\/ws-request$/, 'wsRequest'],
-  [/rewind\/rewind-actions$/, 'rewindActions'], [/voice\/read-aloud$/, 'readAloud'],
+  [/rewind\/rewind-actions$/, 'rewindActions'], [/voice\/on-demand$/, 'readAloud'],
 ];
 await build({
   absWorkingDir: web,

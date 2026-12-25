@@ -34,7 +34,7 @@ const { invalidateAllSettings } = await import("../../lib/prefs/settings-cache.t
 
 const settle = () => act(() => new Promise((resolve) => setTimeout(resolve, 20)));
 const limits = { files: 50_000, bytes: 2 * 2 ** 30, total_bytes: 5 * 2 ** 30, days: 30 };
-const small = { id: "a1", folder: "/work/small", bytes: 3 * 2 ** 20, turns: 1, last: 1_700_000_000, refused: null };
+const small = { id: "a1", folder: "/work/small", bytes: 3 * 2 ** 20, turns: 1, last: 1_700_000_000, refused: null, left_out: ["references"] };
 const large = { id: "b2", folder: "/work/large", bytes: 0, turns: 0, last: null, refused: "too_large" };
 
 test("every reason of the Worker has a sentence in both languages", () => {
@@ -63,7 +63,7 @@ test("the section shows the space and the reasons, and deletes only after a yes"
   await settle();
   const shown = () => document.body.textContent;
   assert.match(shown(), /Space used.*3(\.0)? MB/);
-  assert.match(shown(), /\/work\/small3(\.0)? MB · changes of 1 turn · last snapshot .*2023/);
+  assert.match(shown(), /\/work\/small3(\.0)? MB · changes of 1 turn · last snapshot .*2023.* · left out, large and ignored by Git: references/);
   assert.match(shown(), /\/work\/large.*more than 50,000 files or 2 GB/);
   const deletes = [...document.querySelectorAll("button[aria-label]")];
   assert.deepEqual(deletes.map((one) => one.getAttribute("aria-label")), ["Delete the snapshots of /work/small"]);

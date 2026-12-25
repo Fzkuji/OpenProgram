@@ -355,6 +355,14 @@ def rule_aliases(tool_name: str, args: dict) -> tuple[str, ...]:
     return keyed.rule_aliases(args)
 
 
+def earlier_rule_keys(tool_name: str, args: dict) -> tuple[str, ...]:
+    """The values a call had before a rename, which every rule still holds for, as its tool gives them."""
+    keyed = _rule_keyed(tool_name.lower())
+    if keyed is None or keyed.earlier_rule_keys is None or not isinstance(args, dict):
+        return ()
+    return keyed.earlier_rule_keys(args)
+
+
 def _literal(text: str) -> str:
     """``text`` as a pattern that matches it alone."""
     return _WILDCARD.sub(lambda mark: f"[{mark[0]}]", text)

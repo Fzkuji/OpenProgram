@@ -2,9 +2,8 @@
 
 /**
  * Says that the disk is almost full, before messages can no longer be saved.
- * The free space is read when the app opens, when the connection returns and
- * after a reply has ended, at most every five minutes, and at once after a
- * message was refused for it. Each level is said once until it changes.
+ * The free space is read after a reply has ended, when more was written, at
+ * most every five minutes, and at once after a message was refused for it. Each level is said once until it changes.
  * Renders nothing itself: the notice is an ordinary toast.
  */
 import { useEffect } from "react";
@@ -45,23 +44,17 @@ export function DiskNotices() {
         if (error instanceof HttpError && error.status === 403) allowed = false;
       }
     };
-    void read();
     let running = Object.keys(useSessionStore.getState().runningTasks).length;
     const unsubscribe = useSessionStore.subscribe((state) => {
       const count = Object.keys(state.runningTasks).length;
       if (count < running) void read();
       running = count;
     });
-    const onConnection = (event: Event) => {
-      if ((event as CustomEvent<{ connected?: boolean }>).detail?.connected) void read();
-    };
     const onFull = () => void read(true);
-    window.addEventListener("op:browser-connection", onConnection);
     window.addEventListener(DISK_FULL_EVENT, onFull);
     return () => {
       stopped = true;
       unsubscribe();
-      window.removeEventListener("op:browser-connection", onConnection);
       window.removeEventListener(DISK_FULL_EVENT, onFull);
     };
     // `text` follows the language; one reader for the page's life is enough.

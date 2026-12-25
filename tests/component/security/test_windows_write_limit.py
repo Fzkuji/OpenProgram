@@ -4,6 +4,7 @@ from __future__ import annotations
 import ctypes
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -20,6 +21,42 @@ from openprogram.host.sandbox import windows_write_limit as limit
 windows_only = pytest.mark.skipif(sys.platform != "win32", reason="integrity levels are a part of Windows")
 
 
+@pytest.fixture(scope="session", autouse=True)
+def _what_is_made_here_belongs_to_the_user(tmp_path_factory):
+    """In a terminal of an administrator new files belong to the administrators.
+
+    A sandboxed command has no administrator rights, so it could not enter the
+    folders pytest makes, which only their owner may. People's own files belong
+    to them; for these tests so do the files made here.
+    """
+    if sys.platform != "win32" or not ctypes.windll.shell32.IsUserAnAdmin():
+        yield
+        return
+    api = ctypes.WinDLL("advapi32", use_last_error=True)
+
+    def set_owner(sid: bytes) -> None:
+        held = ctypes.create_string_buffer(sid, len(sid))
+        owner = ctypes.c_void_p(ctypes.addressof(held))  # TOKEN_OWNER
+        with limit._own_token(0x8 | 0x80) as token:  # QUERY | ADJUST_DEFAULT
+            assert api.SetTokenInformation(token, 4, ctypes.byref(owner), ctypes.sizeof(owner)), ctypes.get_last_error()
+
+    set_owner(limit._user_sid())
+    # Tests of other files made these two before; PowerShell needs every folder above the one it starts in.
+    base = tmp_path_factory.getbasetemp()
+    for folder in (base.parent, base):
+        subprocess.run(["icacls", str(folder), "/grant", f"{os.environ['USERNAME']}:(RX)"], check=True, capture_output=True)
+    # What is no file, such as a pipe, takes its rights from the token.
+    account, descriptor, rights, flag = ctypes.c_wchar_p(), ctypes.c_void_p(), ctypes.c_void_p(), ctypes.c_int32()
+    assert api.ConvertSidToStringSidW(ctypes.c_char_p(limit._user_sid()), ctypes.byref(account))
+    assert api.ConvertStringSecurityDescriptorToSecurityDescriptorW(
+        ctypes.c_wchar_p(f"D:(A;;GA;;;SY)(A;;GA;;;{account.value})"), 1, ctypes.byref(descriptor), None)
+    assert api.GetSecurityDescriptorDacl(descriptor, ctypes.byref(flag), ctypes.byref(rights), ctypes.byref(flag))
+    with limit._own_token(0x8 | 0x80) as token:
+        assert api.SetTokenInformation(token, 6, ctypes.byref(rights), 64), ctypes.get_last_error()  # TokenDefaultDacl
+    yield
+    set_owner(limit._sid("S-1-5-32-544"))
+
+
 @pytest.fixture
 def sandboxed(monkeypatch):
     """A computer without WSL2 whose Sandbox switch is on."""
@@ -28,6 +65,9 @@ def sandboxed(monkeypatch):
     monkeypatch.setattr(sandbox, "resolve_policy", lambda **_kw: sandbox.SandboxPolicy())
     # The test's own end removes the labels; no thread of this process does.
     monkeypatch.setattr(limit, "keep_clear", lambda: None)
+    # The clock of the files runs some milliseconds ahead: a record written this moment counts as one of the future.
+    release = limit.release_idle
+    monkeypatch.setattr(limit, "release_idle", lambda **options: (time.sleep(0.05), release(**options))[1])
     yield
     limit.release_idle(now=True)
 
@@ -58,8 +98,10 @@ def security(path) -> str:
         ctypes.c_wchar_p(str(path)), 1, wanted, None, None, None, None, ctypes.byref(descriptor)) == 0
     assert library.ConvertSecurityDescriptorToStringSecurityDescriptorW(
         descriptor, 1, wanted, ctypes.byref(text), None)
-    # A label part that is there but empty says the same as none.
-    return (text.value or "").removesuffix("S:NO_ACCESS_CONTROL").removesuffix("S:AI").removesuffix("S:")
+    # A label part that is there but empty says the same as none. Windows Server marks the entries a folder
+    # took over from the one above as such ("ID") when a label changes; they are the same entries.
+    said = re.sub(r"(?<=\()([AD]);([A-Z]*)ID;", r"\1;\2;", text.value or "")
+    return said.removesuffix("S:NO_ACCESS_CONTROL").removesuffix("S:AI").removesuffix("S:")
 
 
 def everything(root) -> dict[str, str]:

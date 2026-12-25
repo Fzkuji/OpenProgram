@@ -109,7 +109,7 @@ test("a refusal, a computer that is off, and none at all", async () => {
   answers({});
   view = await render(h(ContinueElsewhere));
   await settle();
-  assert.match(view.container.textContent, /No other computer is paired/);
+  assert.match(view.container.textContent, /No other computer of yours is paired/);
   await click(button("Open Devices"));
   assert.deepEqual(globalThis.__opened, ["/settings/machines"]);
 });
@@ -203,4 +203,11 @@ test("the menu row is there once a computer is paired, says the direction, and n
   assert.equal(await label({}), "Continue on another computer…");
   assert.equal(await label({ machine_id: "laptop" }), "Continue on this computer…");
   assert.equal(await label({ private: true }), "none");
+  const machine = (id, mine) => ({ id, name: id, enabled: true, connection: { kind: "openprogram" }, kind: "openprogram", mine });
+  useMachines.setState({ items: [machine("laptop", false)] });
+  assert.equal(await label({}), "none", "connected with this computer only");
+  useMachines.setState({ items: [machine("laptop", false), machine("mini", true)] });
+  assert.equal(await label({}), "Continue on another computer…");
+  assert.equal(await label({ machine_id: "laptop" }), "none");
+  assert.equal(await label({ machine_id: "mini" }), "Continue on this computer…");
 });

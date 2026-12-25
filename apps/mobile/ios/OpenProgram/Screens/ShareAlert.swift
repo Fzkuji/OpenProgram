@@ -83,7 +83,7 @@ enum ShareAlert {
     }
 
     private static func askTime(body: [String: Any], problem: String, then: @escaping @MainActor ([String: Any]) -> Void) {
-        let message = zh ? "可以设置密码，至少 4 个字符；留空表示不设密码。" : "A password is optional and has at least 4 characters."
+        let message = zh ? "可以设置密码，至少 6 个字符；留空表示不设密码。" : "A password is optional and has at least 6 characters."
         let alert = UIAlertController(title: zh ? "有效期" : "How Long", message: problem.isEmpty ? message : "\(problem)\n\(message)", preferredStyle: .alert)
         alert.addTextField { input in
             input.placeholder = zh ? "密码（可选）" : "Password (optional)"
@@ -101,8 +101,8 @@ enum ShareAlert {
         for (title, hours) in times {
             alert.addAction(UIAlertAction(title: title, style: .default) { [weak alert] _ in
                 let password = alert?.textFields?.first?.text ?? ""
-                if !password.isEmpty, !(4 ... 200).contains(password.unicodeScalars.count) {
-                    Self.askTime(body: body, problem: zh ? "密码需要 4 至 200 个字符。" : "The password needs 4 to 200 characters.", then: then)
+                if !password.isEmpty, !(6 ... 200).contains(password.unicodeScalars.count) {
+                    Self.askTime(body: body, problem: zh ? "密码需要 6 至 200 个字符。" : "The password needs 6 to 200 characters.", then: then)
                     return
                 }
                 then(body.merging(["hours": hours, "password": password]) { $1 })
@@ -269,7 +269,11 @@ enum ShareAlert {
         for action in actions {
             alert.addAction(action)
         }
-        alert.addAction(UIAlertAction(title: close ?? (zh ? "取消" : "Cancel"), style: .cancel))
+        let closing = UIAlertAction(title: close ?? (zh ? "取消" : "Cancel"), style: .cancel)
+        alert.addAction(closing)
+        if actions.isEmpty {
+            alert.preferredAction = closing
+        }
         Self.present(alert)
     }
 

@@ -15,13 +15,17 @@ struct ComputerRoute: Equatable {
     /// That computer has proved before that it is the one: it is never sent
     /// the credential without a proof again.
     var proves = false
+    /// It has proved its device key too: it is asked at which address it answers, so none that only passes the
+    /// question on is taken for it.
+    var isBound = false
 
-    init(base: String, token: String, through: String?, origin: String? = nil, proves: Bool = false) {
+    init(base: String, token: String, through: String?, origin: String? = nil, proves: Bool = false, isBound: Bool = false) {
         self.base = base
         self.token = token
         self.through = through
         self.origin = origin ?? base
         self.proves = proves
+        self.isBound = isBound
     }
 
     /// Whether it is the same way, whatever is known of the computer.
@@ -53,12 +57,12 @@ struct DeviceCredential {
         self.key = SymmetricKey(data: SHA256.hash(data: Data(parts[2].utf8)))
     }
 
-    /// Whether `proof` answers `nonce` and says that this phone is `state` there.
-    func isProof(_ proof: String, of state: String, for nonce: Data) -> Bool {
+    /// Whether `proof` answers `nonce`, asked `at` this address if one was named, and says that this phone is `state` there.
+    func isProof(_ proof: String, of state: String, for nonce: Data, at address: String?) -> Bool {
         guard let code = Self.data(proof) else {
             return false
         }
-        let message = Data("openprogram-device-challenge-v1\0".utf8) + nonce + Data("\0\(state)".utf8)
+        let message = Data("openprogram-device-challenge-v1\0".utf8) + nonce + Data("\0\(state)\(address.map { "\0" + $0 } ?? "")".utf8)
         return HMAC<SHA256>.isValidAuthenticationCode(code, authenticating: message, using: self.key)
     }
 
@@ -66,7 +70,7 @@ struct DeviceCredential {
         return data.base64EncodedString().replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
     }
 
-    private static func data(_ text: String) -> Data? {
+    static func data(_ text: String) -> Data? {
         let plain = text.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
         return Data(base64Encoded: plain + String(repeating: "=", count: (4 - plain.count % 4) % 4))
     }
@@ -229,6 +233,73 @@ enum ComputerReach {
         }
     }
 
+    /// What a computer of the person's list that has not met the phone says to it.
+    enum Joined {
+        /// It gave the phone a credential, at this address.
+        case joined(answer: [String: Any], at: String)
+        /// The phone is not in the list there: the computer has left it and has a new key, or shows that the phone was
+        /// removed.
+        case notInList(isRemoved: Bool)
+        /// The phone was away for too long: a person pairs it again.
+        case pairAgain
+        case none
+    }
+
+    /// Asks the computer whose card this is for a credential: at each address first it proves its key, then the phone
+    /// its own, with the facts that show that it is in the list (docs: reference/design/integrations/remote-openprogram).
+    static func join(_ card: DeviceCard, own: DeviceEnvelope, facts: [DeviceEnvelope]) async -> Joined {
+        guard let key = DeviceKey.key else {
+            return .none
+        }
+        for address in card.ways.filter({ $0.hasPrefix("https:") }) + card.ways.filter({ !$0.hasPrefix("https:") }) {
+            let nonce = DeviceKey.nonce()
+            guard let (status, hello) = await self.post(address + "/api/auth/hello", ["v": 1, "key": key, "nonce": nonce, "at": address],
+                                                          within: self.isLocal(address) ? self.limits.local : self.limits.remote), status == 200 else {
+                continue
+            }
+            // The key it had signs that it was given up; nobody else can say so.
+            if (hello["given_up"] as? [[String: Any]] ?? []).contains(where: { old in
+                old["key"] as? String == card.key && DeviceKey.check(card.key, old["sig"] as? String ?? "", "given-up", [card.key])
+            }) {
+                return .notInList(isRemoved: false)
+            }
+            guard hello["key"] as? String == card.key, let theirs = hello["nonce"] as? String, let signature = hello["sig"] as? String,
+                  DeviceKey.check(card.key, signature, "hello", [key, card.key, nonce, theirs, address]),
+                  let mine = DeviceKey.sign("join", key, card.key, nonce, theirs, address),
+                  let (answered, answer) = await self.post(address + "/api/auth/join", [
+                      "v": 1, "key": key, "nonce": theirs, "sig": mine, "card": own.json, "facts": facts.map(\.json),
+                  ], within: self.limits.remote) else {
+                continue
+            }
+            switch (answered, (answer["detail"] ?? answer["error"]) as? String) {
+            case (200, _) where answer["token"] is String && answer["device_id"] is String:
+                return .joined(answer: answer, at: address)
+            case (403, "not_in_list"):
+                return .notInList(isRemoved: (answer["facts"] as? [Any])?.isEmpty == false)
+            case (403, "pair_again"):
+                return .pairAgain
+            default:
+                continue
+            }
+        }
+        return .none
+    }
+
+    private static func post(_ address: String, _ body: [String: Any], within limit: TimeInterval) async -> (Int, [String: Any])? {
+        guard let url = URL(string: address), let data = try? JSONSerialization.data(withJSONObject: body) else {
+            return nil
+        }
+        var request = URLRequest(url: url, timeoutInterval: limit)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = data
+        // What another address answers after a redirect is not this one's.
+        guard let (answer, response) = try? await self.session.data(for: request), let http = response as? HTTPURLResponse, http.url == url else {
+            return nil
+        }
+        return (http.statusCode, (try? JSONSerialization.jsonObject(with: answer)) as? [String: Any] ?? [:])
+    }
+
     private enum Proof {
         case paired, revoked, unproven, none
         /// Its OpenProgram does not know the question.
@@ -242,7 +313,10 @@ enum ComputerReach {
             return .older
         }
         let nonce = SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) }
-        guard let url = URL(string: route.origin + "/api/auth/challenge?nonce=\(DeviceCredential.text(nonce))&device=\(credential.device)") else {
+        // Nobody else sits at a loopback address, the end of a tunnel or a simulator's own computer.
+        let address = route.isBound && !self.isLoopback(route.origin) ? route.origin : nil
+        let at = address?.addingPercentEncoding(withAllowedCharacters: .alphanumerics).map { "&at=" + $0 } ?? ""
+        guard let url = URL(string: route.origin + "/api/auth/challenge?nonce=\(DeviceCredential.text(nonce))&device=\(credential.device)\(at)") else {
             return .none
         }
         // What another address answers after a redirect proves nothing of this one.
@@ -254,7 +328,7 @@ enum ComputerReach {
         case 200:
             guard let answer = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
                   let state = answer["device"] as? String, let proof = answer["proof"] as? String,
-                  credential.isProof(proof, of: state, for: nonce) else {
+                  credential.isProof(proof, of: state, for: nonce, at: address) else {
                 return .unproven
             }
             return state == "paired" ? .paired : .revoked
@@ -270,6 +344,21 @@ enum ComputerReach {
     /// Local addresses first (RFC1918 IPv4, localhost, .local, IPv6 link-local), before public ones.
     static func ordered(_ addresses: [String]) -> [String] {
         return addresses.filter(self.isLocal) + addresses.filter { !self.isLocal($0) }
+    }
+
+    private static func isLoopback(_ address: String) -> Bool {
+        let host = URL(string: address)?.host?.lowercased() ?? ""
+        return ["127.0.0.1", "::1", "[::1]"].contains(host) || host == "localhost" && !self.localhostIsRemote
+    }
+
+    /// Whether others on the network can read what goes to the address: over http, and neither to this device nor
+    /// over the tailnet, which encrypts the way.
+    static func isPlain(_ address: String) -> Bool {
+        guard let url = URL(string: address), url.scheme?.lowercased() == "http", !self.isLoopback(address) else {
+            return false
+        }
+        let parts = (url.host ?? "").split(separator: ".").map { Int($0) ?? -1 }
+        return !(parts.count == 4 && parts[0] == 100 && (64 ... 127).contains(parts[1]))
     }
 
     static func isLocal(_ address: String) -> Bool {

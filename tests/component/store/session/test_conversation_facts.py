@@ -598,7 +598,7 @@ TABLES = {"capabilities": {tier: sorted(names) for tier, names in authority.TIER
 
 #: ``FACTS_VERSION`` → the digest of what it was made by.
 RECORDED = {1: "84a91e45ede455cc", 2: "0a2621bcb0fd1d23", 3: "09027a091660bbf6", 4: "869fa2dc64d1af5b",
-            5: "2e05e2eebfe90628", 6: "1ef492675808f565"}
+            5: "b82db85d6ab2c387", 6: "7da2c0deab301c5b"}
 
 
 def _code(function) -> str:

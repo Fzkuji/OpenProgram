@@ -182,10 +182,14 @@ test("a low disk is said once, and at once after a message was refused", async (
   window.addEventListener("op:toast", onToast);
   const view = await render(h(DiskNotices));
   await settle();
+  assert.equal(reads, 0, "a start asks nothing");
+  const reply = () => act(async () => { useSessionStore.setState({ runningTasks: { a: {} } }); useSessionStore.setState({ runningTasks: {} }); });
+  await reply();
+  await settle();
   assert.equal(said.length, 1);
   assert.match(said[0].message, /almost full \(1 GB free\)/);
   assert.equal(said[0].link.href, "/settings/storage");
-  await act(async () => { useSessionStore.setState({ runningTasks: { a: {} } }); useSessionStore.setState({ runningTasks: {} }); });
+  await reply();
   await settle();
   assert.equal(reads, 1, "not again within five minutes");
   disk = { free: 5, total: 100 * GB, level: "full" };

@@ -42,12 +42,20 @@ final class JSONDecoder: Foundation.JSONDecoder {
 // What the files under test use of the app's other files, kept to what a send
 // needs. What a file is and what is known of it are the app's own.
 
-/// The phone's computers without the Keychain: every credential is CREDENTIAL, or "test".
+/// The phone's computers without the Keychain: a credential is CREDENTIAL_ with the computer's id, CREDENTIAL, or "test".
 final class ComputerStore: ObservableObject {
     static let shared = ComputerStore()
-    @Published private(set) var list = ComputerList()
+    @Published private(set) var list = ComputerList() {
+        didSet {
+            try? JSONEncoder().encode(self.list.computers.filter { $0.key != nil }).write(to: ComputerStore.file, options: .atomic)
+        }
+    }
+    /// The computers with a device key, as a next run finds them.
+    private static let file = URL(fileURLWithPath: NSHomeDirectory() + "/computers-with-key.json")
     let woke = PassthroughSubject<Void, Never>()
     private var addresses: [String: String] = [:]
+    /// Of the computers that let the phone in by themselves.
+    private var tokens: [String: String] = [:]
 
     /// The computer answers at its address from now on, and the network changed.
     func use(_ computer: Computer) {
@@ -63,11 +71,42 @@ final class ComputerStore: ObservableObject {
 
     /// Exactly these at once, as a list kept by an earlier run.
     func use(all computers: [Computer]) {
-        self.list = ComputerList(computers: computers)
+        let kept = (try? Data(contentsOf: ComputerStore.file)).flatMap { try? JSONDecoder().decode([Computer].self, from: $0) } ?? []
+        self.list = ComputerList(computers: computers.map { computer in
+            guard var known = kept.first(where: { $0.id == computer.id }) else {
+                return computer
+            }
+            known.addresses = computer.addresses
+            return known
+        })
     }
 
-    func forget(_ id: String) {
+    func forget(_ id: String, isTold: Bool = false) {
         _ = self.list.remove(id)
+    }
+
+    func forget(key: String) {
+        if let id = self.list.computers.first(where: { $0.key == key })?.id {
+            self.forget(id, isTold: true)
+        }
+    }
+
+    func learn(_ id: String, key: String) {
+        _ = self.list.learn(id, key: key)
+    }
+
+    func join(_ computer: Computer, token: String, at origin: String) {
+        let id = self.list.pair(computer)
+        self.tokens[id] = token
+        self.addresses[id] = origin
+    }
+
+    func own(_ id: String, _ mine: Bool?) {
+        self.list.own(id, mine)
+    }
+
+    func move(_ key: String, to ways: [String], answering: String?) {
+        self.list.move(key, to: ways, answering: answering)
     }
 
     func learn(_ id: String, _ server: Wire.ServerIdentity) {
@@ -88,9 +127,45 @@ final class ComputerStore: ObservableObject {
         return false
     }
 
-    func credential(for id: String) -> String? { return ProcessInfo.processInfo.environment["CREDENTIAL"] ?? "test" }
+    func credential(for id: String) -> String? {
+        let given = ProcessInfo.processInfo.environment
+        return self.tokens[id] ?? given["CREDENTIAL_" + id] ?? given["CREDENTIAL"] ?? "test"
+    }
     func lastAddress(of id: String) -> String? { return self.addresses[id] }
     func reached(_ id: String, at address: String) { self.addresses[id] = address }
+}
+
+/// The Keychain as files of the phone's home, never the Mac's own. With a file `locked` it cannot be read or
+/// written, as before the first unlock; with `full` it takes nothing.
+enum Keychain {
+    private static let home = URL(fileURLWithPath: NSHomeDirectory() + "/keychain")
+
+    private static func has(_ name: String) -> Bool {
+        return FileManager.default.fileExists(atPath: self.home.appendingPathComponent(name).path)
+    }
+
+    @discardableResult
+    static func set(_ value: String, for account: String) -> Bool {
+        guard !self.has("locked"), !self.has("full") else { return false }
+        try! FileManager.default.createDirectory(at: self.home, withIntermediateDirectories: true)
+        try! Data(value.utf8).write(to: self.home.appendingPathComponent(account))
+        return true
+    }
+
+    static func get(for account: String) -> String? {
+        return self.has("locked") ? nil : try? String(contentsOf: self.home.appendingPathComponent(account), encoding: .utf8)
+    }
+
+    static func isMissing(for account: String) -> Bool {
+        return !self.has("locked") && !self.has(account)
+    }
+}
+
+/// Telegram's name for the phone's model.
+struct MTApiEnvironment {
+    let deviceModel: String? = "iPhone 15"
+
+    init(deviceModelName: String?) {}
 }
 
 enum TelegramServerLog {
@@ -144,8 +219,18 @@ enum OpenProgramHooksSetup {
 
 /// The system's alert for a protected form, which is UIKit's: noted, and never filled in.
 enum SecureFormAlert {
-    static func show(_ form: Wire.SecureForm, fill: @escaping ([String: String]) -> Void) {
-        say(["event": "form", "fields": (form.fields ?? []).map { $0.name ?? "" }])
+    static func show(_ form: Wire.SecureForm, isPlainConnection: Bool, fill: @escaping ([String: String]) -> Void) {
+        say(["event": "form", "plain": isPlainConnection, "fields": (form.fields ?? []).map { $0.name ?? "" }])
+    }
+}
+
+/// The system's alert for the files a folder brings: noted, and answered with `decide`.
+enum FolderTrustAlert {
+    static var answer: (([String: Any], @escaping ([String: Any]?) -> Void) -> Void)?
+
+    static func show(_ review: [String: Any], decide: @escaping ([String: Any], @escaping ([String: Any]?) -> Void) -> Void) {
+        self.answer = decide
+        say(["event": "folder files", "state": review["state"] ?? "", "files": (review["pending"] as? [[String: Any]] ?? []).map { [$0["path"] ?? "", $0["sha256"] ?? ""] }])
     }
 }
 
@@ -167,6 +252,7 @@ final class TelegramServer {
     let queue: DispatchQueue
     let catalogue = TelegramCatalogue()
     var chatListRead = true
+    var readRows: [TelegramCatalogue.Row: Int32] = [:]
     private(set) var pushed: [Api.Update] = []
 
     init(queue: DispatchQueue) {

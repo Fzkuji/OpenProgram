@@ -17,6 +17,7 @@ import { Button } from "@/components/ui/button";
 import { DelayedLoading } from "@/components/ui/delayed-skeleton";
 import { ManageEmptyState } from "@/components/ui/manage-page";
 import { SearchInput } from "@/components/ui/search-input";
+import { dropAddressParam, useAddressParam } from "@/lib/nav/address-param";
 import { jsonFetch } from "@/lib/net/fetch-client";
 import { invalidate, refreshSettings, setCachedSettings, useSettingsData } from "@/lib/prefs/settings-cache";
 import { useTranslation } from "@/lib/i18n";
@@ -42,13 +43,13 @@ export function SearchProvidersSection() {
   const [error, setError] = useState<string | null>(null);
   const [segment, setSegment] = useState<"backends" | "research">("backends");
   // ?show=research opens that segment: links to the research settings come here.
-  useEffect(() => {
-    const url = new URL(window.location.href);
-    if (url.searchParams.get("show") !== "research") return;
-    url.searchParams.delete("show");
-    window.history.replaceState(window.history.state, "", url);
-    setSegment("research");
-  }, []);
+  const asksSegment = useAddressParam("show") === "research";
+  const [followed, setFollowed] = useState(false);
+  if (followed !== asksSegment) {
+    setFollowed(asksSegment);
+    if (asksSegment) setSegment("research");
+  }
+  useEffect(() => { if (asksSegment) dropAddressParam("show"); }, [asksSegment]);
   const subnav = (
     <Tabs value={segment} onValueChange={(value) => setSegment(value as typeof segment)}>
       <TabsList aria-label={text("Section", "分区")}>

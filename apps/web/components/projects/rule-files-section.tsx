@@ -71,7 +71,7 @@ function ProjectRuleFiles({ projectId }: { projectId: string }) {
       : file.applies === "described"
         ? file.about
           ? text(`When it fits the task: ${file.about}`, `与任务相符时：${file.about}`)
-          : text("When you name it in a message", "您在消息中指名时")
+          : text("When you name it in a message", "你在消息中指名时")
         : text("In every conversation of this project", "本项目的每个对话");
     return `${file.owner} · ${when}`;
   };

@@ -81,7 +81,8 @@ SPEC: dict[str, Any] = {
                     "(issue, pull_request, comment, release, push, failed_run), account, branch, contains}; "
                     "service {service, contains}. "
                     "`account` is an id from `sources`, `service` is {server, tool, arguments} with a tool that only "
-                    "reads. A filter's words are alternatives separated by commas. `most_runs` limits the runs an "
+                    "reads. A filter's words are alternatives separated by commas; in `from` of mail, one with an @ is a whole "
+                    "address, or a whole domain (@corp.com). `most_runs` limits the runs an "
                     "hour (12 when absent). `cron` changes how often it looks. Files that runs of the user's tasks save "
                     "start nothing; `task_files` true lets in those of recurring, one-time and webhook tasks."
                 ),

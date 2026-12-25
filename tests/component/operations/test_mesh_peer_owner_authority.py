@@ -191,8 +191,10 @@ def test_a_chat_a_default_peer_forwards_is_admitted_without_the_owners_authority
     server = types.SimpleNamespace(_parse_chat_input=lambda text: {"text": text})
     request = types.SimpleNamespace(session_id="s-chat", text="hello", cmd={}, surface_ref=None)
 
+    socket = types.SimpleNamespace(scope={"state": {"authority": authority.local_owner_authority()}})
+
     def admitted_as() -> dict:
-        return chat_turn._capture_turn_inputs(server, object(), request, "m1")[1]
+        return chat_turn._capture_turn_inputs(server, socket, request, "m1")[1]
 
     assert admitted_as()["authority_tier"] == "owner"
     serving = authority.serve_mesh_peer(PEER, "remote laptop", as_owner=False)

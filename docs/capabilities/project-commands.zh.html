@@ -41,13 +41,13 @@
 <table class="stack fixed">
 <thead><tr><th scope="col">项目中有</th><th scope="col">提供的命令</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">.cursor/worktrees.json</code>、<code translate="no">conductor.json</code>、<code translate="no">.codex/environments/</code></th><td>其中为新 worktree 写好的设置命令；首次打开的文件夹需要您先<a href="folder-trust.zh.html">同意该文件</a></td></tr>
+<tr><th scope="row"><code translate="no">.cursor/worktrees.json</code>、<code translate="no">conductor.json</code>、<code translate="no">.codex/environments/</code></th><td>其中为新 worktree 写好的设置命令；首次打开的文件夹需要你先<a href="folder-trust.zh.html">同意该文件</a></td></tr>
 <tr><th scope="row">npm、pnpm、Yarn、Bun、uv、Poetry、pip、Composer、Bundler 和 Mix 的锁文件与软件包清单；<code translate="no">.gitmodules</code></th><td>各自的安装命令，依次执行</td></tr>
 </tbody>
 </table>
 <ul>
-<li><strong>在每个新 worktree 中自动运行</strong>会让它自动执行，适用于您创建的、Agent 创建的，以及子 Agent 和看板任务使用的 worktree。默认关闭，由您选择开启。</li>
-<li>保存的是您当时看到的命令。以后项目文件有改动，命令也不会变；设置中会同时显示两者。</li>
+<li><strong>在每个新 worktree 中自动运行</strong>会让它自动执行，适用于你创建的、Agent 创建的，以及子 Agent 和看板任务使用的 worktree。默认关闭，由你选择开启。</li>
+<li>保存的是你当时看到的命令。以后项目文件有改动，命令也不会变；设置中会同时显示两者。</li>
 <li>失败时 worktree 会保留，仍可使用。按钮会说明情况，点击即可查看输出，<strong>准备</strong>可以重新运行。Agent 会得知软件包可能缺失。</li>
 <li>可以在项目设置中设定自己的命令。命令可以从 <code translate="no">OPENPROGRAM_SOURCE_FOLDER</code> 得到主文件夹的位置。</li>
 <li><code translate="no">.env</code> 这类文件不需要命令：把它们列在 <code translate="no">.worktreeinclude</code> 中，就会复制到每个新 worktree。</li>

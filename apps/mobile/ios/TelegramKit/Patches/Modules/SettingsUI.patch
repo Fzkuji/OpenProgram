@@ -26,11 +26,10 @@ Nothing else differs from Telegram's files.
      }
      
      return entries
-@@ -652,6 +649,19 @@
-     var currentAuthorizationTTLDays: Int32?
+@@ -653,6 +650,19 @@
      
      let actionsDisposable = DisposableSet()
-+    
+     
 +    // The computers change by themselves: one connects or is gone, or is linked to another. One that changes while
 +    // the list is read is read after it.
 +    actionsDisposable.add((OpenProgramDeviceHooks.changed.signal()
@@ -43,19 +42,63 @@ Nothing else differs from Telegram's files.
 +    |> deliverOnMainQueue).start(next: { _ in
 +        activeSessionsContext.loadMore()
 +    }))
-     
++    
      let removeSessionDisposable = MetaDisposable()
      actionsDisposable.add(removeSessionDisposable)
-@@ -683,7 +693,7 @@
-         let controller = textAlertController(
+     
+@@ -680,29 +690,32 @@
+     
+     let removeSessionImpl: (Int64, @escaping () -> Void) -> Void = { sessionId, completion in
+         let presentationData = context.sharedContext.currentPresentationData.with { $0 }
+-        let controller = textAlertController(
++        let remove = {
++            completion()
++            
++            updateState {
++                return $0.withUpdatedRemovingSessionId(sessionId)
++            }
++            
++            removeSessionDisposable.set((activeSessionsContext.remove(hash: sessionId)
++            |> deliverOnMainQueue).start(error: { _ in
++                updateState {
++                    return $0.withUpdatedRemovingSessionId(nil)
++                }
++            }, completed: {
++                updateState {
++                    return $0.withUpdatedRemovingSessionId(nil)
++                }
++                context.sharedContext.updateNotificationTokensRegistration()
++            }))
++        }
++        let controller = OpenProgramDeviceHooks.removal?(context, sessionId, remove) ?? textAlertController(
              context: context,
              title: nil,
 -            text: presentationData.strings.AuthSessions_TerminateSessionText,
 +            text: OpenProgramDeviceHooks.removalText?(sessionId) ?? presentationData.strings.AuthSessions_TerminateSessionText,
              actions: [
                  TextAlertAction(type: .defaultDestructiveAction, title: presentationData.strings.AuthSessions_TerminateSession, action: {
-                     completion()
-@@ -836,7 +846,7 @@
+-                    completion()
+-                    
+-                    updateState {
+-                        return $0.withUpdatedRemovingSessionId(sessionId)
+-                    }
+-                    
+-                    removeSessionDisposable.set((activeSessionsContext.remove(hash: sessionId)
+-                    |> deliverOnMainQueue).start(error: { _ in
+-                        updateState {
+-                            return $0.withUpdatedRemovingSessionId(nil)
+-                        }
+-                    }, completed: {
+-                        updateState {
+-                            return $0.withUpdatedRemovingSessionId(nil)
+-                        }
+-                        context.sharedContext.updateNotificationTokensRegistration()
+-                    }))
++                    remove()
+                 }),
+                 TextAlertAction(type: .genericAction, title: presentationData.strings.Common_Cancel, action: {})
+             ],
+@@ -836,7 +849,7 @@
              let controller = textAlertController(
                  context: context,
                  title: nil,
@@ -170,7 +213,7 @@ Nothing else differs from Telegram's files.
              
 +            if case let .session(session) = component.subject {
 +                let isZh = strings.baseLanguageCode.hasPrefix("zh")
-+                if !session.isCurrent {
++                if !session.isCurrent, OpenProgramDeviceHooks.hasSettings?(session.hash) != false {
 +                    clientSectionItems.append(
 +                        AnyComponentWithIdentity(id: "settings", component: AnyComponent(
 +                            ListActionItemComponent(

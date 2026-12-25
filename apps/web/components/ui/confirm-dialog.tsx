@@ -34,6 +34,7 @@ export function ConfirmDialog({
   onAlternate,
   onConfirm,
   onCancel,
+  children,
 }: {
   open?: boolean
   title: React.ReactNode
@@ -46,6 +47,8 @@ export function ConfirmDialog({
   onAlternate?: () => void
   onConfirm: () => void
   onCancel: () => void
+  /** What the person decides along with it, between the description and the buttons. */
+  children?: React.ReactNode
 }) {
   const { text } = useTranslation()
   const confirmed = React.useRef(false)
@@ -74,6 +77,7 @@ export function ConfirmDialog({
           <AlertDialogTitle>{title}</AlertDialogTitle>
           {description ? <AlertDialogDescription>{description}</AlertDialogDescription> : null}
         </AlertDialogHeader>
+        {children}
         {/* Desktop (sm:flex-row): [Alternate] (sm:mr-auto) --- [Cancel] [Confirm].
             Mobile (flex-col-reverse): Confirm (top), Alternate (middle),
             Cancel (bottom via AlertDialogCancel's order-first sm:order-none). */}

@@ -44,8 +44,8 @@ def test_direct_reply_is_scoped_without_changing_anonymous_shape(monkeypatch, ha
     fake = SimpleNamespace(
         list_worktrees=lambda **kw: [],
         keep_worktree=lambda wid: SimpleNamespace(status=WorktreeStatus.KEPT),
-        merge_worktree=lambda wid, **kw: SimpleNamespace(status=WorktreeStatus.MERGED),
-        discard_worktree=lambda wid, **kw: SimpleNamespace(status=WorktreeStatus.DISCARDED),
+        merge_worktree=lambda wid, **kw: SimpleNamespace(status=WorktreeStatus.MERGED, results=[], results_at=None, results_in_trash=[]),
+        discard_worktree=lambda wid, **kw: SimpleNamespace(status=WorktreeStatus.DISCARDED, results=[], results_at=None, results_in_trash=[]),
     )
     monkeypatch.setattr(manager, "get_manager", lambda: fake)
 

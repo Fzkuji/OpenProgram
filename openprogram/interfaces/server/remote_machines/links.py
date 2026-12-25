@@ -16,6 +16,10 @@ of this computer's, and its ``machine_id`` is that machine, so the sidebar
 groups and marks it as it does a project on an SSH host. ``owner_of`` answers which machine a
 conversation id lives on, for ``forward``.
 
+Two entries that lead to one OpenProgram become one as soon as it is
+connected (``_one_entry``); the id of the other keeps its conversations,
+projects and pages (``merge``).
+
 A Worker that does not name the ``remote_machine`` capability is not
 connected: the machine shows that it needs an update and nothing is
 forwarded to it.
@@ -60,8 +64,13 @@ _projects: dict[str, list[dict]] = {}
 # conversation id -> machine id, for conversations listed or created there
 _owner: dict[str, str] = {}
 # Bare IDs can refer to independent records imported on multiple computers.
-_seen_owner: dict[str, str] = {}
+_seen_owner: dict[str, set[str]] = {}
 _ambiguous_ids: set[str] = set()
+# machine id -> the credential its connection signed in with, and the machines that have a new one since
+_signed_in: dict[str, str] = {}
+_renewed: set[str] = set()
+# an earlier id of a machine -> the one it has now (``Machine.also``), read again with every ``sync``
+_earlier_ids: dict[str, str] = {}
 # execution id / command id -> machine id, for remote execution & steer routing
 _execution_owner: dict[str, str] = {}
 _command_owner: dict[str, str] = {}
@@ -77,12 +86,15 @@ def project_key(machine_id: str, project_id: str) -> str:
 
 
 def split_project_key(value: Any) -> tuple[str, str] | None:
-    """``(machine id, project id)`` for a project id from another machine, else None."""
+    """``(machine id, project id)`` for a project id from another machine, else None. The machine id is the one
+    its entry has now: a project written down before two entries were merged is still found."""
     text = str(value or "")
     if not text.startswith("@") or "/" not in text:
         return None
     machine_id, project_id = text[1:].split("/", 1)
-    return (machine_id, project_id) if machine_id and project_id else None
+    if not machine_id or not project_id:
+        return None
+    return current_id(machine_id), project_id
 
 
 def owner_of(session_id: Any) -> str | None:
@@ -97,15 +109,53 @@ def ambiguous(session_id: str) -> bool:
         return session_id in _ambiguous_ids
 
 
+def current_id(machine_id: str) -> str:
+    """``machines.canonical_id`` from memory, for the event loop: what the machine with this id is called now."""
+    return _earlier_ids.get(machine_id, machine_id)
+
+
 def _note_owner(session_id: str, machine_id: str) -> None:
-    if _seen_owner.setdefault(session_id, machine_id) != machine_id:
+    owners = _seen_owner.setdefault(session_id, set())
+    owners.add(machine_id)
+    if len(owners) > 1:
         _ambiguous_ids.add(session_id)
+
+
+def merge(keep: str, gone: str, *, credential_of: str = "", said: str = ""):
+    """``machines.merge_machines``, and what is held here of ``gone`` is ``keep``'s from then on."""
+    from openprogram.host.machines import merge_machines
+
+    machine = merge_machines(keep, gone, credential_of=credential_of, said=said)
+    with _lock:
+        listed = {sid for entry in (machine.id, *machine.also) for sid in _sessions.get(entry, ())}
+        had_projects = any(old in _projects for old in machine.also)
+    with _telling(listed):
+        for old in machine.also:
+            _earlier_ids[old] = machine.id
+            if old in _sessions:
+                # One that only the other entry listed is not deleted: the next list says.
+                _sessions[machine.id] = {**_sessions.pop(old), **_sessions.get(machine.id, {})}
+            for held in (_projects, _route):
+                if old in held:
+                    held.setdefault(machine.id, held.pop(old))
+            for owned in (_owner, _execution_owner, _command_owner):
+                owned.update({name: machine.id for name, owner in owned.items() if owner == old})
+            for session_id, owners in _seen_owner.items():
+                if old in owners:
+                    owners.discard(old)
+                    owners.add(machine.id)
+                    if len(owners) == 1:
+                        _ambiguous_ids.discard(session_id)
+    if had_projects:
+        _projects_changed()
+    return machine
 
 
 def claim(session_id: str, machine_id: str) -> None:
     """A conversation created on ``machine_id`` from here lives there from its first frame."""
     if session_id:
         with _lock:
+            machine_id = current_id(machine_id)
             _note_owner(session_id, machine_id)
             _owner.setdefault(session_id, machine_id)
 
@@ -114,7 +164,7 @@ def claim_execution(execution_id: Any, machine_id: str) -> None:
     """Record which remote machine owns ``execution_id`` for HTTP execution proxying."""
     if isinstance(execution_id, str) and execution_id and machine_id:
         with _lock:
-            _execution_owner.setdefault(execution_id, machine_id)
+            _execution_owner.setdefault(execution_id, current_id(machine_id))
 
 
 def execution_owner(execution_id: Any) -> str | None:
@@ -129,7 +179,7 @@ def claim_command(command_id: Any, machine_id: str) -> None:
     """Record which remote machine owns ``command_id`` for HTTP steer withdraw proxying."""
     if isinstance(command_id, str) and command_id and machine_id:
         with _lock:
-            _command_owner.setdefault(command_id, machine_id)
+            _command_owner.setdefault(command_id, current_id(machine_id))
 
 
 def command_owner(command_id: Any) -> str | None:
@@ -142,7 +192,7 @@ def command_owner(command_id: Any) -> str | None:
 
 def route_of(machine_id: str) -> str:
     with _lock:
-        return _route.get(machine_id, "")
+        return _route.get(current_id(machine_id), "")
 
 
 def _project_of(machine_id: str) -> Callable[[dict], str | None]:
@@ -188,8 +238,8 @@ def out_of_reach(session_id: str) -> bool:
     """Whether another machine has the conversation and it is not listed all the same: that machine is not connected
     any more, or two have one of this id."""
     with _lock:
-        machine_id = _seen_owner.get(session_id)
-        return session_id in _ambiguous_ids or (machine_id is not None and machine_id not in _sessions)
+        owners = _seen_owner.get(session_id)
+        return session_id in _ambiguous_ids or bool(owners) and owners.isdisjoint(_sessions)
 
 
 def remote_projects(local_session_ids: set[str]) -> list[dict]:
@@ -279,6 +329,8 @@ def _store(machine_id: str, kind: str, items: list[dict]) -> None:
         _take(machine_id, {sid: rows.get(sid) for sid in held.keys() | rows.keys() if held.get(sid) != rows.get(sid)})
     elif (before := _projects.get(machine_id)) != items:
         with _telling(held):
+            if machine_id in _earlier_ids:
+                return  # Its connection is about to end.
             _projects[machine_id] = items
         if _without_conversations(before) != _without_conversations(items):
             _projects_changed()
@@ -293,6 +345,8 @@ def _without_conversations(projects: list[dict] | None) -> list[dict]:
 def _take(machine_id: str, rows: dict[str, dict | None], *, again: bool = False) -> None:
     """Put these rows into the copy of that computer's list; None takes one out."""
     with _telling(rows, again=again):
+        if machine_id in _earlier_ids:
+            return  # Its connection is about to end.
         held = _sessions.setdefault(machine_id, {})
         for sid, row in rows.items():
             if row is not None:
@@ -411,6 +465,25 @@ def _websocket_client() -> tuple[Any, Any]:
     return connect, client_connection()
 
 
+def _admitted(route: str, token: str, timeout: float, proxy_url: str | None, tls: dict[str, Any]) -> bool:
+    """Whether the credential may go to ``route``, asked the way the WebSocket will go (``machines.proof``)."""
+    import httpx
+
+    from openprogram.host.machines import proof
+
+    through: dict[str, Any] = {"trust_env": False}
+    if "ssl" in tls:
+        through["verify"] = tls["ssl"]
+    if proxy_url:
+        through["proxy"] = httpx.Proxy(proxy_url, ssl_context=tls.get("proxy_ssl"))
+    try:
+        return proof.admits(route, token, timeout=timeout, **through)
+    except httpx.ConnectError as exc:
+        if "CERTIFICATE_VERIFY_FAILED" in str(exc):
+            _forget_tls_context()
+        raise
+
+
 async def open_socket(route: str, token: str):
     """A WebSocket to another computer's Worker, signed in as this paired computer."""
     from openprogram.interfaces.server.ws_protocol import REMOTE_HOP_HEADER
@@ -427,13 +500,17 @@ async def open_socket(route: str, token: str):
         tls["ssl"] = await _tls_context()
     if proxy_url and proxy_url.startswith("https://"):
         tls["proxy_ssl"] = await _tls_context()
+    timeout = 5.0 if is_local else 15.0
+    # An address passes from one computer to another: the credential is sent once this one is known.
+    if not await asyncio.to_thread(_admitted, route, token, timeout, proxy_url, tls):
+        raise ConnectionError(f"{route} is another computer's now")
     try:
         return await connect(
             url,
             # The hop header keeps the frames compressed when an SSH tunnel
             # makes the other computer's address a loopback one.
             additional_headers={"Authorization": f"Bearer {token}", REMOTE_HOP_HEADER: "1"},
-            open_timeout=5.0 if is_local else 15.0,
+            open_timeout=timeout,
             max_size=None,
             proxy=proxy_url,
             ping_interval=15,
@@ -535,7 +612,8 @@ def _machine(machine_id: str):
     from openprogram.host.machines import get_machine
     machine = get_machine(machine_id)
     from openprogram.host.machines.peer import is_paired
-    if machine is None or not machine.enabled or not is_paired(machine):
+    # Another id: the entry was merged into that one, which has a connection of its own.
+    if machine is None or machine.id != machine_id or not machine.enabled or not is_paired(machine):
         return None
     return machine
 
@@ -549,14 +627,88 @@ def _note_host(machine, told: Any) -> None:
     """Keep the other computer's own name, system and permanent id, and show them everywhere at once. A name the user typed
     stays; a Worker that does not say them yet is asked for its system."""
     from openprogram.host.machines import note_host
-    from openprogram.host.machines.peer import credential, named_by_address, system_of
+    from openprogram.host.machines.peer import credential, host_facts, named_by_address, note_holder, system_of
     from openprogram.host.machines.status import changed
 
     told = told if isinstance(told, dict) else {}
-    name = str(told.get("name") or "").strip()[:64] if named_by_address(machine) else ""
+    said = str(told.get("name") or "").strip()[:64]
+    name = said if named_by_address(machine) else ""
     system = str(told.get("system") or "") or machine.system or system_of(route_of(machine.id), credential(machine)[1])
-    if note_host(machine.id, name=name, system=system, host_id=str(told.get("id") or "")[:64]):
+    if note_host(machine.id, name=name, system=system, **host_facts(told)):
         changed()
+    note_holder(machine)
+    _one_entry(machine.id, said)
+
+
+def _note_copy(machine_id: str, copy_of: str) -> None:
+    """Keep whether the other computer knows this one's credential as another's: this data folder is a copy."""
+    from openprogram.host.machines import change_entry
+    from openprogram.host.machines.status import changed
+
+    machine = _machine(machine_id)
+    if machine is not None and machine.copy_of != copy_of:
+        change_entry(machine_id, lambda raw: raw.update(copy_of=copy_of))
+        changed()
+
+
+def _one_entry(machine_id: str, said: str) -> None:
+    """Make one entry of all that lead to the OpenProgram connected as ``machine_id``, and end the credentials
+    it gave before there. ``said`` is its own name.
+
+    Two entries are one OpenProgram when both have its permanent id and it
+    proves that it gave the credential of the other, too: an id alone is only
+    said. Where one has no id, both must also have an address in common, as a
+    computer whose data folder was copied can prove the same; one without
+    either waits until it has connected itself. Two that have proved a key of
+    their own each are two. A Worker that names no id
+    cannot prove anything and is asked for the list of credentials it gave. An
+    entry whose credential it no longer has is its own when both have the same
+    ts.net name.
+    """
+    from openprogram.host.machines import list_machines
+    from openprogram.host.machines.peer import (
+        credential,
+        end_stale,
+        gave,
+        is_paired,
+        listed_rows,
+        renew_copies,
+        rows_of,
+        same_id,
+        share_address,
+        share_name,
+    )
+    from openprogram.host.machines.status import changed
+
+    machine, route = _machine(machine_id), route_of(machine_id)
+    if machine is None or not route:
+        return
+    listed: set[str] | None = None
+    merged = False
+    entries = [entry for entry in list_machines() if is_paired(entry)]
+    for other in entries:
+        if other.id in (machine.id, *machine.also) or machine.key and other.key and machine.key != other.key:
+            continue
+        if not (same_id(machine, other) if machine.host_id and other.host_id else share_address(machine, other)):
+            continue
+        if machine.host_id or machine.proves:
+            same = gave(route, other)
+        else:
+            if listed is None:
+                listed = listed_rows(route, credential(machine)[1])
+            same = not other.proves and bool(rows_of(other) & listed or listed and share_name(machine, other))
+        if same:
+            # The older entry stays: more was written down under its id.
+            order = [entry.id for entry in entries]
+            first, second = sorted((machine.id, other.id), key=order.index)
+            machine = merge(first, second, credential_of=machine.id, said=said)
+            merged = True
+            _log.info("two entries of one computer are one now: %s", machine.id)
+    if merged:
+        changed()
+        sync()
+    renew_copies(machine)
+    end_stale(machine, route)
 
 
 def _name_by_address(machine_id: str) -> None:
@@ -574,9 +726,37 @@ def _name_by_address(machine_id: str) -> None:
             changed()
 
 
+def _renew_copies(old: str, new: str, routes: list[str]) -> None:
+    # The next ``sync`` connects again: the other computer does not end the old credential of a copied data folder.
+    _renewed.update(machine_id for machine_id, token in list(_signed_in.items()) if token == old)
+    from openprogram.models.gateway.remote_openprogram import renewed
+    renewed(old, new, routes)
+
+
+def _keep_copies_renewed() -> None:
+    from openprogram.host.machines import credential_listeners
+    if _renew_copies not in credential_listeners:
+        credential_listeners.append(_renew_copies)
+
+
+_keep_copies_renewed()
+
+
+def _my_devices():
+    """The exchange of the list of my devices. The first call loads it: not on the event loop."""
+    from openprogram.interfaces.server import my_devices_exchange
+    return my_devices_exchange.exchange
+
+
+def _question(machine_id: str) -> dict[str, str]:
+    """What a computer that proves its key is asked. Loads modules, as ``_my_devices`` does."""
+    from openprogram.host.machines.proof import row_of
+    return _my_devices().question(row_of(_signed_in.get(machine_id, "")))
+
+
 async def _session(machine_id: str, socket) -> None:
     """Read one connection until it closes: lists in, change notices answered with a new ask."""
-    from openprogram.interfaces.server.handshake import REMOTE_CAPABILITY
+    from openprogram.interfaces.server.handshake import REMOTE_CAPABILITY, device_identity
     from .forward import _is_local
 
     pending: asyncio.TimerHandle | None = None
@@ -584,6 +764,12 @@ async def _session(machine_id: str, socket) -> None:
     ready = False
     reconcile: asyncio.Task | None = None
     setup: asyncio.Task | None = None
+    # What was asked of a computer that proves its key, and the connection as the list of my devices uses it.
+    asked: dict[str, str] = {}
+    link: Any = None
+
+    def say(data: dict, action: str = "my_devices", last: bool = False):
+        return asyncio.run_coroutine_threadsafe(socket.send(json.dumps({"action": action, **data})), loop)
 
     async def ask() -> None:
         # Omit the cursor and limit to request the complete catalog (the
@@ -649,6 +835,11 @@ async def _session(machine_id: str, socket) -> None:
                 if ready:
                     continue
                 ready = True
+                if "my_devices" in capabilities:
+                    if "device_keys" in capabilities:
+                        asked = await asyncio.to_thread(_question, machine_id)
+                    await socket.send(json.dumps({"action": "my_devices",
+                                                  "me": await asyncio.to_thread(device_identity), **asked}))
                 reconcile = asyncio.create_task(reconcile_lists())
                 setup = asyncio.create_task(while_connected(machine_id))
                 if machine is not None:
@@ -658,6 +849,16 @@ async def _session(machine_id: str, socket) -> None:
                 await ask()
             elif not ready:
                 continue
+            elif kind == "my_devices" and isinstance(frame.get("data"), dict):
+                data = frame["data"]
+                if "me" in data or "copy_of" in data:
+                    await asyncio.to_thread(_note_copy, machine_id, str(data.get("copy_of") or "")[:64])
+                if link is not None:
+                    await asyncio.to_thread(_my_devices().handle, link, data)
+                elif asked and "sig" in data:
+                    link = await asyncio.to_thread(_my_devices().proved, machine_id, _signed_in.get(machine_id, ""),
+                                                   asked, data, say, route_of(machine_id))
+                    asked = {}
             elif frame.get("machine_id") or (isinstance(frame.get("data"), dict) and frame["data"].get("machine_id")):
                 # A paired Worker may itself be showing this event from a peer.
                 continue
@@ -694,6 +895,8 @@ async def _session(machine_id: str, socket) -> None:
             elif kind in CHANGE_FRAMES:
                 ask_later()
     finally:
+        if link is not None:
+            link.close()
         if pending is not None:
             pending.cancel()
         if reconcile is not None:
@@ -718,6 +921,7 @@ async def _run(machine_id: str, stop: asyncio.Event, wake: asyncio.Event) -> Non
         reason = "not paired"
         revoked = False
         if token and routes:
+            _signed_in[machine_id] = token
             try:
                 route, socket = await open_best_socket(routes, token, preferred=route_of(machine_id))
                 with _lock:
@@ -743,7 +947,8 @@ async def _run(machine_id: str, stop: asyncio.Event, wake: asyncio.Event) -> Non
         if machine is None:
             _forget(machine_id)
             return
-        if revoked:
+        if revoked:    # Or its credential was lost here, as when only the settings were restored.
+            await asyncio.to_thread(lambda: _my_devices().refused(machine_id))
             _forget(machine_id)
         _note(machine, False, reason)
         wake.clear()
@@ -770,9 +975,13 @@ def sync() -> None:
 
 
 def _wanted_machine_ids() -> set[str]:
+    global _earlier_ids
     from openprogram.host.machines import list_machines
     from openprogram.host.machines.peer import is_paired
-    return {machine.id for machine in list_machines() if machine.enabled and is_paired(machine)}
+    known = list_machines()
+    with _lock:
+        _earlier_ids = {old: machine.id for machine in known for old in machine.also}
+    return {machine.id for machine in known if machine.enabled and is_paired(machine)}
 
 
 def _sync_on_loop(wanted: set[str] | None = None) -> None:
@@ -783,10 +992,12 @@ def _sync_on_loop(wanted: set[str] | None = None) -> None:
     if wanted is None:
         wanted = _wanted_machine_ids()
     for machine_id, task in list(_tasks.items()):
-        if task.done() or machine_id not in wanted:
+        if task.done() or machine_id not in wanted or machine_id in _renewed:
             task.cancel()
             _tasks.pop(machine_id, None)
             _wakeups.pop(machine_id, None)
+            _signed_in.pop(machine_id, None)
+            _renewed.discard(machine_id)
             _forget(machine_id)
             if machine_id not in wanted:
                 passage.end(machine_id)
@@ -824,7 +1035,9 @@ __all__ = [
     "claim_command",
     "claim_execution",
     "command_owner",
+    "current_id",
     "execution_owner",
+    "merge",
     "open_best_socket",
     "open_socket",
     "out_of_reach",

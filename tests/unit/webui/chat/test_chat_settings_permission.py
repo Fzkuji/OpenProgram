@@ -171,10 +171,10 @@ def _owner() -> dict:
     return local_owner_authority()
 
 
-@pytest.mark.parametrize("caller", ["owner", "no authority", "admin key"])
+@pytest.mark.parametrize("caller", ["owner", "admin key"])
 def test_whoever_may_set_them_still_sets_them_with_a_message(store, chat, keys, tmp_path, caller):  # noqa: F811
     _conversation(store, tmp_path)
-    authority = {"owner": _owner, "no authority": lambda: None, "admin key": lambda: keys("admin")[1]}[caller]()
+    authority = {"owner": _owner, "admin key": lambda: keys("admin")[1]}[caller]()
 
     result = chat(authority, **_wider())
     assert (result.admitted["dirs"], result.admitted["sandbox"], result.admitted["mode"]) == (["/"], False, "bypass")

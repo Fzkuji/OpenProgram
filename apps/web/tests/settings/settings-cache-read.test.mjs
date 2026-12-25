@@ -13,7 +13,7 @@ installDom();
 
 const { createElement: h } = await import("react");
 const {
-  cachedFetch, invalidate, invalidateAllSettings, readCachedSettings, refreshSettings, revalidateSettings, setCachedSettings, useSettingsData,
+  cachedFetch, invalidate, invalidateAllSettings, readCachedSettings, refreshSettings, revalidateSettings, setCachedSettings, useSettingsData, useSettingsFact,
 } = await import("../../lib/prefs/settings-cache.ts");
 
 const realFetch = globalThis.fetch;
@@ -44,6 +44,19 @@ test("a kept answer stays readable after it is old or invalidated; the next fetc
   assert.deepEqual(readCachedSettings("/cache-test"), first, "invalidated, still shown");
   await cachedFetch("/cache-test");
   assert.equal(calls, 2);
+});
+
+test("what shows one fact of an answer is drawn again when that fact changes, not for every answer", async () => {
+  const fact = (answer) => answer?.on === true;
+  let drawn = 0;
+  function Page() { drawn += 1; return h("p", null, String(useSettingsFact("/cache-fact", fact))); }
+  globalThis.fetch = async () => ({ ok: true, json: async () => ({ on: false }) });
+  const view = await render(h(Page));
+  await view.act(settle);
+  assert.equal(drawn, 1);
+  await view.act(async () => setCachedSettings("/cache-fact", { on: true }));
+  assert.deepEqual([drawn, view.container.textContent], [2, "true"]);
+  await view.unmount();
 });
 
 test("a change frame makes the answers read from its topic old, and a shown page reads again", async () => {

@@ -1,7 +1,7 @@
 <title>有事发生时运行任务</title>
 <meta name="description" content="在收到新邮件、日程即将开始、收到聊天消息、出现新文件、网页变化、仓库有动态、命令输出变化或 webhook 被调用时运行任务。">
 <h1>有事发生时运行任务</h1>
-<p>直接用自然语言说，或自己创建任务；agent 用 <code translate="no">scheduler</code> 工具设置。按时间运行见<a href="reminders.zh.html">提醒</a>。</p>
+<p>直接用自然语言说，或自己创建任务；Agent 用 <code translate="no">scheduler</code> 工具设置。按时间运行见<a href="reminders.zh.html">提醒</a>。</p>
 <table class="stack">
 <thead><tr><th scope="col">触发器</th><th scope="col">例子</th><th scope="col">何时触发</th></tr></thead>
 <tbody>
@@ -60,6 +60,8 @@
 <p>邮件、文件和网页由他人编写，因此由事件启动的运行比按时间启动的运行限制更多：</p>
 <ul>
 <li>不能用删除命令或补丁删除内容，也不能在网页中运行脚本。它会在报告中说明想做什么，由你决定。移动和重命名可以正常进行。</li>
+<li id="event-sender">邮件的发件人筛选如果含有 <code translate="no">@</code>，会与真实地址比较，而不是与显示的名称比较：<code translate="no">boss@corp.com</code> 只表示该地址，<code translate="no">@corp.com</code> 表示该域名的所有人。其他词语可匹配名称或地址的任何部分。如果已连接的服务没有说明邮件来自哪个地址，则不符合这种筛选。</li>
+<li>发件人仍然可以伪造，因此筛选不是安全保护。在 Bypass 模式下，运行发送和上传内容时不会询问。</li>
 <li>在 Auto 模式下，事件视为来自外部的文本：出现典型的攻击措辞后，发送和上传需要你批准，而后台运行无法获得批准。</li>
 <li>它可以像在项目中一样写入被监控的文件夹。</li>
 <li>拒绝规则所指的<a href="mcp.zh.html">已连接服务</a>工具不会被调用：任务无法保存；之后添加的规则会阻止下一次检查，任务上会显示该规则。询问规则会在 Agent 创建任务时询问。两者在所有权限模式下都有效。</li>

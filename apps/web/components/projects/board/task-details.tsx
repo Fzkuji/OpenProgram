@@ -10,6 +10,7 @@ import { useSimpleView } from "@/lib/interface-view/store";
 import {
   moneyText, problemText, readBoardHistory, stateLabel, stateTone, type BoardEvent, type BoardTask, type TaskAction,
 } from "@/lib/projects/project-board";
+import { resultsText } from "@/lib/worktrees/worktree-model";
 import { TaskActions } from "./board-card";
 
 type Text = (en: string, zh: string) => string;
@@ -51,6 +52,7 @@ export function TaskDetails({ projectId, task, titles, busy, onAction, onClose }
   const tone = stateTone(task.state);
   const names = task.changes?.names ?? [];
   const merged = task.changes?.worktree_status;
+  const results = resultsText(task.changes ?? {}, text);
   const section = "text-fs-sm font-medium text-text-secondary";
   return (
     <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
@@ -108,6 +110,7 @@ export function TaskDetails({ projectId, task, titles, busy, onAction, onClose }
                 )}
               </ul>
             ) : <p className="text-fs-base text-text-secondary">{text("No file was changed.", "没有改动文件。")}</p>}
+            {results && <p className="text-fs-base break-words">{results}</p>}
           </section>
         )}
         {(history.data?.length ?? 0) > 0 && (

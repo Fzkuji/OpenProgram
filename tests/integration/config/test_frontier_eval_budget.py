@@ -32,7 +32,7 @@ for i in range(200):
         "agent_result": {"cost_usd": 0.4}}))
     if retry:
         with ledger.open("a") as handle:
-            handle.write(json.dumps({"trial": "t", "attempt": f"a{i}", "cost_usd": 0.4}) + "\n")
+            handle.write(json.dumps({"trial": f"t{i}", "attempt": f"a{i}", "cost_usd": 0.4}) + "\n")
         shutil.rmtree(trial)
     time.sleep(0.05)
     if stopped:

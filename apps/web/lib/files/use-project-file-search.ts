@@ -2,12 +2,9 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { fileResponseMatchesOwner } from "@/lib/files/drafts/file-state-shared";
 import { wsRequest } from "@/lib/net/ws/ws-request";
-import type { SearchProblem } from "@/lib/files/search-problem";
+import { FILE_SEARCH_WAIT_MS, type SearchProblem } from "@/lib/files/search-problem";
 
 interface SearchPage { results?: { path?: string; name: string; type: string }[]; error_code?: string | null; error?: string | null }
-
-/** A folder of 200,000 files takes the Worker several seconds. */
-export const FILE_SEARCH_WAIT_MS = 60_000;
 
 /** A file path a person typed, when it can be used as it is: relative,
  *  with an extension, never climbing out of the project. */

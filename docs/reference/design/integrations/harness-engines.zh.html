@@ -38,7 +38,8 @@
 <tr><th scope="row">各引擎共用的对话轮</th><td><code translate="no">runtime/harnesses/turn.py</code>：一轮的状态、调用的卡片，以及调用怎样结束</td></tr>
 <tr><th scope="row">线程与交接</th><td><code translate="no">runtime/harnesses/handoff.py</code></td></tr>
 <tr><th scope="row">审批</th><td><code translate="no">runtime/permissions/approvals/live.py</code></td></tr>
-<tr><th scope="row">列表</th><td><code translate="no">runtime/harnesses/models.py</code>、<code translate="no">GET /api/harnesses</code>；Worker 启动时读取，旧的读数立即返回，同时在后台重新读取。对同一个 Agent 的各项询问并行进行。每次读取都重新询问程序的版本：经版本管理器启动的程序更新后，启动文件不变</td></tr>
+<tr><th scope="row">列表</th><td><code translate="no">runtime/harnesses/models.py</code>、<code translate="no">GET /api/harnesses</code>；旧的读数立即返回，同时在后台重新读取。对同一个 Agent 的各项询问并行进行。每次读取都重新询问程序的版本：经版本管理器启动的程序更新后，启动文件不变</td></tr>
+<tr><th scope="row">何时读取 Agent</th><td>用户打开 Agent 列表时：读取会启动该 Agent，它可能刷新登录状态、请求访问钥匙串或写入自己的文件夹。在某个 Agent 中运行的对话只读取这一个（<code translate="no">harness</code>）。Worker 启动时沿用上一个 Worker 的读数，不启动任何 Agent；模型询问列表（<code translate="no">manage_session</code>）时得到的是最近一次的读数</td></tr>
 <tr><th scope="row">重启之后</th><td>程序、设置和登录状态没有变化时，上一个 Worker 的读数也作为旧的读数使用（<code translate="no">runtime/harnesses/kept.py</code>）；新读数不同时，刷新每个对话的设置</td></tr>
 <tr><th scope="row">网页</th><td><code translate="no">apps/web/components/chat/top-bar/menus/harness-menu.tsx</code>、<code translate="no">lib/models/harnesses.ts</code>、<code translate="no">lib/agents/session-harness.ts</code></td></tr>
 <tr><th scope="row">通过 OpenProgram 的模型</th><td><a href="model-gateway.zh.html">模型网关</a></td></tr>

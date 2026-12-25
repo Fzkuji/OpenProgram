@@ -18,8 +18,7 @@ import { SolarIcon, type SolarIconName } from "@/components/solar-icons";
 import { useTranslation } from "@/lib/i18n";
 import { wsRequest } from "@/lib/net/ws/ws-request";
 import { fileResponseMatchesOwner } from "@/lib/files/drafts/file-state-shared";
-import { searchProblemText, type SearchProblem } from "@/lib/files/search-problem";
-import { FILE_SEARCH_WAIT_MS } from "@/lib/files/use-project-file-search";
+import { FILE_SEARCH_WAIT_MS, searchProblemText, type SearchProblem } from "@/lib/files/search-problem";
 import { baseOf, joinPath, parentOf } from "../tree/file-tree-query";
 import { canMoveInto, matchFolders, recentMoveTargets, splitFolderInput, typedFolder } from "./move-targets";
 

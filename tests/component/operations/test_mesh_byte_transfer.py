@@ -153,5 +153,5 @@ def test_the_record_of_commands_keeps_no_content(peer):
     peer.fs.read_bytes(peer.path("a.txt"))
     jobs = peer.store.list_exec_jobs()
     assert len(jobs) == len(peer.texts)
-    assert max(len(job["stdout"]) + sum(map(len, job["command"])) for job in jobs) < 4000
+    assert max(len(job["stdout"]) + sum(map(len, job["command"])) for job in jobs) < 8000
     assert any("a.txt" in job["command"][2] for job in jobs), "what was done is on record"

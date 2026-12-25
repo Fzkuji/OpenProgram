@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from types import SimpleNamespace
 
 from openprogram.interfaces.server import server as state
 from openprogram.interfaces.server.replay_buffer import (
@@ -15,6 +16,7 @@ from openprogram.interfaces.server.replay_buffer import (
 )
 from openprogram.interfaces.server.server_runtime import broadcasts
 from openprogram.interfaces.server.ws_delivery import QueuedWebSocket
+from tests.support.owner_client import OWNER_SCOPE
 
 
 def test_frame_replay_buffer_sequences_eviction_and_filtering():
@@ -84,12 +86,12 @@ def test_broadcast_records_replay_buffer_and_reaches_every_socket(monkeypatch):
     reset_replay_buffer()
     loop = asyncio.new_event_loop()
     try:
-        s1_ws = QueuedWebSocket(object(), loop)
+        s1_ws = QueuedWebSocket(SimpleNamespace(scope=OWNER_SCOPE), loop)
         s1_ws.take_text_of(["s1"])
-        all_ws = QueuedWebSocket(object(), loop)
+        all_ws = QueuedWebSocket(SimpleNamespace(scope=OWNER_SCOPE), loop)
 
         class _LegacyFakeWS:
-            pass
+            scope = OWNER_SCOPE
 
         legacy_ws = _LegacyFakeWS()
         sent: list[tuple[object, str]] = []

@@ -116,6 +116,14 @@ for (const [label, action] of [["Allow once", "execution.wait.answer"], ["Deny",
     });
   });
 }
+test("a phone writes the name of the icon button only: the other buttons hold theirs as text", async () => {
+  const css = readFileSync(fileURLToPath(new URL("app/styles/base/phone-app.css", webRoot)), "utf8");
+  const named = css.match(/^\.phone-conversation (.+)::after \{\s*content: attr\(aria-label\)/m)[1];
+  await mounted(decision, async ({ host }) => {
+    assert.deepEqual([...host.querySelectorAll(named)].map((one) => [one.getAttribute("aria-label"), one.textContent]), [["Deny with a note", ""]]);
+  });
+});
+
 test("the Worker's tool approval wording is shown in the reader's language", async () => {
   const words = { prompt: "Run this command?", promptZh: "允许执行这条命令？", reason: "Asked first.", reasonZh: "需要先询问。" };
   for (const tool of ["bash", "bash:sandbox-escalation"]) {

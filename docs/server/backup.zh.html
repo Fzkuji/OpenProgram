@@ -44,7 +44,7 @@
 <table class="stack fixed">
 <thead><tr><th scope="col">没有快照的原因</th><th scope="col">处理方法</th></tr></thead>
 <tbody>
-<tr><th scope="row">项目超过 50,000 个文件或 2 GB</th><td>把更小的文件夹作为项目打开。依赖、缓存和构建文件夹不计入，Git 跟踪其中的文件时除外</td></tr>
+<tr><th scope="row">项目超过 50,000 个文件或 2 GB</th><td>把更小的文件夹作为项目打开，或把大的数据文件夹写进 <code translate="no">.gitignore</code>。依赖、缓存和构建文件夹不计入，Git 跟踪其中的文件时除外。项目接近上限时，不包含 Git 忽略的文件夹中最大的几个，并在该项目的行中列出：回退无法恢复其中的改动</td></tr>
 <tr><th scope="row">没有找到 Git</th><td>安装 Git；App 自带 Git</td></tr>
 <tr><th scope="row">磁盘剩余空间不到项目大小的两倍</th><td>释放一些空间</td></tr>
 <tr><th scope="row">聊天没有项目</th><td>把它移到一个项目里：主文件夹不做记录</td></tr>

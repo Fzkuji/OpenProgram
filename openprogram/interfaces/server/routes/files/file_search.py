@@ -60,12 +60,14 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any, NamedTuple
 
-from fastapi import HTTPException, Query, Request
+from fastapi import Depends, HTTPException, Query, Request
 from fastapi.responses import FileResponse, JSONResponse, Response
 
 from openprogram.host._platform.filesystem import drive_path, filesystem_path, renamed_by_windows
 from openprogram.host._platform.language import tr
 from openprogram.state import attachments as _attach
+
+from .limited_callers import folders_within, refuse_outside_projects
 
 _log = logging.getLogger(__name__)
 
@@ -89,6 +91,7 @@ _PATHS_MAX = 64
 def register(app) -> None:
     @app.get("/api/file-search")
     async def file_search(
+        request: Request,
         q: str = "",
         root: str | None = None,
         limit: int = 12,
@@ -97,7 +100,9 @@ def register(app) -> None:
         project_id: str = "",
     ):
         """Return up to ``limit`` paths matching ``q`` under ``root``, or
-        under the chat's working directory."""
+        under the chat's working directory. A limited caller searches the
+        folder of a project or of the chat, and no reference."""
+        within = await asyncio.to_thread(folders_within, request, session_id)
         # A chat whose project folder is on another machine searches there.
         if not root:
             remote = await asyncio.to_thread(_remote_project, session_id, project_id)
@@ -108,17 +113,17 @@ def register(app) -> None:
         # itself runs outside it, so typing an @-mention never queues a
         # Send or Stop of this chat behind a slow folder.
         # ``name/partial`` searches inside the reference ``name``.
-        inside = None if root else await asyncio.to_thread(_reference_matches, q, int(limit), int(max_scan))
+        inside = None if root or within is not None else await asyncio.to_thread(_reference_matches, q, int(limit), int(max_scan))
         if inside is not None:
             return JSONResponse(content=inside)
-        cwd = await _off_loop(session_id, lambda: _resolve_root(root, session_id, project_id))
+        cwd = await _off_loop(session_id, lambda: _resolve_root(root, session_id, project_id, within))
         found = await asyncio.to_thread(_matches, cwd, q, int(limit), int(max_scan))
-        if not root:
+        if not root and within is None:
             # The references whose name matches come first, as folders.
             found["matches"] = (_reference_names(q) + found["matches"])[:int(limit)]
         return JSONResponse(content=found)
 
-    @app.get("/api/file-read")
+    @app.get("/api/file-read", dependencies=[Depends(refuse_outside_projects)])
     def file_read(path: str, root: str | None = None,
                         session_id: str = ""):
         """Read a single file as text.
@@ -179,7 +184,7 @@ def register(app) -> None:
             "content": text,
         })
 
-    @app.get("/api/file-raw")
+    @app.get("/api/file-raw", dependencies=[Depends(refuse_outside_projects)])
     def file_raw(path: str, session_id: str = "", text: bool = False):
         """Raw bytes of an absolute path inside the attachment roots.
 
@@ -221,7 +226,7 @@ def register(app) -> None:
         return FileResponse(target, media_type="application/octet-stream",
                             filename=target.name, headers=headers)
 
-    @app.get("/api/file-page")
+    @app.get("/api/file-page", dependencies=[Depends(refuse_outside_projects)])
     def file_page(path: str, session_id: str = "", project_id: str = ""):
         """An HTML file as a page for the chat card's thumbnail frame or web preview.
 
@@ -269,7 +274,7 @@ def register(app) -> None:
             raise HTTPException(status_code=415, detail=tr("not an HTML file", "不是 HTML 文件"))
         return FileResponse(target, media_type="text/html", headers=headers)
 
-    @app.post("/api/file-reveal")
+    @app.post("/api/file-reveal", dependencies=[Depends(refuse_outside_projects)])
     def file_reveal(path: str, session_id: str = ""):
         """Select an absolute path inside the attachment roots in the
         worker machine's file manager — the chat file card's "Reveal in
@@ -292,7 +297,7 @@ def register(app) -> None:
         return JSONResponse(content={"ok": True})
 
     @app.get("/api/file-paths")
-    async def file_paths(path: list[str] = Query(default=[]), session_id: str = ""):
+    async def file_paths(request: Request, path: list[str] = Query(default=[]), session_id: str = ""):
         """Which of these paths name a file the chat can open, and where.
 
         Backs the clickable file paths in a reply: the client sends every
@@ -301,10 +306,13 @@ def register(app) -> None:
         the same roots as ``/api/file-raw``; a relative one is first joined
         to the chat's working directory. Stat only, never reads bytes;
         answers ``null`` for a path that is missing, a folder or outside
-        every root, so the response never says which of those it was.
+        every root, so the response never says which of those it was. For a
+        limited caller that is also so for one outside the projects and the
+        chat it names.
         """
         asked = list(dict.fromkeys(p for p in path if p))[:_PATHS_MAX]
-        found = await _off_loop(session_id, lambda: _existing_files(asked, session_id))
+        found = await _off_loop(session_id, lambda: _existing_files(
+            asked, session_id, folders_within(request, session_id)))
         return JSONResponse(content={"files": found},
                             headers={"Cache-Control": "no-store"})
 
@@ -330,7 +338,7 @@ def register(app) -> None:
         return JSONResponse(content={"path": str(kept)})
 
     @app.get("/api/file-resolve")
-    async def file_resolve(path: str, root: str | None = None,
+    async def file_resolve(request: Request, path: str, root: str | None = None,
                            session_id: str = "", project_id: str = ""):
         """Resolve a (possibly root-relative) path to an ABSOLUTE path +
         size, WITHOUT reading the content.
@@ -342,20 +350,24 @@ def register(app) -> None:
         absolute path. Escape-checked exactly like ``/api/file-read`` so
         a webui port can't be used to stat arbitrary files outside root.
         A ``session_id`` / ``project_id`` resolves the path in that chat's
-        working directory, as ``/api/file-search`` found it.
+        working directory, as ``/api/file-search`` found it. A limited
+        caller gets 403 for a path outside the projects and that chat,
+        whether something is there or not.
         """
         def resolve() -> dict:
             from openprogram.state import opened_files
 
             _refuse_changed_name(path)
-            referenced = None if root else _reference_file(path)
+            within = folders_within(request, session_id)
+            referenced = None if root or within is not None else _reference_file(path)
             if referenced is not None:
                 return referenced
             remote = None if root else _remote_project(session_id, project_id)
             if remote is not None:
                 return _remote_file(remote, path)
-            cwd = _resolve_root(root, session_id, project_id)
+            cwd = _resolve_root(root, session_id, project_id, within)
             target = (cwd / drive_path(path)).resolve()
+            _refuse_beyond(target, within)
             try:
                 if not target.is_relative_to(cwd) and target not in opened_files.readable():
                     raise HTTPException(status_code=400,
@@ -446,7 +458,17 @@ async def _off_loop(session_id: str, fn):
     return await asyncio.to_thread(fn)
 
 
-def _existing_files(paths: list[str], session_id: str) -> dict[str, str | None]:
+def _is_within(target: Path, within: list[Path] | None) -> bool:
+    return within is None or any(target.is_relative_to(folder) for folder in within)
+
+
+def _refuse_beyond(target: Path, within: list[Path] | None) -> None:
+    """Refuse a path outside the folders of a limited caller (``folders_within``)."""
+    if not _is_within(target, within):
+        raise HTTPException(status_code=403, detail=tr("path not allowed", "不允许访问这个路径"))
+
+
+def _existing_files(paths: list[str], session_id: str, within: list[Path] | None = None) -> dict[str, str | None]:
     """``/api/file-paths``: each asked path mapped to the absolute file it
     names inside the readable roots, or ``None``."""
     session = session_id or None
@@ -465,7 +487,7 @@ def _existing_files(paths: list[str], session_id: str) -> dict[str, str | None]:
             continue
         try:
             target = _attach.resolve_session_attachment(candidate, session, roots, allow_missing=True)
-            if target is not None and target.is_file():
+            if target is not None and _is_within(target, within) and target.is_file():
                 found[asked] = str(target)
         except (OSError, ValueError):
             continue
@@ -524,7 +546,7 @@ def _remote_file(remote, path: str) -> dict:
 
 
 def _resolve_root(root: str | None, session_id: str = "",
-                  project_id: str = "") -> Path:
+                  project_id: str = "", within: list[Path] | None = None) -> Path:
     """Return an absolute, existing directory.
 
     Empty / None ``root`` → the chat's working directory
@@ -534,10 +556,12 @@ def _resolve_root(root: str | None, session_id: str = "",
     inside) one of the allowed roots from :func:`_allowed_roots`.
     Otherwise the containment check in the routes below would be
     vacuous: an attacker passing ``?root=/etc&path=passwd`` would get a
-    root they fully control, and every path is "inside" it.
+    root they fully control, and every path is "inside" it. For a limited
+    caller it also has to lie in one of the folders ``within``.
     """
     if root:
         p = Path(os.path.expanduser(root)).resolve()
+        _refuse_beyond(p, within)
         allowed = _allowed_roots()
         if not any(p == a or p.is_relative_to(a) for a in allowed):
             raise HTTPException(status_code=400,
@@ -546,7 +570,9 @@ def _resolve_root(root: str | None, session_id: str = "",
             raise HTTPException(status_code=400,
                                 detail=tr(f"root not a directory: {root}", f"根目录不是目录：{root}"))
         return p
-    return _chat_root(session_id, project_id) or _default_root()
+    folder = _chat_root(session_id, project_id) or _default_root()
+    _refuse_beyond(folder, within)
+    return folder
 
 
 def _chat_root(session_id: str, project_id: str) -> Path | None:

@@ -7,10 +7,9 @@
  * columns with their status, time, tokens and cost, read from the Worker
  * (openprogram/interfaces/server/websocket_actions/compare.py). The replies
  * themselves are transcript rows
- * (components/chat/compare/comparison-columns.tsx).
+ * (components/chat/compare/comparison-columns.tsx). Both are in
+ * compare-state.ts; this is loaded when models are compared.
  */
-import { create } from "zustand";
-
 import { showToast } from "@/lib/format-utils/toast";
 import { translateText } from "@/lib/i18n";
 import { wsRequest } from "@/lib/net/ws/ws-request";
@@ -21,25 +20,10 @@ import {
   type Comparison, type Text,
 } from "./comparison-facts.ts";
 
+import { useCompare, type CompareSetup } from "./compare-state.ts";
+
+export * from "./compare-state.ts";
 export * from "./comparison-facts.ts";
-
-export interface CompareSetup {
-  request: CompareRequest;
-  /** Null until the Worker said which models there are. */
-  options: CompareOptions | null;
-  /** Why there are none, to show with a way to ask again. */
-  error?: string;
-}
-
-interface CompareState {
-  setups: Record<string, CompareSetup>;
-  /** By the id of the first column's message. */
-  states: Record<string, { sessionId: string; comparison: Comparison }>;
-  /** The comparisons a person opened or folded, by the message shown. */
-  shown: Record<string, boolean>;
-}
-
-export const useCompare = create<CompareState>(() => ({ setups: {}, states: {}, shown: {} }));
 
 const EMPTY: CompareRequest = { columns: [], tools: "none" };
 
@@ -74,19 +58,6 @@ async function loadOptions(chat: string, choose: boolean): Promise<void> {
     ...setup,
     error: reply?.error ?? translateText("The models could not be read. Check the connection.", "无法读取模型列表，请检查连接。"),
   }));
-}
-
-export function closeCompare(chat: string): void {
-  useCompare.setState((state) => {
-    const { [chat]: _gone, ...setups } = state.setups;
-    return { setups };
-  });
-}
-
-/** `keep` leaves an open choice open. */
-export function toggleCompare(chat: string, keep = false): void {
-  if (!useCompare.getState().setups[chat]) openCompare(chat);
-  else if (!keep) closeCompare(chat);
 }
 
 export function setCompareTools(chat: string, tools: CompareTools): void {
@@ -142,11 +113,6 @@ export function compareProblem(setup: CompareSetup, pictures: boolean, text: Tex
   if (gone) return text(`${gone.model} is no longer enabled.`, `${gone.model} 已不再启用。`);
   const blind = pictures && setup.options?.models.find((row) => !row.vision && columns.some(({ model }) => model === row.model));
   return blind ? text(`${blind.name} reads no pictures. Choose another model for this message.`, `${blind.name} 不支持图片，请为这条消息换一个模型。`) : null;
-}
-
-/** The comparison the next message of `chat` carries, if one is chosen. */
-export function chosenComparison(chat: string | null): CompareRequest | undefined {
-  return chat ? useCompare.getState().setups[chat]?.request : undefined;
 }
 
 /** False, with a notice, while a comparison is open that cannot be sent as it is. */
@@ -251,23 +217,4 @@ export async function takeColumn(sessionId: string, id: string, column: number):
   }
   await followSelection(sessionId, reply);
   return true;
-}
-
-/** Which reply was taken over: as last read, else as the message's row says.
- *  Null when none was, undefined while that is not known. */
-export function takenOf(state: Pick<CompareState, "states">, compare: { id: string; taken?: number }): number | null | undefined {
-  const held = state.states[compare.id]?.comparison;
-  return held ? held.taken ?? null : compare.taken;
-}
-
-export function showComparison(messageId: string, shown: boolean): void {
-  useCompare.setState((state) => ({ shown: { ...state.shown, [messageId]: shown } }));
-}
-
-/** The conversation is gone: so is what was chosen and read for it. */
-export function forgetComparisons(sessionId: string): void {
-  closeCompare(sessionId);
-  useCompare.setState((state) => ({
-    states: Object.fromEntries(Object.entries(state.states).filter(([, held]) => held.sessionId !== sessionId)),
-  }));
 }

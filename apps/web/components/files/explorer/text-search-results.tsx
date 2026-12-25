@@ -9,15 +9,6 @@ import { matchPieces, matchRanges, type TextSearchOptions } from "./text-search-
 import type { TextSearchAnswer, TextSearchFile } from "./use-text-search";
 import styles from "../files-panel.module.css";
 
-/** The line at a position in the whole list, files after one another. */
-export function lineAt(files: TextSearchFile[], index: number): { path: string; line: number } | null {
-  for (const file of files) {
-    if (index < file.lines.length) return { path: file.path, line: file.lines[index].line };
-    index -= file.lines.length;
-  }
-  return null;
-}
-
 const FileMatches = memo(function FileMatches({ file, first, current, query, regex, matchCase, onOpen }: {
   file: TextSearchFile;
   /** The position of its first line in the whole list. */

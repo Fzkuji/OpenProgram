@@ -5,14 +5,16 @@ the Web composer always sends it. An absent field must not switch the
 setting off, or a resumed turn loses the tool and its cached prefix.
 """
 import asyncio
+from types import SimpleNamespace
 
+from tests.support.owner_client import OWNER_SCOPE
 from tests.unit.dag.test_rewind_modes import Session, store  # noqa: F401
 from tests.unit.dag.test_shared_workspace_rewind import _checkout_server
 
 
 def _parse(cmd):
     from openprogram.interfaces.server.websocket_actions.chat.turn_request import _parse_chat_command
-    return asyncio.run(_parse_chat_command(None, cmd))
+    return asyncio.run(_parse_chat_command(SimpleNamespace(scope=OWNER_SCOPE), cmd))
 
 
 def test_a_frame_without_settings_leaves_every_setting_to_the_conversation():
@@ -66,7 +68,7 @@ _SENT = {"thinking_effort": "high", "web_search": False, "permission_mode": "ask
          "sandbox_enabled": True, "additional_working_dirs": ["/tmp"],
          "service_tier": "priority", "surface": {"kind": "browser"},
          "turn_model": "anthropic/claude-x", "turn_effort": "high",
-         "turn_permission_mode": "ask", "turn_no_web": True}
+         "turn_permission_mode": "ask", "turn_no_web": True, "knowledge": ["k1"]}
 
 
 def test_every_override_has_a_sample_and_says_whether_it_sticks():

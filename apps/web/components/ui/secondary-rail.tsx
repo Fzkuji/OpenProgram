@@ -411,6 +411,9 @@ export function RailItem({
       // mounts at the top), so Next's scroll-to-segment on navigation only
       // forced a synchronous layout of the new page mid-commit.
       scroll={false}
+      // Every page of the rail is read ahead once the first screen stands
+      // (WARM_ROUTES in components/app-core.tsx), not beside it.
+      prefetch={false}
       className={classes}
       style={style}
       aria-current={active ? "page" : undefined}

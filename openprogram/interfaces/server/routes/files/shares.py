@@ -52,7 +52,7 @@ _CHINESE = {
     "not_shareable": "隐藏文件、名称表明含有凭据的文件，或 App 无法打开的文件不能分享。",
     "other_computer": "这个页面在另一台电脑上，请在那台电脑的 OpenProgram 中分享。",
     "private": "私密对话不能分享。",
-    "short_password": "密码至少需要 4 个字符。",
+    "short_password": "密码至少需要 6 个字符。",
     "too_large": "这个页面的文件过多或过大，请只保留页面需要的文件后再分享。",
 }
 

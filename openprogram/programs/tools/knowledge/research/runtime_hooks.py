@@ -24,9 +24,13 @@ import threading
 from contextlib import contextmanager
 from typing import Any
 
+from openprogram.host._platform.lean_imports import on_use
 from openprogram.runtime.conversation import turn_hooks
 
-from . import ledger, running, state, unattended
+from . import running, state, unattended
+
+# Loaded when a research runs, not with the tools.
+ledger = on_use(f"{__package__}.ledger")
 
 _log = logging.getLogger(__name__)
 

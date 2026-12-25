@@ -646,6 +646,10 @@ def _rewind_facts(plan: dict) -> list[str]:
         lines.append(tr(f"Of what commands and other tools changed, only files up to {limits['scanned_bytes'] >> 10} KB "
                         "have a copy, 64 for each command.",
                         f"命令和其他工具改动的文件里，只有不超过 {limits['scanned_bytes'] >> 10} KB 的有副本，每条命令最多 64 个。"))
+    if left_out := plan.get("snapshot_left_out"):
+        lines.append(tr(f"Changes in {', '.join(left_out)} are not listed: large folders that Git ignores are left out "
+                        "of the project's snapshots.",
+                        f"{'、'.join(left_out)} 中的改动没有列出：项目快照不包含 Git 忽略的大文件夹。"))
     if beside := plan.get("beside"):
         untitled, unnamed = tr("Untitled", "无标题"), tr("one that is private or deleted", "一个私密或已删除的对话")
         titles = [one["title"] or untitled if one["session_id"] else "" for one in beside]

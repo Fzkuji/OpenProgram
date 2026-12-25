@@ -40,7 +40,7 @@ import {
 } from "@/lib/chat/send/pending-user-text";
 import { requestIdFor, type SendRequest } from "@/lib/chat/send/returned-sends";
 import { applicationNote } from "@/lib/chat/send/application-notes";
-import type { CompareRequest } from "@/lib/chat/compare/compare-models";
+import type { CompareRequest } from "@/lib/chat/compare/comparison-facts";
 import { isPrivateChat } from "@/lib/chat/private-chats";
 
 /**

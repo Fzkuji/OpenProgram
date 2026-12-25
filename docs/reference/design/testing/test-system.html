@@ -189,7 +189,7 @@
 </table>
 <p>The selector and the layer contracts read imports and paths from <code translate="no">scripts/testing/source_facts.py</code>, which parses a file once for all of them and all worktrees. A selection takes under a second of processor time; a new rule over the whole package starts from there, or skips files that cannot apply before parsing them.</p>
 <p>For local affected tests, pytest uses up to three worker processes, and one or two other commands run beside it. Node runs up to two Web test files at a time. These limits leave the selection unchanged.</p>
-<p>Changes to interactive CLI sources, tests, build settings, shared keyboard handling or workspace package files select the entire terminal suite. The selector runs Vitest with two workers and checks TypeScript using the local dependencies.</p>
+<p>Changes to interactive CLI sources, tests, build settings, workspace package files or a Web file they import, directly or through another file, select the entire terminal suite. The selector runs Vitest with two workers and checks TypeScript using the local dependencies.</p>
 <p>Both commands use a temporary home. A missing CLI dependency returns status 2. Web tests are selected independently.</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Job</th><th scope="col">Runs</th></tr></thead>

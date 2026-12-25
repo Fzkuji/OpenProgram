@@ -20,6 +20,7 @@ import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { HoverTip } from "@/components/ui/tooltip";
 import { useTranslation } from "@/lib/i18n";
 import { agoText } from "@/lib/i18n/format";
+import { dropAddressParam, useAddressParam } from "@/lib/nav/address-param";
 import { pushPath } from "@/lib/nav/shallow-nav";
 import { setProvidersView, useProvidersView, type ProvidersView } from "@/lib/prefs/providers-view";
 import type { FixAction } from "@/lib/settings/provider-status.generated";
@@ -95,13 +96,13 @@ export function ProvidersSection({ initialProviderId }: { initialProviderId?: st
   };
 
   // ?show=behavior opens that segment: the model picker's "Models Auto uses" links here.
-  useEffect(() => {
-    const url = new URL(window.location.href);
-    if (url.searchParams.get("show") !== "behavior") return;
-    url.searchParams.delete("show");
-    window.history.replaceState(window.history.state, "", url);
-    setSegment("behavior");
-  }, []);
+  const asksSegment = useAddressParam("show") === "behavior";
+  const [followed, setFollowed] = useState(false);
+  if (followed !== asksSegment) {
+    setFollowed(asksSegment);
+    if (asksSegment) setSegment("behavior");
+  }
+  useEffect(() => { if (asksSegment) dropAddressParam("show"); }, [asksSegment]);
 
   // ?add=1 (or ?add=<provider>) opens Add provider on arrival — the model
   // picker and the "no model" notice link here — and leaves the address clean.

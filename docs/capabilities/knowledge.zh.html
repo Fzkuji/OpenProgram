@@ -1,7 +1,7 @@
 <title>知识库</title>
 <meta name="description" content="把文件、文件夹、网页和笔记收集一次，任何对话、项目或 Agent 都可以搜索。">
 <h1>知识库</h1>
-<p>知识库保存您添加一次的文件、文件夹、网页和笔记。对话会搜索它，并链接到答案所在的页、工作表或行。</p>
+<p>知识库保存你添加一次的文件、文件夹、网页和笔记。对话会搜索它，并链接到答案所在的页、工作表或行。</p>
 <figure>
 <svg class="fig-wide" viewBox="0 0 680 150" role="img" aria-label="来源（文件、文件夹、网页和笔记）读取到这台电脑上的搜索索引。对话用 search_knowledge 搜索索引，并链接所用段落的页、幻灯片、工作表或行。">
   <defs><marker id="kc-a" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path class="head" d="M0 0L8 4L0 8z"/></marker></defs>
@@ -32,12 +32,12 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">来源</th><th scope="col">段落标明的位置</th></tr></thead>
 <tbody>
-<tr><th scope="row">PDF</th><td>页。扫描页的文字在您的电脑上识别。</td></tr>
+<tr><th scope="row">PDF</th><td>页。扫描页的文字在你的电脑上识别。</td></tr>
 <tr><th scope="row">PowerPoint 和 OpenDocument 演示文稿</th><td>幻灯片，包括其中图片里的文字</td></tr>
 <tr><th scope="row">Excel 和 OpenDocument 电子表格</th><td>工作表和行；每个段落以标题行开头。图片中的文字标明图片起始的行</td></tr>
 <tr><th scope="row">Word 和 OpenDocument 文本、EPUB、Jupyter notebook</th><td>标题、章或单元格。Word 和 OpenDocument 文件中图片里的文字位于图片所在的行</td></tr>
 <tr><th scope="row">Markdown、纯文本、代码、CSV</th><td>行。可识别 UTF-8、UTF-16、GB 18030、Big5、Shift JIS 等编码。</td></tr>
-<tr><th scope="row">作为文件添加的 PNG、JPEG、WebP、BMP、GIF 和 TIFF 图片</th><td>无位置；其中的文字在您的电脑上识别</td></tr>
+<tr><th scope="row">作为文件添加的 PNG、JPEG、WebP、BMP、GIF 和 TIFF 图片</th><td>无位置；其中的文字在你的电脑上识别</td></tr>
 <tr><th scope="row">网页</th><td>网址。只抓取该网页本身，不抓取它链接的网页。</td></tr>
 </tbody>
 </table>
@@ -81,22 +81,22 @@
 <tbody>
 <tr><th scope="row">知识库的<strong>使用者</strong></th><td>所有对话，或所勾选项目和 Agent 的对话</td></tr>
 <tr><th scope="row">项目设置，以及 Agent 的<strong>知识库</strong>标签页</th><td>同一选择，从项目或 Agent 一侧设置</td></tr>
-<tr><th scope="row">输入框选项菜单中的<strong>知识库</strong></th><td>只影响此对话。<strong>跟随项目和 Agent</strong>会取消单独的选择。在手机上位于对话设置中。</td></tr>
+<tr><th scope="row">输入框选项菜单中的<strong>知识库</strong></th><td>只影响此对话。<strong>跟随项目和 Agent </strong>会取消单独的选择。在手机上位于对话设置中。</td></tr>
 </tbody>
 </table>
-<p class="note">模型会随您的消息收到这些知识库的名称和说明，并用 <code translate="no">search_knowledge</code> 搜索。找到的段落会发送给您使用的模型，文档保留在您的电脑上。</p>
+<p class="note">模型会随你的消息收到这些知识库的名称和说明，并用 <code translate="no">search_knowledge</code> 搜索。找到的段落会发送给你使用的模型，文档保留在你的电脑上。</p>
 <p class="note">Claude Code、Codex 以及可在对话中接收 MCP 服务器的 Agent 也能搜索；Cursor、Antigravity 和 Pi 不能，因为它们不在对话中接收 MCP 服务器；另一台机器上的 Agent 也不能。这些情况下输入框不提供该选项。iPhone App 没有对应的开关，请在对话中使用 <code translate="no">/knowledge use NAME</code>。</p>
 <h2 id="follow-a-link">打开链接指向的位置</h2>
 <p>回复中的链接会在对话旁打开文件：PDF 打开到该页，文本打开到该行，演示文稿或工作簿打开到该幻灯片或该工作表和行，notebook 打开到该单元格。ONLYOFFICE 从开头打开文件，上方的提示栏会标明幻灯片或行。没有查看器的文件类型（例如 EPUB）由提示栏标明章。</p>
 <h2 id="keep-a-reply">保存回复</h2>
 <p>回复下方的<strong>添加到知识库</strong>把回复保存为笔记，保存前可以编辑。在对话中，<code translate="no">/knowledge note NAME</code> 不带正文时保存最近一条回复。</p>
-<p>编辑笔记时，如果它在另一个窗口中被修改，会同时显示两份内容，在您选择之前不会替换任何内容：</p>
+<p>编辑笔记时，如果它在另一个窗口中被修改，会同时显示两份内容，在你选择之前不会替换任何内容：</p>
 <dl class="pairs">
-<dt>两者都保留</dt><dd>把您的内容保存为新笔记</dd>
-<dt>用我的内容替换</dt><dd>用您的内容替换原笔记</dd>
-<dt>改用此内容继续编辑</dt><dd>把另一份内容放入编辑器。<strong>恢复我的内容</strong>可换回您的内容</dd>
+<dt>两者都保留</dt><dd>把你的内容保存为新笔记</dd>
+<dt>用我的内容替换</dt><dd>用你的内容替换原笔记</dd>
+<dt>改用此内容继续编辑</dt><dd>把另一份内容放入编辑器。<strong>恢复我的内容</strong>可换回你的内容</dd>
 </dl>
-<p>如果笔记或知识库在此期间被移除，您的内容可以保存为新笔记。</p>
+<p>如果笔记或知识库在此期间被移除，你的内容可以保存为新笔记。</p>
 <h2 id="updates">更新</h2>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">时机</th><th scope="col">行为</th></tr></thead>
@@ -107,7 +107,7 @@
 <tr><th scope="row">文件夹突然变空</th><td>段落保留，因为所在磁盘可能没有连接。点击<strong>更新</strong>会移除它们。</td></tr>
 <tr><th scope="row">文件夹中的文件被删除</th><td>下次更新时移除其段落</td></tr>
 <tr><th scope="row">OpenProgram 在更新期间退出</th><td>知识库标记为<strong>已中断</strong>。下次搜索或点击<strong>更新</strong>时继续。</td></tr>
-<tr><th scope="row">您停止更新</th><td>知识库标记为<strong>已停止</strong>。只有点击<strong>更新</strong>才会继续。</td></tr>
+<tr><th scope="row">你停止更新</th><td>知识库标记为<strong>已停止</strong>。只有点击<strong>更新</strong>才会继续。</td></tr>
 </tbody>
 </table>
 <h2 id="problems">搜索不到内容时</h2>
@@ -118,7 +118,7 @@
 </ol>
 <p class="note">搜索方式是全文搜索：按词查找，不按含义查找。模型会把问题改写为文档可能使用的词。中文、日文和韩文按单字和相邻两字查找，不需要词典。</p>
 <h2 id="remove">移除</h2>
-<p>移除来源或知识库不影响您的文件。已移除的知识库在 30 天内可从<strong>已移除</strong>中恢复，之后其笔记和副本会被删除。从知识库中移除笔记或文件副本时，确认后立即删除；在命令行中可用 <code translate="no">--yes</code> 直接确认。</p>
+<p>移除来源或知识库不影响你的文件。已移除的知识库在 30 天内可从<strong>已移除</strong>中恢复，之后其笔记和副本会被删除。从知识库中移除笔记或文件副本时，确认后立即删除；在命令行中可用 <code translate="no">--yes</code> 直接确认。</p>
 <h2 id="command-line">命令行</h2>
 <dl class="commands">
 <dt><code translate="no">openprogram knowledge add Manuals ~/manuals https://example.com/guide</code></dt><dd>知识库不存在时新建，并读取这些来源</dd>

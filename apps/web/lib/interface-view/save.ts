@@ -4,6 +4,7 @@ import { errorDetailText } from "@/lib/net/error-text";
 import { invalidate, setCachedSettings } from "@/lib/prefs/settings-cache";
 import { showToast } from "@/lib/format-utils/toast";
 import { SETTINGS_URL } from "@/lib/settings/settings-urls";
+import { INTERFACE_URL } from "./keys";
 import {
   changeHere,
   confirmSaved,
@@ -12,8 +13,6 @@ import {
   VIEW_SETTING,
   type InterfaceView,
 } from "./store";
-
-export const INTERFACE_URL = "/api/settings?scope=interface";
 
 /** Changes are sent one after the other, so the last one is the one that stays. */
 let lastSent: Promise<unknown> = Promise.resolve();

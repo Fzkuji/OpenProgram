@@ -54,7 +54,7 @@ export function SkillsPage({
 
   const tabs = [
     { id: "browse", label: text("Installed", "已安装"), count: ready ? skills.length : undefined },
-    { id: "routines", label: text("Routines", "Routines") },
+    { id: "routines", label: text("Routines", "Routine") },
     { id: "discovery", label: text("Discover", "发现") },
   ];
   const enabledCount = skills.filter((skill) => skill.enabled && skill.trusted !== false).length;

@@ -809,9 +809,8 @@ def record_there(machine_id: str, folder: str, computer: str) -> tuple[str, Opti
 
 
 def _is_text(there: Text, sha256: str) -> bool:
-    """Whether the file holds the text of this ``project_files.text_sha256``. A skill's keeps its byte order mark."""
-    from openprogram.state.files.text_encoding import text_of
-    from openprogram.state.safeguards.project_files import text_sha256
+    """Whether the file holds the text of this ``text_sha256``. A skill's keeps its byte order mark."""
+    from openprogram.state.files.text_encoding import text_of, text_sha256
 
     if there.size > len(there.data):
         return False
@@ -828,7 +827,7 @@ def _in_effect(at: Path) -> bool:
 
 def agree_to(path: str | os.PathLike, shown: str = "") -> None:
     """The person chose this file by name, which is the answer about it. ``shown`` is the
-    ``project_files.text_sha256`` of the text they read: a file that holds another one by now is not agreed to."""
+    ``text_sha256`` of the text they read: a file that holds another one by now is not agreed to."""
     if _all_are_the_owners():
         return
     at = Path(path).expanduser().absolute()
@@ -861,7 +860,7 @@ def _recorded(path: str | os.PathLike) -> tuple[Path, str, Optional[dict[str, An
 def agreed_to(path: str | os.PathLike, shown: str = "") -> bool:
     """Whether the person agreed to this text of the file by its name, or to every file of its folder. Unlike
     :func:`allows` this does not hold for a folder that was in use before the question existed. ``shown`` is the
-    ``project_files.text_sha256`` of the text that is about to be used: the file may hold another one by now."""
+    ``text_sha256`` of the text that is about to be used: the file may hold another one by now."""
     folder, relative, record, there = _recorded(path)
     if (record or {}).get("state") == "all" and (record or {}).get("by") == "person":
         return True
@@ -940,8 +939,8 @@ def refusal(found: Review, label: str, folder: str = "", machine_id: str = "") -
     shown = ", ".join(item.path for item in files[:4]) + (", ..." if len(files) > 4 else "")
     if not folder:
         where, where_zh = "this folder", "这个文件夹"
-        how = "Review them with /trust in the App, a browser or the terminal chat, then send the message again."
-        how_zh = "请在 App、浏览器或终端聊天中用 /trust 查看这些文件，然后重新发送消息。"
+        how = "Review them with /trust in the App, a browser, the terminal chat or the iPhone app, then send the message again."
+        how_zh = "请在 App、浏览器、终端聊天或 iPhone App 中用 /trust 查看这些文件，然后重新发送消息。"
     else:
         where, where_zh = folder, f" {folder} "
         command = f'openprogram projects trust "{folder}" --agent {found.engine.removesuffix("-harness")}' + (

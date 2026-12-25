@@ -398,17 +398,29 @@ export const TabListMenu = memo(function TabListMenu({
   const isDesktopOpen = desktopOpen && entries.length > 0;
   const open = mainMenu ? isDesktopOpen : browserOpen;
 
-  // Always subscribe to overflow updates (not only while open) so the toggle's
-  // aria-label, title, and hidden-tab badge stay live as tabs overflow/recover.
-  useEffect(() => {
-    if (!subscribeOverflow) return;
-    return subscribeOverflow(() => setOverflowVersion((value) => value + 1));
-  }, [subscribeOverflow]);
-
   const currentOverflowIds = useCallback(
     () => overflowEntryIds ?? getOverflowEntryIds?.() ?? EMPTY_OVERFLOW,
     [getOverflowEntryIds, overflowEntryIds],
   );
+  const labelFor = useCallback((hidden: number) => hidden > 0
+    ? text(`Search tabs (${hidden} hidden)`, `搜索标签页（${hidden} 个已折叠）`)
+    : text("Search tabs", "搜索标签页"), [text]);
+
+  // The hidden tabs change with every few pixels of a moving side panel. Only
+  // the open list draws them again; the closed button's label is written
+  // where it stands, as the strip writes its badge.
+  useEffect(() => {
+    if (!subscribeOverflow) return;
+    return subscribeOverflow(() => {
+      if (open) {
+        setOverflowVersion((value) => value + 1);
+        return;
+      }
+      const label = labelFor(currentOverflowIds().size);
+      triggerRef.current?.setAttribute("data-tip", label);
+      triggerRef.current?.setAttribute("aria-label", label);
+    });
+  }, [currentOverflowIds, labelFor, open, subscribeOverflow]);
 
   const buildOverlayItems = useCallback((): DesktopContextMenuItem[] => {
     const rows = resolveTabListRows(entries, tabs, activeId, currentOverflowIds(), t, text);
@@ -504,9 +516,7 @@ export const TabListMenu = memo(function TabListMenu({
   void overflowVersion;
   const activeOverflowIds = currentOverflowIds();
   const hiddenCount = activeOverflowIds.size;
-  const label = hiddenCount > 0
-    ? text(`Search tabs (${hiddenCount} hidden)`, `搜索标签页（${hiddenCount} 个已折叠）`)
-    : text("Search tabs", "搜索标签页");
+  const label = labelFor(hiddenCount);
 
   const browserRows = useMemo(
     () => (
@@ -577,7 +587,7 @@ export const TabListMenu = memo(function TabListMenu({
         className={styles.tabListBtn}
         data-tab-list-toggle=""
         data-state={open ? "open" : undefined}
-        title={label}
+        data-tip={label}
         aria-label={label}
         aria-expanded={open}
         aria-haspopup="menu"

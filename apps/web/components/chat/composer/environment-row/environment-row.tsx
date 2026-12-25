@@ -5,13 +5,11 @@ import { memo, useRef } from "react";
 import { GoalChip } from "../../badges/goal-chip";
 import { ProjectBadge, WorkingDirChips } from "../../top-bar";
 import { ChannelChip } from "./chips/channel-chip";
-import { CommandsChip } from "./chips/commands-chip";
 import { EnvironmentChip } from "./chips/environment-chip";
-import { HiddenSecretsChip } from "./chips/hidden-secrets-chip";
 import { PrivateChip } from "./chips/private-chip";
-import { PreviewChip } from "./chips/preview-chip";
 import { WebSurfaceChip } from "./chips/web-surface-chip";
 import { WorktreeChip } from "./chips/worktree-chip";
+import { FolderChips } from "./folder-chips";
 import { useCompactEnvironmentRow } from "./use-compact-environment-row";
 import styles from "./environment-row.module.css";
 
@@ -37,9 +35,7 @@ export const EnvironmentRow = memo(function EnvironmentRow({ sessionId }: Enviro
       <WorktreeChip />
       <ChannelChip />
       <WorkingDirChips mainFolder={ProjectBadge} />
-      <PreviewChip />
-      <CommandsChip />
-      <HiddenSecretsChip />
+      <FolderChips />
       <GoalChip />
       {/* Web tab access; restores the floating preview: right-aligned (CSS). */}
       <WebSurfaceChip sessionId={sessionId} />

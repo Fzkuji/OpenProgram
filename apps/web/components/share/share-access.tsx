@@ -84,7 +84,7 @@ export function ShareAccess({ value, reach, onChange, keep, hasPassword }: {
           autoComplete="new-password"
           value={value.password}
           onChange={(event) => onChange({ ...value, password: event.target.value })}
-          placeholder={hasPassword ? text("Leave empty to keep the present one", "留空则保留当前密码") : text("At least 4 characters", "至少 4 个字符")}
+          placeholder={hasPassword ? text("Leave empty to keep the present one", "留空则保留当前密码") : text("At least 6 characters", "至少 6 个字符")}
         />
       </Field>
     </>

@@ -390,6 +390,22 @@ describe("header", () => {
     await view.unmount();
   });
 
+  test("a link to Behavior opens it, leaves the address clean, and the list can be chosen again", async () => {
+    serve(payload());
+    const { location, history } = globalThis.window;
+    const { replaceState } = history;
+    globalThis.window.location = new URL("http://localhost/settings/providers?show=behavior#request-redaction");
+    history.replaceState = (_state, _title, url) => { globalThis.window.location = new URL(url); };
+    const view = await open();
+    assert.ok(view.container.querySelector('[data-schema="Models"]'));
+    assert.equal(globalThis.window.location.href, "http://localhost/settings/providers#request-redaction");
+    await view.act(() => button(view.container, "Providers").click());
+    assert.equal(view.container.querySelector('[data-schema="Models"]'), null);
+    await view.unmount();
+    globalThis.window.location = location;
+    history.replaceState = replaceState;
+  });
+
   test("a failed read says nothing and fills in when a quiet retry answers", async () => {
     let fail = true;
     serve(() => (fail ? { status: 500, body: {} } : payload([STATES.balance])));

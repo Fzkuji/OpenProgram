@@ -7,7 +7,8 @@ import { useShallow } from "zustand/react/shallow";
 import { Button } from "@/components/ui/button";
 import { Progress } from "@/components/ui/progress";
 import { formatUpdateBytes } from "@/lib/desktop/update-progress";
-import { cancelUpload, dismissUpload, retryUpload, useUploads, type Upload } from "@/lib/files/uploads";
+import { cancelUpload, dismissUpload, retryUpload } from "@/lib/files/uploads";
+import { useUploads, type Upload } from "@/lib/files/uploads-state";
 import { useTranslation } from "@/lib/i18n";
 
 const SHOWN_FAILURES = 50;

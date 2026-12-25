@@ -23,6 +23,10 @@ from types import SimpleNamespace
 import pytest
 from tests.support.claims import give_back, have, owners
 
+from tests.support.owner_client import OWNER_SCOPE
+
+OWNER = SimpleNamespace(scope=OWNER_SCOPE)
+
 SID = "s-held"
 HOLD_SECONDS = 0.6
 # A tick of the heartbeat below is 10 ms; a loop free to run answers well
@@ -292,7 +296,7 @@ def test_a_function_run_waits_for_its_conversation_off_the_loop(held, monkeypatc
 
     async def scenario():
         holder, _ = _hold(held.holding, HOLD_SECONDS, held.release)
-        task = asyncio.create_task(endpoint("paper_agent", None, {"session_id": SID, "kwargs": {}}))
+        task = asyncio.create_task(endpoint("paper_agent", SimpleNamespace(scope=OWNER_SCOPE), {"session_id": SID, "kwargs": {}}))
         stall, waiting = await _stall_while(task, held)
         holder.join()
         return stall, waiting, await asyncio.wait_for(task, 10)
@@ -528,7 +532,7 @@ def test_every_conversation_route_waits_off_the_loop(held, monkeypatch, name):
     monkeypatch.setattr(held.server, "_sessions", {SID: {"id": SID}})
     call = {
         "chat_branch": lambda: _route(chat, "/api/chat/branch")(None, {"session_id": SID, "msg_id": "u1"}),
-        "export": lambda: _route(export, "/api/sessions/{session_id}/export", "GET")(SID, "md"),
+        "export": lambda: _route(export, "/api/sessions/{session_id}/export", "GET")(SID, SimpleNamespace(scope=OWNER_SCOPE), "md"),
         "rewind_points": lambda: _route(chat_branches, "/api/chat/rewind_points")(
             {"session_id": SID}),
     }[name]
@@ -550,9 +554,9 @@ def test_a_file_route_finds_the_chat_folder_off_the_loop(held, monkeypatch, tmp_
     (folder / "note.txt").write_text("hi", encoding="utf-8")
     endpoint = _route(file_search, path, "GET")
     call = {
-        "/api/file-resolve": lambda: endpoint("note.txt", None, SID, ""),
-        "/api/file-search": lambda: endpoint("note", None, 12, 5000, SID, ""),
-        "/api/file-paths": lambda: endpoint(["note.txt"], SID),
+        "/api/file-resolve": lambda: endpoint(OWNER, "note.txt", None, SID, ""),
+        "/api/file-search": lambda: endpoint(OWNER, "note", None, 12, 5000, SID, ""),
+        "/api/file-paths": lambda: endpoint(OWNER, ["note.txt"], SID),
     }[path]
     stall, waiting, response = _held_scenario(held, call)
     assert waiting, f"{path} did not wait for the held conversation"
@@ -582,7 +586,7 @@ def test_a_file_search_walks_the_folder_outside_the_conversation_lane(held, monk
     endpoint = _route(file_search, "/api/file-search", "GET")
     # Work an earlier test left on this conversation's lane is not the walk's.
     before = lane_busy()
-    response = asyncio.run(endpoint("note", None, 12, 5000, SID, ""))
+    response = asyncio.run(endpoint(OWNER, "note", None, 12, 5000, SID, ""))
     assert response.status_code == 200
     assert lane_busy_during_walk == [before]
 

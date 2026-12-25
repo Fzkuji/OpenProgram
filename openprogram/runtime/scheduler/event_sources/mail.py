@@ -11,7 +11,7 @@ import base64
 import contextlib
 from email import policy
 from email.parser import BytesParser
-from email.utils import parsedate_to_datetime
+from email.utils import getaddresses, parseaddr, parsedate_to_datetime
 import imaplib
 import re
 import socket
@@ -20,7 +20,7 @@ import time
 from typing import Any, Iterator
 from urllib.parse import unquote, urlsplit
 
-from . import Item, Reading, SourceError, cut, fits, one_line
+from . import Item, Reading, SourceError, cut, fits, one_line, words
 from ._html import text_of
 
 _TIMEOUT_S = 30.0
@@ -272,7 +272,10 @@ def _parsed(raw: bytes) -> dict[str, Any]:
     names = []
     with contextlib.suppress(AttributeError, KeyError, TypeError, ValueError):
         names = [one_line(part.get_filename() or part.get_content_type(), 100) for part in message.iter_attachments()]
-    return {"from": _header(message, "from"), "to": _header(message, "to"), "subject": _header(message, "subject"),
+    # As it was sent: a name that is encoded could read as an address once it is decoded.
+    sender = next((str(value) for name, value in message.raw_items() if name.lower() == "from"), "")
+    addresses = [address for _name, address in getaddresses([sender])]
+    return {"from": _header(message, "from"), "addresses": addresses, "to": _header(message, "to"), "subject": _header(message, "subject"),
             "date": _header(message, "date"), "body": body, "attachments": names, "at": at}
 
 
@@ -299,9 +302,24 @@ def _fetched(box: _Mailbox, uids: list[int], *, by_uid: bool = True) -> list[tup
     return sorted(found, key=lambda pair: pair[0])
 
 
-def why_not(event: dict[str, Any], sender: str, subject: str, body: str) -> tuple[str, str] | None:
+def sender_fits(value: str, sender: str, addresses: list[str]) -> bool:
+    """Whether the sender has one of the words of a filter.
+
+    A word with an ``@`` is a whole address, or with nothing before it a whole
+    domain, and is compared with ``addresses`` alone: the name beside them is
+    whatever the sender wrote. Every address of a mail with several has to fit.
+    """
+    wanted = words(value)
+    if any("@" not in word and word in sender.casefold() for word in wanted):
+        return True
+    exact = {word if word.startswith("@") else parseaddr(word)[1] or word for word in wanted if "@" in word}
+    found = [address.casefold() for address in addresses]
+    return not wanted or bool(found) and all(one in exact or "@" + one.rpartition("@")[2] in exact for one in found)
+
+
+def why_not(event: dict[str, Any], sender: str, addresses: list[str], subject: str, body: str) -> tuple[str, str] | None:
     """Why a message does not fit the filter, in English and Chinese; ``None`` when it does."""
-    if not fits(event.get("from") or "", sender):
+    if not sender_fits(event.get("from") or "", sender, addresses):
         return f"the sender does not fit {event['from']}", f"发件人不符合 {event['from']}"
     if not fits(event.get("subject") or "", subject):
         return f"the subject does not have {event['subject']}", f"主题中没有 {event['subject']}"
@@ -312,7 +330,7 @@ def why_not(event: dict[str, Any], sender: str, subject: str, body: str) -> tupl
 
 def _take(event: dict[str, Any], reading: Reading, validity: str, uid: int, mail: dict[str, Any]) -> None:
     title = one_line(f"{mail['subject'] or '(no subject)'} — {mail['from']}")
-    reason = why_not(event, mail["from"], mail["subject"], mail["body"])
+    reason = why_not(event, mail["from"], mail["addresses"], mail["subject"], mail["body"])
     if reason:
         reading.passed_over.append((title, *reason))
         return
@@ -365,4 +383,4 @@ def newest(event: dict[str, Any], now: float) -> Reading:
     return reading
 
 
-__all__ = ["check", "folder_code", "folder_name", "folders", "newest", "opened", "why_not"]
+__all__ = ["check", "folder_code", "folder_name", "folders", "newest", "opened", "sender_fits", "why_not"]

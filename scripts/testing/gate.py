@@ -1053,7 +1053,8 @@ def judge_change(tree: CandidateTree, parent: str, commit: str, change: dict | N
                 judge.step(run_ended=ended)
                 if ended and not judge.busy() and not judge.apart:
                     break
-                if not ended and stopped is None and first_through is not None and verdict.broken and not judge.busy():
+                # Without a group yet, the run has only just started: the next look ends it.
+                if not ended and stopped is None and group and first_through is not None and verdict.broken and not judge.busy():
                     stopped = threading.Thread(target=_end_group, args=(group[0], KEEPING))
                     stopped.start()
                 if time.monotonic() - found.kept > KEPT_EVERY:

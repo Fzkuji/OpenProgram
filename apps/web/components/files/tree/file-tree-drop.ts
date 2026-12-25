@@ -1,5 +1,5 @@
 /** Files and folders dropped onto the file tree from the operating system. */
-import type { IncomingFile } from "@/lib/files/uploads";
+import type { IncomingFile } from "@/lib/files/uploads-state";
 import { joinPath } from "./file-tree-query";
 
 interface DropEntry {

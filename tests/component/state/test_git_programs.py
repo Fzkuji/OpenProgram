@@ -56,7 +56,8 @@ def test_status_starts_no_monitor_and_no_filter(folder, tmp_path):
     assert said.exists(), "the test's own configuration does start the program"
 
 
-def test_a_usual_configuration_and_a_command_that_writes_stay_as_they_are(folder):
+def test_a_usual_configuration_and_a_command_that_writes_stay_as_they_are(folder, monkeypatch):
+    monkeypatch.delenv("GIT_CONFIG_COUNT", raising=False)  # the tests' own (tests/conftest.py)
     folder_trust.opened(folder)
     assert git_programs.reading(folder, ["status"]) == (["status"], {})
     _git(folder, "config", "core.fsmonitor", "true")

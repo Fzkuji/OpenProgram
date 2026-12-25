@@ -3,104 +3,21 @@
  * by one model request, and kept only in this window: until it closes, also
  * over a reload. Those of a private chat are not stored. The conversation
  * and its running turn never see them
- * (openprogram/runtime/conversation/turn_runtime/side_question.py).
+ * (openprogram/runtime/conversation/turn_runtime/side_question.py). What was
+ * asked, and which panels are open, is in side-question-state.ts; this is
+ * loaded with the first question.
  */
-import { create } from "zustand";
-
-import { isPrivateChat } from "@/lib/chat/private-chats";
 import { switchCause } from "@/lib/models/auto-model";
 import { getSocket } from "@/lib/net/ws/socket";
 import { wsRequest } from "@/lib/net/ws/ws-request";
 import { translateText } from "@/lib/i18n";
-
-export interface SideQuestion {
-  id: number;
-  question: string;
-  answer?: string;
-  /** `provider/model` that answered. */
-  model?: string;
-  /** Why there is no answer, to show; absent while it is waited for. */
-  error?: string;
-}
-
-interface SideQuestionState {
-  /** The conversations whose panel is open. */
-  open: Record<string, boolean>;
-  asked: Record<string, SideQuestion[]>;
-  /** What is typed in the panel: it stays when the panel is closed. */
-  drafts: Record<string, string>;
-}
-
-const STORED = "openprogram.side-questions";
-/** Of one conversation, and conversations, the latest that stay over a reload. */
-const MAX_STORED = 20;
-
-function stored(): Record<string, SideQuestion[]> {
-  try {
-    const kept: unknown = JSON.parse(window.sessionStorage.getItem(STORED) ?? "{}");
-    if (!kept || typeof kept !== "object") return {};
-    return Object.fromEntries(Object.entries(kept).filter(([, items]) => Array.isArray(items)).map(([sessionId, items]) => [
-      sessionId, (items as SideQuestion[]).map((item) => (item.answer || item.error ? item : {
-        ...item, error: translateText("The page was reloaded before the answer came. Ask again.", "回答到达前页面已重新加载，请重新提问。"),
-      })),
-    ]));
-  } catch {
-    return {};
-  }
-}
-
-const before = stored();
-
-export const useSideQuestions = create<SideQuestionState>(() => ({ open: {}, asked: before, drafts: {} }));
-
-useSideQuestions.subscribe((state, previous) => {
-  if (state.asked === previous.asked) return;
-  const kept = Object.entries(state.asked).filter(([id, items]) => items.length && !isPrivateChat(id))
-    .slice(-MAX_STORED).map(([id, items]) => [id, items.slice(-MAX_STORED)]);
-  try {
-    if (kept.length) window.sessionStorage.setItem(STORED, JSON.stringify(Object.fromEntries(kept)));
-    else window.sessionStorage.removeItem(STORED);
-  } catch { /* they stay until the page is reloaded */ }
-});
+import { isWaiting, nextQuestionId, stopWaitingWith, useSideQuestions, type SideQuestion } from "./side-question-state";
 
 /** As the Worker takes it. */
 export const MAX_QUESTION_CHARS = 8000;
 const WAIT_MS = 190_000;
 /** Names this page's questions to the Worker, which answers for every window over its own connection. */
 const PAGE = Math.random().toString(36).slice(2);
-let nextId = Math.max(0, ...Object.values(before).flat().map((item) => item.id)) + 1;
-
-export function setSideQuestionsOpen(sessionId: string, open: boolean): void {
-  useSideQuestions.setState((state) => ({ open: { ...state.open, [sessionId]: open } }));
-}
-
-export function toggleSideQuestions(sessionId: string): void {
-  setSideQuestionsOpen(sessionId, !useSideQuestions.getState().open[sessionId]);
-}
-
-export function clearSideQuestions(sessionId: string): void {
-  useSideQuestions.setState((state) => ({ asked: { ...state.asked, [sessionId]: [] } }));
-}
-
-export function setSideQuestionDraft(sessionId: string, draft: string): void {
-  useSideQuestions.setState((state) => ({ drafts: { ...state.drafts, [sessionId]: draft } }));
-}
-
-/** The conversation is gone: so is what was asked beside it. */
-export function forgetSideQuestions(sessionId: string): void {
-  const without = <T,>(of: Record<string, T>): Record<string, T> => {
-    if (!(sessionId in of)) return of;
-    const { [sessionId]: _gone, ...rest } = of;
-    return rest;
-  };
-  for (const item of useSideQuestions.getState().asked[sessionId] ?? []) stopSideQuestion(sessionId, item.id);
-  useSideQuestions.setState((state) => ({
-    open: without(state.open), asked: without(state.asked), drafts: without(state.drafts),
-  }));
-}
-
-const isWaiting = (item: SideQuestion) => !item.answer && !item.error;
-
 /** Only one that is waited for: an answer that comes after a stop is not shown. */
 function settle(sessionId: string, id: number, fields: Partial<SideQuestion>): void {
   useSideQuestions.setState((state) => (state.asked[sessionId]?.some((item) => item.id === id && isWaiting(item)) ? {
@@ -120,6 +37,8 @@ export function stopSideQuestion(sessionId: string, id: number): void {
     socket.send(JSON.stringify({ action: "side_question", session_id: sessionId, stop: `${PAGE}-${id}` }));
   }
 }
+
+stopWaitingWith(stopSideQuestion);
 
 /** Ask a question again that has no answer, in place of the failed one. */
 export function askSideQuestionAgain(sessionId: string, id: number): void {
@@ -158,7 +77,7 @@ export function askSideQuestion(sessionId: string, text: string): boolean {
     .filter((item) => item.answer)
     .slice(-6)
     .map(({ question: q, answer }) => ({ question: q, answer }));
-  const id = nextId++;
+  const id = nextQuestionId();
   useSideQuestions.setState((state) => ({
     open: { ...state.open, [sessionId]: true },
     asked: { ...state.asked, [sessionId]: [...(state.asked[sessionId] ?? []), { id, question }] },

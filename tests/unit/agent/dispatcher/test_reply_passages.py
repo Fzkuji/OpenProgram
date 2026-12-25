@@ -315,8 +315,17 @@ def test_text_then_reasoning_then_text_in_one_response(db, probe) -> None:
     assert separators == [None, "\n\n", None]
 
 
+async def _reached_the_reader(events: list, sent: int, delta: str) -> None:
+    """Until ``delta`` is among the events after the first ``sent``: a stop keeps only what has reached the reader."""
+    end = time.monotonic() + 10
+    while time.monotonic() < end and not any(
+            str(frame["event"].get("text") or "").endswith(delta) for frame in _frames(events[sent:], "stream_event")):
+        await asyncio.sleep(0)
+
+
 def test_a_stop_in_the_second_passage_keeps_the_blank_line_before_it(db, probe) -> None:
     stop = threading.Event()
+    events: list[dict] = []
     calls = {"n": 0}
 
     async def stream(model, context, options):
@@ -337,10 +346,10 @@ def test_a_stop_in_the_second_passage_keeps_the_blank_line_before_it(db, probe) 
         yield EventTextDelta(content_index=0, delta="Found", partial=partial)
         # Added to the partial, never read by the loop: nobody was sent it.
         partial.content[0].text += " it."
+        await _reached_the_reader(events, 0, "Found")
         set_and_fire(stop)
         await asyncio.Event().wait()
 
-    events: list[dict] = []
     result = _turn("find it", stream, cancel_event=stop, on_event=events.append)
 
     whole = "Looking.\n\nFound"
@@ -518,12 +527,6 @@ def _scripted(responses, *, cut: int, how: str, stop, voided: dict, shown: list,
 
     state = {"call": 0, "deltas": 0}
 
-    async def reached_the_reader(sent: int, delta: str) -> None:
-        end = time.monotonic() + 10
-        while time.monotonic() < end and not any(
-                str(frame["event"].get("text") or "").endswith(delta) for frame in _frames(events[sent:], "stream_event")):
-            await asyncio.sleep(0)
-
     async def stream(model, context, options):
         number = state["call"]
         state["call"] += 1
@@ -558,7 +561,7 @@ def _scripted(responses, *, cut: int, how: str, stop, voided: dict, shown: list,
                 state["deltas"] += 1
                 if state["deltas"] == cut:
                     if how == "stop":
-                        await reached_the_reader(sent, delta)
+                        await _reached_the_reader(events, sent, delta)
                         set_and_fire(stop)
                         await asyncio.Event().wait()
                     raise ValueError("provider broke")

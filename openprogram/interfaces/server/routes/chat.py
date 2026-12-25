@@ -25,6 +25,7 @@ import uuid
 from fastapi import Request
 from fastapi.responses import JSONResponse
 from openprogram.host._platform.language import said, tr
+from openprogram.interfaces.server.caller import authority_of
 from openprogram.runtime.conversation.session_settings.workdir import project_workdir_for
 from openprogram.state.paths import get_default_workdir
 
@@ -550,6 +551,7 @@ def register(app):
         actor, bound_session, auth_err = require_route_scope(request, "executions:write")
         if auth_err is not None:
             return auth_err
+        authority = authority_of(request.scope)
         body = body or {}
         req_sid = body.get("session_id") or body.get("_session_id")
         if req_sid:
@@ -566,8 +568,8 @@ def register(app):
         if name == "goal":
             from openprogram.interfaces.server.routes.execution.goal import goal_turn_actor
 
-            goal_actor = goal_turn_actor(actor, req_sid)
-            if goal_actor is None:
+            authority = goal_turn_actor(actor, req_sid)
+            if authority is None:
                 return JSONResponse(content={"error": "forbidden"}, status_code=403)
         req_pid = body.get("project_id")
         if isinstance(req_pid, str) and req_pid.strip():
@@ -628,9 +630,8 @@ def register(app):
         dispatch_options = {
             "anchor_msg_id": anchor,
             "response_format": response_format,
+            "authority": authority,
         }
-        if name == "goal":
-            dispatch_options["goal_actor"] = goal_actor
         if isinstance(project_id, str) and project_id:
             dispatch_options["project_id"] = project_id
         surface_ref = (
@@ -720,7 +721,7 @@ def run_agent_method_call(
     client_request_id: str | None = None,
     fork_of_node: str | None = None,
     chat_request_fingerprint: str | None = None,
-    goal_actor: dict | None = None,
+    authority: dict | None = None,
     lookup_only: bool = False,
 ) -> dict:
     """Dispatch an Agent method via the forced tool-call path and
@@ -753,6 +754,10 @@ def run_agent_method_call(
 
     The forced path advances HEAD to the new node, so the newest run
     becomes the active branch and only it renders in the transcript.
+
+    ``authority`` is the caller's; without one the process itself, the
+    owner's, asks. The run happens in a process of its own that no later
+    check of the caller guards, so a caller who may not run it is refused.
     """
     from openprogram.interfaces.server import server as _s
 
@@ -763,6 +768,12 @@ def run_agent_method_call(
     # The caller has authorized the session and project. A receipt describes
     # a prior command even if the model or tool is no longer available.
     kwargs = dict(kwargs or {})
+    if name != "goal" and authority is not None:
+        from openprogram.runtime.permissions.tool_authority import decide_tool_authority
+
+        if not decide_tool_authority(authority, name, kwargs).allowed:
+            return {"error": tr("Only the owner of this computer may run this.", "只有这台电脑的所有者可以运行这个函数。"),
+                    "code": "forbidden", "status_code": 403}
     fingerprint = None
     if client_request_id:
         from openprogram.interfaces.server.websocket_actions.chat.turn_request import request_fingerprint
@@ -775,7 +786,8 @@ def run_agent_method_call(
             "surface_ref": surface_ref or None, "retry_of": retry_of or None,
             "fork_of_node": fork_of_node or None,
             "anchor": None if fork_of_node else (anchor_msg_id or None),
-            **({"goal_actor": goal_actor} if goal_actor and goal_actor["authority_tier"] == "paired" else {}),
+            **({"goal_actor": authority} if name == "goal" and authority and authority["authority_tier"] == "paired"
+               else {}),
         })
         if session_id:
             repeat = repeated_send(session_id, client_request_id, fingerprint, lookup_only)
@@ -896,8 +908,8 @@ def run_agent_method_call(
             options = {"msg_id": msg_id}
             if client_request_id:
                 options.update(client_request_id=client_request_id, client_request_fingerprint=fingerprint)
-            if goal_actor is not None:
-                options["trusted_actor"] = goal_actor
+            if authority is not None:
+                options["trusted_actor"] = authority
             return chat.start_from_controls(session_id, expected=chat.identity(goal), claim=claim, **options)
         except BaseException as exc:
             claim.release()
@@ -1095,6 +1107,7 @@ def run_agent_method_call(
     try:
         from openprogram.runtime.permissions.authority import local_owner_authority
         from openprogram.runtime.conversation.production_driver import CanonicalAgentAdapter
+        from openprogram.state.authority import normalize_authority
 
         _response_format_payload = (
             response_format.model_dump(mode="json")
@@ -1119,7 +1132,7 @@ def run_agent_method_call(
                 "response_format": _response_format_payload,
                 "surface_context_snapshot": surface_snapshot,
             },
-            trusted_actor=local_owner_authority(),
+            trusted_actor=normalize_authority(authority) or local_owner_authority(),
             user_message_id=msg_id,
             assistant_message_id=_forced_node_id,
             config_snapshot_ref=f"provider:{provider or ''}/model:{model or ''}",

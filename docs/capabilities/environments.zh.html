@@ -20,7 +20,7 @@
 </ol>
 <p id="wsl">在 Windows 上，机器列表还列出每个已安装的 WSL 发行版，例如 <strong>Ubuntu（WSL）</strong>。选中后打开它的文件夹，并以它自己的名称加入设备。</p>
 <ul>
-<li>agent 的命令、文件工具、搜索和 Git 都在里面运行，文件面板和 git 标签也一样。</li>
+<li>Agent 的命令、文件工具、搜索和 Git 都在里面运行，文件面板和 git 标签也一样。</li>
 <li><strong>终端</strong>页在项目的 Linux 文件夹里打开 Shell；其中的 <strong>Claude Code</strong> 启动发行版里安装的 <code translate="no">claude</code>。</li>
 <li>文件夹浏览框也接受 Windows 写法，如 <code translate="no">\\wsl.localhost\Ubuntu\home\me</code> 或 <code translate="no">C:\work</code>；后者打开为 <code translate="no">/mnt/c/work</code>，Linux 工具在那里比在 Linux 文件夹里慢。</li>
 </ul>
@@ -65,31 +65,31 @@
 </tbody>
 </table>
 <h2 id="agents">在那台机器上运行第三方 agent</h2>
-<p>项目在 WSL 发行版里或 SSH 主机上时，<strong>Harness</strong> 菜单列出安装在那里的 agent。选中的 agent 在那里、在项目的文件夹里运行，使用它在那里的登录。</p>
+<p>项目在 WSL 发行版里或 SSH 主机上时，<strong>Harness</strong> 菜单列出安装在那里的 Agent。选中的 Agent 在那里、在项目的文件夹里运行，使用它在那里的登录。</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">情况</th><th scope="col">会怎样</th></tr></thead>
 <tbody>
 <tr><th scope="row">那里没有安装或没有登录</th><td>它的行显示<strong>安装…</strong>或<strong>设置…</strong>，并给出命令：打开那里的终端、安装、登录。OpenProgram 不会执行这些命令。完成后选<strong>重新检查</strong>。在终端界面里，<code translate="no">/harness &lt;id&gt;</code> 输出同样的命令；在命令行里用 <code translate="no">openprogram harnesses show &lt;id&gt; --machine &lt;machine&gt;</code>。</td></tr>
-<tr><th scope="row">OpenProgram 的模型</th><td>在 WSL 里，Codex 和 Claude Code 可以运行任一已启用的模型，和在这台电脑上一样。SSH 主机无法访问 OpenProgram 的模型：agent 在那里使用它自己的模型。</td></tr>
-<tr><th scope="row">停止</th><td>结束那里的 agent 和它启动的程序。下一条消息继续同一个对话。</td></tr>
+<tr><th scope="row">OpenProgram 的模型</th><td>在 WSL 里，Codex 和 Claude Code 可以运行任一已启用的模型，和在这台电脑上一样。SSH 主机无法访问 OpenProgram 的模型：Agent 在那里使用它自己的模型。</td></tr>
+<tr><th scope="row">停止</th><td>结束那里的 Agent 和它启动的程序。下一条消息继续同一个对话。</td></tr>
 <tr><th scope="row">附加的文件</th><td>在 SSH 主机上复制到 <code translate="no">~/.cache/openprogram/attachments</code>；在 WSL 里从这台电脑的磁盘读取</td></tr>
-<tr><th scope="row">私密对话</th><td>对话结束时，agent 在那里为它保存的内容会删除，和在这台电脑上一样。机器没有响应时，OpenProgram 会再次尝试，重启后也会继续。</td></tr>
+<tr><th scope="row">私密对话</th><td>对话结束时，Agent 在那里为它保存的内容会删除，和在这台电脑上一样。机器没有响应时，OpenProgram 会再次尝试，重启后也会继续。</td></tr>
 <tr><th scope="row">更新</th><td>在那里的终端里更新 agent</td></tr>
-<tr><th scope="row">iPhone 应用</th><td>它的 Harness 列表显示安装在那里的 agent。没有安装时要运行的命令，在网页、桌面应用、终端界面和命令行里查看。</td></tr>
+<tr><th scope="row">iPhone 应用</th><td>它的 Harness 列表显示安装在那里的 Agent。没有安装时要运行的命令，在网页、桌面应用、终端界面和命令行里查看。</td></tr>
 </tbody>
 </table>
 <h2 id="limits">限制</h2>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">方面</th><th scope="col">限制</th></tr></thead>
 <tbody>
-<tr><th scope="row">撤销</th><td>一轮的撤销也会恢复 OpenProgram 自己的 agent 用文件工具在 SSH 主机上或 WSL 发行版里改动的文件。由 shell 命令或第三方 agent 在那里改动的文件不在它的记录里：回退对话框会说明这一点，可用那里的 Git 恢复。</td></tr>
-<tr><th scope="row">Git</th><td>SSH 主机上或 WSL 发行版里的项目没有自动提交和<strong>在文件管理器中显示</strong>。git 标签、审阅、工作树和 PR 使用那里的 <code translate="no">git</code>、<code translate="no">gh</code> 和 GitHub 登录。</td></tr>
+<tr><th scope="row">撤销</th><td>一轮的撤销也会恢复 OpenProgram 自己的 Agent 用文件工具在 SSH 主机上或 WSL 发行版里改动的文件。由 shell 命令或第三方 Agent 在那里改动的文件不在它的记录里：回退对话框会说明这一点，可用那里的 Git 恢复。</td></tr>
+<tr><th scope="row">Git</th><td>SSH 主机上或 WSL 发行版里的项目没有自动提交和<strong>在文件管理器中显示</strong>。git 标签、审阅、worktree 和 PR 使用那里的 <code translate="no">git</code>、<code translate="no">gh</code> 和 GitHub 登录。</td></tr>
 <tr><th scope="row">文件面板</th><td>文件面板和 <code translate="no">@</code> 文件搜索读的是那台机器上的文件夹；其中的文件可以编辑，但没有版本历史；添加的文件会复制到那台机器上。保存时，那台机器在写入的同一步里比较文件：如果期间有人在那里改过它，就报告冲突，不覆盖任何内容。</td></tr>
 <tr><th scope="row">大文件</th><td>视频、图片和下载不限大小，边读边传。文档最大 64 MiB，和在这台电脑上一样。</td></tr>
-<tr><th scope="row">第三方 agent</th><td>Claude Code、Codex、Gemini CLI、Hermes 和 ACP Agent<a href="#agents">在项目所在的机器上</a>运行。DeepSeek Harness、Antigravity 和 Cursor 只能在这台电脑上运行。在 Docker 项目里，所有第三方 agent 都在这台电脑上、在项目文件夹里运行。</td></tr>
+<tr><th scope="row">第三方 Agent</th><td>Claude Code、Codex、Gemini CLI、Hermes 和 ACP Agent <a href="#agents">在项目所在的机器上</a>运行。DeepSeek Harness、Antigravity 和 Cursor 只能在这台电脑上运行。在 Docker 项目里，所有第三方 Agent 都在这台电脑上、在项目文件夹里运行。</td></tr>
 <tr><th scope="row">停止</th><td>停止 SSH 主机上或 WSL 发行版里的命令时，会在那里结束它和它启动的所有进程。如果那时机器没有响应，它启动的进程可能继续运行。</td></tr>
-<tr><th scope="row">agent 的编辑</th><td>在 SSH 主机上或 WSL 发行版里，文件必须先读取再编辑；读取后主机上有变化时，编辑被拒绝。</td></tr>
-<tr><th scope="row">附加的文件</th><td>附加到对话的文件或文件夹留在这台电脑上，<code translate="no">read</code>、<code translate="no">list</code>、<code translate="no">glob</code> 和 <code translate="no">grep</code> 直接读取它；命令需要用到某个文件时，agent 把它复制到主机上。</td></tr>
+<tr><th scope="row">Agent 的编辑</th><td>在 SSH 主机上或 WSL 发行版里，文件必须先读取再编辑；读取后主机上有变化时，编辑被拒绝。</td></tr>
+<tr><th scope="row">附加的文件</th><td>附加到对话的文件或文件夹留在这台电脑上，<code translate="no">read</code>、<code translate="no">list</code>、<code translate="no">glob</code> 和 <code translate="no">grep</code> 直接读取它；命令需要用到某个文件时，Agent 把它复制到主机上。</td></tr>
 <tr><th scope="row">沙箱</th><td>本地沙箱只作用于这台电脑。SSH、WSL 和 Docker 的权限是远程账号、发行版用户或容器的权限。</td></tr>
 <tr><th scope="row">机器被删除或关闭</th><td>机器被删除或关闭后，即使在回合中途，对话的下一条命令或文件调用也会报错停止，绝不回退到这台电脑。用相同 ID 加回来、重新打开，或在另一台机器上打开项目的文件夹。</td></tr>
 </tbody>

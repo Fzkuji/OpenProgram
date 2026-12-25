@@ -1,5 +1,7 @@
 /** Where a line matches a text search, for its highlight in the results. The Worker decides which lines match. */
 
+import type { TextSearchFile } from "./use-text-search";
+
 export interface TextSearchOptions { regex: boolean; matchCase: boolean }
 
 /** A repeated group that repeats inside: JavaScript can take minutes to give up on one, ripgrep does not. */
@@ -40,4 +42,13 @@ export function matchPieces(line: string, ranges: [number, number][]): { text: s
   }
   if (at < line.length) pieces.push({ text: line.slice(at), match: false });
   return pieces;
+}
+
+/** The line at a position in the whole list, files after one another. */
+export function lineAt(files: TextSearchFile[], index: number): { path: string; line: number } | null {
+  for (const file of files) {
+    if (index < file.lines.length) return { path: file.path, line: file.lines[index].line };
+    index -= file.lines.length;
+  }
+  return null;
 }

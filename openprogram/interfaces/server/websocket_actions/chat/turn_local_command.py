@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 
 from openprogram.host._platform.language import said, tr
+from openprogram.interfaces.server.caller import authority_of
 from openprogram.state.store.session.conversation_work import run_for_conversation
 
 from .turn_request import _ChatRequest
@@ -107,7 +108,7 @@ async def _run_local_invocation(ws, _invoke: dict, session_id: str,
     from openprogram.interfaces.server.routes.chat import (
         run_agent_method_call,
     )
-    _run_options = {}
+    _run_options = {"authority": authority_of(getattr(ws, "scope", None))}
     if _validated_surface:
         _run_options["origin_window_id"] = _validated_surface[
             "window_id"
@@ -153,6 +154,15 @@ async def _run_local_invocation(ws, _invoke: dict, session_id: str,
         _end_parking()
 
 
+def _may_run_commands(ws) -> bool:
+    """Whether the sender may run the commands that act here, not in a turn: ``/references``
+    and ``/keybindings`` change the owner's settings. A turn, ``/goal``'s too, has its sender's authority."""
+    from openprogram.runtime.permissions.authority import restricted_mesh_peer_authority
+
+    return (restricted_mesh_peer_authority() is not None
+            or authority_of(getattr(ws, "scope", None))["authority_tier"] == "owner")
+
+
 async def _run_local_command(ws, req: _ChatRequest) -> bool:
     """Run a local builtin command, if the text is one.
 
@@ -172,6 +182,11 @@ async def _run_local_command(ws, req: _ChatRequest) -> bool:
                                        "Goal 命令不可用，没有开始新的回合。"))
             return False
         return True
+    if _local_res.command_name != "goal" and not _may_run_commands(ws):
+        await _send_local_error(ws, session_id, "forbidden",
+                                tr(f"Only the owner of this computer may run /{_local_res.command_name}.",
+                                   f"只有这台电脑的所有者可以运行 /{_local_res.command_name}。"))
+        return False
     _validated_surface = await _validate_local_surface(
         ws, req.surface_ref, session_id,
     )

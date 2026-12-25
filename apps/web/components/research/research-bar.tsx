@@ -6,7 +6,7 @@
  * the limits, and the report when it is written. The agent's turn itself is
  * stopped with the composer's own Stop button.
  */
-import { useState } from "react";
+import { lazy, Suspense, useState } from "react";
 import { X } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
@@ -21,8 +21,9 @@ import {
   activityText, changeResearch, dismiss, isDismissed, progressParts, reasonText, reportPath, statusText, useSessionResearch,
   type Research,
 } from "@/lib/research/research-state";
-import { ResearchDialog } from "./research-dialog";
 import styles from "./research.module.css";
+
+const ResearchDialog = lazy(() => import("./research-dialog").then((m) => ({ default: m.ResearchDialog })));
 
 /** `onCommand` sends a command as this composer's message, so the turn runs with what is chosen here. */
 export function ResearchBar({ sessionId, onCommand }: { sessionId: string | null; onCommand: (command: string) => void }) {
@@ -122,7 +123,7 @@ function Bar({ sessionId, research, onCommand }: { sessionId: string; research: 
           )}
         </p>
       ) : null}
-      {dialog ? <ResearchDialog sessionId={sessionId} research={research} onClose={() => setDialog(false)} /> : null}
+      {dialog ? <Suspense><ResearchDialog sessionId={sessionId} research={research} onClose={() => setDialog(false)} /></Suspense> : null}
     </section>
   );
 }

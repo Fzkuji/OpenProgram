@@ -106,7 +106,7 @@ export function useRecordSetup(composer: string, onStarted: () => void, onNaviga
     {
       icon: <Camera className="size-4" />,
       title: text("Pictures of the page", "页面截图"),
-      detail: text("At a click, so the agent sees what was there.", "在点击时截取，让 agent 看到当时的页面。"),
+      detail: text("At a click, so the agent sees what was there.", "在点击时截取，让 Agent 看到当时的页面。"),
     },
     narrationRow,
     {

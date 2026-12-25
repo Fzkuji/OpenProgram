@@ -15,6 +15,7 @@
  * have it uncovered by a read of the old value.
  */
 import { useSyncExternalStore } from "react";
+import { writeLocal } from "../storage/local-storage.ts";
 import { HIDE_ATTRIBUTE, INTERFACE_KEY, SIMPLE_ATTRIBUTE } from "./keys.ts";
 
 export interface InterfaceView {
@@ -52,9 +53,7 @@ function put(next: InterfaceView, keep = true): void {
   if (before.simple === next.simple && before.hidePersonal === next.hidePersonal) return;
   current = next;
   mark(next);
-  if (keep) {
-    try { localStorage.setItem(INTERFACE_KEY, JSON.stringify(next)); } catch { /* it still holds for this window */ }
-  }
+  if (keep) writeLocal(INTERFACE_KEY, JSON.stringify(next)); // Not stored, it still holds for this window.
   for (const listener of [...listeners]) listener();
 }
 

@@ -25,7 +25,7 @@
 <tr><th scope="row">Built-in Tailscale</th><td>The Worker's own listener. The sidecar serves the tailnet and Funnel at one address, so it marks a request of a tailnet device with a header whose value the Worker makes for each start of the sidecar, and removes that header from every request it receives. Without the right value the request goes on as any other and reaches no link. A sidecar that does not report <code translate="no">marks_tailnet</code> offers no address</td></tr>
 </tbody>
 </table>
-<p>The listeners run only while a link exists that needs them. A task then compares the network every 15 seconds and ends links whose time is over; with no link there is neither listener nor task.</p>
+<p>The listeners run only while a link exists that needs them. A task then compares the network every 15 seconds and ends links whose time is over or whose conversation is gone; with no link there is neither listener nor task.</p>
 
 <h2>What a visitor may do</h2>
 <table class="stack fixed">
@@ -36,12 +36,12 @@
 <tr><th scope="row">Password</th><td>Kept as a scrypt hash. The right one leads to an address with a grant in its path, bound to the visitor's address and good for twelve hours. A cookie would reach every port of this computer and is not sent from a sandboxed page</td></tr>
 <tr><th scope="row">Guessing</th><td>Tries are limited for each visitor and each link. An unknown token, an ended link and a way that is not allowed get the same answer</td></tr>
 <tr><th scope="row">Secrets</th><td><code translate="no">remove_secrets_from_prose</code>, the values of the redaction settings and the stored provider keys are removed while the copy is made, so the copy on the disk holds none of them. A text is recognized by its content, whatever its extension, also in UTF-16</td></tr>
-<tr><th scope="row">Files of a conversation</th><td>A message can name any file the App shows its owner. Of the state folder only what this conversation keeps, or its channel brought, is copied; of any other folder nothing hidden or named like a secret, also by the name an attachment had (<code translate="no">conversation_files.py</code>)</td></tr>
+<tr><th scope="row">Files of a conversation</th><td>A message can name any file the App shows its owner. Of the state folder only what this conversation keeps, or its channel brought, is copied. It keeps what its messages hold as attachments, also one that came from another conversation: the store takes the file over when the message is saved. A plain link to such a file copies nothing; of any other folder nothing hidden or named like a secret, also by the name an attachment had (<code translate="no">conversation_files.py</code>)</td></tr>
 </tbody>
 </table>
 
 <h2>End</h2>
-<p>Ending a link removes its record first and its folder after, so a failure to delete a file never leaves a link open. Deleting a conversation ends its links; for one deleted while no Worker ran, the next start looks once.</p>
+<p>Ending a link removes its record first and its folder after, so a failure to delete a file never leaves a link open. Deleting a conversation ends its links; one that is deleted without a word to the Worker, by the command line or with a whole workspace, is noticed at the next look, at most 15 seconds later, or at the next start.</p>
 <p>Copies that no link has, because a visitor held a file open or the Worker ended while one was made, are deleted the next time the links change or the Worker starts.</p>
 <p>The folder is left out of backups: an address is bound to one computer, and a restored copy would open again what was ended.</p>
 

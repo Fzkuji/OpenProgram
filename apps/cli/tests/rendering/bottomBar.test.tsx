@@ -113,7 +113,7 @@ describe('BottomBar', () => {
 
     const narrowExit = stripAnsi(
       renderAtWidth(
-        <BottomBar agent="超级无敌特别长的一个中文智能体名称" exitPending />,
+        <BottomBar agent="超级无敌特别长的一个中文 Agent 名称" exitPending />,
         50,
       ),
     );
@@ -122,7 +122,7 @@ describe('BottomBar', () => {
 
     const narrowAgent = stripAnsi(
       renderAtWidth(
-        <BottomBar agent="超级无敌特别长的一个中文智能体名称" />,
+        <BottomBar agent="超级无敌特别长的一个中文 Agent 名称" />,
         50,
       ),
     );

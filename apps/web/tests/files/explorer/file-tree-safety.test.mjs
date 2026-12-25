@@ -15,7 +15,7 @@ const mocks = {
   '@/lib/net/ws/ws-request': `export const wsRequest=(action,payload)=>globalThis.host.query(action,payload);
     export const idempotencyKeyFor=()=>"key"; export class MutationRegistryCapacityError extends Error {}
     export const reconcileWsMutation=()=>{}; export const wsMutationRequest=(_key,run)=>run();`,
-  '@/lib/session-store': 'const state={currentSessionId:null}; export const useSessionStore=Object.assign(fn=>fn(state),{getState:()=>state});',
+  '@/lib/session-store': 'const state={currentSessionId:null}; export const useSessionStore=Object.assign(fn=>fn(state),{getState:()=>state,subscribe:()=>()=>{}});',
   '@/lib/nav/navigate': 'export const navigate=()=>{};',
   '@/lib/tabs/center-tabs-store': `const state={tabs:[],activeId:null,openFileTab:(...args)=>globalThis.host.opened.push(args),closeTab:()=>{}};
     export const useCenterTabs=Object.assign(fn=>fn(state),{getState:()=>state});`,

@@ -41,8 +41,11 @@ ACTIONS_OF: dict[str, tuple[str, ...]] = {
         "remove_channel_account", "start_channel_login",
     ),
     "machines": (
-        "connect_openprogram", "delete_machine", "list_machines", "list_ssh_hosts", "save_machine",
+        "connect_openprogram", "delete_machine", "list_machines", "list_ssh_hosts", "merge_machines", "save_machine",
         "set_machine_enabled", "test_machine",
+    ),
+    "my_devices": (
+        "my_devices", "my_devices_edit", "my_devices_view",
     ),
     "runtime": (
         "execution.cancel", "execution.continue", "execution.fork", "execution.pause",

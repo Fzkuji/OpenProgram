@@ -31,7 +31,15 @@
 </tbody>
 </table>
 
-<p class="note">Merged, discarded and kept are terminal. Illegal transitions raise. Merge and discard on a dirty tree refuse <code translate="no">worktree_dirty</code>, unless <code translate="no">force</code> on discard or <code translate="no">commit_pending</code> on merge, which commits everything in the worktree first. The agent's tool never sets <code translate="no">commit_pending</code>; the Merge button does, because the person asked to merge what the worktree holds. Discard has no backup.</p>
+<p class="note">Merged, discarded and kept are terminal. Illegal transitions raise. Merge and discard on a dirty tree refuse <code translate="no">worktree_dirty</code>, unless <code translate="no">force</code> on discard or <code translate="no">commit_pending</code> on merge, which commits everything in the worktree first. The agent's tool never sets <code translate="no">commit_pending</code>; the Merge button does, because the person asked to merge what the worktree holds. Discard has no backup of changes.</p>
+<p>Files Git ignores are neither merged nor counted as dirty. Before the directory is removed, <code translate="no">state/worktree/results.py</code> moves them to the trash:</p>
+<ul>
+<li>The record names them in <code translate="no">results</code>. Restored, they are at the same place in <code translate="no">source_repo</code>.</li>
+<li>Installed packages, caches, build output and unchanged <code translate="no">.worktreeinclude</code> copies are not kept.</li>
+<li>The directory stays when one cannot be moved, or when together they take more than half of the trash's size limit. <code translate="no">results_at</code> says where they are, and <code translate="no">results_in_trash</code> names those moved before one failed.</li>
+<li>A worktree with such files counts as holding work: no cleanup discards it.</li>
+<li>A discard with <code translate="no">force</code> by the program itself, such as after a cancelled job, keeps nothing.</li>
+</ul>
 
 <table class="stack">
 <thead><tr><th scope="col">Merge</th><th scope="col">Git</th><th scope="col">When</th></tr></thead>

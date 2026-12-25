@@ -33,7 +33,7 @@
   },
   "capabilities/agentic-programming/self-programming-ai-agents.html": {
     "en": "Self-programming agents",
-    "zh": "自编程智能体"
+    "zh": "自编程 Agent"
   },
   "capabilities/agentic-programming/software-as-tools.html": {
     "en": "Software as tools",
@@ -41,7 +41,7 @@
   },
   "capabilities/agentic-programming/writing-functions/agent.html": {
     "en": "Agentic functions",
-    "zh": "智能体函数"
+    "zh": "Agent 函数"
   },
   "capabilities/agentic-programming/writing-functions/function-metadata.html": {
     "en": "Function metadata",
@@ -817,7 +817,7 @@
   },
   "reference/design/runtime/collaboration/agent-collaboration.html": {
     "en": "Agent communication",
-    "zh": "智能体通信"
+    "zh": "Agent 通信"
   },
   "reference/design/runtime/agent-configuration/agent-configuration-plan.html": {
     "en": "Agent implementation plan",
@@ -825,7 +825,7 @@
   },
   "reference/design/runtime/agent-configuration/agent-configuration-ui.html": {
     "en": "Agent settings",
-    "zh": "智能体设置"
+    "zh": "Agent 设置"
   },
   "reference/design/runtime/agent-configuration/agent-core-configuration-ui.html": {
     "en": "Core settings",
@@ -1181,7 +1181,7 @@
   },
   "reference/design/ui/gui-agent.html": {
     "en": "GUI Agent",
-    "zh": "界面智能体"
+    "zh": "界面 Agent"
   },
   "reference/design/ui/visual-system/indicator-dots.html": {
     "en": "Status indicators",

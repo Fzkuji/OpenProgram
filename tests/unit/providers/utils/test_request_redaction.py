@@ -522,7 +522,7 @@ def test_every_model_call_redacts_and_restores(monkeypatch) -> None:
 
     async def ask():
         return [event async for event in streaming._prepare_and_deliver(
-            SimpleNamespace(), None, SimpleNamespace(provider="test"), context, SimpleStreamOptions())]
+            SimpleNamespace(), None, SimpleNamespace(provider="test", input=["text"]), context, SimpleStreamOptions())]
 
     monkeypatch.setattr(redaction, "redaction_enabled", lambda: True)
     assert asyncio.run(ask())[-1].message.content[0].text == f"it is {KEY}"

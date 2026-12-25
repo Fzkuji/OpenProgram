@@ -13,7 +13,9 @@ beside the bundle and are written only where no such file is.
 On the other side the bundle becomes, in this order: the project itself when
 it has no changes and only has to go forward; a worktree of its own beside a
 project that has moved on; or a new folder. No file and no commit there is
-overwritten in any of them, and the uncommitted files are uncommitted again.
+overwritten in any of them: a project with a file in the way that no commit
+has, such as one Git ignores there, does not go forward. The uncommitted
+files are uncommitted again.
 """
 from __future__ import annotations
 
@@ -456,6 +458,42 @@ def _forget(top: str | Path, name: str) -> None:
         _git(top, "update-ref", "-d", f"refs/openprogram/moves/{name}/{part}")
 
 
+def _in_the_way(top: str | Path, before: str, after: Iterable[str], env: Optional[Mapping[str, str]] = None) -> str:
+    """A file in the folder that going from the commit or tree ``before`` to those of ``after`` would replace although
+    ``before`` does not have it, "" for none. Git asks nobody about such a file when it ignores it."""
+    def names(tree: str) -> set[str]:
+        return set(_ok(top, "ls-tree", "-r", "-z", "--name-only", tree, env=env, timeout=_SECONDS).split("\0")) - {""}
+
+    root, known = Path(top), names(before)
+    by_case = {name.casefold(): name for name in known}
+    for name in sorted(set().union(*map(names, after)) - known):
+        parts = PurePosixPath(name).parts
+        for depth in range(1, len(parts) + 1):
+            here, path = "/".join(parts[:depth]), root.joinpath(*parts[:depth])
+            if not os.path.lexists(path):
+                break
+            if path.is_dir() and not path.is_symlink():
+                if depth == len(parts):     # a file takes the place of the folder
+                    for at, _folders, files in os.walk(path):
+                        for file in files:
+                            if (inside := (Path(at) / file).relative_to(root).as_posix()) not in known:
+                                return inside
+                continue
+            # Another case of a name it has is the same file on most disks of macOS and Windows.
+            same = by_case.get(here.casefold())
+            if here not in known and not (same and os.path.lexists(root / same) and os.path.samestat(
+                    path.lstat(), (root / same).lstat())):
+                return here
+            break
+    return ""
+
+
+def _refuse_to_replace(name: str, project: Any) -> None:
+    if name:
+        raise NotPlaced("in_the_way", f"{name} in {project.path} is in no commit there and would be replaced, so nothing "
+                                      "was changed. Choose a worktree or a new folder.")
+
+
 def _lay_out(top: str | Path, packed: Mapping[str, Any], work: str) -> None:
     """The uncommitted files, uncommitted: written beside the checkout's own, which has none."""
     if packed["work"] != packed["head"]:
@@ -555,7 +593,8 @@ def _placed(choice: Mapping[str, Any], facts: Mapping[str, Any], packed: Mapping
             if (_asked(top, "status", "--porcelain") or _asked(top, "symbolic-ref", "-q", "--short", "HEAD") != facts.get("branch")
                     or _git(top, "merge-base", "--is-ancestor", "HEAD", head)[0]):
                 raise NotPlaced("changed", f"{project.name} was changed on that computer meanwhile. Choose again.")
-            _ok(top, "merge", "-q", "--ff-only", head, timeout=_SECONDS)
+            _refuse_to_replace(_in_the_way(top, "HEAD", (head, work)), project)
+            _ok(top, "merge", "-q", "--ff-only", "--no-overwrite-ignore", head, timeout=_SECONDS)
             _lay_out(top, packed, work)
             folder = Path(project.path)
         else:
@@ -608,6 +647,7 @@ def _forward_plain(project: Any, packed: Mapping[str, Any], bundle: Optional[Pat
         if now not in (tree, packed["tree"]):
             raise NotPlaced("changed", f"The files in {project.path} were changed meanwhile. Choose a new folder.")
         if now != packed["tree"]:   # else a try that ended has written them
+            _refuse_to_replace(_in_the_way(project.path, tree, (work,), env), project)
             _ok(project.path, "read-tree", "-m", "-u", tree, work, env=env, timeout=_SECONDS)
     finally:
         _remove(own)

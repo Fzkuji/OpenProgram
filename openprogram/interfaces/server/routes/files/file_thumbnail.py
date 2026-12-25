@@ -30,12 +30,14 @@ import tempfile
 import zipfile
 from pathlib import Path
 
-from fastapi import HTTPException
+from fastapi import Depends, HTTPException
 from fastapi.responses import Response
 
 from openprogram.host._platform.filesystem import replace_file
 from openprogram.host._platform.language import tr
 from openprogram.state import attachments as _attach
+
+from .limited_callers import refuse_outside_projects
 
 _log = logging.getLogger(__name__)
 
@@ -55,7 +57,7 @@ _renders = asyncio.Semaphore(2)
 
 
 def register(app) -> None:
-    @app.get("/api/file-thumbnail")
+    @app.get("/api/file-thumbnail", dependencies=[Depends(refuse_outside_projects)])
     async def file_thumbnail(path: str, session_id: str = ""):
         target = _attach.resolve_session_attachment(
             path, session_id or None,

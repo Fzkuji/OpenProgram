@@ -1,6 +1,6 @@
 import { useSessionStore } from "@/lib/session-store";
 import { currentBranchLists, expireBranchList } from "@/lib/chat/branch-lists";
-import { onComparisonChanged } from "@/lib/chat/compare/compare-models";
+import { loadCompareCode, useCompare } from "@/lib/chat/compare/compare-state";
 import { useSessionHistory } from "@/lib/chat/history/session-history";
 import { showToast } from "@/lib/format-utils/toast";
 import { translateText } from "@/lib/i18n";
@@ -95,7 +95,7 @@ export const branchFrames: FrameHandlers = {
     onBranchesListMessage(d as never);
   },
   comparison_changed: ({ data: d }) => {
-    onComparisonChanged(d as never);
+    if (useCompare.getState().states[String(d?.id)]) void loadCompareCode().then((models) => models.onComparisonChanged(d as never));
   },
   branch_checked_out: ({ data: d }) => {
     onBranchCheckedOut(d as never);

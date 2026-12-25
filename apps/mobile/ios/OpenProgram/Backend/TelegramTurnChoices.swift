@@ -443,14 +443,17 @@ extension TelegramWorld {
     }
 
     /// The agent programs installed on the computer; nil when it does not say.
-    func readHarnesses(for chat: Chat, completion: @escaping ([TelegramHarnessOption]?) -> Void) {
+    /// `only` reads that one alone: the computer starts each program it reads.
+    func readHarnesses(for chat: Chat, only: String? = nil, completion: @escaping ([TelegramHarnessOption]?) -> Void) {
         let own = TelegramHarnessOption(id: TelegramHarnessOption.none, name: "OpenProgram", version: "", signedIn: true, provider: "", models: [], first: nil)
         if self.isDemo {
             return completion([own] + [("claude-code", "Claude Code"), ("codex", "Codex CLI")].map {
                 TelegramHarnessOption(id: $0.0, name: $0.1, version: "", signedIn: true, provider: "", models: [], first: nil)
             })
         }
-        self.request(["action": "list_harnesses", "session_id": chat.id]) { _, data in
+        var command = ["action": "list_harnesses", "session_id": chat.id]
+        command["harness"] = only
+        self.request(command) { _, data in
             guard let rows = data["harnesses"] as? [[String: Any]] else {
                 return completion(nil)
             }
@@ -494,7 +497,7 @@ extension TelegramWorld {
         let harness = chat.settings.harness
         if !harness.isEmpty, harness != TelegramHarnessOption.none {
             let give = expect()
-            self.readHarnesses(for: chat) { give(-1, $0?.first(where: { $0.id == harness })?.models ?? []) }
+            self.readHarnesses(for: chat, only: harness) { give(-1, $0?.first(where: { $0.id == harness })?.models ?? []) }
         }
         let giveCurrent = expect()
         self.requestByType(["action": "list_models"], expecting: "models_list") { answer in

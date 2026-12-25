@@ -6,29 +6,50 @@
   <li><strong>Scan or paste</strong><small>A one-time code, good for 10 minutes</small></li>
   <li class="flow-end"><strong>Signed in</strong><small>Until you revoke it, or it goes unused for 30 days</small></li>
 </ol>
-<p>Conversations, files and accounts stay on the computer that runs them. A phone or browser shows that computer's OpenProgram; another computer's OpenProgram lists its conversations beside its own and sends what you do there. Every device, phones and servers alike, is one list under <strong>Settings → Devices</strong>.</p>
+<p>Conversations, files and accounts stay on the computer that runs them. A phone or browser shows that computer's OpenProgram; another computer's OpenProgram lists its conversations beside its own and sends what you do there. Every device, phones and servers alike, is under <strong>Settings → Devices</strong>.</p>
 
 <h2 id="add">Add device</h2>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Device</th><th scope="col">What you do</th></tr></thead>
 <tbody>
 <tr><th scope="row">Phone or tablet</th><td>Scan the QR code with its camera. It opens OpenProgram in its browser, already signed in.</td></tr>
-<tr><th scope="row">Another computer with OpenProgram</th><td><strong>Show its conversations here</strong>: paste the link it shows. <strong>Let it use this one</strong>: this computer shows the link to paste there.</td></tr>
+<tr><th scope="row">Another computer with OpenProgram</th><td><strong>View its chats here</strong>: paste the link it shows. <strong>Share this computer</strong>: this computer shows the link to paste there. Either way both can then open each other, unless you choose <strong>Connect only this computer</strong>.</td></tr>
 <tr><th scope="row">Server over SSH</th><td>Pick a host from your SSH configuration, or type <code translate="no">user@host</code>. It is tested before you use it.</td></tr>
 <tr><th scope="row">Something else</th><td>Describe it in a sentence. A new chat opens with the request; the agent finds the details, adds the device and tests it.</td></tr>
 </tbody>
 </table>
 <p>A code works once and is replaced while it is shown. If nothing can reach this computer yet, Add device asks whether it connects from Same Wi-Fi or Anywhere; under the code, a line for each shows whether it is on, and the other can be switched on there.</p>
 
+<h2 id="my-devices">My devices</h2>
+<p>Pair a computer or the iPhone app with <strong>one</strong> of your devices, and it is connected with all of them. A computer you never paired with yours then shows up by itself.</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Doing</th><th scope="col">Happens</th></tr></thead>
+<tbody>
+<tr><th scope="row">Add a device</th><td>The code says what it gives: full access to all your devices. For somebody else, choose <strong>Connect only this computer</strong> below the code. That person can still run commands on this computer, so only for someone you trust completely</td></tr>
+<tr><th scope="row">Two groups of devices meet</th><td>You are asked once: connect all, or only these two</td></tr>
+<tr><th scope="row">After an update</th><td>You are asked once which of the devices paired before are yours</td></tr>
+<tr><th scope="row">Remove a device</th><td>It is removed from all your devices, and so is every browser it had let in. A computer that is off removes it when it is next on; until then the page says that it has not confirmed it. If you lost it, tick <strong>I lost it</strong>: you then see the devices it had added</td></tr>
+<tr><th scope="row">A device was only paired, not added</th><td>You are asked whether it is yours. The page may tell you to say yes on the other computer too</td></tr>
+<tr><th scope="row">A computer was set up anew</th><td>Pair it again. You are asked once whether it replaces the old entry; its projects go on</td></tr>
+<tr><th scope="row">This computer was removed</th><td>Its conversations and files stay. If it was not you, choose <strong>That was not me: start again from this computer</strong></td></tr>
+<tr><th scope="row">Something is wrong with the list</th><td>Menu → <strong>Start again from this computer</strong>. Nothing else can open it until you pair it again, not even a copy of its files. Another browser on this computer is opened again with <code translate="no">openprogram web</code></td></tr>
+<tr><th scope="row">A computer with an older OpenProgram</th><td>Goes on as before with the one it is paired with. Update it there, and it can join</td></tr>
+</tbody>
+</table>
+<p>A browser is not in this list: it opens the one computer it was added to, and it cannot add devices to the list or remove any. Neither can a device you paired for this computer only.</p>
+
 <h2 id="ways-in">Open this computer from</h2>
 <table class="stack">
 <thead><tr><th scope="col"></th><th scope="col">Reaches from</th><th scope="col">To set up</th></tr></thead>
 <tbody>
 <tr><th scope="row">Same Wi-Fi</th><td>Phones and computers on this network; not encrypted, so use it on networks you trust</td><td>Switch it on; it applies at once</td></tr>
-<tr><th scope="row">Anywhere</th><td>Any network, over https</td><td>Switch it on and sign in to Tailscale once in the browser. Tailscale is built into OpenProgram: nothing to install, here or on the phone</td></tr>
+<tr><th scope="row">Anywhere</th><td>Any network, over https</td><td>Switch it on and sign in to Tailscale once in the browser. Tailscale is built into OpenProgram: nothing to install, here or on the phone. The page tells you two weeks before that sign-in ends</td></tr>
+<tr><th scope="row">Own address</th><td>Any network, over https, with no other company in between</td><td>For those who have a domain: enter the https address that leads to this computer. It needs a certificate and a setting in your router or server</td></tr>
 </tbody>
 </table>
-<p>Reaching the address is not enough to sign in: every device is added with a code first. The link carries every address that is on, and the other side tries each in turn, so a laptop that leaves home keeps working.</p>
+<p>Reaching the address is not enough to sign in: every device is added with a code first. The link carries every address that is on, and the other side tries each in turn, so a laptop that leaves home keeps working. When an address changes, your devices are told.</p>
+<p>Switch on <strong>Same Wi-Fi</strong> as well as Anywhere. If Tailscale is ever unavailable, your devices still work at home and nothing is lost. Away from home they then need an own address.</p>
+<p>A computer or the iPhone App stays one device in the list however often you add it; the development version counts as a computer of its own. A browser counts once for each address it opens.</p>
 
 <h2 id="phone">On the phone</h2>
 <ol class="flow fig-narrow">
@@ -63,13 +84,13 @@
 <p>Choose <strong>This computer</strong> in the list, or open <strong>Settings → Permissions</strong>, to see what OpenProgram may use here. <strong>Turn on</strong> opens the right place in System Settings with a small window under it showing the app to drag into the list; the row turns on by itself.</p>
 <p>Controlling another app and opening files are asked by macOS the first time they are needed.</p>
 
-<h2 id="revoke">Revoke and the command line</h2>
-<p><strong>Revoke</strong> in a device's menu signs it out at once and closes its connections. The same from a terminal:</p>
+<h2 id="revoke">Remove, revoke and the command line</h2>
+<p><strong>Remove</strong> in the menu of one of your devices removes it from all of them. <strong>Revoke</strong> signs a browser or any other device out of this computer. Both close its connections at once. The same from a terminal:</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Command</th><th scope="col">Effect</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">openprogram web pair</code></th><td>Prints a one-time link and its QR code</td></tr>
-<tr><th scope="row"><code translate="no">openprogram web devices</code></th><td>Lists paired devices; <code translate="no">openprogram web devices revoke ID</code> revokes one</td></tr>
+<tr><th scope="row"><code translate="no">openprogram web pair</code></th><td>Prints a one-time link and its QR code; with <code translate="no">--only-this-computer</code> for a device that is not yours</td></tr>
+<tr><th scope="row"><code translate="no">openprogram web devices</code></th><td>Lists paired devices; <code translate="no">openprogram web devices revoke ID</code> removes one, a device of yours from all of them</td></tr>
 </tbody>
 </table>
 <p class="next"><a href="share-by-link.html">Share by link and export</a> · <a href="web.html">Web interface</a> · <a href="../capabilities/environments.html">Run conversations on another machine</a> · <a href="../integrations/channels.html">Channels</a></p>

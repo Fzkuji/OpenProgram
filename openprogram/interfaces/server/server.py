@@ -1259,8 +1259,11 @@ def create_app(*, owner_auth=None, port: int = 18100):
                 await asyncio.to_thread(_login_dirs)
             except Exception:  # noqa: BLE001 - best-effort warm-up
                 logger.debug("claude_code login_dirs warm-up failed", exc_info=True)
-            from openprogram.runtime.harnesses.models import warm_all
-            warm_all()
+            try:
+                from openprogram.runtime.harnesses.models import take_up_kept
+                await asyncio.to_thread(take_up_kept)
+            except Exception:  # noqa: BLE001 - the first list of agents reads them
+                logger.debug("kept agent readings not taken up", exc_info=True)
             from openprogram.interfaces.server.optional_features import update_outdated_later
             update_outdated_later()
 
@@ -1280,6 +1283,7 @@ def create_app(*, owner_auth=None, port: int = 18100):
             def load():
                 from openprogram.interfaces.server import lan_listener, wsl_listener
                 from openprogram.interfaces.server.remote_machines.links import run_remote_machines
+                from openprogram.interfaces.server.routes.identity.remote_access import follow_ways
                 from openprogram.state.paths import get_state_dir
                 share_listener = None
                 if (get_state_dir() / "shares" / "shares.json").is_file():
@@ -1288,16 +1292,16 @@ def create_app(*, owner_auth=None, port: int = 18100):
                 arriving = get_state_dir() / "own-computers" / "arriving"
                 if arriving.is_dir() and any(arriving.iterdir()):
                     from openprogram.operations.own_computers.arrivals import go_on
-                return lan_listener, wsl_listener, run_remote_machines, share_listener, go_on
+                return lan_listener, wsl_listener, run_remote_machines, follow_ways, share_listener, go_on
 
-            lan_listener, wsl_listener, run_remote_machines, share_listener, go_on = await asyncio.to_thread(load)
+            lan_listener, wsl_listener, run_remote_machines, follow_ways, share_listener, go_on = (
+                await asyncio.to_thread(load))
             if checkpoint_stop.is_set():
                 return
+            if _app.state.owner_auth is not None:
+                await _start_my_devices()
             bg_tasks.append(asyncio.create_task(run_remote_machines(checkpoint_stop)))
             started_listeners["lan"] = lan_listener
-            if _app.state.owner_auth is not None and lan_listener.configured():
-                from openprogram.host._platform.asyncio import run_in_background
-                run_in_background(lan_listener.apply(_app.state.owner_auth, _app), what="starting the LAN listener")
             if share_listener is not None:
                 # Shared links open again after a restart.
                 from openprogram.host._platform.asyncio import run_in_background
@@ -1314,6 +1318,20 @@ def create_app(*, owner_auth=None, port: int = 18100):
             if _app.state.owner_auth is not None:
                 # WSL distros under NAT reach the gateway at Windows' address on the WSL network
                 wsl_listener.start(_app.state.owner_auth, _app)
+                bg_tasks.append(asyncio.create_task(follow_ways(_app, checkpoint_stop)))
+
+        async def _start_my_devices() -> None:
+            """Exchange the list of the owner's devices with them, and tell them this computer's addresses."""
+            def load():
+                from openprogram.interfaces.server import my_devices_exchange
+                return my_devices_exchange
+
+            try:
+                exchange = await asyncio.to_thread(load)
+                exchange.start(_app)
+                _app.state.ways_changed = exchange.ways_changed
+            except Exception:  # noqa: BLE001 - this computer is still to be reached without it
+                logger.exception("could not start the exchange with the owner's other devices")
 
         def _background_loops() -> list[Any]:
             """The loops no request waits for; each call starts one."""
@@ -1546,10 +1564,11 @@ def create_app(*, owner_auth=None, port: int = 18100):
 
     # GET /files/raw — raw project-file bytes (images / downloads) for the
     # files panel. Same _resolve guard as the project_file_* WS actions.
-    from fastapi import Header
+    from fastapi import Depends, Header
     from fastapi.responses import FileResponse, Response as _PlainResponse
+    from openprogram.interfaces.server.routes.files.limited_callers import refuse_outside_projects
 
-    @app.get("/files/raw")
+    @app.get("/files/raw", dependencies=[Depends(refuse_outside_projects)])
     async def _files_raw(project_id: str = "", path: str = "", asked_range: str = Header("", alias="Range")):
         import mimetypes
         from openprogram.host._platform.filesystem import filesystem_path

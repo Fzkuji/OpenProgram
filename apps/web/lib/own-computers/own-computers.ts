@@ -1,10 +1,11 @@
 /** The person's own paired computers (openprogram/operations/own_computers):
  *  the same setup on both, and conversations that move between them. */
-import { create } from "zustand";
-
 import { agoText, type Text } from "../i18n/format.ts";
 import { jsonFetch } from "../net/fetch-client.ts";
 import { onChanged, onReconnected } from "../net/ws/change-bus.ts";
+import { useOwnComputers } from "./own-computers-state.ts";
+
+export * from "./own-computers-state.ts";
 
 export const OWN_COMPUTERS_URL = "/api/own-computers";
 
@@ -85,7 +86,15 @@ export interface Move {
 }
 /** To the paired computer, or from there to this one. */
 export type MoveWay = "there" | "here";
-export interface OwnComputersState { computers: OwnComputer[]; runs: SetupRun[]; moves: Move[]; gives_keys: boolean }
+export interface OwnComputersState {
+  /** The paired computers that are the person's own. */
+  computers: OwnComputer[];
+  /** Paired ones of which nobody has said yet whose they are. */
+  not_asked?: { id: string; name: string }[];
+  runs: SetupRun[];
+  moves: Move[];
+  gives_keys: boolean;
+}
 
 export interface CompareRow {
   id: string;
@@ -152,18 +161,6 @@ export const stayHere = (sessionId: string) => send<{ session_id: string }>("/st
 
 // --- what the pages show -----------------------------------------------------------
 
-interface Store {
-  state: OwnComputersState | null;
-  /** Why the last read had no answer. */
-  failure: string;
-  /** The conversation somebody asked to continue on another computer. */
-  asked: { sessionId: string; machineId?: string } | null;
-  /** The moves on their way whose dialog was closed: how each ended is said in a notice. */
-  followed: string[];
-}
-
-export const useOwnComputers = create<Store>(() => ({ state: null, failure: "", asked: null, followed: [] }));
-
 let reading: Promise<void> | null = null;
 let again = false;
 let following = false;
@@ -184,10 +181,6 @@ export function loadOwnComputers(): Promise<void> {
       if (again) { again = false; void loadOwnComputers(); }
     });
   return reading;
-}
-
-export function askToContinue(sessionId: string, machineId?: string): void {
-  useOwnComputers.setState({ asked: { sessionId, machineId } });
 }
 
 /** Follow one move until it is over. */
@@ -224,6 +217,10 @@ export function noticeWords(notice: string, name: string, text: Text): string {
     return text(`${name} does not give out its keys. Allow it there in Settings > Security: “Let my paired computers copy the keys here”.`,
       `${name} 不提供它的密钥。请在那台电脑的“设置 > 安全”中打开“允许我配对的电脑复制这里的密钥”。`);
   }
+  if (notice === "not_mine_there") {
+    return text(`Keys are left out: this computer is not among your devices on ${name}. Say there in Settings > Devices that it is yours.`,
+      `未包含密钥：在 ${name} 上，这台电脑不在你的设备中。请在那台电脑的“设置 > 设备”中确认它是你的。`);
+  }
   if (notice === "not_encrypted") {
     return text(`Keys are left out: ${name} is reached without encryption. Switch on Anywhere there in Settings > Devices, and pair again.`,
       `未包含密钥：与 ${name} 的连接没有加密。请在那台电脑的“设置 > 设备”中打开“任何地方”，然后重新配对。`);
@@ -241,6 +238,11 @@ export function noticeWords(notice: string, name: string, text: Text): string {
 /** The Worker's sentence about a refusal or a computer that is away. */
 export const said = ({ message, message_zh }: { message?: string | null; message_zh?: string | null }, text: Text): string =>
   text(message ?? "", message_zh || message || "");
+
+/** Paired computers of which nobody has said yet whose they are: nothing is asked of them, so the Worker has said nothing. */
+export const notAskedWords = (names: string, text: Text): string =>
+  text(`Is ${names} yours? Answer that in Settings > Devices first. If nothing is asked there, pair the two again.`,
+    `${names} 是你的吗？请先在“设置 > 设备”中回答。如果那里没有提问，请重新配对这两台电脑。`);
 
 /** A refused request brings its sentence in the page's language. */
 export const failureWords = (error: unknown): string => error instanceof Error ? error.message : String(error);

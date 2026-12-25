@@ -6,9 +6,11 @@ import { submittedAnswer, useDecisionSubmissions, type DecisionSubmission } from
 import { isSettled, showsReceipt } from "@/lib/chat/decisions/decision-receipts";
 import { useTranslation } from "@/lib/i18n";
 import { AnswerSummary } from "../../composer/modes/question/answer-summary";
-import { QuestionMode } from "../../composer/modes/question/question-mode";
-import { SecureForm } from "../../composer/modes/question/secure-form";
+import { shellPart } from "@/components/shell-part";
 import styles from "./decision-output.module.css";
+
+const QuestionMode = shellPart(() => import("../../composer/modes/question/question-mode").then((m) => m.QuestionMode));
+const SecureForm = shellPart(() => import("../../composer/modes/question/secure-form").then((m) => m.SecureForm));
 
 // Match the lifetime of session receipts: switching panes or answering a later
 // parallel question must not change the order in which cards first appeared.

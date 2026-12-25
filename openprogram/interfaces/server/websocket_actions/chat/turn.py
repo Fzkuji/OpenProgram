@@ -16,6 +16,7 @@ import uuid
 from contextlib import nullcontext
 
 from openprogram.host._platform.language import Both, said, tr
+from openprogram.interfaces.server.caller import authority_of
 from openprogram.runtime.events import turn_performance
 from openprogram.state import disk_room
 from openprogram.state.store.session.conversation_work import run_for_conversation
@@ -195,7 +196,7 @@ async def _handle_chat(ws, cmd: dict, *, lookup_only: bool = False):
                     # The other models are asked as well when nobody is left to acknowledge it to.
                     _, columns_interrupted = await settle_transition(run_for_conversation(
                         req.session_id, start_columns, _s, turn.session_id, turn.msg_id, turn.branch_id,
-                        req.comparison, turn.authority))
+                        req.comparison, turn.authority, keep=req.from_owner))
                     interrupted = interrupted or columns_interrupted
             finally:
                 if req.comparison is not None:
@@ -683,10 +684,10 @@ async def _persist_turn_attachments(_s, req: _ChatRequest, msg_id: str) -> None:
         # durable admission/ACK order is unchanged, but do not block the
         # WebSocket event loop while a browser upload is being copied.
         req.text = await _persist_attachments_async(
-            req.session_id, attachments, req.text,
+            req.session_id, attachments, req.text, named_here=req.from_owner,
         )
         attachments = await asyncio.to_thread(_attachments_for_dispatch, attachments)
-    elif "@json" in req.text:
+    elif req.from_owner and "@json" in req.text:
         req.text = await asyncio.to_thread(files_of_this_computer, req.session_id, req.text)
     req.user_attachments = attachments
     if req.recording_images:
@@ -722,25 +723,20 @@ def _backfill_title(req: _ChatRequest) -> None:
 
 
 def _capture_turn_inputs(_s, ws, req: _ChatRequest, msg_id: str):
-    """Parse the text, take the local authority and bind the surface.
+    """Parse the text, take the sender's authority and bind the surface.
 
     Returns ``(parsed, local_authority, surface_context, release_bindings)``.
     """
     session_id = req.session_id
     parsed = _s._parse_chat_input(req.text)
 
-    from openprogram.runtime.permissions.authority import (
-        local_owner_authority,
-        restricted_mesh_peer_authority,
-    )
-    # A chat a paired computer forwards runs as the owner's only when that
-    # computer holds the owner's authority here.
-    _local_authority = restricted_mesh_peer_authority() or local_owner_authority()
+    from openprogram.state.authority import normalize_authority
+    _local_authority = normalize_authority(authority_of(getattr(ws, "scope", None)))
     # A client with no one behind it (``openprogram --print`` in a
     # pipeline) says so, and the turn runs as one nobody answers: an
     # operation that would ask is refused at once and the question tool
     # is not offered, instead of the turn waiting on an approval card.
-    # It can only narrow the owner's authority, never widen it.
+    # It can only narrow the sender's authority, never widen it.
     if req.cmd.get("interaction") == "non-interactive":
         _local_authority = {**_local_authority, "interaction": "non-interactive"}
 

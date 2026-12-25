@@ -381,7 +381,7 @@ class Database:
         began = time.monotonic()
         try:
             for _ in range(2):
-                kept = self._kept_with_lock_file()
+                kept = self._kept_with_lock_file() if _WINDOWS else None
                 if kept is not None:
                     connection, journal, folds = kept
                 else:
@@ -873,7 +873,7 @@ class Database:
 
     def _kept_with_lock_file(self) -> tuple[_Connection, tuple[int, int], bytes] | None:
         """On Windows, a kept connection, its journal and how often that was folded."""
-        while _WINDOWS:
+        while True:
             try:
                 connection, journal = self._readers.pop()
             except IndexError:

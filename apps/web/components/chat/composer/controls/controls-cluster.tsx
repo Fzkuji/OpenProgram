@@ -22,7 +22,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { HoverTip, TipBody } from "@/components/ui/tooltip";
-import { toggleCompare, useCompare } from "@/lib/chat/compare/compare-models";
+import { toggleCompare, useCompare } from "@/lib/chat/compare/compare-state";
 import { useTranslation } from "@/lib/i18n";
 import { effortLevelColor, formatEffortLabel } from "@/lib/effort/effort-color";
 import { MENU_PANEL, MENU_SEPARATOR } from "@/components/ui/menu/menu-styles";
@@ -41,7 +41,7 @@ import {
   WebSearchIcon,
 } from "../icons";
 import { PlusMenuRow, ToolChip } from "./menu-pieces";
-import { KnowledgeMenu } from "./knowledge-menu";
+import { shellPart } from "@/components/shell-part";
 import { useKnowledgeChoice } from "./toggles/use-knowledge-choice";
 import { ThinkingEffortPill } from "./effort/thinking-effort-pill";
 import type { ThinkingOption } from "./effort/use-thinking-effort";
@@ -51,6 +51,8 @@ import { cn } from "@/lib/utils";
 import { useSimpleView } from "@/lib/interface-view/store";
 import { useLiveControlBar } from "@/lib/live-control/use-live-control-bar";
 import { useShortcutLabel } from "@/lib/keybindings/use-keybindings";
+
+const KnowledgeMenu = shellPart(() => import("./knowledge-menu").then((m) => m.KnowledgeMenu));
 
 /** An action's key as the person set it (the screenshot key, apps/desktop/main/windows/screenshot.js). */
 function ActionKeyText({ action }: { action: string }) {

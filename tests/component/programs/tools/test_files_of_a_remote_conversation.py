@@ -60,8 +60,8 @@ def there(tmp_path, monkeypatch):
 def test_an_attachment_is_read_from_this_computer(there):
     assert "Legacy document fixture" in tool("read")(str(there.kept))
     outside = there.kept.parents[1] / "record.db"
-    outside.write_text("private", encoding="utf-8")
-    assert "private" not in str(tool("read")(str(outside))), "only the conversation's files/, not what lies beside them"
+    outside.write_text("not for reading", encoding="utf-8")
+    assert "not for reading" not in str(tool("read")(str(outside))), "only the conversation's files/, not what lies beside them"
 
 
 def test_an_attachment_and_a_file_made_there_are_published_there(there):

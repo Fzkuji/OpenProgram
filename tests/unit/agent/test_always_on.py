@@ -116,7 +116,8 @@ def world(monkeypatch, tmp_path):
     monkeypatch.setattr(runtime, "_cost", lambda execution_id: calls.get("cost"))
     monkeypatch.setattr(runtime, "_current_execution_id", lambda: None)
     monkeypatch.setattr("openprogram.runtime.execution.default_store",
-                        lambda: SimpleNamespace(get_execution=lambda _execution_id: calls.get("execution")))
+                        lambda: SimpleNamespace(get_execution=lambda _execution_id: calls.get("execution"),
+                                                get_execution_input=lambda _execution_id: None))
 
     from openprogram.programs.tools.planning.goal import chat
 
@@ -4105,3 +4106,14 @@ def test_a_firing_that_was_put_off_is_not_a_wake_on_the_alive_line(agent, world)
         "last_at": now - 150, "wakes_today": 2, "failed_today": 2, "failed_in_a_row": 2,
     }
 
+
+@pytest.mark.parametrize("tier,starts", [("owner", True), ("paired", False)])
+@pytest.mark.parametrize("where", ["creation", "last"])
+def test_a_wake_starts_no_goal_that_a_limited_caller_set(monkeypatch, tier, starts, where):
+    monkeypatch.setattr("openprogram.runtime.execution.default_store", lambda: SimpleNamespace(
+        get_execution_input=lambda execution_id: SimpleNamespace(trusted_actor={"authority_tier": tier})))
+    monkeypatch.setattr(standing, "_execution_ended", lambda execution_id: True)
+    goal = {"status": "active", "origin": "handoff",
+            "execution_id": "turn" if where == "last" else None,
+            "creation_execution_context": {"execution_id": "turn"} if where == "creation" else None}
+    assert standing._goal_has_no_runner(goal) is starts

@@ -10,6 +10,7 @@ import TelegramApi
 /// computer's pairing code (Patches/Modules/QrCodeUI.patch hands the link
 /// over as the token). All of them are in use at once: a session says whether
 /// its computer is connected, how it is reached and what it is too old for.
+/// The person's other devices (`MyDevices`), as an iPad, are sessions too.
 extension TelegramServer {
     /// What a computer's session says beside its name.
     struct Standing {
@@ -35,7 +36,7 @@ extension TelegramServer {
             } else if world.isHere, let address = world.connection.target?.base {
                 standing.way = ComputerReach.isLocal(address) ? (zh ? "本地网络" : "Local network") : (zh ? "远程地址" : "Remote address")
             }
-            var notes: [String] = []
+            var notes = [self.catalogue.devices.note(of: world)].compactMap { $0 }
             if world.abilities != nil, world.computer.host == nil {
                 notes.append(zh ? "更新这台电脑上的 OpenProgram，才能合并它的项目。" : "Update OpenProgram on this computer to merge its projects.")
             }
@@ -78,6 +79,10 @@ extension TelegramServer {
             let version = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? ""
             return .authorization(.init(flags: bits(0, 3, 4), hash: 0, deviceModel: environment.deviceModel ?? "iPhone", platform: "iOS", systemVersion: environment.systemVersion ?? "", apiId: 0, appName: "OpenProgram iOS", appVersion: version, dateCreated: now, dateActive: now, ip: "", country: "", region: ""))
         }
+        func session(_ other: MyDevices.Other, now: Int32) -> Api.Authorization {
+            let device = other.device
+            return .authorization(.init(flags: bits(3, 4), hash: TelegramServer.computerHash(device.key), deviceModel: device.name, platform: device.system, systemVersion: "", apiId: 0, appName: device.kind == "phone" ? "OpenProgram iOS" : "OpenProgram", appVersion: "", dateCreated: now, dateActive: now, ip: other.note, country: "", region: other.state))
+        }
         let queue = self.queue
         func answer(_ reply: @escaping Reply, _ make: @escaping @MainActor (ComputerStore, Int32) async -> TelegramAnswer) {
             Task { @MainActor in
@@ -91,23 +96,36 @@ extension TelegramServer {
 
         self.on("account.getAuthorizations") { [weak self] _, reply in
             let standings = self?.standings() ?? [:]
+            let others = self?.catalogue.devices.others ?? []
             answer(reply) { store, now in
-                let sessions = [phone(now: now)] + store.computers.map { session($0, standings[$0.id], now: now) }
+                let sessions = [phone(now: now)] + store.computers.map { session($0, standings[$0.id], now: now) } + others.map { session($0, now: now) }
                 return .value(TelegramResponse.data(Api.account.Authorizations.authorizations(.init(authorizationTtlDays: 180, authorizations: sessions))))
             }
         }
-        self.on("account.resetAuthorization") { request, reply in
+        self.on("account.resetAuthorization") { [weak self] request, reply in
             let asked = request.int64("hash")
+            guard let devices = self?.catalogue.devices else {
+                return
+            }
+            let removed = devices.key(of: asked)
+            if let removed {
+                // From all of the person's devices.
+                devices.remove(removed, lost: TelegramGlance.takeLost(asked))
+            }
             answer(reply) { store, _ in
                 guard let computer = store.computers.first(where: { hash($0) == asked }) else {
-                    return .error(400, "HASH_INVALID")
+                    return removed == nil ? .error(400, "HASH_INVALID") : yes
                 }
-                store.forget(computer.id)
+                store.forget(computer.id, isTold: removed != nil)
                 return yes
             }
         }
-        self.on("auth.resetAuthorizations") { _, reply in
+        self.on("auth.resetAuthorizations") { [weak self] _, reply in
+            let isTold = self?.catalogue.devices.leave() ?? false
             answer(reply) { store, _ in
+                if isTold {
+                    try? await Task.sleep(nanoseconds: 1_000_000_000)
+                }
                 for computer in store.computers {
                     store.forget(computer.id)
                 }

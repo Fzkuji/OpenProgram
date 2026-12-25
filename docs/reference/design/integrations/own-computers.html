@@ -7,10 +7,13 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Question</th><th scope="col">Answer</th></tr></thead>
 <tbody>
-<tr><th scope="row">What is an own computer?</th><td>A machine of kind <code translate="no">openprogram</code>: this computer holds a device credential of it, with its owner's access. A computer known only to the mesh has the limited rights of a mesh node and is not one</td></tr>
+<tr><th scope="row">What is an own computer?</th><td>A paired OpenProgram that the person has said is theirs: <code translate="no">mine</code> is true for its machine, the answer <a href="remote-openprogram.html#my-devices">My devices</a> uses too. There is no second list. A computer known only to the mesh is none</td></tr>
+<tr><th scope="row">Nobody has said yet whose it is?</th><td>It is not offered, and the page, the terminal and the command line say so and point to the question in <strong>Settings → Devices</strong> (<code translate="no">not_asked</code>). One that is connected with this computer only is not offered at all (<code translate="no">not_mine</code>). The development version keeps no list of devices, so it neither asks nor offers any</td></tr>
+<tr><th scope="row">Who gets keys?</th><td>Only a computer whose entry in the device list of the answering side has <code translate="no">mine</code> true as well. For any other the comparison goes on without keys and says why (<code translate="no">not_mine_there</code>)</td></tr>
+<tr><th scope="row">Where does the credential go?</th><td>Only to an address where the computer has just proved that it gave the credential (<a href="remote-openprogram.html#identity">proof</a>). Another one at an old address is sent nothing. Whose the computer is, and whether it is still in the list, is read again before every request, so a removal also ends a move that is on its way</td></tr>
 <tr><th scope="row">Which side works?</th><td>The one that holds the credential, in both directions. The other side only answers requests, so one pairing is enough and the two never work against each other</td></tr>
 <tr><th scope="row">Both hold a credential?</th><td>The side that turned it on first does the work; the other is refused with <code translate="no">other_side</code></td></tr>
-<tr><th scope="row">Who may start it?</th><td>The owner on this computer. The routes a page uses are not forwarded to another machine; the answering routes need the owner's scope</td></tr>
+<tr><th scope="row">Who may start it?</th><td>The owner on this computer. The routes a page uses are not forwarded to another machine. All of them need the owner's full access: a limited key or a connection for one conversation is refused</td></tr>
 </tbody>
 </table>
 
@@ -48,8 +51,8 @@
 <tr><th scope="row">A file that cannot be read</th><td>Its kind is left out of the run on both sides and named in <code translate="no">notices</code>; the base stays as it was</td></tr>
 <tr><th scope="row">Links</th><td>Nothing is written through a link in the skills or commands folder. <code translate="no">AGENTS.md</code> behind a link is written where it is kept</td></tr>
 <tr><th scope="row">Hooks</th><td>Stay when one names a program by a path that is not on the receiving side</td></tr>
-<tr><th scope="row">Secrets in items</th><td>An MCP server goes without its secret values, whose names are listed. A text that holds a recognized key stays until keys are shared</td></tr>
-<tr><th scope="row">Keys</th><td>Three conditions: chosen here, <code translate="no">own_computers.give_keys</code> on there, and https or loopback. The answering side checks its setting itself. Sign-ins are never offered: two computers renewing one sign-in would invalidate each other's</td></tr>
+<tr><th scope="row">Secrets in items</th><td>An MCP server goes without its secret values, whose names are listed. What a variable or header holds is secret by its name (<code translate="no">PGPASSWORD</code>, <code translate="no">MYSQL_PWD</code>) or by its form. A command, address or hook that gives a value to such a name, as <code translate="no">--password x</code> does, stays whole until keys are shared, and so does a text with a recognized key. So does one that gives a password to the short option of a program known for it, as <code translate="no">mysql -px</code> and <code translate="no">sshpass -p x</code> do. A password given to another program without a name beside it is not recognized</td></tr>
+<tr><th scope="row">Keys</th><td>Between own computers only, on three conditions: chosen here, <code translate="no">own_computers.give_keys</code> on there, and https or loopback. The answering side checks its setting itself. Sign-ins are never offered: two computers renewing one sign-in would invalidate each other's</td></tr>
 <tr><th scope="row">Undo</th><td>Each run stores what it replaced, on each side for that side. Undo writes back only items that still have the value the run wrote, and marks them as kept different</td></tr>
 <tr><th scope="row">When</th><td>On connecting, five seconds after the last change of a shared topic, and every five minutes while connected. Without a pairing that shares, no task runs</td></tr>
 </tbody>
@@ -96,7 +99,7 @@
 <tr><th scope="row">Ignored files by choice</th><td>Single files up to 1 MB, at most 40, and the project's own commands in <code translate="no">.openprogram</code>. They go in a package of their own, only over https or loopback, and are written only where no file is</td></tr>
 <tr><th scope="row">Trust</th><td>An answer about the project's own instructions and commands holds there for the files that came along. A project that was there keeps its answer about its other files</td></tr>
 <tr><th scope="row">Same project there</th><td>Found by the first commits of its history, not by folder name</td></tr>
-<tr><th scope="row"><code translate="no">forward</code></th><td>Only without changes there, on the same branch, and when its commit is an ancestor. Checked again right before writing</td></tr>
+<tr><th scope="row"><code translate="no">forward</code></th><td>Only without changes there, on the same branch, and when its commit is an ancestor. Checked again right before writing. When a file that is in no commit there would be replaced, also one that Git ignores, nothing is changed (<code translate="no">in_the_way</code>) and the person chooses another place</td></tr>
 <tr><th scope="row"><code translate="no">worktree</code></th><td>A new branch and folder beside the project</td></tr>
 <tr><th scope="row"><code translate="no">new</code></th><td>A new or empty folder, with the branch and the remote addresses without their credentials. A folder that exists and has content is refused</td></tr>
 <tr><th scope="row">Without Git</th><td>The files go as one commit, and the new folder has a Git history with that commit. Coming back, they replace the first folder only if nothing in it changed since</td></tr>

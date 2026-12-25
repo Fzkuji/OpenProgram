@@ -95,6 +95,13 @@ def _cmd_add(
     return 0
 
 
+def _tell_results(wt) -> None:
+    from openprogram.state.worktree.results import told
+
+    if results := told(wt):
+        print(said(results))
+
+
 def _cmd_merge(
     worktree_id: str,
     *,
@@ -122,6 +129,7 @@ def _cmd_merge(
     else:
         print(tr(f"Merged worktree {wt.id} ({wt.status.value}, sha={wt.merge_sha or '-'})",
                  f"已合并 worktree {wt.id}（{wt.status.value}，sha={wt.merge_sha or '-'}）"))
+        _tell_results(wt)
     return 0
 
 
@@ -136,13 +144,14 @@ def _cmd_discard(
 
     mgr = get_manager()
     try:
-        wt = mgr.discard_worktree(worktree_id, force=force, delete_branch=not keep_branch)
+        wt = mgr.discard_worktree(worktree_id, force=force, delete_branch=not keep_branch, keep_results=True)
     except (WorktreeError, ValueError) as exc:
         return emit_error(said(exc), as_json=as_json)
     if as_json:
         emit_json(wt.to_dict())
     else:
         print(tr(f"Discarded worktree {wt.id} ({wt.status.value})", f"已丢弃 worktree {wt.id}（{wt.status.value}）"))
+        _tell_results(wt)
     return 0
 
 

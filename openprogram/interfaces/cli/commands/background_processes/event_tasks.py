@@ -20,7 +20,7 @@ from openprogram.interfaces.cli.commands._output import emit_error, emit_json, f
 _TEXT_OPTIONS = (
     ("--account", "account", "Account to read, by the id that `scheduler accounts` lists"),
     ("--mail-folder", "mail_folder", "Mail folder to look in (default: the inbox)"),
-    ("--from", "from", "Only from these senders (words separated by commas)"),
+    ("--from", "from", "Only from these senders, separated by commas: boss@corp.com, @corp.com, or part of a name"),
     ("--subject", "subject", "Only with one of these words in the subject"),
     ("--contains", "contains", "Only with one of these words in the text"),
     ("--path", "path", "Folder to look in"),

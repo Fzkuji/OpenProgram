@@ -348,7 +348,7 @@ export function repairNote(repair: PullRequestRepair, here: string | null, text:
       case "no_chat": return text("Ended: the conversation it ran in has no message to continue.", "已结束：它所在的对话没有可以继续的消息。");
       case "folder_missing": return text("Ended: the folder it was switched on in is gone.", "已结束：开启它时所在的文件夹已不存在。");
       default: return text(`When checks of a new commit fail, the agent in this conversation corrects the cause and pushes, up to ${repair.max_attempts} times.`,
-        `新提交的检查未通过时，此对话中的 agent 会修复原因并推送，最多 ${repair.max_attempts} 次。`);
+        `新提交的检查未通过时，此对话中的 Agent 会修复原因并推送，最多 ${repair.max_attempts} 次。`);
     }
   }
   const where = repair.session_id === here ? text("On in this conversation", "已在此对话中开启")

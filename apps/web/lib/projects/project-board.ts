@@ -15,6 +15,10 @@ export interface BoardChanges {
   commits?: number;
   branch?: string;
   worktree_status?: string;
+  /** What Git ignores that was in the worktree when it was removed, and where it is now (`resultsText`). */
+  results?: string[];
+  results_at?: string | null;
+  results_in_trash?: string[];
 }
 export interface BoardTask {
   id: string;

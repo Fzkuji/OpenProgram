@@ -28,7 +28,7 @@ import { wrapAnsi } from '../../../runtime/ink/wrapAnsi.js';
 import { useColors } from '../../../theme/ThemeProvider.js';
 import { fitCells, paint, paintBold, paintSelectionRow, tailCells } from '../../../theme/paint.js';
 import { usePanelWidth, useTerminalHeight } from '../../../utils/useTerminalWidth.js';
-import { plainRequest } from '../../../../../web/lib/interface-view/plain-words.ts';
+import { plainRequest } from '../../../../../web/lib/interface-view/plain-request.ts';
 import { useSimpleView } from '../../../utils/interfaceView.js';
 import type { PendingDecision } from '../types.js';
 import { approve, replyAction, rejectAction, type Answering } from '../questionDecision.js';

@@ -173,6 +173,8 @@ def test_bookmark_bar_icons_overflow_and_all_bookmarks(tmp_path: Path) -> None:
                 page = browser.new_page(viewport={"width": 650, "height": 450})
                 page.goto(base + '/')
                 page.evaluate("window.process = {env: {NODE_ENV: 'test'}}")
+                # The toolbar's heights are design tokens.
+                page.add_style_tag(path=str(WEB / 'app/styles/design/controls.css'))
                 page.add_script_tag(path=str(bundle))
                 page.evaluate("""base => {
                   const leaf = (id, title) => ({kind:'bookmark', id, title, url:base+'/'+id});
@@ -195,7 +197,7 @@ def test_bookmark_bar_icons_overflow_and_all_bookmarks(tmp_path: Path) -> None:
                 expect(website.locator('canvas')).to_be_visible()
                 assert website.bounding_box()['width'] > 50
                 assert website.bounding_box()['height'] == 24
-                assert page.get_by_role('textbox',name='Address').bounding_box()['height'] == 30
+                assert page.locator('.webAddressBox').bounding_box()['height'] == 28
                 assert requests and not requests[0].get('Referer')
                 more = page.get_by_role('button', name='Show hidden bookmarks', exact=True)
                 all_bookmarks = page.get_by_role('button', name='All bookmarks', exact=True)

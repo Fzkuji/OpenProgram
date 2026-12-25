@@ -17,9 +17,9 @@
 "AuthSessions.AddDevice.ScanInstallInfo" = "In OpenProgram on the computer, open Settings → Devices → Add device → Phone or tablet to get the QR code";
 "AuthSessions.LinkDesktopDevice" = "Add Computer";
 "AuthSessions.CurrentSession" = "THIS PHONE";
-"AuthSessions.OtherSessions" = "COMPUTERS";
-"AuthSessions.TerminateSession" = "Remove Computer";
-"AuthSessions.View.TerminateSession" = "Remove Computer";
+"AuthSessions.OtherSessions" = "DEVICES";
+"AuthSessions.TerminateSession" = "Remove";
+"AuthSessions.View.TerminateSession" = "Remove";
 "AuthSessions.TerminateOtherSessions" = "Remove All Computers";
 "AuthSessions.TerminateOtherSessionsHelp" = "Their conversations leave this phone and stay on the computers.";
 "AuthSessions.AddedDeviceTitle" = "Computer Added";

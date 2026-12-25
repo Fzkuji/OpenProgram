@@ -90,6 +90,62 @@ def test_the_next_worker_answers_what_the_last_one_read(worker, monkeypatch):
     assert models.read_harness("codex")["models"] == [{"id": "updated"}]
 
 
+def test_a_start_reads_no_agent_until_a_list_shows_it(worker, monkeypatch):
+    """The start of a Worker takes up what the last one read. An agent's program can renew a sign-in, ask
+    for the keychain and write into its own folder, so none runs before the person asks."""
+    read = []
+
+    def reader(harness_id):
+        def run():
+            read.append(harness_id)
+            return {**_entry("now"), "id": harness_id, "provider": f"{harness_id}-harness"}
+        return run
+
+    worker()
+    monkeypatch.setattr(models, "_READERS", {name: reader(name) for name in ("codex", "deepseek-harness", "goose")})
+    monkeypatch.setattr(models, "_stamp", lambda _harness_id: ["same"])
+    kept.put("codex", ["same"], {"entry": {**_entry("before"), "provider": "codex-harness"}})
+    models.take_up_kept()
+    models.read_all_again()  # the login shell said another PATH
+    assert read == []
+    assert models.cached_harness("codex-harness")["models"] == [{"id": "before"}]
+    assert models.cached_harness("deepseek-harness-harness") is None
+
+    told = _told(monkeypatch)
+    assert [row["models"][0]["id"] for row in models.list_harnesses(only="codex")] == ["before"]
+    assert told.wait(10) and read == ["codex"]
+    assert [row["models"][0]["id"] for row in models.list_harnesses()] == ["now"] * 3
+    assert sorted(read) == ["codex", "deepseek-harness", "goose"]
+    assert models.list_harnesses(only="gone") == []
+
+
+def test_a_model_that_asks_for_the_list_starts_no_agent(worker, monkeypatch):
+    from openprogram.programs.tools.agents.send_message.manage_session.manage_session import _action_harnesses
+    from openprogram.runtime.harnesses.claude_code import account
+
+    read = []
+
+    def reader(harness_id):
+        return lambda: read.append(harness_id) or {**_entry("now"), "id": harness_id, "provider": f"{harness_id}-harness"}
+
+    worker()
+    monkeypatch.setattr("openprogram.runtime.harnesses.machine.of_session", lambda _session_id: None)
+    monkeypatch.setattr(account, "read", lambda *_a: read.append("account"))
+    monkeypatch.setattr(models, "_read_added_agents", lambda: None)
+    monkeypatch.setattr(models, "_READERS", {name: reader(name) for name in ("codex", "claude-code", "goose")})
+    with models._cache_lock:  # read long ago: a list the person opens would read them again
+        for name in ("codex", "claude-code"):
+            models._cache[name] = (time.monotonic() - models.CACHE_SECONDS - 1,
+                                   {**_entry("before"), "id": name, "provider": f"{name}-harness"})
+    listed = _action_harnesses(False)
+    assert listed.count("models=[before]") == 2 and "- goose (Goose) [not read yet]" in listed
+    assert not [thread for thread in threading.enumerate() if thread.name.startswith("harness-read-")]
+    assert read == []
+
+    assert _action_harnesses(True).count("models=[now]") == 3
+    assert {"codex", "claude-code", "goose"} <= set(read)
+
+
 def test_a_reading_that_failed_is_not_kept(worker, monkeypatch):
     worker()
     monkeypatch.setitem(models._READERS, "codex", lambda: {**_entry("one"), "error": "not_started"})

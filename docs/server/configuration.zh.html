@@ -75,7 +75,7 @@
 </tbody>
 </table>
 <p class="note">后三项防止你访问的网页向 <code translate="no">127.0.0.1</code> 打开 WebSocket 驱动 agent，或把自己的域名重新解析到回环地址。已存储的 API key 无法读回：旧的 reveal 路由返回 410。</p>
-<pre translate="no"><code># 你自己的反向代理；下次启动生效
+<pre translate="no"><code># 你自己的反向代理；一分钟内生效，在 设置 → 设备 → 自己的地址 里修改立即生效
 openprogram config set web.allowed_origins '["https://agent.example.com"]'      # macOS、Linux
 openprogram config set web.allowed_origins '[\"https://agent.example.com\"]'    # PowerShell</code></pre>
 

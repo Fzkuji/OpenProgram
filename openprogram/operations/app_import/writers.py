@@ -29,10 +29,9 @@ from openprogram.host._platform.language import tr
 from openprogram.runtime.commands import frontmatter
 from openprogram.runtime.commands.loader import load_user, user_commands_dir
 from openprogram.runtime.commands.own_names import is_own
-from openprogram.state import paths, settings
+from openprogram.state import output_style, paths, settings
 from openprogram.state.files.private import PrivateAtomicWriteError, _private_atomic_update
 from openprogram.state.files.text_encoding import text_of, text_or_none
-from openprogram.state.user import output_style
 
 from . import plugin_packages
 from .found import COMMAND, NEW, PRESENT, SKILL, TAKEN, UPDATE, Found, NotImported, PartlyImported

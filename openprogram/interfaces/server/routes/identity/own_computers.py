@@ -13,7 +13,8 @@ line of this computer ask:
   POST  /api/own-computers/moves/{id}/again, /cancel
   POST  /api/own-computers/stay                   {session_id} → its copy here is used after all
 
-A paired computer asks, with the device credential it got when it was paired:
+A paired computer asks, with the device credential it got when it was paired; keys go only to one that is among
+the person's own (``_is_own``):
   POST  …/catalog, /contents, /check, /take, /undo          the setup
   POST  …/arrivals/look, /arrivals; PUT …/arrivals/{id}/files/{name};
   POST  …/arrivals/{id}/finish; DELETE …/arrivals/{id}      a conversation comes here
@@ -33,7 +34,7 @@ from typing import Any
 from fastapi import Request
 from fastapi.responses import JSONResponse, Response
 
-from openprogram.interfaces.server.rbac import require_owner_route
+from openprogram.interfaces.server.rbac import limited_access, require_owner_route
 
 _log = logging.getLogger(__name__)
 _ROOT = "/api/own-computers"
@@ -47,6 +48,13 @@ def _is_open_way(request: Request) -> bool:
     client = request.client.host if request.client else ""
     # A tunnel and the public address both end at a program on this computer.
     return request.url.scheme != "https" and not is_loopback_host(client)
+
+
+def _is_own(request: Request) -> bool:
+    """Whether the computer that asks is one of the person's own, as said of its entry here (``Device.mine``)."""
+    device_id = (request.scope.get("state") or {}).get("device_id")
+    row = request.app.state.owner_auth.devices.row(device_id) if device_id else None
+    return row is not None and row["mine"] is True and row["kind"] == "computer"
 
 
 def _refused(exc: Exception) -> tuple[dict[str, Any], int]:
@@ -72,6 +80,8 @@ async def _answer(request: Request, scope: str, work: Callable[[dict[str, Any]],
     _, no = require_owner_route(request, scope)
     if no is not None:
         return no
+    if limited_access(request.scope):   # also a connection for one conversation
+        return JSONResponse({"error": "forbidden"}, status_code=403)
     data = await request.body()
 
     def do() -> tuple[Any, int]:
@@ -113,8 +123,8 @@ def _ignored(request: Request, body: dict[str, Any]) -> list[str]:
 
 
 def state() -> dict[str, Any]:
-    from openprogram.operations.own_computers import answers, moves, sharing
-    return {"computers": sharing.overview(), "runs": sharing.history(), "moves": moves.recent()[:30],
+    from openprogram.operations.own_computers import answers, computer, moves, sharing
+    return {"computers": sharing.overview(), "not_asked": computer.not_asked(), "runs": sharing.history(), "moves": moves.recent()[:30],
             "gives_keys": answers.gives_keys()}
 
 
@@ -204,7 +214,7 @@ def _register_own(app: Any) -> None:
 
             if not isinstance(body.get("on"), bool):
                 raise ValueError("on must be true or false")
-            if machine_id not in {machine.id for machine in computer.paired()}:
+            if machine_id not in {machine.id for machine in computer.own()}:
                 raise LookupError(machine_id)
             sharing.set_on(machine_id, body["on"])
             return state()
@@ -266,17 +276,17 @@ def _register_setup(app: Any) -> None:
 
     @app.post(_ROOT + "/catalog")
     async def api_own_computers_catalog(request: Request):
-        keys = not _is_open_way(request)
+        keys, own = not _is_open_way(request), _is_own(request)
 
         def work(body: dict[str, Any]) -> Any:
             from openprogram.operations.own_computers import answers
-            return answers.catalog(body.get("kinds"), keys=keys and body.get("keys") is True,
+            return answers.catalog(body.get("kinds"), keys=keys and body.get("keys") is True, own=own,
                                    installation=str(body.get("installation") or ""))
         return await _answer(request, _WRITE, work)
 
     @app.post(_ROOT + "/contents")
     async def api_own_computers_contents(request: Request):
-        keys = not _is_open_way(request)
+        keys = not _is_open_way(request) and _is_own(request)
 
         def work(body: dict[str, Any]) -> Any:
             from openprogram.operations.own_computers import answers

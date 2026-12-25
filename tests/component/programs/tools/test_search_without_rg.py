@@ -225,6 +225,7 @@ def bundled(tmp_path, monkeypatch) -> Path:
         program.write_bytes(b"")
     else:
         shutil.copy(own, program)
+        program.chmod(0o755)    # Homebrew's is for reading only
     (record / "METADATA").write_text("Metadata-Version: 2.4\nName: ripgrep-bin\nVersion: 16.0.0\n")
     (record / "RECORD").write_text(
         f"ripgrep_bin-16.0.0.dist-info/METADATA,,\n../programs/{program.name},,\nripgrep_bin-16.0.0.dist-info/RECORD,,\n")

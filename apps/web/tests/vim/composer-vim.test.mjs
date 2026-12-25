@@ -10,7 +10,7 @@ globalThis.__vimSettings = { settings: [{ key: "editor.vim_mode", value: false }
 installLoader({
   stubs: {
     "@/lib/prefs/settings-cache":
-      "export const useSettingsData = (url) => url === '/api/settings?scope=editor' ? globalThis.__vimSettings : undefined;",
+      "export const useSettingsFact = (url, fact) => fact(url === '/api/settings?scope=interface' ? globalThis.__vimSettings : undefined);",
   },
 });
 const window = installDom();

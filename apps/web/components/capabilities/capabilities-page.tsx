@@ -66,7 +66,11 @@ export function CapabilitiesPage() {
   const [searchSkillBody, setSearchSkillBody] = useState(false);
   // Another part of the App asked for the Routines tab (openRoutines).
   const routinesAsked = useRoutines((s) => Boolean(s.asked) || s.showOnce);
-  useEffect(() => { if (routinesAsked) setSkillsTab("routines"); }, [routinesAsked]);
+  const [followed, setFollowed] = useState(false);
+  if (followed !== routinesAsked) {
+    setFollowed(routinesAsked);
+    if (routinesAsked) setSkillsTab("routines");
+  }
 
   useEffect(() => {
     try { sessionStorage.setItem("op.ability.kind", kind); } catch { /* ignore */ }

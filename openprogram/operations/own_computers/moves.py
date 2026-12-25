@@ -16,7 +16,7 @@ import time
 from collections.abc import Iterable, Mapping
 from typing import Any, Optional
 
-from openprogram.host.machines import here
+from openprogram.host.machines import canonical_id, here
 
 from . import answers, arrivals, conversation, departures, kept, project_files
 from .computer import Away, Computer, is_encrypted
@@ -93,6 +93,10 @@ def _notes(leaves: Mapping[str, Any], arrives: Mapping[str, Any], name: str, ope
     if leaves.get("background"):
         found.append(_note("background", f"{leaves['background']} background task(s) still run and stay on {leaves['computer']}.",
                            f"仍有 {leaves['background']} 个后台任务在运行，它们留在 {leaves['computer']} 上。"))
+    if leaves.get("scheduled"):
+        there = arrives.get("computer") or name
+        found.append(_note("scheduled", f"{leaves['scheduled']} scheduled task(s) or reminder(s) of this conversation stay on {leaves['computer']}, where it is archived, so they no longer work in it. Set them again on {there}.",
+                           f"此对话的 {leaves['scheduled']} 个定时任务或提醒留在 {leaves['computer']} 上；对话在那里归档后，它们不会再在对话中运行。请在 {there} 上重新设置。"))
     if leaves.get("workdirs"):
         found.append(_note("workdirs", "The further folders of the conversation stay; add them again there.",
                            "对话的其他工作文件夹不会移动；请在那台电脑上重新添加。"))
@@ -181,7 +185,7 @@ def start(session_id: str, machine_id: str, way: str, choice: Optional[Mapping[s
     for move in recent():
         if move["session_id"] != session_id or move["state"] in (DONE, CANCELLED):
             continue
-        if move["machine_id"] == machine_id and (move["state"] == RUNNING or move.get("arrived")):
+        if canonical_id(move["machine_id"]) == canonical_id(machine_id) and (move["state"] == RUNNING or move.get("arrived")):
             return move     # a second click, or one that is there and only has to be marked here
         if move["state"] == RUNNING:
             raise CannotGo("moving", f"It is on its way to {move['name']}. Wait for that, or cancel it in Settings > Devices.")

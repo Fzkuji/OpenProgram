@@ -19,6 +19,9 @@ def state(tmp_path, monkeypatch):
     root = tmp_path / "state"
     root.mkdir()
     monkeypatch.setenv("OPENPROGRAM_DATA_DIR", str(root))
+    # The process keeps one store of conversations, where an earlier test chose collections for "c1".
+    from openprogram.state.store.session.session_store import shared
+    monkeypatch.setattr(shared, "_default_store", None)
     from openprogram.operations import knowledge_updates
     monkeypatch.setattr(knowledge_updates, "update_soon", lambda ids, every=False: None)
     return root

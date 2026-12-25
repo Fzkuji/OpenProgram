@@ -32,12 +32,12 @@ from __future__ import annotations
 
 import functools
 import os
-import re
 import stat
 from pathlib import Path
 from typing import Iterable, Optional
 
 from openprogram.host._platform.filesystem import drive_path, renamed_by_windows
+from openprogram.state.files.secret_names import is_secret_name
 
 
 # ---------------------------------------------------------------------------
@@ -128,15 +128,6 @@ class WorkdirRoot(Path):
     roots of their own.
     """
 
-    _SECRET_SUFFIXES = frozenset({
-        ".key", ".pem", ".p12", ".pfx", ".jks", ".keystore", ".kdbx",
-        ".gpg", ".asc", ".ppk", ".ovpn",
-    })
-    _SECRET_NAMES = re.compile(
-        r"^(id_(rsa|dsa|ecdsa|ed25519)(_sk)?(\.pub)?|credentials?|secrets?"
-        r"|tokens?|passwords?)(\.[a-z0-9]+)?$",
-        re.IGNORECASE,
-    )
     _APP_DATA = frozenset({"library", "appdata"})
 
     def admits(self, target: Path) -> bool:
@@ -147,9 +138,8 @@ class WorkdirRoot(Path):
         if any(part.startswith(".") or part.lower() in self._APP_DATA
                for part in parts):
             return False
-        name = target.name
-        if (target.suffix.lower() in self._SECRET_SUFFIXES
-                or self._SECRET_NAMES.match(name)):
+        # An .asc file can be a key of GnuPG, and elsewhere a text in AsciiDoc.
+        if is_secret_name(target.name) or target.suffix.lower() == ".asc":
             return False
         state = _state_dir()
         if state is not None and (target == state or target.is_relative_to(state)):

@@ -67,6 +67,7 @@ def _project_dict(p, sids: list[str], same_as: dict[str, str], active: dict[str,
     location_state = "available" if p.is_default else (
         getattr(p, "location_state", "") or "available")
     path_missing = location_state in {"missing", "replaced"}
+    from openprogram.host.machines import canonical_id
     logo_file = getattr(p, "logo_file", "") or ""
     logo_version = getattr(p, "logo_version", "") or ""
     logo_url = (
@@ -80,7 +81,7 @@ def _project_dict(p, sids: list[str], same_as: dict[str, str], active: dict[str,
         "path": p.path,
         "is_default": p.is_default,
         # The machine the folder is on and the project's conversations run on.
-        "machine_id": "local" if p.is_default else (getattr(p, "machine_id", "") or "local"),
+        "machine_id": "local" if p.is_default else canonical_id(getattr(p, "machine_id", "") or "local"),
         # The composer chip warns on a project whose folder is gone and
         # offers the relocate repair. Sent from here so the frontend never
         # guesses from the path string.

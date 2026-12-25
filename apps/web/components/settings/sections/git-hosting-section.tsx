@@ -28,6 +28,7 @@ export function GitHostingSection() {
   /** The open form asks for the server's certificate and not for a token. */
   const [wantsCertificate, setWantsCertificate] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
+  const [openedAt] = useState(Date.now);
   const place = useRef<HTMLSpanElement>(null);
   const loaded = Boolean(view);
   useEffect(() => {
@@ -77,7 +78,7 @@ export function GitHostingSection() {
       : row.glab ? text("Signed in with the GitLab CLI", "已通过 GitLab CLI 登录") : text("Not signed in: public projects only", "未登录：仅限公开项目"),
     row.account?.expires_at ? text(`expires ${row.account.expires_at}`, `${row.account.expires_at} 到期`) : "",
     row.certificate ? text(`own certificate${row.certificate.subject ? `: ${row.certificate.subject}` : ""}`, `自有证书${row.certificate.subject ? `：${row.certificate.subject}` : ""}`) : "",
-    row.certificate?.expires && row.certificate.expires * 1000 < Date.now() ? text("certificate expired", "证书已过期") : "",
+    row.certificate?.expires && row.certificate.expires * 1000 < openedAt ? text("certificate expired", "证书已过期") : "",
     row.ssh_hosts.length ? text(`also ${row.ssh_hosts.join(", ")}`, `也用作 ${row.ssh_hosts.join("、")}`) : "",
   ].filter(Boolean).join(" · ");
 

@@ -1187,7 +1187,7 @@ def _dispatch_settings_command(args) -> None:
         if getattr(args, "web_verb", None) == "pair":
             from openprogram.interfaces.cli.commands.background_processes.web_devices import cmd_web_pair
 
-            sys.exit(cmd_web_pair(args.base_url, args.label))
+            sys.exit(cmd_web_pair(args.base_url, args.label, mine=not args.only_this_computer))
         if getattr(args, "web_verb", None) == "devices":
             from openprogram.interfaces.cli.commands.background_processes.web_devices import cmd_web_devices
 

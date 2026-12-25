@@ -10,7 +10,7 @@ from typing import Any
 from fastapi import APIRouter, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import JSONResponse
 
-from openprogram.interfaces.server.rbac import authorize_route_actor
+from openprogram.interfaces.server.rbac import authorize_route_actor, caller_tenant
 from openprogram.operations.collab.hub import get_collab_hub
 from openprogram.state.authority import SCOPED_SPEAKER_KINDS, authority_has_scope
 from openprogram.state.session_collab import (
@@ -19,20 +19,6 @@ from openprogram.state.session_collab import (
 )
 
 _MAX_COLLAB_BODY_BYTES = 256 * 1024
-
-
-def _caller_tenant(actor: dict[str, Any] | None) -> tuple[str, str | None, bool, str]:
-    if not isinstance(actor, dict):
-        return "default", None, True, "owner"
-    ws = str(actor.get("workspace_id") or "default").strip() or "default"
-    org = (
-        str(actor.get("org_id")).strip()
-        if isinstance(actor.get("org_id"), str) and actor.get("org_id").strip()
-        else None
-    )
-    unrestricted = actor.get("speaker_kind") not in SCOPED_SPEAKER_KINDS or "*" in (actor.get("scopes") or ())
-    principal = str(actor.get("principal_id") or actor.get("id") or "owner")
-    return ws, org, unrestricted, principal
 
 
 def _authorize_any(request: Request, *scopes: str) -> tuple[dict[str, Any] | None, JSONResponse | None]:
@@ -121,7 +107,7 @@ def register(app) -> None:
         actor, err = _authorize_any(request, "executions:write", "workspaces:*")
         if err is not None:
             return err
-        ws, org, unrestricted, principal = _caller_tenant(actor)
+        ws, org, unrestricted, principal = caller_tenant(actor)
         if not _can_access_session(session_id, principal, unrestricted, min_role="owner"):
             return JSONResponse({"error": "forbidden"}, status_code=403)
         body, jerr = await _json_obj(request)
@@ -184,7 +170,7 @@ def register(app) -> None:
         actor, err = _authorize_any(request, "executions:read", "executions:write", "read:*")
         if err is not None:
             return err
-        _ws, _org, unrestricted, principal = _caller_tenant(actor)
+        _ws, _org, unrestricted, principal = caller_tenant(actor)
         body, jerr = await _json_obj(request)
         if jerr is not None:
             return jerr
@@ -207,7 +193,7 @@ def register(app) -> None:
         actor, err = _authorize_any(request, "executions:read", "read:*")
         if err is not None:
             return err
-        ws, _org, unrestricted, principal = _caller_tenant(actor)
+        ws, _org, unrestricted, principal = caller_tenant(actor)
         if not _can_access_session(session_id, principal, unrestricted, min_role="viewer"):
             return JSONResponse({"error": "forbidden"}, status_code=403)
         items = await asyncio.to_thread(
@@ -222,7 +208,7 @@ def register(app) -> None:
         actor, err = _authorize_any(request, "executions:write", "workspaces:*")
         if err is not None:
             return err
-        ws, _org, unrestricted, principal = _caller_tenant(actor)
+        ws, _org, unrestricted, principal = caller_tenant(actor)
         if not _can_access_session(session_id, principal, unrestricted, min_role="owner"):
             return JSONResponse({"error": "forbidden"}, status_code=403)
         removed = await asyncio.to_thread(
@@ -244,7 +230,7 @@ def register(app) -> None:
         actor, err = _authorize_any(request, "executions:read", "read:*")
         if err is not None:
             return err
-        _ws, _org, unrestricted, principal = _caller_tenant(actor)
+        _ws, _org, unrestricted, principal = caller_tenant(actor)
         if not _can_access_session(session_id, principal, unrestricted, min_role="viewer"):
             return JSONResponse({"error": "forbidden"}, status_code=403)
         lease = await asyncio.to_thread(get_session_collab_store().get_steering_lease, session_id)
@@ -255,7 +241,7 @@ def register(app) -> None:
         actor, err = _authorize_any(request, "executions:write")
         if err is not None:
             return err
-        ws, _org, unrestricted, principal = _caller_tenant(actor)
+        ws, _org, unrestricted, principal = caller_tenant(actor)
         body, jerr = await _json_obj(request)
         if jerr is not None:
             return jerr
@@ -289,7 +275,7 @@ def register(app) -> None:
         actor, err = _authorize_any(request, "executions:write")
         if err is not None:
             return err
-        ws, _org, unrestricted, principal = _caller_tenant(actor)
+        ws, _org, unrestricted, principal = caller_tenant(actor)
         if not _can_access_session(session_id, principal, unrestricted, min_role="co_pilot"):
             return JSONResponse({"error": "forbidden"}, status_code=403)
         body, jerr = await _json_obj(request)
@@ -320,7 +306,7 @@ def register(app) -> None:
         actor, err = _authorize_any(request, "executions:write")
         if err is not None:
             return err
-        ws, _org, unrestricted, principal = _caller_tenant(actor)
+        ws, _org, unrestricted, principal = caller_tenant(actor)
         if not _can_access_session(session_id, principal, unrestricted, min_role="co_pilot"):
             return JSONResponse({"error": "forbidden"}, status_code=403)
         body, jerr = await _json_obj(request)
@@ -357,7 +343,7 @@ def register(app) -> None:
         actor, err = _authorize_any(request, "executions:write", "executions:read")
         if err is not None:
             return err
-        ws, _org, unrestricted, principal = _caller_tenant(actor)
+        ws, _org, unrestricted, principal = caller_tenant(actor)
         if not _can_access_session(session_id, principal, unrestricted, min_role="viewer"):
             return JSONResponse({"error": "forbidden"}, status_code=403)
         body, jerr = await _json_obj(request)
@@ -384,7 +370,7 @@ def register(app) -> None:
         actor, err = _authorize_any(request, "executions:read", "read:*")
         if err is not None:
             return err
-        _ws, _org, unrestricted, principal = _caller_tenant(actor)
+        _ws, _org, unrestricted, principal = caller_tenant(actor)
         if not _can_access_session(session_id, principal, unrestricted, min_role="viewer"):
             return JSONResponse({"error": "forbidden"}, status_code=403)
         cmts = await asyncio.to_thread(get_session_collab_store().list_diff_comments, session_id, limit=limit)
@@ -395,7 +381,7 @@ def register(app) -> None:
         actor, err = _authorize_any(request, "approvals:write", "executions:write")
         if err is not None:
             return err
-        ws, org, unrestricted, principal = _caller_tenant(actor)
+        ws, org, unrestricted, principal = caller_tenant(actor)
         body, jerr = await _json_obj(request)
         if jerr is not None:
             return jerr
@@ -494,7 +480,7 @@ def register(app) -> None:
         actor, err = _authorize_any(request, "approvals:write", "executions:write")
         if err is not None:
             return err
-        ws, _org, unrestricted, principal = _caller_tenant(actor)
+        ws, _org, unrestricted, principal = caller_tenant(actor)
         body, jerr = await _json_obj(request)
         if jerr is not None:
             return jerr
@@ -526,7 +512,7 @@ def register(app) -> None:
         actor, err = _authorize_any(request, "approvals:read", "executions:read", "read:*")
         if err is not None:
             return err
-        ws, _org, unrestricted, _principal = _caller_tenant(actor)
+        ws, _org, unrestricted, _principal = caller_tenant(actor)
         rec = await asyncio.to_thread(
             get_session_collab_store().get_quorum,
             approval_id,
@@ -545,7 +531,7 @@ def register(app) -> None:
         if not _ws_has_any_scope(authority, "executions:read", "executions:write", "read:*"):
             await websocket.close(code=4403)
             return
-        ws, _org, unrestricted, principal = _caller_tenant(authority)
+        ws, _org, unrestricted, principal = caller_tenant(authority)
         if not _can_access_session(session_id, principal, unrestricted, min_role="viewer"):
             await websocket.close(code=4403)
             return

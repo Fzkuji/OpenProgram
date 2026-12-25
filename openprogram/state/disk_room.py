@@ -43,9 +43,15 @@ def has_room_for_a_turn() -> bool:
 
 
 def stop_without_room() -> None:
-    """Raise :class:`DiskFull` when a running turn has to end; called before each model call."""
-    from openprogram.state.paths import get_state_dir
+    """Raise :class:`DiskFull` when a running turn has to end; called before each model call.
 
+    A script's own run writes nothing below the state folder, so it is not asked about.
+    """
+    from openprogram.state.paths import get_state_dir
+    from openprogram.state.standalone import is_standalone_run
+
+    if is_standalone_run():
+        return
     if not has_room(get_state_dir(), STOP_BELOW):
         raise DiskFull(_STOPPED, zh=_STOPPED_ZH)
 

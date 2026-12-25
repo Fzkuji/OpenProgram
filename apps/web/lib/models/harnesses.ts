@@ -320,7 +320,8 @@ export function agentChoices(harness: Harness | undefined, model: string | undef
   return agents.length || !harness ? agents : [{ id: "default", label: translateText("Default", "默认"), kind: "default", default: true }];
 }
 
-/** The query the harness listing of a machine is kept under; null is this computer. */
-export function harnessQueryKey(machineId: string | null): readonly unknown[] {
-  return ["harnesses", machineId ?? ""] as const;
+/** The query the harness listing of a machine is kept under; null is this computer.
+ *  With `only`, that of the one harness a chat runs in. */
+export function harnessQueryKey(machineId: string | null, only?: string): readonly unknown[] {
+  return ["harnesses", machineId ?? "", ...(only ? [only] : [])] as const;
 }

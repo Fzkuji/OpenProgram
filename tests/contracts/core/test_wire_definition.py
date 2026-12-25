@@ -166,6 +166,8 @@ def test_the_two_renderings_of_a_record():
                  'if let `protocol` { json["protocol"] = `protocol` }',
                  'var someId: String? { return json["some_id"] as? String }'):
         assert line in swift
+    assert 'var parts: [_Part]? { return (json["parts"] as? [[String: Any]]).map { $0.map(_Part.init(json:)) } }' in (
+        wire_types.render_swift("made", sent=(), received=(_Sent,)))
 
 
 def test_repeat_send_identifies_the_original_receipt_and_its_branch():

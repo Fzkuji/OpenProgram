@@ -18,6 +18,9 @@ def folders_with(name: str, folders: Iterable[str]) -> Iterator[str]:
     A search for a program (``shutil.which``) asks for each ending of PATHEXT in each folder; this asks each
     folder once.
     """
+    if os.name != "nt":     # a stand-in for Windows, in a test
+        yield from dict.fromkeys(folder for folder in folders if folder and any(Path(folder).glob(f"{name}*")))
+        return
     import ctypes
     from ctypes import wintypes
 

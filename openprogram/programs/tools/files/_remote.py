@@ -236,7 +236,9 @@ class OnMachine:
             raise Refused(f"Error reading staged file: {type(exc).__name__}: {exc}") from exc
 
     def prepare(self, change: Change) -> None:
-        checkpoint_before_mesh_edit(self._uri(change.path), change.before)
+        # Brought back, a deleted file gets this mode; one that stays keeps its own.
+        mode = self.mode(change.path) if change.after is None else None
+        checkpoint_before_mesh_edit(self._uri(change.path), change.before, _octal(mode))
 
     def take_back(self, _change: Change, _attempt: None, _error: str) -> None:
         """Preparing left nothing in the journal."""

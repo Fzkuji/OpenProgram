@@ -38,7 +38,8 @@ registerHooks({
  }
 });
 const {window}=parseHTML('<!doctype html><html><body></body></html>');
-Object.assign(globalThis,{window,document:window.document,IS_REACT_ACT_ENVIRONMENT:true,WebSocket:{OPEN:1}});
+window.location={href:'http://localhost/settings',pathname:'/settings',search:'',hash:'',origin:'http://localhost'};
+Object.assign(globalThis,{window,document:window.document,HTMLElement:window.HTMLElement,IS_REACT_ACT_ENVIRONMENT:true,WebSocket:{OPEN:1}});
 const {getSessionStore,dropSessionStore,DEFAULT_SCOPE_SETTINGS}=await import('../../../../lib/session-store/session-scope-registry.ts');
 const {useToolsToggles}=await import('../../../../components/chat/composer/controls/toggles/use-tools-toggles.ts');
 const {useSandboxToggle}=await import('../../../../components/chat/composer/controls/toggles/use-sandbox-toggle.ts');

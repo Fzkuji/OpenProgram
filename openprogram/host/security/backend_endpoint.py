@@ -227,16 +227,20 @@ def create_owner_challenge_proof(
     return _base64url_no_pad(hmac.digest(token_bytes, message, "sha256"))
 
 
-def create_device_challenge_proof(*, secret_hash: str, nonce: str, state: str) -> str:
+def create_device_challenge_proof(*, secret_hash: str, nonce: str, state: str, at: str = "") -> str:
     """Prove to a paired device which server this is, and the device's state there.
 
     ``secret_hash`` is the hex ``sha256`` of the device's secret: the server
-    stores nothing else of it, and the device computes it.
+    stores nothing else of it, and the device computes it. ``at`` is the
+    address the device asked at, "" when it named none: a computer that
+    passes the question on has another.
     """
     nonce_bytes = _decode_token(nonce)
     if nonce_bytes is None:
         raise OwnerAuthError("invalid device challenge input")
     message = b"openprogram-device-challenge-v1\0" + nonce_bytes + b"\0" + state.encode("ascii")
+    if at:
+        message += b"\0" + at.encode("utf-8")
     return _base64url_no_pad(hmac.digest(bytes.fromhex(secret_hash), message, "sha256"))
 
 

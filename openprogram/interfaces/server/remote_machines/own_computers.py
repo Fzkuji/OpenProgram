@@ -34,8 +34,11 @@ def _run(machine_id: str) -> None:
 
 
 def _is_on(machine_id: str) -> bool:
+    from openprogram.host.machines import get_machine
     from openprogram.operations.own_computers import kept
-    return bool(kept.computer(machine_id).get("on"))
+
+    machine = get_machine(machine_id)
+    return machine is not None and bool(machine.mine and kept.computer(machine_id).get("on"))
 
 
 async def while_connected(machine_id: str) -> None:
@@ -48,7 +51,8 @@ async def while_connected(machine_id: str) -> None:
         return told
 
     ends = [changes.subscribe(topic, tell(changed)) for topic in _TOPICS]
-    ends.append(changes.subscribe("own.computers", tell(asked)))
+    # The configuration says whose the computer is.
+    ends += [changes.subscribe(topic, tell(asked)) for topic in ("own.computers", "configuration")]
     try:
         while True:
             asked.clear()

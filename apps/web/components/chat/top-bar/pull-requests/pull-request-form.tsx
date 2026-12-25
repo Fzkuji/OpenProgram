@@ -123,7 +123,7 @@ export function PullRequestForm({ path, machineId, draft, host, reading, onBase,
           <span className="min-w-0 flex-1">
             {text(`${draft.uncommitted} uncommitted ${draft.uncommitted === 1 ? "file is" : "files are"} not part of it.`, `${draft.uncommitted} 个未提交的文件不会包含在内。`)}
           </span>
-          <Button type="button" size="sm" variant="elevated" onClick={onCommit}>{text("Commit with the agent…", "让 agent 提交…")}</Button>
+          <Button type="button" size="sm" variant="elevated" onClick={onCommit}>{text("Commit with the agent…", "让 Agent 提交…")}</Button>
         </div>
       ) : null}
       {reason ? null : (

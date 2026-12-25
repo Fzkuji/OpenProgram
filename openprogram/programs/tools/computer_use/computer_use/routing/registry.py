@@ -134,7 +134,7 @@ def _device(call: Any) -> str:
     if wanted.lower() in _THIS_COMPUTER:
         return "local"
     for machine in machines.list_machines():
-        if wanted.lower() in (machine.id.lower(), str(machine.name or "").strip().lower()):
+        if wanted.lower() in (machine.id.lower(), str(machine.name or "").strip().lower(), *machine.also):
             return machine.id
     return wanted
 

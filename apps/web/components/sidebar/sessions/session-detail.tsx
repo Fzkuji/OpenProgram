@@ -16,14 +16,14 @@ import { decodeHtmlEntities, stripPreviewMarkdown } from "@/lib/format-utils/inl
 import { useTranslation } from "@/lib/i18n";
 import { agoText, type Text } from "@/lib/i18n/format";
 import { LOCAL_ID, ensureMachines, findMachine, useMachines } from "@/lib/machines/store";
-import { agentName, gatewayModel, harnessQueryKey, listedModel } from "@/lib/models/harnesses";
+import { agentName, gatewayModel, listedModel } from "@/lib/models/harnesses";
 import { wsRequest } from "@/lib/net/ws/ws-request";
 import { useSessionStore } from "@/lib/session-store";
 import type { AssistantBlock, ConvSummary } from "@/lib/session-store";
 import { conversationState, stateWords } from "@/lib/session-store/conversation-state";
 import { conversationRows } from "@/lib/session-store/conversation-table";
 import { activityTs } from "@/lib/session-store/conversation-views";
-import { readCachedLocalHarnesses, writeCachedLocalHarnesses } from "@/lib/session-store/session-ui-snapshot";
+import { readCachedLocalHarnesses } from "@/lib/session-store/session-ui-snapshot";
 import { readLocal, writeLocal } from "@/lib/storage/local-storage";
 import { readAheadOfOpening } from "@/lib/tabs/navigation/preload-session";
 import { MovesOn } from "../moves";
@@ -309,21 +309,11 @@ const Who = ({ children }: { children: ReactNode }) => <span className="mr-[6px]
 
 /** The chat's model as the model chip names it, or nothing for an agent's own default. */
 function useModelName(conv: LegacyConv | undefined): string | null {
-  const { data: harnesses } = useQuery({
-    queryKey: harnessQueryKey(null), staleTime: 5 * 60_000, enabled: !!conv?.harness,
-    initialData: () => readCachedLocalHarnesses(),
-    // Loaded with the card only when uncached: the listing reaches the Worker, which a cached one avoids.
-    queryFn: async () => {
-      const listing = await import("@/lib/models/harness-listing");
-      const rows = await listing.listHarnesses(null);
-      writeCachedLocalHarnesses(rows);
-      return rows;
-    },
-  });
   if (!conv?.model) return null;
   // DeepSeek Harness names a model with its provider (`deepseek-official:deepseek-flash`).
   const raw = gatewayModel(conv.model)?.model ?? conv.model;
   const named = conv.harness === "deepseek-harness" ? raw.split(":").pop() ?? raw : raw;
   if (named.toLowerCase() === "default") return null;
-  return listedModel(harnesses?.find((harness) => harness.id === conv.harness), raw)?.label ?? named;
+  // As last read: a look at the card starts no agent.
+  return listedModel(readCachedLocalHarnesses()?.find((harness) => harness.id === conv.harness), raw)?.label ?? named;
 }

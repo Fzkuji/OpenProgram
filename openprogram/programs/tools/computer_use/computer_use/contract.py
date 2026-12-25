@@ -36,10 +36,13 @@ class Approval:
     that was set up is operated without asking, and a deny rule can name it.
     ``also`` holds the further keys of what the call operates (``window
     mspaint`` for ``window paint``): deny and ask rules hold for each of them.
+    ``earlier`` is ``rule`` under the ids the device had before
+    (``machines.merge_machines``): the same thing, so every rule holds for it.
     """
     shown: str | None = None
     rule: str | None = None
     also: tuple[str, ...] = ()
+    earlier: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)

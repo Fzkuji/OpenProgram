@@ -26,6 +26,7 @@ _task: Optional[asyncio.Task] = None
 _origin: str = ""
 _added_origin: str = ""
 _covered_by_primary: bool = False
+_refused: str = ""
 _lock: Optional[asyncio.Lock] = None
 _lock_loop: Optional[asyncio.AbstractEventLoop] = None
 
@@ -92,10 +93,10 @@ async def _stop_locked(auth) -> None:
 async def apply(auth, app: Any = None) -> str:
     """Bring the listener in line with the config and the current address; its Origin or empty.
 
-    Called at start-up, on every switch, and when the state is read, so a
-    computer that joined another network listens on its new address.
+    Called at start-up and every minute from then on (``follow_ways``), on every switch, and when the state is
+    read, so a computer that joined another network listens on its new address.
     """
-    global _app, _server, _task, _origin, _added_origin, _covered_by_primary
+    global _app, _server, _task, _origin, _added_origin, _covered_by_primary, _refused
     if app is not None:
         _app = app
     from openprogram.host.security import remote_access as ways
@@ -132,7 +133,9 @@ async def apply(auth, app: Any = None) -> str:
                 break
             await asyncio.sleep(0.05)
         if _task.done() or not getattr(server, "started", False):
-            _log.warning("Same Wi-Fi could not listen on %s", wanted_origin)
+            if _refused != wanted_origin:
+                _log.warning("Same Wi-Fi could not listen on %s", wanted_origin)
+            _refused = wanted_origin
             await _stop_locked(auth)
             return ""
         return _origin

@@ -8,6 +8,7 @@
   <li class="flow-end"><strong>Continue on another computer</strong><small>From the menu of a conversation</small></li>
 </ol>
 <p>Both computers need OpenProgram, and both have to be on while something goes from one to the other. It goes straight between them, through no service.</p>
+<p>This works between <a href="other-devices.html">your own devices</a>. A computer that is connected with this one only is not offered. One you have not been asked about, or have not answered for, says so in <strong>Settings → Devices</strong>.</p>
 
 <h2 id="same-setup">Same setup</h2>
 <p>In <strong>Settings → Devices</strong>, switch on <strong>Same setup on your computers</strong> beside a computer. First you see every item that differs and what becomes of it. Nothing is changed until you choose <strong>Turn on</strong>.</p>
@@ -37,7 +38,7 @@
 <p>Agents you made stay on their computer, because their memory, their always-on work and their chat apps belong to it. A skill or command that is a link to another place is not written through.</p>
 
 <h3 id="keys">Keys</h3>
-<p>API keys, and the secrets of MCP servers and services, go along only when all three are true:</p>
+<p>API keys, and the secrets of MCP servers and services, go along only between your own computers, and only when all three are true:</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Condition</th><th scope="col">Where</th></tr></thead>
 <tbody>
@@ -46,6 +47,7 @@
 <tr><th scope="row">The connection is encrypted</th><td>By <a href="other-devices.html#ways-in">Anywhere</a>. On <strong>Same Wi-Fi</strong> alone keys stay where they are</td></tr>
 </tbody>
 </table>
+<p>Until then an MCP server or hook with a password in its command, such as <code translate="no">--password</code>, stays whole on its computer.</p>
 
 <h3 id="undo">Undo and turn off</h3>
 <table class="stack fixed">
@@ -70,11 +72,12 @@
 <tr><th scope="row"><strong>Only the conversation</strong></th><td>The files stay; the conversation goes on without a project</td></tr>
 </tbody>
 </table>
-<p>Your commits go along, and so do uncommitted and untracked files, which are uncommitted again there. No file and no commit on the other computer is overwritten. A folder without Git is copied whole and has a Git history there, with one commit.</p>
+<p>Your commits go along, and so do uncommitted and untracked files, which are uncommitted again there. No file and no commit on the other computer is overwritten.</p>
+<p>If a file that Git ignores there is in the way, nothing is changed and you choose a worktree or a new folder. A folder without Git is copied whole and has a Git history there, with one commit.</p>
 <table class="stack fixed">
 <thead><tr><th scope="col">Goes along</th><th scope="col">Stays</th></tr></thead>
 <tbody>
-<tr><td>All messages and branches, attachments, tasks, the goal, the model, effort and permission mode</td><td>Deleted messages, running commands, terminals and sub-agents, scheduled tasks, open browser tabs, further folders</td></tr>
+<tr><td>All messages and branches, attachments, tasks, the goal, the model, effort and permission mode</td><td>Deleted messages, running commands, terminals and sub-agents, scheduled tasks and reminders, open browser tabs, further folders</td></tr>
 <tr><td>The project's commits and uncommitted files, and files that Git ignores if you tick them, such as <code translate="no">.env</code></td><td>Folders that Git ignores, such as <code translate="no">node_modules</code>; other branches and stashes; Git repositories inside the folder; submodules and Git LFS files, which Git fetches there</td></tr>
 </tbody>
 </table>
@@ -128,6 +131,8 @@
 <tr><th scope="row">Cannot be reached</th><td>Wake the other computer and open OpenProgram there. Away from home, switch on <a href="other-devices.html#ways-in">Anywhere</a> on it</td></tr>
 <tr><th scope="row">Needs an update first</th><td>Update OpenProgram on the other computer</td></tr>
 <tr><th scope="row">Revoked this computer</th><td>Pair again</td></tr>
+<tr><th scope="row">Is it yours?</th><td>Answer the question in <strong>Settings → Devices</strong>. If nothing is asked there, pair the two again</td></tr>
+<tr><th scope="row">This computer is not among your devices there</th><td>Answer the same question at the other computer; until then keys are left out</td></tr>
 <tr><th scope="row">Already keeps its setup the same</th><td>Same setup was turned on at the other computer. One of the two is enough</td></tr>
 <tr><th scope="row">The project is larger than 4 GB</th><td>Clone it on the other computer first; then only what it does not have goes along. Uncommitted files count too: let Git ignore large ones, or move the conversation alone</td></tr>
 <tr><th scope="row">The conversation is on the other computer already</th><td>Only the answer was lost. <strong>Try again</strong> marks the copy here; it makes no second one</td></tr>

@@ -13,6 +13,8 @@ installLoader({
   stubs: { "@/lib/i18n": STUBS.i18n },
   replace: {
     "/components/chat/top-bar/bound-chat.tsx": "export const useBoundChat = () => globalThis.boundChat;",
+    "/components/project-commands/use-chat-folder.ts": "export const useChatFolder = () => ({ target: { session_id: 'chat' }, chat: 'chat', place: '' });",
+    "/composer/state/use-session-agent-settings.ts": "export const useSessionAgentSettings = () => ({});",
     "/components/ui/popover.tsx": "const pass = ({ children }) => children; export { pass as Popover, pass as PopoverTrigger, pass as PopoverContent };",
     "/components/ui/tooltip.tsx": "export const HoverTip = ({ children }) => children; export const TipBody = () => null;",
     "/components/ui/select.tsx": SELECT,
@@ -21,10 +23,12 @@ installLoader({
 });
 installDom({ pathname: "/chat" });
 const { createElement: h } = await import("react");
-const { HiddenSecretsChip } = await import("../../components/chat/composer/environment-row/chips/hidden-secrets-chip.tsx");
+const { FolderChips } = await import("../../components/chat/composer/environment-row/folder-chips.tsx");
+await import("../../components/chat/composer/environment-row/chips/hidden-secrets-chip.tsx"); // the chip itself, which the row loads when it is needed
+const { folderFacts, renderFolder, settleFolder } = await import("../_support/chat-folder.mjs");
 const { RequestRedactionSection } = await import("../../components/settings/sections/request-redaction-section.tsx");
-const { hideFromProviders } = await import("../../components/chat/messages/editing/quote-to-chat.tsx");
-const { canHide } = await import("../../lib/settings/request-redaction.ts");
+const { hideFromProviders } = await import("../../lib/settings/hide-from-providers.ts");
+const { canHide } = await import("../../lib/settings/can-hide.ts");
 const { invalidateAllSettings } = await import("../../lib/prefs/settings-cache.ts");
 const { dispatchChanged } = await import("../../lib/net/ws/changes.ts");
 
@@ -35,19 +39,19 @@ let sent, answer;
 globalThis.fetch = async (url, init = {}) => {
   sent.push([init.method ?? "GET", String(url), init.body ? JSON.parse(init.body) : null]);
   const { status = 200, body } = answer(String(url), init);
-  return new Response(JSON.stringify(body), { status });
+  return String(url).startsWith("/api/chat-folder") ? folderFacts({ secrets: body }) : new Response(JSON.stringify(body), { status });
 };
 afterEach(() => { document.body.innerHTML = ""; invalidateAllSettings(); });
 const button = (view, words) => [...view.container.querySelectorAll("button")].find((item) => item.textContent.includes(words));
 
 test("a conversation in which nothing was hidden has no chip", async () => {
   sent = []; answer = () => ({ body: { enabled: true, secrets: [], project: { id: "", name: "" } } });
-  const view = await render(h(HiddenSecretsChip));
-  await view.act(wait);
+  const view = await renderFolder(h(FolderChips));
   assert.equal(view.container.querySelector("[data-hidden-secrets]"), null);
   // The first secret of the conversation shows it without a reload.
   answer = () => ({ body: { enabled: true, secrets: [SECRET], project: { id: "", name: "" } } });
-  await view.act(async () => { dispatchChanged("hidden_secrets", ["chat"]); await wait(); });
+  dispatchChanged("hidden_secrets", ["chat"]);
+  await settleFolder(view);
   assert.equal(view.container.querySelector("[data-hidden-secrets]").dataset.hiddenSecrets, "1");
   await view.unmount();
 });
@@ -59,8 +63,7 @@ test("the chip names what was hidden, lets the model see it and takes that back"
     if (init.method === "POST") allowed = JSON.parse(init.body).allow;
     return { body: { enabled: true, secrets: [{ ...SECRET, allowed }], project: { id: "p1", name: "Shop" } } };
   };
-  const view = await render(h(HiddenSecretsChip));
-  await view.act(wait);
+  const view = await renderFolder(h(FolderChips));
   const row = view.container.querySelector('[data-secret="3f9a1c2b"]');
   assert.match(row.textContent, /GitHub token.*GH_TOKEN.*in a tool result/);
   const pick = () => view.container.querySelector("select");
@@ -79,8 +82,7 @@ test("a conversation without a project offers none, and a failure is said", asyn
   sent = [];
   answer = (_url, init) => init.method === "POST" ? { status: 404, body: { error: "gone", code: "not_found" } }
     : { body: { enabled: true, secrets: [SECRET], project: { id: "", name: "" } } };
-  const view = await render(h(HiddenSecretsChip));
-  await view.act(wait);
+  const view = await renderFolder(h(FolderChips));
   assert.equal(view.container.querySelectorAll("option").length, 3);
   await view.act(async () => { view.container.querySelector("select").pick("always"); await wait(); });
   assert.match(view.container.querySelector('[role="alert"]').textContent, /gone/);
@@ -94,8 +96,7 @@ const OVERVIEW = {
 
 test("with redaction off the chip does not say that anything is hidden", async () => {
   sent = []; answer = () => ({ body: { enabled: false, secrets: [SECRET], project: { id: "", name: "" } } });
-  const view = await render(h(HiddenSecretsChip));
-  await view.act(wait);
+  const view = await renderFolder(h(FolderChips));
   assert.match(view.container.querySelector("[data-hidden-secrets]").textContent, /Redaction off/);
   assert.equal(view.container.querySelector("select").disabled, true);
   await view.unmount();

@@ -21,13 +21,13 @@ const mocks = {
       cancel() { this.released = true; }
     }`,
   './read-aloud': `const t = () => globalThis.talk;
-    export const useReadAloud = { getState: () => ({ sounding: t().sounding, id: t().reading }) };
     export const systemVoicesReady = async () => t().voices;
-    export const unlockVoices = () => t().log.push('unlock');
     export const openReading = (id) => { t().reading = id; t().log.push('open ' + id); return { say: (w) => t().log.push('say ' + w), end: () => t().log.push('end') }; };
     export const pauseReading = () => { t().sounding = false; t().log.push('pause'); };
     export const resumeReading = () => { t().sounding = true; t().log.push('resume'); };
     export const stopReading = () => { t().sounding = false; t().reading = null; t().log.push('stop'); };`,
+  './on-demand': `export { NOT_TALKING, useVoiceConversation } from ${JSON.stringify(new URL('../../lib/voice/on-demand.ts', import.meta.url).href)};
+    export const useReadAloud = { getState: () => ({ sounding: globalThis.talk.sounding, id: globalThis.talk.reading }) };`,
 };
 const web = new URL('../../', import.meta.url);
 registerHooks({
@@ -40,8 +40,9 @@ registerHooks({
   },
 });
 const {
-  endVoiceConversation, joinConversation, setOpenRequest, startVoiceConversation, useVoiceConversation,
+  endVoiceConversation, joinConversation, setOpenRequest, startVoiceConversation,
 } = await import('../../lib/voice/conversation.ts');
+const { useVoiceConversation } = await import('../../lib/voice/on-demand.ts');
 
 const { reportDictating, reportDictationEnded } = await import('../../lib/voice/microphone-use.ts');
 const settle = () => new Promise((resolve) => setTimeout(resolve, 5));

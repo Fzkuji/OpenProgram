@@ -8,7 +8,7 @@ installLoader();
 installDom({ pathname: "/s/main" });
 globalThis.WebSocket ??= { OPEN: 1 };
 const { createElement: h } = await import("react");
-const { SubAgentTranscript } = await import("../../components/chat/messages/cards/sub-agent-transcript.tsx");
+const { SubAgentTranscript, useBranchRows } = await import("../../components/chat/messages/cards/sub-agent-transcript.tsx");
 const { selectRow, useSessionStore } = await import("../../lib/session-store/index.ts");
 const { closeSubAgentView, forgetSubAgentCursor, loadSubAgentTranscript, subAgentChatKey, subAgentCursor } = await import("../../lib/chat/transcript/sub-agent-transcripts.ts");
 const { setSocket } = await import("../../lib/net/ws/socket.ts");
@@ -191,4 +191,40 @@ test("a panel from the old connection cannot close the replacement connection's 
   assert.equal(await next.pending, "new");
   assert.deepEqual(next.socket.sent.map(m => m.action), ["load_sub_agent_transcript"]);
   assert.equal(subAgentCursor(SUB), 10);
+});
+
+test("a branch whose reply is awaited is read again until its first row is there", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const socket = new Socket();
+  setSocket(socket);
+  useSessionStore.setState({ wsStatus: "open" });
+  const Branch = ({ awaited }) => h("p", null, useBranchRows(MAIN, "j_a", { headId: "j_a", awaited }) ? "read" : "waiting");
+  const reads = () => socket.sent.filter((sent) => sent.action === "load_sub_agent_transcript");
+  const view = await render(h(Branch, { awaited: true }));
+  const answer = (turns) => view.act(async () => {
+    socket.reply({
+      action: "load_sub_agent_transcript", request_id: reads().at(-1).request_id, session_id: MAIN, job_id: "", view: SUB, turns,
+      window: turns.length ? { head_id: "reply", revision: 4, before: null, after: null, start: 0, end: 1, total: 1 } : null,
+    });
+    for (let step = 0; step < 5; step++) await Promise.resolve();
+  });
+  try {
+    await answer([]);
+    assert.equal(view.container.textContent, "waiting", "an empty branch is no answer while its reply is on its way");
+    await view.act(() => t.mock.timers.tick(1000));
+    assert.equal(reads().length, 2);
+    await answer([]);
+    // It ended meanwhile: one more read finds the row that came with its end.
+    await view.rerender(h(Branch, { awaited: false }));
+    await view.act(() => t.mock.timers.tick(1000));
+    await answer([{ id: "turn", rows: [row("reply", "the reply")] }]);
+    assert.equal(view.container.textContent, "read");
+    assert.equal(held(SUB, "reply").content, "the reply");
+    assert.equal(subAgentCursor(SUB), 4, "from here its updates are followed");
+    await view.act(() => t.mock.timers.tick(5000));
+    assert.equal(reads().length, 3);
+  } finally {
+    await view.unmount();
+    useSessionStore.setState({ wsStatus: "closed" });
+  }
 });

@@ -48,6 +48,7 @@ def start_owner_turn(
     attachments: list[dict[str, Any]] | None = None,
     notify_on_pause: bool = False,
     guide_note: str | None = None,
+    application_note: str | None = None,
     wait_s: float = 0.0,
     give_up_when: Callable[[], bool] | None = None,
 ) -> str:
@@ -65,7 +66,9 @@ def start_owner_turn(
     ``unattended`` adds the run note for a turn no one watches
     (``turn_input.build_turn_request``). ``on_event`` receives every frame
     the turn sends, after the frame has gone to the App. ``guide_note`` is
-    the tool guide the asked call requires (``TurnRequest.guide_note``).
+    the tool guide the asked call requires (``TurnRequest.guide_note``),
+    ``application_note`` what the agent is told beside the text and the chat
+    does not show as part of it.
 
     The turn takes the selected branch like a typed message does and has it
     until it ends, waiting up to ``wait_s`` for who has it
@@ -92,7 +95,7 @@ def start_owner_turn(
             authority=authority, unattended=unattended,
             run_config=("thinking_effort", "additional_working_dirs"),
             tools_override=tools, quiet_finish=quiet_finish, automation=automation,
-            attachments=attachments, guide_note=guide_note,
+            attachments=attachments, guide_note=guide_note, application_note=application_note,
         )
 
         def sink(frame: dict) -> None:

@@ -65,3 +65,17 @@ def test_missing_session_is_404(client):
 def test_path_traversal_in_session_id_is_rejected(client):
     r = client.get("/api/sessions/..%2F..%2Fetc/export")
     assert r.status_code in (400, 404)
+
+
+@pytest.mark.parametrize("owner", [True, False])
+def test_the_pictures_a_message_names_are_embedded_for_the_owner_alone(client, monkeypatch, owner):
+    from openprogram.interfaces.server.routes.files import export
+    from openprogram.operations.sharing import conversation_files
+    from openprogram.state.messages.attachment_markers import format_marker
+
+    marker = format_marker("a.png", "/home/a.png", 4)
+    monkeypatch.setattr(_FakeDB, "get_branch", lambda *_a, **_k: [{"id": "n1", "role": "user", "content": marker, "timestamp": 0}])
+    monkeypatch.setattr(conversation_files, "EmbeddedPictures", lambda _sid: lambda _path, _name: "data:image/png;base64,PICTURE")
+    monkeypatch.setattr(export, "limited_access", lambda _scope: not owner)
+    page = client.get("/api/sessions/s1/export", params={"format": "html"})
+    assert page.status_code == 200 and ("PICTURE" in page.text) is owner

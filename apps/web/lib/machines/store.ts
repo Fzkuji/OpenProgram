@@ -16,6 +16,7 @@ import { create } from "zustand";
 
 import { rememberMachineNames } from "@/lib/computer-use/computer-use-call";
 import { wsRequest } from "@/lib/net/ws/ws-request";
+import { renameMachines } from "@/lib/prefs/recents-view";
 import {
   LOCAL_ID,
   isRemoteOpenProgram,
@@ -56,6 +57,7 @@ export const useMachines = create<MachinesState>((set) => ({
     const items = snapshot.items?.length ? snapshot.items : [LOCAL];
     // Calls and rules name a machine by its id; this lets them show its name.
     rememberMachineNames(items);
+    renameMachines(new Map(items.flatMap((machine) => (machine.also ?? []).map((earlier) => [earlier, machine.id]))));
     set({
       items,
       kinds: snapshot.kinds ?? [],

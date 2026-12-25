@@ -19,7 +19,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { api, type GoalControls } from "@/lib/net/api";
-import { SessionDebugger } from "@/components/right-sidebar/debugger/session-debugger";
+import { shellPart } from "@/components/shell-part";
 import { HttpError } from "@/lib/net/fetch-client";
 import { updateSessionGoal, useSessionGoal, type GoalState } from "@/lib/chat/goal-state";
 import { useSessionStore } from "@/lib/session-store";
@@ -29,6 +29,8 @@ import { formatElapsed } from "@/lib/format-utils/elapsed";
 import { revealTask, taskBlockElement } from "@/lib/chat/transcript/use-row-tasks";
 
 import styles from "./goal-chip.module.css";
+
+const SessionDebugger = shellPart(() => import("@/components/right-sidebar/debugger/session-debugger").then((m) => m.SessionDebugger));
 
 /** The clock, read again every 20 s while `ticking`: a rest's and a deadline's time left. */
 function useNow(ticking: boolean): number {

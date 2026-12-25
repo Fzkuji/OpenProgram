@@ -36,6 +36,7 @@ OTHER_PROGRAMS = {
 ACTS = {
     "openprogram/interfaces/server/routes/settings/harness_models.py",  # a pick or a switch on an agent's card
     "openprogram/interfaces/cli/commands/providers/gateway.py",  # `openprogram gateway connect|disconnect`
+    "openprogram/interfaces/cli/commands/maintenance/uninstall.py",  # `openprogram uninstall`, once it is confirmed
 }
 #: Electron's ``safeStorage`` on Windows only, where its key is protected by the
 #: sign-in to Windows (DPAPI) and nothing is asked: the text the App's terminals keep.

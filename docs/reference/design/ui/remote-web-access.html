@@ -156,7 +156,7 @@
 <p class="note"><code translate="no">--base-url</code> must be an effective origin frozen in <code translate="no">access.json</code>, with no path, query, fragment or user information. HTTP passes only for exact <code translate="no">localhost</code> on a loopback listener or an IP in the ranges under <a href="#http-ranges">Plaintext HTTP</a>.</p>
 
 <h3 id="paired-devices">Paired devices</h3>
-<p>The owner token changes on every start, which suits this computer's own App and CLI: they read it from the state directory. A phone or a second computer cannot, so it pairs once and keeps a credential of its own.</p>
+<p>The owner token changes on every start, and when the computer leaves <a href="../integrations/remote-openprogram.html#my-devices-join">its list of devices</a>, which suits this computer's own App and CLI: they read it from the state directory. A phone or a second computer cannot, so it pairs once and keeps a credential of its own.</p>
 <ol class="flow">
   <li><strong>Computer</strong><small><code translate="no">openprogram web pair</code>: <code translate="no">POST /api/auth/pairings</code> mints a code; the CLI prints <code translate="no">&lt;origin&gt;/#pair=&lt;code&gt;</code> and its QR code</small></li>
   <li><strong>Other device</strong><small>opens the link; the fragment leaves the address bar before any request</small></li>
@@ -167,17 +167,39 @@
 <table class="stack">
 <thead><tr><th scope="col">Part</th><th scope="col">Rule</th><th scope="col">Why</th></tr></thead>
 <tbody>
-<tr><th scope="row">Pairing code</th><td>32 random bytes; single use; 10 minutes; held only in the worker's memory, at most 16 pending</td><td>A link that leaks into a chat or a screenshot is worthless soon after; a restart drops them all</td></tr>
+<tr><th scope="row">Pairing code</th><td>32 random bytes; single use; 10 minutes; held only in the worker's memory, at most 16 pending. A code that a paired device asked for ends with that device. <code translate="no">mine</code> says whether it is for one of the <a href="../integrations/remote-openprogram.html#my-devices">owner's own devices</a> or for this computer only; a code gives no more than the device that asked for it has</td><td>A link that leaks into a chat or a screenshot is worthless soon after; a restart drops them all</td></tr>
 <tr><th scope="row">Device credential</th><td><code translate="no">opd1.&lt;16hex id&gt;.&lt;32-byte secret&gt;</code>; only <code translate="no">sha256(secret)</code> is stored, owner-only, in <code translate="no">&lt;state&gt;/web/devices.json</code></td><td>The file never holds a usable secret; the id lets one device be listed and revoked</td></tr>
+<tr><th scope="row">Which device it is</th><td><code translate="no">kind</code> (<code translate="no">computer</code>, <code translate="no">phone</code> or <code translate="no">browser</code>) and <code translate="no">member</code>, the permanent id that a computer or the iPhone App says after it connects (WebSocket action <code translate="no">my_devices</code>), with a computer's <code translate="no">profile</code>. Written once. A browser has none</td><td>Settings → Devices and <code translate="no">openprogram web devices</code> show the entries of one id and profile as one device, and browsers under a heading of their own. The id is a statement, not a proof: it grants nothing and never ends another entry. The device's <code translate="no">key</code>, stored only after it was proved, is what the list of the owner's devices goes by. The device ends its old credential itself when it is paired again</td></tr>
 <tr><th scope="row">Authority</th><td>The same single owner as the instance token; the device id goes on the request as <code translate="no">device_id</code></td><td>A paired device can run tools as the owner anyway, so narrower scopes would not be a real boundary</td></tr>
 <tr><th scope="row">Lifetime</th><td>Valid while used; forgotten after 30 idle days; <code translate="no">last_used</code> written at most hourly</td><td>A lost phone that is never opened again stops working on its own</td></tr>
-<tr><th scope="row">Revoke</th><td><code translate="no">DELETE /api/auth/devices/{device_id}</code> or <code translate="no">openprogram web devices revoke &lt;id&gt;</code>; its open WebSockets close with <code translate="no">4401</code></td><td>Revoking takes effect on the connection the device is already holding</td></tr>
-<tr id="device-challenge"><th scope="row">Proof to a device</th><td><code translate="no">GET /api/auth/challenge?nonce=…&amp;device=&lt;id&gt;</code> returns <code translate="no">{&quot;device&quot;,&quot;proof&quot;}</code>: <code translate="no">paired</code> or <code translate="no">revoked</code>, and an HMAC-SHA256 of the nonce and that state under <code translate="no">sha256(secret)</code>. The hashes of the last 64 devices revoked or forgotten are kept for it; an unknown id gets <code translate="no">401</code></td><td>The iPhone App sends its credential only after this proof, and ends a pairing only on a proven <code translate="no">revoked</code>. On plain HTTP a device that passes everything on to the real computer still reads the credential; HTTPS prevents that</td></tr>
-<tr><th scope="row">Reachability</th><td>Unchanged: the link names an effective origin; with only loopback origins the CLI explains how to configure LAN, VPN or a proxy</td><td>Pairing proves who; it does not make an unreachable server reachable</td></tr>
+<tr><th scope="row">Revoke</th><td><code translate="no">DELETE /api/auth/devices/{device_id}</code> or <code translate="no">openprogram web devices revoke &lt;id&gt;</code>; its open WebSockets close with <code translate="no">4401</code>. What was paired with its codes ends with it, and with theirs, except devices of the owner's list. Asked at this computer for one of the owner's devices, it is removed from all of them. A paired device that asks ends the entry alone, and a paired browser may not. When it is an older entry of its own, what that let in goes on with the newer one</td><td>Revoking takes effect on the connection the device is already holding</td></tr>
+<tr id="device-challenge"><th scope="row">Proof to a device</th><td><code translate="no">GET /api/auth/challenge?nonce=…&amp;device=&lt;id&gt;</code> returns <code translate="no">{&quot;device&quot;,&quot;proof&quot;}</code>: <code translate="no">paired</code> or <code translate="no">revoked</code>, and an HMAC-SHA256 of the nonce and that state under <code translate="no">sha256(secret)</code>. The hashes of the last 64 devices revoked or forgotten are kept for it; an unknown id gets <code translate="no">401</code>. A third field <code translate="no">at</code> names the address that is asked. It goes into the HMAC, and an address that is not this computer's now is refused</td><td>The iPhone App sends its credential only after this proof, and ends a pairing only on a proven <code translate="no">revoked</code>. On plain HTTP a device that passes everything on to the real computer still reads the credential; HTTPS prevents that. With <code translate="no">at</code>, which is asked of a computer whose key is known, such a device is found out before the credential is sent</td></tr>
+<tr><th scope="row">Reachability</th><td>Unchanged: the link names an effective origin; with only loopback origins the CLI explains how to switch a way in on or enter an own address</td><td>Pairing proves who; it does not make an unreachable server reachable</td></tr>
+<tr><th scope="row">New link in a paired browser</th><td>Uses up the code; the browser keeps its entry and gets the same cookie again</td><td>The browser stays one device, and its notifications stay attached</td></tr>
 <tr><th scope="row">Spent link</th><td>A browser that is already paired and opens an old link signs in with its cookie and says nothing</td><td>Reopening a bookmarked link is not an error</td></tr>
 </tbody>
 </table>
 <p class="note">Routes: <code translate="no">GET /api/auth/devices</code>, <code translate="no">PATCH</code> and <code translate="no">DELETE /api/auth/devices/{device_id}</code>, <code translate="no">POST /api/auth/pairings</code> in <code translate="no">openprogram/interfaces/server/routes/identity/devices.py</code>; registry in <code translate="no">openprogram/interfaces/server/device_access.py</code>.</p>
+
+<h3 id="join">Joining without a code</h3>
+<p>Two computers of <a href="../integrations/remote-openprogram.html#my-devices">my devices</a> that were never paired have no secret in common. Each proves its own key instead (<code translate="no">openprogram/interfaces/server/device_doors.py</code>).</p>
+<ol class="flow">
+  <li><strong>A</strong><small><code translate="no">POST /api/auth/hello {"v","key","nonce","at"}</code>: its key, 32 random bytes, and the address it asks at</small></li>
+  <li><strong>C</strong><small>signs all of them with a nonce of its own; <code translate="no">421</code> when <code translate="no">at</code> is not one of its addresses now</small></li>
+  <li><strong>A</strong><small>sends nothing more unless the key is the one on C's card</small></li>
+  <li><strong>A</strong><small><code translate="no">POST /api/auth/join</code>: its signature, its card and the signed facts that put it in the list</small></li>
+  <li class="flow-end"><strong>C</strong><small>a device credential when A is in the list with these facts, else <code translate="no">403</code></small></li>
+</ol>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Rule</th><th scope="col">Detail</th></tr></thead>
+<tbody>
+<tr><th scope="row">What <code translate="no">hello</code> keeps</th><td>Nothing. Its nonce carries the question, an end after 60 seconds and an HMAC of both, so strangers cannot fill a store. A nonce is spent once a join with it was accepted</td></tr>
+<tr><th scope="row"><code translate="no">not_in_list</code></th><td>A stranger, or a device that was removed; the removed one gets the facts that say so. Nothing of it is kept</td></tr>
+<tr><th scope="row"><code translate="no">pair_again</code></th><td>A phone no computer of the list has seen for 30 days</td></tr>
+<tr><th scope="row">Limits</th><td>A <code translate="no">hello</code> of 1 KB, a <code translate="no">join</code> of 256 KB, four at a time. A request that came through another computer is refused</td></tr>
+<tr><th scope="row">The new entry</th><td>Is one of the owner's devices with its key. Older entries of that key end when the new credential is first used</td></tr>
+</tbody>
+</table>
 
 <details>
 <summary>Why pairing, and why this shape</summary>
@@ -214,6 +236,7 @@
 <tr><th scope="row"><code translate="no">GET</code>/<code translate="no">HEAD /docs</code>, <code translate="no">/docs/**</code></th><td>Prebuilt site only: <code translate="no">docs/_site</code> in a checkout, <code translate="no">openprogram/interfaces/server/_frontend/docs</code> in a package (the wheel must include its <code translate="no">index.html</code>). No source scan or build on a request; staleness checks run only when a source worker registers routes.</td></tr>
 <tr><th scope="row"><code translate="no">POST /api/auth/bootstrap</code></th><td>Its own body-token check</td></tr>
 <tr><th scope="row"><code translate="no">POST /api/auth/pair</code></th><td>A single-use pairing code in the body</td></tr>
+<tr><th scope="row"><code translate="no">POST /api/auth/hello</code>, <code translate="no">/api/auth/join</code></th><td>The key of a device of the owner's list, <a href="#join">above</a></td></tr>
 <tr><th scope="row"><code translate="no">GET /api/auth/challenge</code></th><td>Listener proof, below; grants nothing</td></tr>
 <tr><th scope="row"><code translate="no">GET /healthz</code></th><td>Only <code translate="no">{"status":"ok"}</code>; details are behind authentication at <code translate="no">/api/diagnostics</code></td></tr>
 <tr><th scope="row"><code translate="no">POST /hooks/&lt;id&gt;</code></th><td>Scheduler webhook, guarded by the task's own key</td></tr>
@@ -266,7 +289,7 @@
 <details>
 <summary>How origins are computed</summary>
 <ul>
-<li><code translate="no">web.host</code> and <code translate="no">web.allowed_origins</code> come from the active profile's <code translate="no">&lt;state-dir&gt;/config.json</code>. <code translate="no">web.host</code> defaults to <code translate="no">127.0.0.1</code> and is needed only for direct LAN or VPN access.</li>
+<li><code translate="no">web.host</code> and <code translate="no">web.allowed_origins</code> come from the active profile's <code translate="no">&lt;state-dir&gt;/config.json</code>. <code translate="no">web.host</code> defaults to <code translate="no">127.0.0.1</code> and is needed only for direct LAN or VPN access. A changed <code translate="no">web.allowed_origins</code> applies to the running server, at once from Settings → Devices → Own address and within a minute from the command line; <code translate="no">web.host</code> applies at the next start.</li>
 <li>An entry is only <code translate="no">scheme://host[:port]</code>, <code translate="no">http</code> or <code translate="no">https</code>. Invalid: wildcards, paths, queries, fragments, user information, opaque origins, malformed IPv6, unspecified and multicast literals (so <code translate="no">0.0.0.0</code> and <code translate="no">::</code>).</li>
 <li>DNS names are IDNA- and case-normalized, IPv6 is bracketed, default ports are removed.</li>
 <li><code translate="no">effective_origins</code> = configured origins + on a loopback listener, <code translate="no">http://localhost:&lt;port&gt;</code> and the literal actually bound. A non-loopback listener gets no implicit origin. A request's <code translate="no">Host</code> is never promoted into the set.</li>

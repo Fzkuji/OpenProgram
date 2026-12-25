@@ -49,7 +49,7 @@ import { formatMessageTime } from "@/lib/chat/transcript/message-time";
 import { turnUserMessageId } from "@/lib/chat/transcript/chapter";
 import { setTurnChapter } from "@/lib/chat/transcript/chapter-pin";
 import { BookPlus, GitFork, Share, Square, Volume2 } from "lucide-react";
-import { toggleReading, useReadAloud } from "@/lib/voice/read-aloud";
+import { toggleReading, useReadAloud } from "@/lib/voice/on-demand";
 import {
   BookmarkIcon,
   CheckIcon,
@@ -60,7 +60,7 @@ import {
 } from "@/components/animated-icons";
 import { useSimpleView } from "@/lib/interface-view/store";
 import { openReplyNote } from "@/lib/knowledge/note-from-reply";
-import { openShareDialog } from "@/lib/share/shared-links";
+import { openShareDialog } from "@/lib/share/share-dialog-state";
 import { isLive } from "@/lib/chat/transcript/model/row-status";
 import { useRowSessionId } from "../list/transcript-view-scope";
 import { errorDetailText } from "@/lib/net/error-text";
@@ -427,7 +427,7 @@ export function MessageActions({
       aria-hidden={ariaHidden || undefined}
     >
       {hideTimestamp ? null : <MessageTimestamp timestamp={msg.timestamp} />}
-      {hideTimestamp || msg.role !== "assistant" ? null : <MessageModel modelRef={msg.modelRef} autoChoice={msg.autoChoice} status={msg.status} />}
+      {hideTimestamp || msg.role !== "assistant" || !msg.modelRef ? null : <MessageModel modelRef={msg.modelRef} autoChoice={msg.autoChoice} status={msg.status} />}
       <ActionButton
         icon={copied ? SVG.check : SVG.copy}
         title={tr("Copy", "复制")}

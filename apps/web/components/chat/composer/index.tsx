@@ -27,7 +27,7 @@ import { useTouchPhone } from "@/lib/layout/phone";
 import { PendingDecisionPanels } from "../messages/runtime/decision-output";
 import { QueuedMessages } from "../messages/editing/queued-messages";
 
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useCompactControlsRow } from "./controls/use-compact-controls-row";
 import { createPortal } from "react-dom";
 
@@ -78,8 +78,6 @@ import { useSessionAgentSettings, useSessionComposerSettled } from "./state/use-
 import { useToolsToggles } from "./controls/toggles/use-tools-toggles";
 import { useModelAvailability } from "./controls/toggles/use-model-availability";
 import { harnessOf, isHarnessProvider } from "@/lib/models/harnesses";
-import { HarnessSignInNotice } from "./harness-sign-in/harness-sign-in";
-import { FolderTrustNotice } from "@/components/folder-trust/folder-trust-notice";
 import { useUnattendedMode } from "./controls/toggles/use-unattended-mode";
 import { useSandboxToggle } from "./controls/toggles/use-sandbox-toggle";
 import { ControlsCluster } from "./controls/controls-cluster";
@@ -91,33 +89,27 @@ import { useHistoryRecall } from "./input/use-history-recall";
 import { useChatSubmit } from "./submit/use-chat-submit";
 import { useLiveControlSubmit } from "./submit/use-live-control-submit";
 import { useQuickPrompts } from "./submit/use-quick-prompts";
-import { LinkNotice } from "./state/link-notice";
 import "./submit/send-chat-message";
 import { useComposerKeyDown } from "./input/use-composer-keydown";
 import { useNextPrompt } from "./input/use-next-prompt";
 import { useComposerInputEffects } from "./input/use-composer-input-effects";
 import { EnvironmentRow } from "./environment-row/environment-row";
 import { PrivateChip } from "./environment-row/chips/private-chip";
-import { CommandsChip } from "./environment-row/chips/commands-chip";
+import { FolderChips } from "./environment-row/folder-chips";
 import { ScopedDropOverlay } from "./attach/scoped-drop-overlay";
 import { ComposerBody } from "./modes/composer-body";
 import { useVoiceInput } from "./voice/use-voice-input";
 import { MicButton, VoiceStrip } from "./voice/voice-controls";
-import {
-  useConversationComposer, useTalking, useVoiceConversationShortcut, VoiceConversationButton, VoiceConversationCard,
-} from "./voice/voice-conversation";
+import { useTalking, VoiceConversationButton } from "./voice/voice-conversation-button";
 import { toggleVoiceConversation } from "./voice/toggle-voice";
-import { stopSpeaking } from "@/lib/voice/conversation";
-import { useReadAloud } from "@/lib/voice/read-aloud";
-import { SideQuestionButton, SideQuestionPanel, useSideQuestionsAsked, useSideQuestionShortcut } from "./side-question/side-question";
-import { CompareSetupCard, useCompareShortcut } from "../compare/compare-setup";
-import { ResearchBar } from "@/components/research/research-bar";
+import { stopSpeaking, useReadAloud } from "@/lib/voice/on-demand";
+import { SideQuestionButton, useSideQuestionsAsked } from "./side-question/side-question";
+import { ComposerCards } from "./composer-cards";
+import { ChatShortcuts } from "./chat-shortcuts";
+import { shellPart } from "@/components/shell-part";
 import { asResearch } from "@/lib/research/command";
-import { LiveControlDecision } from "./live-control/live-control-decision";
-import { LiveControlStrip } from "./live-control/live-control-strip";
 import { useLiveControlStore } from "@/lib/live-control/live-control-store";
 import styles from "./composer.module.css";
-import { RecordDialog } from "../recording/record-dialog";
 import { RecordingTile } from "../recording/recording-card";
 import { discardRecording } from "../recording/discard-recording";
 import { composerKey, listenForRecordingResults, useRecordingStore } from "@/lib/recording/recording-store";
@@ -126,6 +118,11 @@ import { recordingEnabled } from "@/lib/recording/recording-application";
 import { refreshApplications, useApplicationList } from "@/lib/net/application-list";
 import { buttonVariants } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
+
+const LiveControlDecision = shellPart(() => import("./live-control/live-control-decision").then((m) => m.LiveControlDecision));
+const LiveControlStrip = shellPart(() => import("./live-control/live-control-strip").then((m) => m.LiveControlStrip));
+const RecordDialog = shellPart(() => import("../recording/record-dialog").then((m) => m.RecordDialog));
+const VoiceConversation = shellPart(() => import("./voice/voice-conversation").then((m) => m.VoiceConversation));
 
 /* Single shared WebSocket, owned by `lib/net/ws/use-ws.ts` and reached
    through `lib/net/ws/socket`'s `getSocket()`. When the WS layer is
@@ -505,11 +502,8 @@ export function Composer({ sessionId: boundSessionId, placeholder }: {
     outsideHarness,
   });
 
-  // Asked beside the turn. The button is there while one runs; the shortcut
-  // belongs to the conversation in front.
-  useSideQuestionShortcut(currentSessionId, currentSessionId === focusedSessionId);
+  // Asked beside the turn: the button is there while one runs.
   const sideQuestionsAsked = useSideQuestionsAsked(currentSessionId);
-  useCompareShortcut(draftOwner, draftOwner === (focusedChatKey ?? focusedSessionId));
 
   /* ---- Submit -------------------------------------------------------- */
 
@@ -553,6 +547,10 @@ export function Composer({ sessionId: boundSessionId, placeholder }: {
   // recording, waits for the final phrase to land, and submits in one step.
   // While the session is in the floating bar, this composer writes to its chat as ever.
   const liveControlActive = useLiveControlStore((s) => s.active && !s.floatingRemote);
+  // Its card and its bar stay mounted once it was used, to go as they came.
+  const liveControlOn = useLiveControlStore((s) => s.active);
+  const [liveControlUsed, setLiveControlUsed] = useState(false);
+  if (liveControlOn && !liveControlUsed) setLiveControlUsed(true);
   const liveControlPaused = useLiveControlStore((s) => s.snapshot?.state === "paused");
   const liveControlMicOn = useLiveControlStore((s) => s.micOn);
   const liveControlLevels = useLiveControlStore((s) => s.levels);
@@ -590,8 +588,9 @@ export function Composer({ sessionId: boundSessionId, placeholder }: {
     void submitDraft(ready.mode);
   }, [voice.sendReady, fnFormActive, draftOwner, input, submitDraft]);
 
-  useConversationComposer({ chat: draftOwner, talking, blocked: liveControlActive, submit: submitDraft, stop });
-  useVoiceConversationShortcut(draftOwner, draftOwner === (focusedChatKey ?? focusedSessionId), !fnFormActive);
+  const sendLatest = useRef(submitDraft);
+  useLayoutEffect(() => { sendLatest.current = submitDraft; });
+  const sendCommand = useCallback((command: string) => { void sendLatest.current("steer", { text: command }); }, []);
   useQuickPrompts({ activeChatKey, owner: draftOwner, blocked: fnFormActive, submit: submitDraft, textareaRef });
 
   // The + menu's Research puts the command before what is typed: the draft is the question.
@@ -803,11 +802,11 @@ export function Composer({ sessionId: boundSessionId, placeholder }: {
           )
         : null}
       <div className={styles.decisionColumn}>
-        <LiveControlDecision />
+        {liveControlUsed ? <LiveControlDecision /> : null}
         <PendingDecisionPanels sessionId={activeChatKey ?? currentSessionId} />
       </div>
       {touchPhone && !newChat ? (
-        <div className="mb-[4px] flex gap-[6px] empty:hidden"><PrivateChip /><CommandsChip quiet /></div>
+        <div className="mb-[4px] flex gap-[6px] empty:hidden"><PrivateChip /><FolderChips quiet /></div>
       ) : (
         <TuckRow store={tuck.store} enabled={tuck.enabled} side="above">
           <EnvironmentRow sessionId={currentSessionId} />
@@ -815,13 +814,16 @@ export function Composer({ sessionId: boundSessionId, placeholder }: {
       )}
       {/* Messages typed during the run dock directly above the input box. */}
       <QueuedMessages key={activeChatKey ?? currentSessionId ?? "new"} sessionId={activeChatKey ?? currentSessionId} />
-      <SideQuestionPanel sessionId={currentSessionId} />
-      {fnFormActive ? null : <CompareSetupCard chat={draftOwner} message={input} pictures={pendingImages.length} files={pendingDocs.length} />}
-      <ResearchBar sessionId={activeChatKey ?? currentSessionId} onCommand={(command) => { void submitDraft("steer", { text: command }); }} />
-      <HarnessSignInNotice />
-      <FolderTrustNotice />
-      <LinkNotice chat={draftOwner} />
-      {talking ? <VoiceConversationCard /> : null}
+      <ComposerCards
+        sessionId={currentSessionId}
+        chat={draftOwner}
+        comparing={!fnFormActive}
+        pictures={pendingImages.length}
+        files={pendingDocs.length}
+        onCommand={sendCommand}
+      />
+      <ChatShortcuts sessionId={currentSessionId} chat={draftOwner} bound={bound !== null} talks={!fnFormActive} />
+      {talking ? <VoiceConversation chat={draftOwner} blocked={liveControlActive} submit={submitDraft} stop={stop} /> : null}
       {/* composerStack wraps {slashClip, inputWrapper} so the slash
           menu's vertical anchor is the wrapper's top edge — not a
           magic-number offset from the inputArea bottom. composerStack
@@ -860,7 +862,7 @@ export function Composer({ sessionId: boundSessionId, placeholder }: {
         // the mic's place (styles/base/phone-app.css).
         data-sendable={showStop || !sendDisabled ? "" : undefined}
       >
-        <LiveControlStrip />
+        {liveControlUsed ? <LiveControlStrip /> : null}
         {pendingRecording ? (
           <RecordingTile
             info={pendingRecording}

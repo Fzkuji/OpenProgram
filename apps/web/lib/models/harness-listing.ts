@@ -37,20 +37,20 @@ function refused(reply: Listing): void {
 
 /** The harnesses on the machine `sessionId` runs on (this computer without one).
  *  `projectId` names the project when its folder is on a WSL distribution or an
- *  SSH host: a new chat has no session that says so. */
-export async function listHarnesses(sessionId: string | null, projectId?: string): Promise<Harness[]> {
+ *  SSH host: a new chat has no session that says so. `only` reads that one alone:
+ *  the reading starts the agent, and a chat that runs in one needs no other. */
+export async function listHarnesses(sessionId: string | null, projectId?: string, only?: string): Promise<Harness[]> {
   if (sessionId) await messagesFirst(sessionId);
   const reply = await wsRequest<Listing>(
-    "list_harnesses", chatOf(sessionId, projectId), "harnesses_list",
+    "list_harnesses", { ...chatOf(sessionId, projectId), ...(only ? { harness: only } : {}) }, "harnesses_list",
     // Reading Codex starts its app-server once: allow it the seconds that take,
     // and each reading of another machine a connection.
     { requestId: true }, projectId ? 90_000 : 30_000,
   );
   if (reply) refused(reply);
   if (reply?.harnesses) return listed(reply.harnesses);
-  const read = await jsonFetch<Listing>(
-    `/api/harnesses${projectId ? `?project_id=${encodeURIComponent(projectId)}` : ""}`,
-  );
+  const query = new URLSearchParams({ ...(projectId ? { project_id: projectId } : {}), ...(only ? { harness: only } : {}) });
+  const read = await jsonFetch<Listing>(`/api/harnesses${query.size ? `?${query}` : ""}`);
   refused(read);
   return listed(read.harnesses ?? []);
 }

@@ -261,6 +261,13 @@ def _is_active(worktree: Any) -> bool:
     return worktree is not None and worktree.status == WorktreeStatus.ACTIVE
 
 
+def _what_became_of(worktree: Any) -> dict[str, Any]:
+    """The worktree's end for the task: what Git ignores in it was not merged, and the task says where it is."""
+    return {"worktree_status": worktree.status.value,
+            **({"results": worktree.results, "results_at": worktree.results_at,
+                "results_in_trash": worktree.results_in_trash} if worktree.results else {})}
+
+
 def changes_of(item: WorkItem) -> dict[str, Any] | None:
     """What the task's worktree holds against the commit it started from."""
     from openprogram.state.worktree.manager import get_manager
@@ -270,7 +277,7 @@ def changes_of(item: WorkItem) -> dict[str, Any] | None:
         return None
     if not _is_active(worktree):
         # Merged, removed or kept since: what was counted last stays, with what became of it.
-        return {**(tasks.run_of(item).get("changes") or {}), "worktree_status": worktree.status.value}
+        return {**(tasks.run_of(item).get("changes") or {}), **_what_became_of(worktree)}
     summary = get_manager().summarize(worktree)
     if not summary["exists"]:
         # Its folder was deleted by hand; what was counted last says more than nothing.
@@ -285,10 +292,19 @@ def changes_of(item: WorkItem) -> dict[str, Any] | None:
 
 def task_text(board: ProjectWorkBoard, item: WorkItem, worktree: Any | None = None, *, feedback: str = "",
               inside: str = "") -> str:
-    """What the agent that works on a task is told."""
-    lines = [f"Work on this task from the project's board: {item.title}"]
-    if item.description:
-        lines += ["", item.description]
+    """What the agent that works on a task is told, in one text."""
+    return f"{task_message(item)}\n\n{task_note(board, item, worktree, feedback=feedback, inside=inside)}"
+
+
+def task_message(item: WorkItem, feedback: str = "") -> str:
+    """The message a task's conversation opens with: only words of whoever wrote the task and its note."""
+    return "\n\n".join(part for part in (item.title, item.description, feedback) if part)
+
+
+def task_note(board: ProjectWorkBoard, item: WorkItem, worktree: Any | None = None, *, feedback: str = "",
+              inside: str = "") -> str:
+    """What goes beside that message: where the task belongs and how it is worked on."""
+    lines = ["This message is a task from the project's board."]
     parent = board.get_item(item.parent_id) if item.parent_id else None
     if parent is not None:
         lines += ["", f"It is a part of a larger task: {parent.title}"]
@@ -368,14 +384,16 @@ def _new_conversation(project: Any, title: str, agent: str) -> tuple[str, str, s
     return session_id, agent_id, name
 
 
-def _begin_turn(project_id: str, board: ProjectWorkBoard, session_id: str, agent_id: str, text: str) -> str:
-    """Start a turn of the board in a conversation; its execution id."""
+def _begin_turn(project_id: str, board: ProjectWorkBoard, session_id: str, agent_id: str, text: str,
+                note: str | None = None) -> str:
+    """Start a turn of the board in a conversation; its execution id. ``note`` goes to the agent beside the text and
+    is not shown as part of it."""
     from openprogram.runtime.conversation.turn_admission.owner_turn import start_owner_turn
     from openprogram.runtime.execution.branch_holder import BranchTaken
 
     try:
         execution_id = start_owner_turn(session_id, agent_id, text, name="project-board",
-                                        automation=AUTOMATION)
+                                        automation=AUTOMATION, application_note=note)
     except BranchTaken as exc:
         raise BoardError("busy", "Its conversation is answering now; wait for the reply or stop it first.",
                          "它的对话正在回复。请等待回复结束，或先停止它。") from exc
@@ -499,7 +517,7 @@ def _open(project: Any, board: ProjectWorkBoard, item: WorkItem, *, feedback: st
             except WorktreeError as exc:
                 raise BoardError("worktree", f"No git worktree could be made for it: {exc}. It can also work in the "
                                              "project folder itself (Edit).",
-                                 f"无法为它创建 git 工作树：{exc}。也可以让它直接在项目文件夹中工作（编辑）。") from exc
+                                 f"无法为它创建 git worktree：{exc}。也可以让它直接在项目文件夹中工作（编辑）。") from exc
             from openprogram.host.project_commands import folder_in_worktree, prepare_new
             from openprogram.runtime.execution.run_control import as_conversation
 
@@ -509,10 +527,10 @@ def _open(project: Any, board: ProjectWorkBoard, item: WorkItem, *, feedback: st
         if worktree is not None:
             run["worktree_id"] = worktree.id
             inside = _folder_in(worktree.source_repo, project)
-        text = task_text(board, item, worktree, feedback=feedback, inside=inside)
+        note = task_note(board, item, worktree, feedback=feedback, inside=inside)
         if item_id in _stop_asked:
             raise BoardError("stopped", "")
-        execution_id = _begin_turn(project.id, board, session_id, agent_id, text)
+        execution_id = _begin_turn(project.id, board, session_id, agent_id, task_message(item, feedback), note)
     except Exception as exc:  # noqa: BLE001 - said on the task, where it can be started again
         if not isinstance(exc, BoardError):
             _log.warning("board task %s not started", item_id, exc_info=True)
@@ -929,17 +947,17 @@ def accept(project_id: str, item_id: str, *, merge: bool = True, by_agent: bool 
         run, manager = tasks.run_of(item), get_manager()
         worktree = manager.reopen_interrupted_merge(str(run["worktree_id"])) if run.get("worktree_id") else None
         if worktree is not None and not is_terminal(worktree.status) and not _is_active(worktree):
-            raise BoardError("running", "Its worktree is being merged now; wait a moment.", "它的工作树正在合并，请稍候。")
+            raise BoardError("running", "Its worktree is being merged now; wait a moment.", "它的 worktree 正在合并，请稍候。")
         if worktree is not None and not _is_active(worktree):
             # Merged, kept or discarded in the conversation or on the Worktrees page.
-            run["changes"] = {**(run.get("changes") or {}), "worktree_status": worktree.status.value}
+            run["changes"] = {**(run.get("changes") or {}), **_what_became_of(worktree)}
         elif worktree is not None:
             changes = changes_of(item) or {}
             has_work = manager.holds_work(worktree)
             if has_work and merge and not by_agent and not os.path.isdir(worktree.worktree_path):
                 raise BoardError("merge_failed", f"The folder of its worktree is gone. What was committed is on the branch "
                                  f"{worktree.branch_name}; accept the task without merging to keep that branch.",
-                                 f"它的工作树文件夹已不存在。已提交的内容在分支 {worktree.branch_name} 上；选择“验收但不合并”可保留该分支。")
+                                 f"它的 worktree 文件夹已不存在。已提交的内容在分支 {worktree.branch_name} 上；选择“验收但不合并”可保留该分支。")
             if by_agent and has_work:
                 raise BoardError("not_merged", f"Merge its worktree {worktree.id} first (worktree_merge), then accept it.")
             try:
@@ -956,7 +974,7 @@ def accept(project_id: str, item_id: str, *, merge: bool = True, by_agent: bool 
                 said = (detail if known and detail else str(exc)).strip()[:1500]
                 raise BoardError("merge_conflict" if code == "merge_conflict" else "merge_failed", said,
                                  "" if code == "merge_conflict" else f"未合并，任务仍待验收。Git 的说明：{said}") from exc
-            run["changes"] = {**changes, "worktree_status": worktree.status.value}
+            run["changes"] = {**changes, **_what_became_of(worktree)}
         run["cost_usd"] = round(run_cost(item), 6)
         board.edit_item(item.item_id, metadata={"run": run})
         board.transition(item.item_id, "done", note="accepted by the coordinator" if by_agent else "accepted")

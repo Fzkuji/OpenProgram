@@ -19,9 +19,9 @@
 <thead class="sr"><tr><th scope="col">设置</th><th scope="col">含义</th></tr></thead>
 <tbody>
 <tr><th scope="row">标题、说明</th><td>交给 Agent 的内容。请写明如何检查结果</td></tr>
-<tr><th scope="row">Agent</th><td>一个<a href="agents.zh.html">Agent</a>，或已安装的外部 Agent，例如 Codex 或 Claude Code。默认：你的默认 Agent</td></tr>
+<tr><th scope="row">Agent</th><td>一个<a href="agents.zh.html"> Agent</a>，或已安装的外部 Agent，例如 Codex 或 Claude Code。默认：你的默认 Agent</td></tr>
 <tr><th scope="row">等待的任务</th><td>必须先验收的任务。Agent 会得到它们的结果。任务之间不能循环等待</td></tr>
-<tr><th scope="row">工作树</th><td>在 Git 项目中，任务在独立的 Git 工作树中工作，任务之间以及与你的文件夹互不影响。关闭后在项目文件夹中工作。没有 Git、还没有提交，或位于其他计算机上的项目始终使用项目文件夹</td></tr>
+<tr><th scope="row">Git worktree</th><td>在 Git 项目中，任务在独立的 Git worktree 中工作，任务之间以及与你的文件夹互不影响。关闭后在项目文件夹中工作。没有 Git、还没有提交，或位于其他计算机上的项目始终使用项目文件夹</td></tr>
 </tbody>
 </table>
 <ul>
@@ -40,12 +40,12 @@
 <table class="grid">
 <thead><tr><th scope="col">选择</th><th scope="col">效果</th></tr></thead>
 <tbody>
-<tr><th scope="row">验收并合并</th><td>提交工作树中的内容，并把它的分支合并到项目当前检出的分支。等待该任务的任务可以开始</td></tr>
+<tr><th scope="row">验收并合并</th><td>提交worktree中的内容，并把它的分支合并到项目当前检出的分支。等待该任务的任务可以开始。Git 忽略的文件（例如实验结果）不会合并：它们移到<a href="permissions.zh.html#deleted-files">回收站</a>，任务中会列出它们</td></tr>
 <tr><th scope="row">验收但不合并</th><td>任务完成，改动保留在它的分支上</td></tr>
-<tr><th scope="row">退回</th><td>你的说明在同一对话、同一工作树中继续</td></tr>
+<tr><th scope="row">退回</th><td>你的说明在同一对话、同一 worktree 中继续</td></tr>
 </tbody>
 </table>
-<p class="note">改动与项目冲突时不会合并任何内容，项目保持原样。看板会提供让该任务的 Agent 解决冲突的选项。如果你自己已开始一次合并，需要先完成或中止它。已完成的任务及其工作树会一直等待你处理，没有时限。</p>
+<p class="note">改动与项目冲突时不会合并任何内容，项目保持原样。看板会提供让该任务的 Agent 解决冲突的选项。如果你自己已开始一次合并，需要先完成或中止它。已完成的任务及其 worktree 会一直等待你处理，没有时限。</p>
 
 <h2 id="states">工作中止时</h2>
 <table class="stack fixed">
@@ -72,7 +72,7 @@
 <tr><th scope="row">同时运行的任务数<br><code translate="no">--parallel</code></th><td>3</td><td>1 到 20；更多任务会排队</td></tr>
 <tr><th scope="row">费用上限<br><code translate="no">--budget</code></th><td>无</td><td>看板全部运行的总额，包括协调 Agent。达到后不再启动任务，运行中的任务在下一次模型请求前结束</td></tr>
 <tr><th scope="row">自动启动可以开始的任务<br><code translate="no">--auto-start</code></th><td>关闭</td><td>包括 Agent 添加的任务。你重新打开或移出队列的任务会等待你启动</td></tr>
-<tr><th scope="row">由协调 Agent验收结果<br><code translate="no">--agent-accepts</code></th><td>关闭</td><td>它自行合并并验收合格的结果</td></tr>
+<tr><th scope="row">由协调 Agent 验收结果<br><code translate="no">--agent-accepts</code></th><td>关闭</td><td>它自行合并并验收合格的结果</td></tr>
 </tbody>
 </table>
 <p class="note">费用只计算价格已知的请求。外部 Agent 在一轮结束时才报告用量，因此可能超出上限一次；不按请求计价的订阅计为零。</p>

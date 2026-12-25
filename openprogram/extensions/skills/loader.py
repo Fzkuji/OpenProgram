@@ -50,8 +50,7 @@ from openprogram.host._platform.filesystem import (
 )
 from openprogram.host._platform.locking import advisory_lock
 from openprogram.state.files import frontmatter as _h
-from openprogram.state.files.text_encoding import read_text, text_or_none
-from openprogram.state.safeguards.project_files import text_sha256
+from openprogram.state.files.text_encoding import read_text, text_or_none, text_sha256
 
 _log = logging.getLogger(__name__)
 

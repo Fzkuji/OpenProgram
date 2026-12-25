@@ -25,7 +25,7 @@ interface Move {
   message?: string | null; message_zh?: string | null; new_session_id?: string; archived?: boolean; files_changed?: boolean; used_again?: boolean;
   project?: { folder?: string; ignored?: { kept?: string[] } } | null;
 }
-interface State { computers: Computer[]; runs: Run[]; moves: Move[] }
+interface State { computers: Computer[]; not_asked?: { id: string; name: string }[]; runs: Run[]; moves: Move[] }
 interface Row {
   id: string; kind: string; label: string; label_zh?: string; action: 'send' | 'fetch' | 'choose' | 'stay'; here: string; there: string;
   on_here: boolean; on_there: boolean; secrets: string[]; reason?: string; reason_text?: string; reason_text_zh?: string;
@@ -48,6 +48,7 @@ const said = (from: { message?: string | null; message_zh?: string | null } | nu
 function noticeText(notice: string, name: string): string {
   const [what, kind = ''] = notice.split(':');
   if (what === 'keys_off') return tr(`keys not allowed on ${name}`, `${name} 未允许复制密钥`);
+  if (what === 'not_mine_there') return tr(`this computer is not among your devices on ${name}, so no keys`, `在 ${name} 上，这台电脑不在你的设备中，因此不含密钥`);
   if (what === 'unreadable_here') return tr(`${kindText(kind)}: damaged file here, left alone`, `${kindText(kind)}：这台电脑上的文件已损坏，不改动`);
   if (what === 'unreadable_there') return tr(`${kindText(kind)}: damaged file on ${name}, left alone`, `${kindText(kind)}：${name} 上的文件已损坏，不改动`);
   return tr('no encryption, so no keys', '未加密，因此不含密钥');
@@ -95,9 +96,15 @@ export function ComputersPanel({ client, sessionId, say, close, moving = false }
     return error && !loading ? <PanelNote title={title} tone="error" lines={[error]} onClose={close} onRetry={reload} /> : <Loading title={title} onClose={close} />;
   }
   const { computers } = data;
+  if (!computers.length && data.not_asked?.length) {
+    const names = data.not_asked.map((one) => one.name).join(', ');
+    return <PanelNote title={title} onClose={close}
+      lines={[tr(`Is this yours: ${names}? Answer that in the web page: Settings > Devices. If nothing is asked there, pair again.`,
+        `${names} 是你的吗？请在网页中回答：设置 > 设备。如果那里没有提问，请重新配对。`)]} />;
+  }
   if (!computers.length) {
     return <PanelNote title={title} onClose={close}
-      lines={[tr('No other computer is paired. Pair one in the web page: Settings > Devices > Add device.', '还没有配对其他电脑。请在网页中配对：设置 > 设备 > 添加设备。')]} />;
+      lines={[tr('No other computer of yours is paired. Pair one in the web page: Settings > Devices > Add device.', '还没有配对你的其他电脑。请在网页中配对：设置 > 设备 > 添加设备。')]} />;
   }
   if (returning) {
     const from = computers.find((one) => one.id === returning.machine_id);
@@ -240,7 +247,7 @@ function CompareView({ computer, back, say, close }: { computer: Computer; back:
 export function choiceText(choice: ProjectChoice, name: string): { label: string; description: string } {
   return {
     forward: { label: tr(`Into the project ${choice.name}`, `放入项目 ${choice.name}`), description: tr(`${choice.path}, which has no changes of its own`, `${choice.path}，没有自己的改动`) },
-    worktree: { label: tr(`In a worktree beside ${choice.name}`, `放在 ${choice.name} 旁的工作树中`), description: tr('the files there stay as they are', '那里的文件保持不变') },
+    worktree: { label: tr(`In a worktree beside ${choice.name}`, `放在 ${choice.name} 旁的 worktree 中`), description: tr('the files there stay as they are', '那里的文件保持不变') },
     new: { label: tr('In a new folder', '放入新文件夹'), description: tr(`${choice.path} on ${name}`, `${name} 上的 ${choice.path}`) },
     none: { label: tr('Only the conversation', '仅移动对话'), description: tr("the project's files stay", '项目文件留在原处') },
   }[choice.how];

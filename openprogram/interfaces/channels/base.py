@@ -774,7 +774,7 @@ class Channel(abc.ABC):
         if verb == "/memory":
             if not in_room:
                 return tr("A direct chat uses the agent's own Memory settings; there is nothing to set.",
-                          "私聊沿用 agent 自己的记忆设置，不需要设置。")
+                          "私聊沿用 Agent 自己的记忆设置，不需要设置。")
             return self._memory_command(ch_msg.chat_id, arg)
         if not in_room:
             return tr("In a direct chat I answer every message; there is nothing to set.",
@@ -798,7 +798,7 @@ class Channel(abc.ABC):
     def _memory_command(self, chat_id: str, arg: str) -> str:
         """/memory on|read|off — 这个群的轮次能否读写主人的记忆."""
         from openprogram.interfaces.channels.inbound import _room
-        labels = {"on": tr("read and written as the agent's settings say", "按 agent 的记忆设置读写"),
+        labels = {"on": tr("read and written as the agent's settings say", "按 Agent 的记忆设置读写"),
                   "read": tr("read, never written", "只读记忆，不写入"),
                   "off": tr("neither read nor written", "不读也不写记忆")}
         usage = tr("/memory on, /memory read or /memory off", "/memory on、/memory read 或 /memory off")

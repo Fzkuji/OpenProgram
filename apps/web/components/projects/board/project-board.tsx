@@ -24,6 +24,7 @@ import {
   BOARD_COLUMNS, boardAction, columnTitle, matchesBoardSearch, moneyText, moveTarget, projectBoardKey, readBoard, refusalText,
   type Board, type BoardTask, type TaskAction,
 } from "@/lib/projects/project-board";
+import { resultsText } from "@/lib/worktrees/worktree-model";
 import { BoardCard } from "./board-card";
 import { LimitsDialog, PlanDialog, TaskDialog, TextDialog } from "./board-dialogs";
 import { TaskDetails } from "./task-details";
@@ -99,6 +100,14 @@ export function ProjectBoard({ projectId, query = "" }: { projectId: string; que
           });
         }
         return;
+      case "accept": {
+        if (!await change(task, action)) return;
+        // Read again by now, with what of the worktree is not in the project.
+        const accepted = client.getQueryData<Board>(projectBoardKey(projectId))?.items.find((one) => one.id === task.id);
+        const results = resultsText(accepted?.changes ?? {}, text);
+        if (results) showToast(results, { tone: "warn", duration: 12000 });
+        return;
+      }
       default: await change(task, action);
     }
   };

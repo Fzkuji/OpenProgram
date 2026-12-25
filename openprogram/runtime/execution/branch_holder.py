@@ -374,7 +374,7 @@ class BranchTaken(RuntimeError):
 
     def __init__(self, session_id: str, holder: Holder | None = None) -> None:
         self.holder = holder
-        #: What ``host.language.said`` shows a Chinese reader.
+        #: What ``host._platform.language.said`` shows a Chinese reader.
         self.zh = f"对话 {session_id} 的分支正由{holder or '其他工作'}占用；请等它结束，或先停止它"
         super().__init__(f"{holder or 'other work'} has the branch in session {session_id}; "
                          "wait for it to end or stop it first")

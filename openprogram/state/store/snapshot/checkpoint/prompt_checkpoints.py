@@ -269,7 +269,11 @@ class PromptCheckpoints:
             if path_key in files:
                 others = [row for row in rows if row is not owner]
                 if not (bound and written_since and written_since(owner, others, files[path_key])):
-                    return
+                    listed = files[path_key]
+                    if listed.get("kind") != "mesh_file" or "mode" in listed or "mode" not in entry:
+                        return
+                    # Edited first and deleted now: its access rights are asked only before it goes.
+                    entry = {**listed, "mode": entry["mode"]}
             files[path_key] = dict(entry)
             manifest.save(self._path(str(owner["user_msg_id"])), owner)
 

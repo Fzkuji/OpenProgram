@@ -174,13 +174,14 @@ def register(app):
             return auth_err
         from openprogram.state.settings import get_settings
         # A page reads only its own rows: Memory, the editor rows the prompt
-        # inputs follow (``editor.vim_mode``), or the view every window draws.
+        # inputs follow (``editor.vim_mode``), or what every window draws by,
+        # which holds the editor rows too: a window that opens asks once.
         if scope == "interface":
             from .interface_view import view_offered
             # The question is the owner's: nobody else could store the answer.
             _, not_owner = require_owner_route(request, "system:reload")
             return JSONResponse(content={
-                "settings": get_settings(key_prefix="interface."), "offer": not_owner is None and view_offered(),
+                "settings": [*get_settings(key_prefix="interface."), *get_settings(key_prefix="editor.")], "offer": not_owner is None and view_offered(),
             })
         prefix = {"memory": "memory.", "editor": "editor."}.get(scope)
         return JSONResponse(content={

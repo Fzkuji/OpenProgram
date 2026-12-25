@@ -878,7 +878,8 @@ def targeted_pytest_verifier(
         return VerificationReport(passed=True, checker="pytest", elapsed_ms=(time.monotonic() - started) * 1000)
     run_cmd = runner or _run_checker
     # UTF-8 mode, as the shell tool gives Python: the report is read as UTF-8.
-    cmd = [sys.executable, "-X", "utf8", "-m", "pytest", "-q", "--tb=short", "--", *existing]
+    # No summary of warnings: it comes after the failures and would take their place in the end that is kept.
+    cmd = [sys.executable, "-X", "utf8", "-m", "pytest", "-q", "--tb=short", "--disable-warnings", "--", *existing]
     try:
         proc = run_cmd(
             cmd,

@@ -13,12 +13,15 @@ import pytest
 
 from tests.support.thread_scope import fake_threads_started_by
 from tests.support.claims import give_back, have, owners
+from tests.support.owner_client import OWNER_SCOPE
 
 # The module whose run thread these tests replace.
 TURN_LAUNCH_MODULE = "openprogram.runtime.conversation.turn_admission.start_turn"
 
 
 class _FakeWS:
+    scope = OWNER_SCOPE
+
     def __init__(self) -> None:
         self.sent: list[dict] = []
 
@@ -401,6 +404,8 @@ def test_handle_chat_starts_turn_when_ack_socket_is_gone(monkeypatch, tmp_path):
     fake_threads_started_by(monkeypatch, TURN_LAUNCH_MODULE, _Thread)
 
     class _GoneWS:
+        scope = OWNER_SCOPE
+
         async def send_text(self, text: str) -> None:
             raise ConnectionError("closed before ack")
 
@@ -479,6 +484,8 @@ def test_chat_ack_exposes_only_a_durable_cancellable_execution(
     observed: dict = {}
 
     class _WS:
+        scope = OWNER_SCOPE
+
         async def send_text(self, text: str) -> None:
             frame = json.loads(text)
             if frame.get("type") != "chat_ack":
@@ -556,6 +563,8 @@ def test_chat_ack_echoes_the_default_when_missing_or_invalid(
         observed: dict = {}
 
         class _WS:
+            scope = OWNER_SCOPE
+
             async def send_text(self, text: str) -> None:
                 frame = json.loads(text)
                 if frame.get("type") == "chat_ack":

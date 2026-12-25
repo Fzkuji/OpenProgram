@@ -119,6 +119,9 @@ class _FakePage:
             return []
         return f"eval:{script}"
 
+    def evaluate_handle(self, script: str):
+        return SimpleNamespace(dispose=lambda: None, evaluate=lambda *_args: False)
+
     def locator(self, selector: str) -> _FakeLocator:
         return _FakeLocator(self, selector)
 

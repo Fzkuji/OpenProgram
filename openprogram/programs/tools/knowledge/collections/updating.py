@@ -18,6 +18,7 @@ import time
 from collections.abc import Callable
 from typing import Any
 
+from openprogram.host._platform.cloud_files import content_is_away
 from openprogram.host._platform.disk_space import is_disk_full
 from openprogram.host._platform.filesystem import filesystem_path
 from openprogram.state.knowledge import collections as store
@@ -36,8 +37,6 @@ EMPTY_FOLDER = "the folder is empty; its drive may not be connected. Update take
 _BATCH, _BATCH_SECONDS = 200, 2.0
 _LIST_SECONDS = 90.0
 _REPORT_SECONDS = 0.2
-#: ``OFFLINE`` and ``RECALL_ON_DATA_ACCESS`` of Windows: the content is in a cloud folder, and opening it downloads it.
-_NOT_HERE = 0x1000 | 0x400000
 
 #: One file to look at: its source, path, stat, and whether the source names the file itself.
 _Found = tuple[str, str, os.stat_result, bool]
@@ -232,7 +231,7 @@ class _Update:
         def failed(code: str, why: str) -> Document:
             return Document(source, path, title, stamp_of(info), code, why, info.st_size)
 
-        if not named and getattr(info, "st_file_attributes", 0) & _NOT_HERE:
+        if not named and content_is_away(info):
             return failed("away", "its content is in the cloud only; open it once, or keep the folder on this computer")
         if not self.starting(filesystem_path(path)):
             return failed("crashed", "reading it ended the reader twice: it is damaged, or it needs more than 2 GB of memory")

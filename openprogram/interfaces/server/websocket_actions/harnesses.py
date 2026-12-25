@@ -7,6 +7,9 @@ always about the computer the conversation's turns run on. An SSH host and a
 WSL distribution have no Worker: the agents there are read over the
 connection commands use (``harnesses.machine``), for the conversation's
 project or, before a new conversation's first message, the ``project_id`` chosen.
+
+``list_harnesses`` with a ``harness`` reads that one alone: what a conversation that runs in it
+asks for, so that opening it starts no other agent.
 """
 from __future__ import annotations
 
@@ -26,7 +29,7 @@ def _list(cmd: dict) -> dict:
         machine = _machine(cmd)
     except MachineAgentError as exc:
         return {"harnesses": [], "machine_error": str(exc), "machine_error_code": exc.code, "machine_name": exc.machine}
-    rows = list_harnesses(refresh=bool(cmd.get("refresh")), machine=machine)
+    rows = list_harnesses(refresh=bool(cmd.get("refresh")), machine=machine, only=str(cmd.get("harness") or ""))
     return {"harnesses": rows, **({"machine": {"id": machine.id, "name": machine.name}} if machine is not None else {})}
 
 

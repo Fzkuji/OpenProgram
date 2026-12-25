@@ -102,11 +102,12 @@ def check_request_body(body: object, allowed: set[str], required: set[str] = fro
 
     Returns an error string, or ``None`` when the body is acceptable: a
     JSON object whose fields are all in ``allowed``, that carries every
-    field in ``required``, and that holds no credential-shaped field.
+    field in ``required``. A credential-shaped field outside ``allowed`` is
+    refused as one; ``max_tokens`` of a model is allowed by name.
     """
     if not isinstance(body, dict):
         return "body must be a JSON object"
-    if has_credential_field(body):
+    if has_credential_field({name: None for name in body if name not in allowed}):
         return "this endpoint does not accept credentials"
     unknown = sorted(set(body) - set(allowed))
     if unknown:

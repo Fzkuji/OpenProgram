@@ -8,7 +8,7 @@ from __future__ import annotations
 from openprogram.runtime.conversation.checkpoint import AgentContinuation
 import time
 from openprogram.runtime.conversation.production_driver import shared
-from openprogram.runtime.execution.attempts import AttemptRecord
+from openprogram.runtime.execution.attempts import AttemptConflict, AttemptRecord
 from openprogram.runtime.execution.model import CommandKind, CommandStatus
 from openprogram.runtime.execution.model import ExecutionStatus
 from openprogram.runtime.execution.turn_record import TurnRecord, TurnState, manifest_fields
@@ -207,10 +207,17 @@ class _AgentSafePointHook:
                 target=CommandStatus.APPLYING,
             )
         if not self.record.state.has_decision:
-            service.pause_before_first_effect(
-                attempt_id=attempt.attempt_id, generation=attempt.generation,
-                command_id=command.command_id,
-            )
+            try:
+                service.pause_before_first_effect(
+                    attempt_id=attempt.attempt_id, generation=attempt.generation,
+                    command_id=command.command_id,
+                )
+            except AttemptConflict:
+                # A stop accepted since the look above took the place of the pause.
+                execution = service.executions.get_execution(attempt.execution_id)
+                if execution is not None and execution.status is ExecutionStatus.CANCELLING:
+                    _interrupt_cancelled(self.cancel_event)
+                raise
             return True
         service.arrive_safe_point(
             attempt_id=attempt.attempt_id, generation=attempt.generation,

@@ -36,6 +36,7 @@ repositories. See ``docs/design/runtime/agent-worktree.md`` Part 1 D4.
 - **`problem_words.py`** — A refusal of Git, GitHub or a GitLab server for a person, by its code
 - **`pull_request_reference.py`** — Resolve a PR reference (``123`` / ``#123`` / ``!123`` / the address of a
 - **`pull_requests.py`** — The pull requests of a folder's GitHub repository, read and changed with ``gh``
+- **`results.py`** — What Git ignores in a worktree that is about to be removed, such as the results of an experiment
 - **`store.py`** — Worktree persistence
 - **`types.py`** — Worktree entity + state machine
 

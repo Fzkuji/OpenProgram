@@ -7,7 +7,6 @@ import { AGENTS_KEY, readAgents, useAgents } from "@/lib/agents/agents-query";
 import { BotIcon, CheckIcon, MessageCircleIcon, PlusIcon, RocketIcon, SearchIcon, SettingsIcon } from "@/components/animated-icons";
 import { DelayedLoading, SkeletonBlock } from "@/components/ui/delayed-skeleton";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { KnowledgeUseSection } from "@/components/knowledge/knowledge-use-section";
 import { MANAGE_HEADER_SEARCH, ManageEmptyState, ManagePageHeader, managePageStyles } from "@/components/ui/manage-page";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { SECTION_BAR } from "@/components/ui/capsule";
@@ -33,7 +32,10 @@ import { AlwaysOnPanel } from "./always-on-panel";
 import { dailyBudgetValid, scheduleValid, wakeMinutesValid } from "@/lib/agents/always-on";
 import { ModelPicker, selectedModel, useAgentModels, type ModelSelection } from "./model-picker";
 import { clone, configuration, normalizeAgent, trialConfiguration, TABS, type Agent, type TabId } from "./agent-types";
+import { shellPart } from "@/components/shell-part";
 import styles from "./agents-page.module.css";
+
+const KnowledgeUseSection = shellPart(() => import("@/components/knowledge/knowledge-use-section").then((m) => m.KnowledgeUseSection));
 
 const AGENTS_RAIL = "agents";
 

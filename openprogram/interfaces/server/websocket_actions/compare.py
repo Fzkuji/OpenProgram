@@ -15,6 +15,7 @@ import uuid
 from typing import Any
 
 from openprogram.host._platform.language import Both, chinese_of, said
+from openprogram.interfaces.server.caller import authority_of
 from openprogram.state.store.session.conversation_work import run_for_conversation
 
 from .replies import request_reference
@@ -58,7 +59,7 @@ def first_column_fields(comparison: Any, message_id: str, agent_id: str | None) 
 
 
 def start_columns(_s, session_id: str, comparison_id: str, branch_id: str | None, comparison: Any,
-                  authority: dict[str, Any]) -> None:
+                  authority: dict[str, Any], *, keep: bool = True) -> None:
     """Start every column after the first, which is admitted. One that cannot
     start says why in its place; the others run. The caller has announced
     them (:func:`columns_begin`)."""
@@ -66,7 +67,7 @@ def start_columns(_s, session_id: str, comparison_id: str, branch_id: str | None
     from openprogram.runtime.context.session_database import default_db
 
     db = default_db()
-    if not (db.get_session(session_id) or {}).get("private"):
+    if keep and not (db.get_session(session_id) or {}).get("private"):
         rules.remember(comparison)
     if branch_id:
         rules.change_column(db, session_id, comparison_id, 0, {"branch_id": branch_id})
@@ -285,7 +286,7 @@ async def handle_compare_stop(ws, cmd: dict) -> None:
     await _answer(ws, cmd, "compare_stopped", _stop, cmd)
 
 
-def _retry(cmd: dict) -> dict[str, Any]:
+def _retry(cmd: dict, authority: dict[str, Any]) -> dict[str, Any]:
     """Ask one model again, or with ``model`` another one in its place, on a new branch."""
     from openprogram.interfaces.server import server as _s
     from openprogram.runtime.conversation import comparison as rules
@@ -297,7 +298,7 @@ def _retry(cmd: dict) -> dict[str, Any]:
         # Asked again in another window a moment ago.
         raise rules.ComparisonError("run_active", _s.RUN_ACTIVE_ERROR)
     try:
-        return _ask_again(_s, db, cmd, comparison_id, rules.comparison_of(db, session_id, comparison_id)[1], index)
+        return _ask_again(_s, db, cmd, comparison_id, rules.comparison_of(db, session_id, comparison_id)[1], index, authority)
     except _Stopped:
         raise rules.ComparisonError("compare_stopped", Both("It was stopped before this model was asked.",
                                                             "在询问这个模型之前已停止。")) from None
@@ -305,9 +306,9 @@ def _retry(cmd: dict) -> dict[str, Any]:
         rules.starting.end(session_id, comparison_id, index)
 
 
-def _ask_again(_s, db: Any, cmd: dict, comparison_id: str, compare: dict[str, Any], index: int) -> dict[str, Any]:
+def _ask_again(_s, db: Any, cmd: dict, comparison_id: str, compare: dict[str, Any], index: int,
+               authority: dict[str, Any]) -> dict[str, Any]:
     from openprogram.runtime.conversation import comparison as rules
-    from openprogram.runtime.permissions.authority import local_owner_authority, restricted_mesh_peer_authority
 
     session_id = cmd["session_id"]
     entry = compare["columns"][index]
@@ -325,7 +326,7 @@ def _ask_again(_s, db: Any, cmd: dict, comparison_id: str, compare: dict[str, An
               or (db.get_session(session_id) or {}).get("active_branch_id"))
     message_id = _start_column(
         _s, session_id, comparison_id, index, column, compare.get("tools") or rules.TOOLS_OFF, parent,
-        restricted_mesh_peer_authority() or local_owner_authority())
+        authority)
     if shown["status"] == "interrupted" and shown.get("execution_id"):
         # A restart may have left it paused: nothing continues it beside the new turn.
         _cancel(session_id, shown["execution_id"])
@@ -367,7 +368,7 @@ def _select(_s, db: Any, session_id: str, branch_id: str, head_id: str) -> dict[
 
 
 async def handle_compare_retry(ws, cmd: dict) -> None:
-    reply = await _answer(ws, cmd, "compare_retried", _retry, cmd)
+    reply = await _answer(ws, cmd, "compare_retried", _retry, cmd, authority_of(ws.scope))
     if reply["ok"] and reply.get("active_branch_id"):
         await _tell_model(cmd["session_id"])
 

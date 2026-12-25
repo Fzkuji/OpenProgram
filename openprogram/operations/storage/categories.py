@@ -115,7 +115,7 @@ CATEGORIES: tuple[Category, ...] = (
         "正在使用的版本和最近的五个版本，用于撤销更新。更早的版本会自动移除。",
         paths=("runtime", "self-updates", "source-repo", "release-source", "desktop-shell"), page="/settings/versions"),
     Category(
-        "programs", "Programs, skills and plugins", "程序、Skill 与插件",
+        "programs", "Programs, skills and plugins", "程序、技能与插件",
         "What you installed or wrote, with its data. Remove single ones on their pages.",
         "你安装或编写的内容及其数据。可以在各自的页面里逐个移除。",
         paths=("programs", "programs-cache", "workflows", "applications", "workflow_archives", "plugins",

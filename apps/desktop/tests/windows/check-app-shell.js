@@ -17,6 +17,11 @@ assert.equal(parseOpenPathArg(["OpenProgram.exe", '--open-path=C:"'], "win32"), 
 assert.equal(parseOpenPathArg(["app", '--open-path=/tmp/a"'], "linux"), '/tmp/a"');
 assert.equal(parseOpenPathArg(["app", "C:\\work"], "win32"), null);
 assert.equal(parseOpenPathArg(["app", "--open-path="]), null);
+
+// On a Mac the App opens a file it is given, but is never what macOS chooses to open a file with.
+const { extendInfo } = require("../../package.json").build.mac;
+assert.deepEqual(extendInfo.CFBundleDocumentTypes.map((type) => [type.LSItemContentTypes, type.LSHandlerRank]),
+  [[["public.folder"], "Alternate"], [["public.data"], "None"]]);
 assert.equal(parseOpenPathArg(undefined), null);
 
 async function describesAndDelivers() {

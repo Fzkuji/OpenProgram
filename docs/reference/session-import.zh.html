@@ -21,7 +21,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">入口</th><th scope="col">操作</th></tr></thead>
 <tbody>
-<tr><th scope="row">Web 界面</th><td><strong>设置</strong> › <strong>导入</strong>：每个 agent 一个列表，每行有<strong>导入</strong>或<strong>更新</strong></td></tr>
+<tr><th scope="row">Web 界面</th><td><strong>设置</strong> › <strong>导入</strong>：每个 Agent 一个列表，每行有<strong>导入</strong>或<strong>更新</strong></td></tr>
 <tr><th scope="row">CLI</th><td><code translate="no">openprogram sessions import</code><span class="arg"><code translate="no">--from all|claude-code|codex</code>，默认 <code translate="no">all</code></span><span class="arg"><code translate="no">--since DAYS</code></span><span class="arg"><code translate="no">--dry-run</code>：按导入时的判断显示会新建或追加的对话，不导入</span><span class="arg"><code translate="no">--list</code>：找到的所有对话及其状态</span><span class="arg"><code translate="no">PATH ...</code>：只导入这些对话文件</span></td></tr>
 <tr><th scope="row">HTTP</th><td><code translate="no">GET /api/sessions/import/candidates</code>、<code translate="no">POST /api/sessions/import</code></td></tr>
 </tbody>
@@ -29,7 +29,7 @@
 <p class="note">设置了 <code translate="no">$CLAUDE_CONFIG_DIR</code> 时从那里读 Claude Code，设置了 <code translate="no">$CODEX_HOME</code> 时从那里读 Codex。</p>
 
 <h2 id="acp">ACP Agent 的对话</h2>
-<p>OpenCode、GitHub Copilot CLI、Goose、Grok Build、Pi 和<a href="../models/third-party-harnesses.zh.html">你添加的 Agent</a>自己列出并重放它们的对话；OpenProgram 不读取它们的文件。只有你要求时才启动 Agent，不向模型发送任何内容。</p>
+<p>OpenCode、GitHub Copilot CLI、Goose、Grok Build、Pi 和<a href="../models/third-party-harnesses.zh.html">你添加的 Agent </a>自己列出并重放它们的对话；OpenProgram 不读取它们的文件。只有你要求时才启动 Agent，不向模型发送任何内容。</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">要点</th><th scope="col">规则</th></tr></thead>
 <tbody>
@@ -89,7 +89,7 @@
 <tr><th scope="row">MCP 服务器</th><td><code translate="no">~/.claude.json</code>、<code translate="no">claude_desktop_config.json</code> 和 Claude Desktop 中安装的扩展、<code translate="no">~/.codex/config.toml</code>、<code translate="no">~/.cursor/mcp.json</code>、Antigravity 的 <code translate="no">mcp_config.json</code>、Hermes 的 <code translate="no">config.yaml</code></td><td>MCP 页面。没有密钥的远程服务器以 OAuth 登录方式添加：要求登录的服务器在导入后显示<strong>登录</strong>按钮</td></tr>
 <tr><th scope="row">技能</th><td>各应用的 <code translate="no">skills</code> 文件夹、<code translate="no">~/.agents/skills</code></td><td><code translate="no">~/.openprogram/skills</code></td></tr>
 <tr><th scope="row">命令</th><td><code translate="no">~/.claude/commands</code>、<code translate="no">~/.codex/prompts</code>、<code translate="no">~/.cursor/commands</code>、Antigravity 的全局工作流</td><td><code translate="no">~/.openprogram/commands</code></td></tr>
-<tr><th scope="row">插件</th><td>Claude Code（先取用户级安装）和 Codex 已安装的插件</td><td>一个已安装的<a href="../capabilities/plugins.zh.html">插件</a>，包含它的技能、命令、agent、hook 和服务器。原来停用的在这里也停用，原来启用的在这里的信任级别为 <a href="../capabilities/plugins.zh.html"><code translate="no">verified</code></a>。会运行程序的默认不勾选</td></tr>
+<tr><th scope="row">插件</th><td>Claude Code（先取用户级安装）和 Codex 已安装的插件</td><td>一个已安装的<a href="../capabilities/plugins.zh.html">插件</a>，包含它的技能、命令、Agent、hook 和服务器。原来停用的在这里也停用，原来启用的在这里的信任级别为 <a href="../capabilities/plugins.zh.html"><code translate="no">verified</code></a>。会运行程序的默认不勾选</td></tr>
 <tr><th scope="row">Hook</th><td><code translate="no">~/.claude/settings.json</code> 中的 <code translate="no">hooks</code>、<code translate="no">~/.codex/hooks.json</code> 和 <code translate="no">config.toml</code>、<code translate="no">~/.cursor/hooks.json</code></td><td><a href="../capabilities/hooks.zh.html">设置 › Hook</a>，保留适用的工具和条件。默认不勾选：hook 会在每个对话中运行程序</td></tr>
 <tr><th scope="row">指令</th><td><code translate="no">~/.claude/CLAUDE.md</code> 及其规则、<code translate="no">~/.codex/AGENTS.md</code>、Cursor 的 User Rules、<code translate="no">~/.gemini/GEMINI.md</code>、Hermes 的 <code translate="no">SOUL.md</code>（默认不勾选）</td><td>各占 <a href="../capabilities/agents-md.zh.html"><code translate="no">~/.openprogram/AGENTS.md</code></a> 中一个带标记的块</td></tr>
 <tr><th scope="row">记忆</th><td>Claude Code 各项目的笔记、<code translate="no">~/.codex/memories</code>、Antigravity 的知识摘要、Hermes 的 <code translate="no">MEMORY.md</code> 和 <code translate="no">USER.md</code></td><td>文件夹在这里是项目时存入该项目的<a href="../capabilities/memory.zh.html">记忆</a>，否则存入个人记忆</td></tr>
@@ -114,7 +114,7 @@
 </tbody>
 </table>
 <p class="note">只计数、不列出：使用 OpenProgram 没有的事件的 hook，例如 Claude Code 的 <code translate="no">SessionEnd</code> 或 Cursor 中关于输入建议的事件，以及类型为 <code translate="no">agent</code> 或 <code translate="no">mcp_tool</code> 的 hook；在这里会放行更多操作的权限规则。</p>
-<p class="note">不读取：快捷键，两边的操作不同；项目的 <code translate="no">.claude/settings.json</code> 中的 hook，它们会对打开该仓库的任何人运行；应用保存在云端的记忆。项目的 <code translate="no">AGENTS.md</code> 或 <code translate="no">CLAUDE.md</code> 和 <code translate="no">.claude/agents</code> 里的子 agent 在<a href="../capabilities/folder-trust.zh.html">你信任它们</a>之后，会在原位置直接读取；与内置 Agent 同名的用它的 id 调用，例如 <code translate="no">md:explorer</code>。</p>
+<p class="note">不读取：快捷键，两边的操作不同；项目的 <code translate="no">.claude/settings.json</code> 中的 hook，它们会对打开该仓库的任何人运行；应用保存在云端的记忆。项目的 <code translate="no">AGENTS.md</code> 或 <code translate="no">CLAUDE.md</code> 和 <code translate="no">.claude/agents</code> 里的子 Agent 在<a href="../capabilities/folder-trust.zh.html">你信任它们</a>之后，会在原位置直接读取；与内置 Agent 同名的用它的 id 调用，例如 <code translate="no">md:explorer</code>。</p>
 
 <h2>其他 App 里的对话</h2>
 <p>Codex App 和 Codex CLI、Claude App 的 Code 标签页、DeepSeek Harness、Antigravity（App 和 <code translate="no">agy</code>）、Cursor（编辑器里的 Agent 对话和 <code translate="no">cursor-agent</code>）、Hermes Agent 里的对话不用导入。</p>

@@ -23,7 +23,7 @@ def sessions_overview(*, group: str, show: str, limit: int, known: str = "") -> 
     data = overview(
         build_sessions_page(include_archived=False)["rows"],
         _projects_snapshot(None)["projects"] or [],
-        [{"id": m.id, "name": m.name, "status": status} for m, status in known_machines],
+        [{"id": m.id, "name": m.name, "also": m.also, "status": status} for m, status in known_machines],
         _s.running_session_ids(),
         group=group, show=show, limit=limit,
     )

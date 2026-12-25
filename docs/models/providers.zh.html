@@ -78,7 +78,7 @@ openprogram config set model_fallback.models '["anthropic/claude-sonnet-5-5", "o
 </table>
 <p class="note">只在回复还没有任何文本时切换。认证错误、无效请求、上下文已满和内容策略拒绝不重试。<code translate="no">OPENPROGRAM_FALLBACK_MODELS</code> 覆盖此设置。</p>
 <h2 id="after-a-usage-limit">用量限制之后</h2>
-<p>套餐用量或速率限制中断回复时，卡片会写明限制何时重置，对话到时间后自动继续。模型服务里的模型，以及在对话中运行的 Claude Code、Codex 等 agent 都适用。</p>
+<p>套餐用量或速率限制中断回复时，卡片会写明限制何时重置，对话到时间后自动继续。模型服务里的模型，以及在对话中运行的 Claude Code、Codex 等 Agent 都适用。</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">情况</th><th scope="col">结果</th></tr></thead>
 <tbody>
@@ -89,7 +89,7 @@ openprogram config set model_fallback.models '["anthropic/claude-sonnet-5-5", "o
 <tr><th scope="row"><a href="../capabilities/goal.zh.html">Goal</a> 遇到限制</th><td>Goal 以它的下一轮继续。正在核实 Goal 是否完成的那一轮会重新核实</td></tr>
 <tr><th scope="row">期间你换了模型</th><td>继续的一轮使用新选的模型；期间改动的思考强度、Fast、沙箱和权限模式也一样</td></tr>
 <tr><th scope="row"><a href="../capabilities/reminders.zh.html">定时任务</a>遇到限制</th><td>重置后重新运行这一次，除非任务的下一次触发先到，或任务已关闭。任务的运行记录里写明时间</td></tr>
-<tr><th scope="row">子 agent 或定期检查遇到限制</th><td>不自动继续。启动子 agent 的 agent 会收到重置时间；下一次检查会接着处理</td></tr>
+<tr><th scope="row">子 Agent 或定期检查遇到限制</th><td>不自动继续。启动子 Agent 的 Agent 会收到重置时间；下一次检查会接着处理</td></tr>
 <tr><th scope="row"><code translate="no">openprogram --print</code> 遇到限制</th><td>命令结束，并说明对话是否会在 OpenProgram 里自动继续，否则给出重置时间和接着进行的命令</td></tr>
 <tr><th scope="row">程序通过 API、MCP 或 A2A 发来的请求，或配对的电脑发来的消息</th><td>不会自动继续：提问方已收到回答。在对话中发送消息即可继续</td></tr>
 <tr><th scope="row">没有给出重置时间，或重置在八天以后</th><td>不会自动继续。余额用完也不会</td></tr>

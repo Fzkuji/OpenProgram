@@ -1,6 +1,7 @@
 """Writing an item of another computer leaves what the person keeps elsewhere, behind a link, as it is."""
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 
@@ -64,3 +65,49 @@ def test_a_hook_whose_program_is_not_here_stays_there(entry, missing):
         assert caught.value.reason == "program_missing"
     else:
         items.check("settings/hooks", {"turn.end": [entry]})
+
+
+@pytest.mark.parametrize(("entry", "held"), [
+    ({"command": ["npx", "mssql-mcp", "--user", "sa", "--password", "Hunter2!"]}, True),
+    ({"command": ["npx", "mssql-mcp", "--password=Hunter2!"]}, True),
+    ({"command": ["mysql", "-uroot", "-pHunter2!", "shop"]}, True),
+    ({"command": ["sh", "-c", "docker exec db mysqldump -u root -p'Hunter2!' shop"]}, True),
+    ({"command": ["C:\\Program Files\\MySQL\\bin\\mysql.exe", "-pHunter2!"]}, True),
+    ({"command": ["sshpass", "-p", "Hunter2!", "ssh", "lab"]}, True),
+    ({"command": ["/usr/bin/sqlcmd", "-S", "lab", "-P", "Hunter2!"]}, True),
+    ({"command": ["mysql", "-uroot", "-p", "shop"], "env": {"MODE": "fast"}}, False),
+    ({"command": ["sh", "-c", 'mysql -p"$MYSQL_PW" shop'], "env": {"MODE": "fast"}}, False),
+    ({"command": ["docker", "run", "-p8080:80", "-p", "9090:90", "some/mcp"], "env": {"MODE": "fast"}}, False),
+    ({"command": ["npx", "-y", "mysql-mcp", "-p", "3306"], "env": {"MODE": "fast"}}, False),
+    ({"command": ["docker", "run", "-e", "MYSQL_PASS=Hunter2!", "mysql-mcp"]}, True),
+    ({"command": ["sh", "-c", "PGPASSWORD=Hunter2! pg-mcp"]}, True),
+    ({"command": ["mssql-mcp", "Server=db;User Id=sa;Password=Hunter2!;"]}, True),
+    ({"command": ["mcp-remote", "https://db.example.com/mcp", "--header", "X-Auth-Token: Hunter2!"]}, True),
+    ({"command": ["pg-mcp", "postgresql://sa:Hunter2!@db.example.com/app"]}, True),
+    ({"type": "http", "url": "https://db.example.com/mcp?pwd=Hunter2!"}, True),
+    ({"command": ["pg-mcp"], "env": {"PGPASSWORD": "Hunter2!", "MODE": "fast"}}, False),
+    ({"command": ["pg-mcp"], "env": {"MYSQL_PWD": "Hunter2!", "MYSQL_PASS": "Hunter2!", "MODE": "fast"}}, False),
+    ({"command": ["pg-mcp"], "env": {"DSN": "Server=db;Pwd=Hunter2!", "MODE": "fast"}}, False),
+    ({"command": ["npx", "-y", "@scope/pg-mcp@1.2.3", "--port", "8080", "--password", "${PW}"], "env": {"MODE": "fast"}}, False),
+])
+def test_the_password_of_a_server_stays_while_keys_are_not_shared(state, monkeypatch, entry, held):
+    from openprogram.extensions.mcp.config import parse_entry, save_configs
+    from openprogram.operations.own_computers import answers
+
+    monkeypatch.setattr(answers, "gives_keys", lambda: False)
+    save_configs([parse_entry("db", entry)])
+    listed = answers.catalog([items.MCP, items.KEYS], keys=True)
+    given = answers.contents(["mcp/db", "keys/mcp/db"], keys=True)
+    assert "Hunter2" not in json.dumps([listed, given])
+    server = items.read([items.MCP])["mcp/db"]
+    assert server.held == ("key_inside" if held else "")
+    if not held:
+        assert given["mcp/db"]["env"] == {"MODE": "fast"}
+
+
+def test_a_hook_with_a_password_in_its_command_stays_while_keys_are_not_shared():
+    hooks = {"turn.end": [{"command": "notify --user me --password Hunter2!"}]}
+    assert items._Settings._item("hooks", hooks, "Hooks", "钩子", False).held == "key_inside"
+    assert items._Settings._item("hooks", {"turn.end": [{"command": "notify --user me"}]}, "Hooks", "钩子", False).held == ""
+    short = items._Settings._item("hooks", {"turn.end": [{"command": "mysql -pHunter2! shop"}]}, "Hooks", "钩子", False)
+    assert short.held == "key_inside" and "Hunter2" not in json.dumps(short.listed())

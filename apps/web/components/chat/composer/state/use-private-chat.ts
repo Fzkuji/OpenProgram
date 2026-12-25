@@ -32,18 +32,15 @@ export function keptCopies(
   }
   return text(
     `A chat that runs in ${names.length > 1 ? `${names.slice(0, -1).join(", ")} or ${names.at(-1)}` : names[0]} leaves that agent's own copy.`,
-    `在 ${names.join("、")} 里运行的对话，会留下该 agent 自己保存的副本。`,
+    `在 ${names.join("、")} 里运行的对话，会留下该 Agent 自己保存的副本。`,
   );
 }
 
 /** Whether the chat of this pane is private, and the switch while it has no message yet. */
 export function usePrivateChat() {
-  const { text } = useTranslation();
   const { sessionId, chatKey } = useBoundChat();
   const on = useSyncExternalStore(subscribePrivateChats, privateChats, () => NO_CHATS).has(chatKey ?? "");
   const written = useSessionStore((s) => !!sessionId || (!!chatKey && (s.messageOrder[chatKey]?.length ?? 0) > 0));
-  // The agents are read once a chat is private; the choice itself needs only what is known already.
-  const { harness, harnesses } = useHarness(on);
 
   function toggle() {
     if (!chatKey) return;
@@ -56,11 +53,18 @@ export function usePrivateChat() {
     updateSessionDraftState((state) => state);
     void forgetStoredAttachments(chatKey);
   }
+  return { sessionId, chatKey, on, written, toggle };
+}
 
+/** What a private chat leaves behind. The agents are named as a Harness menu last read
+ *  them, looked up where the words are shown: this choice starts none. */
+export function usePrivateChatHint(): string {
+  const { text } = useTranslation();
+  const { harness, harnesses, entry } = useHarness();
   const what = text(
     "Not in the list, search, memory, titles, exports or backups. Closing it deletes the conversation and its files.",
     "不进入对话列表、搜索、记忆、标题、导出和备份。关闭后删除这个对话和它的文件。",
   );
-  const copies = keptCopies(harness, harnesses, text);
-  return { sessionId, chatKey, on, written, toggle, detail: copies ? text(`${what} ${copies}`, `${what}${copies}`) : what };
+  const copies = keptCopies(harness, harness && entry ? [entry] : harnesses, text);
+  return copies ? text(`${what} ${copies}`, `${what}${copies}`) : what;
 }
