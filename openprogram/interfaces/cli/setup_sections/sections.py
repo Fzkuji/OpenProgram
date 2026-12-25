@@ -10,6 +10,13 @@ from __future__ import annotations
 
 from typing import Any
 
+from openprogram.host._platform.language import said, tr
+
+
+def _cancelled() -> int:
+    print(tr("Cancelled.", "已取消。"))
+    return 1
+
 
 def _ensure_default_agent():
     """Return the default agent, creating an empty ``main`` if none exists."""
@@ -19,24 +26,24 @@ def _ensure_default_agent():
 
 def run_view_section() -> int:
     """Ask what OpenProgram is mainly for; the answer picks the simple or the full view."""
-    from openprogram.interfaces.cli.setup_sections.prompts import _choose_one
+    from openprogram.interfaces.cli.setup_sections.prompts import _choose_key
     from openprogram.state.settings import set_setting, setting_value
 
-    options = {
-        "Everyday tasks: writing, files, research": "simple",
-        "Writing code": "full",
-        "Both": "full",
-    }
-    current = next(label for label, view in options.items() if view == setting_value("interface.view"))
-    picked = _choose_one("What do you mainly use OpenProgram for?", list(options), current)
+    views = {"everyday": "simple", "code": "full", "both": "full"}
+    picked = _choose_key(tr("What do you mainly use OpenProgram for?", "你主要用 OpenProgram 做什么？"), {
+        "everyday": tr("Everyday tasks: writing, files, research", "日常事务：写作、整理文件、查资料"),
+        "code": tr("Writing code", "编写代码"),
+        "both": tr("Both", "两者都有"),
+    }, next(answer for answer, view in views.items() if view == setting_value("interface.view")))
     if picked is None:
-        print("Cancelled.")
-        return 1
-    result = set_setting("interface.view", options[picked])
+        return _cancelled()
+    result = set_setting("interface.view", views[picked])
     if result.get("error"):
-        print(f"Not saved: {result['error']}")
+        print(tr("Not saved: ", "没有保存：") + str(result["error"]))
         return 1
-    print(f"View: {result['value']}. Change it any time with /simple-view or in Settings > General.")
+    shown = {"simple": "简洁视图", "full": "完整视图"}.get(result["value"], result["value"])
+    print(tr(f"View: {result['value']}. Change it any time with /simple-view or in Settings > General.",
+             f"已选择{shown}。随时可以用 /simple-view 或在“设置 > 通用”中更改。"))
     return 0
 
 
@@ -50,37 +57,28 @@ def run_providers_section() -> int:
 
 def run_model_section() -> int:
     """Pick the model new chats start on; recorded as the last used model."""
-    from openprogram.interfaces.cli.setup_sections.prompts import _choose_one
+    from openprogram.interfaces.cli.setup_sections.prompts import _choose_key
     from openprogram.models import listing as mc
     from openprogram.models.providers.catalog.last_used import read_last_used_model, record_last_used_model
     enabled = mc.list_enabled_models()
     if not enabled:
-        print("No enabled models yet. Enable a provider in "
-              "`openprogram providers setup`, then rerun "
-              "`openprogram config model`.")
+        print(tr("No enabled models yet. Enable a provider in "
+                 "`openprogram providers setup`, then rerun "
+                 "`openprogram config model`.",
+                 "还没有启用的模型。请先用 `openprogram providers setup` 启用一个服务商，"
+                 "再运行 `openprogram config model`。"))
         return 1
 
-    labels = [f"{m['provider']}/{m['id']}  ({m.get('name', m['id'])})"
-              for m in enabled]
-    values = [f"{m['provider']}/{m['id']}" for m in enabled]
-    label_to_value = dict(zip(labels, values))
-
-    current_label = None
     last = read_last_used_model()
-    if last:
-        target = f"{last[0]}/{last[1]}"
-        for lbl, val in label_to_value.items():
-            if val == target:
-                current_label = lbl
-                break
-
-    picked = _choose_one("Model for new chats:", labels, current_label)
+    picked = _choose_key(tr("Model for new chats:", "新对话使用的模型："),
+                         {f"{m['provider']}/{m['id']}": f"{m['provider']}/{m['id']}  ({m.get('name', m['id'])})" for m in enabled},
+                         f"{last[0]}/{last[1]}" if last else None)
     if picked is None:
-        print("Cancelled.")
-        return 1
-    provider, model = label_to_value[picked].split("/", 1)
+        return _cancelled()
+    provider, model = picked.split("/", 1)
     record_last_used_model(provider, model)
-    print(f"New chats start on {provider}/{model} until you pick another model.")
+    print(tr(f"New chats start on {provider}/{model} until you pick another model.",
+             f"新对话将使用 {provider}/{model}，直到你选择其他模型。"))
     return 0
 
 
@@ -94,15 +92,14 @@ def run_tools_section() -> int:
     names = sorted(list_registered_agent_tools())
     items = [(n, n not in disabled) for n in names]
 
-    picked = _checkbox(f"Tools for agent `{agent.id}`:", items)
+    picked = _checkbox(tr(f"Tools for agent `{agent.id}`:", f"Agent `{agent.id}` 可用的工具："), items)
     if picked is None:
-        print("Cancelled.")
-        return 1
+        return _cancelled()
     new_disabled = sorted(set(names) - set(picked))
     _agents.update(agent.id, {"tools": {"disabled": new_disabled}})
-    print(f"Enabled: {len(picked)} / {len(names)} tools")
+    print(tr(f"Enabled: {len(picked)} / {len(names)} tools", f"已启用 {len(picked)} / {len(names)} 个工具"))
     if new_disabled:
-        print(f"Disabled: {', '.join(new_disabled)}")
+        print(tr("Disabled: ", "已停用：") + ", ".join(new_disabled))
     return 0
 
 
@@ -116,14 +113,13 @@ def run_agent_section() -> int:
 
     levels = ["low", "medium", "high", "xhigh"]
     picked = _choose_one(
-        f"Reasoning effort for agent `{agent.id}`:", levels, current,
+        tr(f"Reasoning effort for agent `{agent.id}`:", f"Agent `{agent.id}` 的思考强度："), levels, current,
     )
     if picked is None:
-        print("Cancelled.")
-        return 1
+        return _cancelled()
     _agents.update(agent.id, {"thinking_effort": picked})
     _runtimes.invalidate(agent.id)
-    print(f"Agent {agent.id}: reasoning effort = {picked}")
+    print(tr(f"Agent {agent.id}: reasoning effort = {picked}", f"Agent {agent.id}：思考强度 = {picked}"))
     return 0
 
 
@@ -134,10 +130,10 @@ def run_skills_section() -> int:
         from openprogram.extensions.skills import list_skills
         skills = list_skills()
     except Exception as e:
-        print(f"Failed to scan skills: {e}")
+        print(tr("Failed to scan skills: ", "无法扫描技能：") + said(e))
         return 1
     if not skills:
-        print("Skills: no skills discovered.")
+        print(tr("Skills: no skills discovered.", "没有找到技能。"))
         return 0
 
     from openprogram.runtime.agent_registry import manager as _agents
@@ -146,15 +142,14 @@ def run_skills_section() -> int:
     names = sorted(s.name for s in skills)
     items = [(n, n not in disabled) for n in names]
 
-    picked = _checkbox(f"Skills for agent `{agent.id}`:", items)
+    picked = _checkbox(tr(f"Skills for agent `{agent.id}`:", f"Agent `{agent.id}` 可用的技能："), items)
     if picked is None:
-        print("Cancelled.")
-        return 1
+        return _cancelled()
     new_disabled = sorted(set(names) - set(picked))
     _agents.update(agent.id, {"skills": {"disabled": new_disabled}})
-    print(f"Enabled: {len(picked)} / {len(names)} skills")
+    print(tr(f"Enabled: {len(picked)} / {len(names)} skills", f"已启用 {len(picked)} / {len(names)} 个技能"))
     if new_disabled:
-        print(f"Disabled: {', '.join(new_disabled)}")
+        print(tr("Disabled: ", "已停用：") + ", ".join(new_disabled))
     return 0
 
 
@@ -167,8 +162,10 @@ def run_ui_section() -> int:
     if rc != 0:
         return rc
     p = read_ui_prefs()
-    print(f"UI: web_port={p['web_port']}, open_browser={p['open_browser']}")
-    print("Takes effect on the next `openprogram web` / `openprogram worker` start.")
+    print(tr(f"UI: web_port={p['web_port']}, open_browser={p['open_browser']}",
+             f"界面：端口 {p['web_port']}，{'自动' if p['open_browser'] else '不自动'}打开浏览器"))
+    print(tr("Takes effect on the next `openprogram web` / `openprogram worker` start.",
+             "下次启动 `openprogram web` 或 `openprogram worker` 时生效。"))
     return 0
 
 
@@ -179,18 +176,18 @@ def run_memory_section() -> int:
     cfg = read_config()
     cur = (cfg.get("memory", {}) or {}).get("backend") or "local"
     choices = ["local", "none"]
-    picked = _choose_one("Memory backend:", choices, cur)
+    picked = _choose_one(tr("Memory backend:", "记忆后端："), choices, cur)
     if picked is None:
-        print("Cancelled.")
-        return 1
+        return _cancelled()
     update_config(
         lambda current: current.setdefault("memory", {}).__setitem__("backend", picked),
     )
-    print(f"Memory backend: {picked}")
+    print(tr(f"Memory backend: {picked}", f"记忆后端：{picked}"))
     if picked == "none":
         from openprogram.state.memory.tool_names import MEMORY_TOOL_NAMES
-        print(f"({' / '.join(MEMORY_TOOL_NAMES)} are hidden from the model "
-              "until a backend is selected.)")
+        names = " / ".join(MEMORY_TOOL_NAMES)
+        print(tr(f"({names} are hidden from the model until a backend is selected.)",
+                 f"（选择后端之前，模型看不到 {names}。）"))
     return 0
 
 
@@ -201,16 +198,16 @@ def run_profile_section() -> int:
     from openprogram.state.user.config import read_config, update_config
     cfg = read_config()
     cur = cfg.get("profile", "default") or "default"
-    name = _text("Active profile name:", default=cur)
+    name = _text(tr("Active profile name:", "当前 profile 的名称："), default=cur)
     if not name:
-        print("Cancelled.")
-        return 1
+        return _cancelled()
     update_config(
         lambda current: current.__setitem__("profile", name),
     )
-    print(f"Active profile: {name}")
-    print("[info] Per-profile config isolation is not wired yet — only "
-          "the active-profile name is persisted.")
+    print(tr(f"Active profile: {name}", f"当前 profile：{name}"))
+    print(tr("[info] Per-profile config isolation is not wired yet — only "
+             "the active-profile name is persisted.",
+             "[提示] 这里只保存 profile 的名称，还不会按 profile 隔离配置。"))
     return 0
 
 
@@ -222,7 +219,7 @@ def run_search_section() -> int:
     Each entry is annotated with its env var + configured/unconfigured
     status so users know which need an API key first.
     """
-    from openprogram.interfaces.cli.setup_sections.prompts import _choose_one
+    from openprogram.interfaces.cli.setup_sections.prompts import _choose_key
     from openprogram.state.user.preferences import (
         read_search_default_provider,
         write_search_default_provider,
@@ -234,7 +231,7 @@ def run_search_section() -> int:
 
     providers = list(_wsr.all())
     if not providers:
-        print("No web_search providers registered.")
+        print(tr("No web_search providers registered.", "没有已注册的 web_search 服务商。"))
         return 1
 
     current = read_search_default_provider() or "auto"
@@ -248,8 +245,7 @@ def run_search_section() -> int:
         except Exception:
             return False
 
-    rows = ["auto  (highest-priority available)"]
-    values = ["auto"]
+    options = {"auto": tr("auto  (highest-priority available)", "auto（可用服务商中优先级最高的）")}
     for p in providers:
         env_var = (list(getattr(p, "requires_env", ()) or []) or [None])[0]
         configured = _key_set(env_var)
@@ -258,30 +254,21 @@ def run_search_section() -> int:
         except Exception:
             available = False
         if env_var:
-            status = "available" if available else (
-                "configured but inactive" if configured else f"needs {env_var}"
+            status = tr("available", "可用") if available else (
+                tr("configured but inactive", "已配置，但不可用") if configured else tr(f"needs {env_var}", f"需要 {env_var}")
             )
         else:
-            status = "no key needed"
-        rows.append(f"{p.name}  ({status})")
-        values.append(p.name)
+            status = tr("no key needed", "不需要 key")
+        options[p.name] = tr(f"{p.name}  ({status})", f"{p.name}（{status}）")
 
-    current_label = None
-    for lbl, val in zip(rows, values):
-        if val == current:
-            current_label = lbl
-            break
-
-    picked = _choose_one("Default web search backend:", rows, current_label)
-    if picked is None:
-        print("Cancelled.")
-        return 1
-    name = values[rows.index(picked)]
+    name = _choose_key(tr("Default web search backend:", "默认的网页搜索后端："), options, current)
+    if name is None:
+        return _cancelled()
     write_search_default_provider(None if name == "auto" else name)
     if name == "auto":
-        print("Default search backend: auto (priority order)")
+        print(tr("Default search backend: auto (priority order)", "默认搜索后端：auto（按优先级）"))
     else:
-        print(f"Default search backend: {name}")
+        print(tr(f"Default search backend: {name}", f"默认搜索后端：{name}"))
 
     # If the user picked a backend that isn't ready (its required env
     # var is missing or its is_available() returns False), surface the
@@ -302,16 +289,16 @@ def run_search_section() -> int:
             info = _wsc.get(name)
             if info and (info.signup_url or info.setup_steps):
                 print()
-                print(f"To enable {info.name}:")
-                for i, step in enumerate(info.setup_steps or [], 1):
+                print(tr(f"To enable {info.name}:", f"启用 {info.name}："))
+                steps = info.setup_steps or []
+                for i, step in enumerate(tr(steps, info.setup_steps_zh or steps), 1):
                     print(f"  {i}. {step}")
                 if info.signup_url:
-                    print(f"  Signup: {info.signup_url}")
+                    print(tr("  Signup: ", "  注册：") + info.signup_url)
                 if info.docs_url:
-                    print(f"  Docs:   {info.docs_url}")
-                print(
-                    "  Finish key entry in Settings → Web Search in the webui."
-                )
+                    print(tr("  Docs:   ", "  文档：") + info.docs_url)
+                print(tr("  Finish key entry in Settings → Web Search in the webui.",
+                         "  最后在网页界面的“设置 → 网页搜索”中填写 key。"))
     return 0
 
 
@@ -328,10 +315,9 @@ def run_tts_section() -> int:
         "openai",
         "elevenlabs",
     ]
-    picked = _choose_one("TTS provider:", providers, cur_prov)
+    picked = _choose_one(tr("TTS provider:", "语音合成（TTS）服务商："), providers, cur_prov)
     if picked is None:
-        print("Cancelled.")
-        return 1
+        return _cancelled()
 
     entry: dict[str, Any] = {"provider": picked}
     prompted_key: tuple[str, str] | None = None
@@ -343,7 +329,7 @@ def run_tts_section() -> int:
         entry["api_key_env"] = env_map[picked]
         from openprogram.models.auth.services import key_for_env_var
         if not key_for_env_var(entry["api_key_env"]):
-            key = _password(f"{entry['api_key_env']} (leave blank to set later):")
+            key = _password(tr(f"{entry['api_key_env']} (leave blank to set later):", f"{entry['api_key_env']}（留空表示以后再设置）："))
             if key:
                 prompted_key = (entry["api_key_env"], key)
 
@@ -355,8 +341,9 @@ def run_tts_section() -> int:
         current["tts"] = entry
 
     update_config(update)
-    print(f"TTS: {picked}")
+    print(tr(f"TTS: {picked}", f"语音合成：{picked}"))
     if picked != "none":
-        print("The terminal's plain chat reads each reply aloud with it. In the App and the browser, the speaker "
-              "button under a reply does.")
+        print(tr("The terminal's plain chat reads each reply aloud with it. In the App and the browser, the speaker "
+                 "button under a reply does.",
+                 "终端的纯文本聊天会用它朗读每条回复。在 App 和浏览器中，点击回复下方的喇叭按钮来朗读。"))
     return 0

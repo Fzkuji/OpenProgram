@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import pytest
 
+from openprogram.host._platform.language import speaking
 from openprogram.interfaces.cli.setup_sections import prompts, sections
 from openprogram.runtime.commands import interface_view
 from openprogram.state.settings import get_settings, setting_value
@@ -54,6 +55,20 @@ def test_setup_stores_the_view_that_fits_the_answer(config, monkeypatch, capsys,
     assert sections.run_view_section() == 0
     assert stored == {"interface": {"view": view}}
     assert "/simple-view" in capsys.readouterr().out
+
+
+def test_setup_in_chinese_stores_what_the_same_number_stores_in_english(config, monkeypatch, capsys):
+    stored, _signals = config
+    monkeypatch.setattr(prompts, "_have_questionary", lambda: False)
+    monkeypatch.setattr("builtins.input", lambda _prompt="": "1")
+    said = []
+    for language in ("en", "zh"):
+        stored.clear()
+        with speaking(language):
+            assert sections.run_view_section() == 0
+        assert stored == {"interface": {"view": "simple"}}
+        said.append(capsys.readouterr().out)
+    assert "1) Everyday tasks" in said[0] and "1) 日常事务" in said[1]
 
 
 def test_a_cancelled_question_stores_nothing(config, monkeypatch):

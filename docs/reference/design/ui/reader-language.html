@@ -45,6 +45,7 @@
 <li>All three ask one finder, <code translate="no">apps/web/scripts/lint/texts.mjs</code>. The Chinese stands beside a text when it is the next argument or list element, the other branch of a condition, or <code translate="no">zh</code> of the same object.</li>
 <li>The web page and the desktop App are reported where a text certainly reaches a person: the text of an element, a label, title, tip, placeholder, description, message or error, and the argument of a call that shows it. The terminal interface is reported for every sentence, with a list of exceptions in its test.</li>
 <li>A text that is the same in every language has a comment with the reason on its line or the line above: <code translate="no">// one language: a product's name</code>. A file of such texts has <code translate="no">// one language in this file: names of browsers</code> once.</li>
+<li>A prompt of the command line tells its options apart by keys (<code translate="no">_choose_key</code> of <code translate="no">setup_sections/prompts.py</code>), because the label that comes back has a language.</li>
 </ul>
 
 <h2 id="terms">One Chinese word for one thing</h2>
@@ -99,5 +100,5 @@
 </table>
 
 <h2>Implementation status</h2>
-<p>Implemented as described. An error thrown in the code of a client is not reported, and some of them are shown in English. In English only: log lines, texts for models, JSON, the plain chat, <code translate="no">openprogram setup</code>, and the answers of the commands the <a href="../../../interfaces/cli.html#language">command line page</a> does not name.</p>
+<p>Implemented as described. An error thrown in the code of a client is not reported, and some of them are shown in English. Every answer of the <a href="../../../interfaces/cli.html#language">command line</a> comes in both languages, <code translate="no">openprogram setup</code> and the plain chat included. In English only: log lines, texts for models and JSON.</p>
 <p>Not implemented: the phone App still shows a refused message from a Chinese table of its own in <code translate="no">TelegramWorld.swift</code>, not the generated <code translate="no">messageZh</code>.</p>

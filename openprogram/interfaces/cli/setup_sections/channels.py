@@ -3,13 +3,25 @@ from __future__ import annotations
 
 from typing import Any
 
+from openprogram.host._platform.language import said, tr
+
 
 _CHANNEL_LABELS = {
-    "telegram": "Telegram",
-    "discord":  "Discord",
-    "slack":    "Slack (Socket Mode)",
-    "wechat":   "WeChat (personal, QR login)",
+    "telegram": ("Telegram", "Telegram"),
+    "discord":  ("Discord", "Discord"),
+    "slack":    ("Slack (Socket Mode)", "Slack（Socket Mode）"),
+    "wechat":   ("WeChat (personal, QR login)", "微信（个人号，扫码登录）"),
 }
+
+
+def _channel_label(channel: str) -> str:
+    return tr(*_CHANNEL_LABELS.get(channel, (channel, channel)))
+
+
+def _state(enabled: bool, configured: bool) -> str:
+    parts = (tr("enabled", "已启用") if enabled else tr("disabled", "已停用"),
+             tr("configured", "已配置") if configured else tr("needs credentials", "缺少凭据"))
+    return tr(f"({', '.join(parts)})", f"（{'，'.join(parts)}）")
 
 
 def _add_telegram_account(account_id: str) -> None:
@@ -17,7 +29,7 @@ def _add_telegram_account(account_id: str) -> None:
     from openprogram.interfaces.channels import accounts as _accts
     if _accts.get("telegram", account_id) is None:
         _accts.create("telegram", account_id)
-    tok = _password(f"Telegram bot token for account `{account_id}`:")
+    tok = _password(tr(f"Telegram bot token for account `{account_id}`:", f"账号 `{account_id}` 的 Telegram Bot Token："))
     if tok:
         _accts.update_credentials("telegram", account_id, {"bot_token": tok})
 
@@ -27,7 +39,7 @@ def _add_discord_account(account_id: str) -> None:
     from openprogram.interfaces.channels import accounts as _accts
     if _accts.get("discord", account_id) is None:
         _accts.create("discord", account_id)
-    tok = _password(f"Discord bot token for account `{account_id}`:")
+    tok = _password(tr(f"Discord bot token for account `{account_id}`:", f"账号 `{account_id}` 的 Discord Bot Token："))
     if tok:
         _accts.update_credentials("discord", account_id, {"bot_token": tok})
 
@@ -37,8 +49,8 @@ def _add_slack_account(account_id: str) -> None:
     from openprogram.interfaces.channels import accounts as _accts
     if _accts.get("slack", account_id) is None:
         _accts.create("slack", account_id)
-    bot = _password(f"Slack bot token (xoxb-...) for `{account_id}`:")
-    app = _password(f"Slack app-level token (xapp-...) for `{account_id}`:")
+    bot = _password(tr(f"Slack bot token (xoxb-...) for `{account_id}`:", f"`{account_id}` 的 Slack Bot Token（xoxb-...）："))
+    app = _password(tr(f"Slack app-level token (xapp-...) for `{account_id}`:", f"`{account_id}` 的 Slack App-Level Token（xapp-...）："))
     patch: dict[str, Any] = {}
     if bot:
         patch["bot_token"] = bot
@@ -53,8 +65,8 @@ def _add_wechat_account(account_id: str) -> None:
     from openprogram.interfaces.channels.implementations.wechat import login_account
     if _accts.get("wechat", account_id) is None:
         _accts.create("wechat", account_id)
-    print(f"[wechat] logging in account `{account_id}` — scan the QR "
-          f"with your phone")
+    print(tr(f"[wechat] logging in account `{account_id}` — scan the QR with your phone",
+             f"[wechat] 正在登录账号 `{account_id}`，请用手机扫描二维码"))
     login_account(account_id)
 
 
@@ -67,57 +79,45 @@ _NEW_ACCOUNT_FN = {
 
 
 def _ask_channel() -> str | None:
-    from openprogram.interfaces.cli.setup_sections.prompts import _choose_one
-    labels = [_CHANNEL_LABELS[k] for k in ("telegram", "discord",
-                                            "slack", "wechat")]
-    keys = ["telegram", "discord", "slack", "wechat"]
-    picked = _choose_one("Pick a channel:", labels, labels[0])
-    if picked is None:
-        return None
-    return keys[labels.index(picked)]
+    from openprogram.interfaces.cli.setup_sections.prompts import _choose_key
+    return _choose_key(tr("Pick a channel:", "选择渠道："), {key: _channel_label(key) for key in _CHANNEL_LABELS}, "telegram")
 
 
 def _manage_channel_account(channel: str, account_id: str) -> None:
     """Top-level action menu for an existing channel account."""
-    from openprogram.interfaces.cli.setup_sections.prompts import _choose_one
+    from openprogram.interfaces.cli.setup_sections.prompts import _choose_key
     from openprogram.interfaces.channels import accounts as _accts
     from openprogram.interfaces.channels import bindings as _bindings
     configured = _accts.is_configured(channel, account_id)
     enabled = _accts.is_enabled(channel, account_id)
-    label = (f"{_CHANNEL_LABELS.get(channel, channel)}:{account_id} "
-             f"({'enabled' if enabled else 'disabled'}"
-             f", {'configured' if configured else 'needs credentials'})")
-    options = [
-        "Re-enter credentials",
-        "Disable" if enabled else "Enable",
-        "Delete this account (credentials + bindings)",
-        "Back",
-    ]
-    pick = _choose_one(label, options, options[-1])
-    if pick in (None, "Back"):
-        return
-    if pick == "Re-enter credentials":
+    pick = _choose_key(f"{_channel_label(channel)}:{account_id} {_state(enabled, configured)}", {
+        "credentials": tr("Re-enter credentials", "重新输入凭据"),
+        **({"disable": tr("Disable", "停用")} if enabled else {"enable": tr("Enable", "启用")}),
+        "delete": tr("Delete this account (credentials + bindings)", "删除此账号（包括凭据和绑定）"),
+        "back": tr("Back", "返回"),
+    }, "back")
+    if pick == "credentials":
         fn = _NEW_ACCOUNT_FN.get(channel)
         if fn is not None:
             fn(account_id)
         return
-    if pick == "Disable":
+    if pick == "disable":
         _accts.set_enabled(channel, account_id, False)
-        print(f"{channel}:{account_id} disabled")
+        print(tr(f"{channel}:{account_id} disabled", f"{channel}:{account_id} 已停用"))
         return
-    if pick == "Enable":
+    if pick == "enable":
         _accts.set_enabled(channel, account_id, True)
-        print(f"{channel}:{account_id} enabled")
+        print(tr(f"{channel}:{account_id} enabled", f"{channel}:{account_id} 已启用"))
         return
-    if pick.startswith("Delete"):
-        confirm = _choose_one(
-            f"Delete {channel}:{account_id} and its bindings?",
-            ["Keep", "Delete"], "Keep",
+    if pick == "delete":
+        confirm = _choose_key(
+            tr(f"Delete {channel}:{account_id} and its bindings?", f"删除 {channel}:{account_id} 及其绑定？"),
+            {"keep": tr("Keep", "保留"), "delete": tr("Delete", "删除")}, "keep",
         )
-        if confirm == "Delete":
+        if confirm == "delete":
             _bindings.cleanup_account_bindings(channel, account_id)
             _accts.delete(channel, account_id)
-            print(f"{channel}:{account_id} removed")
+            print(tr(f"{channel}:{account_id} removed", f"{channel}:{account_id} 已移除"))
 
 
 def run_channels_section() -> int:
@@ -126,43 +126,25 @@ def run_channels_section() -> int:
     Account-oriented: each row is a ``(channel, account_id)`` pair.
     Multiple accounts per channel work out of the box.
     """
-    from openprogram.interfaces.cli.setup_sections.prompts import _choose_one, _text
+    from openprogram.interfaces.cli.setup_sections.prompts import _choose_key, _text
     from openprogram.interfaces.channels import accounts as _accts
     while True:
-        rows = _accts.list_all_accounts()
-        options: list[str] = []
-        mapping: list[tuple[str, str]] = []
-        for acct in rows:
-            enabled = _accts.is_enabled(acct.channel, acct.account_id)
-            configured = _accts.is_configured(acct.channel, acct.account_id)
-            tags = []
-            if enabled:
-                tags.append("enabled")
-            else:
-                tags.append("disabled")
-            tags.append("configured" if configured else "needs credentials")
-            options.append(
-                f"{_CHANNEL_LABELS.get(acct.channel, acct.channel)}:"
-                f"{acct.account_id}  ({', '.join(tags)})"
-            )
-            mapping.append((acct.channel, acct.account_id))
-        options.append("+ Add a channel account")
-        mapping.append(("__add__", ""))
-        options.append("Finished")
-        mapping.append(("__done__", ""))
-
-        picked = _choose_one("Channel accounts:", options, options[-1])
-        if picked is None:
+        accounts = {f"{acct.channel}:{acct.account_id}": acct for acct in _accts.list_all_accounts()}
+        picked = _choose_key(tr("Channel accounts:", "渠道账号："), {
+            **{key: f"{_channel_label(acct.channel)}:{acct.account_id}  "
+                    + _state(_accts.is_enabled(acct.channel, acct.account_id), _accts.is_configured(acct.channel, acct.account_id))
+               for key, acct in accounts.items()},
+            "add": tr("+ Add a channel account", "+ 添加渠道账号"),
+            "done": tr("Finished", "完成"),
+        }, "done")
+        if picked in (None, "done"):
             return 0
-        channel, account_id = mapping[options.index(picked)]
-        if channel == "__done__":
-            return 0
-        if channel == "__add__":
+        if picked == "add":
             new_channel = _ask_channel()
             if new_channel is None:
                 continue
             new_id = _text(
-                "Account id (letters/numbers/-_, e.g. personal, work):",
+                tr("Account id (letters/numbers/-_, e.g. personal, work):", "账号 ID（字母、数字、- 和 _，如 personal、work）："),
                 default="default",
             )
             if not new_id:
@@ -170,11 +152,11 @@ def run_channels_section() -> int:
             try:
                 _accts.create(new_channel, new_id)
             except ValueError as e:
-                print(f"[warn] {e}")
+                print(tr("[warn] ", "[警告] ") + said(e))
                 continue
             fn = _NEW_ACCOUNT_FN.get(new_channel)
             if fn is not None:
                 fn(new_id)
-            print(f"{new_channel}:{new_id} saved")
+            print(tr(f"{new_channel}:{new_id} saved", f"{new_channel}:{new_id} 已保存"))
             continue
-        _manage_channel_account(channel, account_id)
+        _manage_channel_account(accounts[picked].channel, accounts[picked].account_id)
