@@ -19,6 +19,7 @@ from typing import Any, Optional, TYPE_CHECKING
 from openprogram.runtime.events import emit_safe
 from openprogram.runtime.agent.turns.request import _InheritParent
 from openprogram.runtime.conversation.turn_runtime.titles import _default_title
+from openprogram.state.memory.chat_references import RUNTIME_PROMPT_SOURCES
 
 if TYPE_CHECKING:
     from openprogram.runtime.conversation.turn_runtime.types import EventCallback
@@ -27,8 +28,6 @@ if TYPE_CHECKING:
 
 _log = logging.getLogger(__name__)
 _code_context_failures: set[str] = set()
-
-RUNTIME_SOURCES = frozenset({"job_followup", "merge_turn", "process_exit"})
 
 
 def continues_after_limit(req: "TurnRequest") -> bool:
@@ -44,7 +43,7 @@ def is_runtime_prompt(req: "TurnRequest") -> bool:
     Such a prompt is still sent to the model, but the chat does not draw it
     as a message: a restart resume, for one, reads as the interrupted reply
     simply carrying on."""
-    return bool(req.source in RUNTIME_SOURCES or req.goal_trigger
+    return bool(req.source in RUNTIME_PROMPT_SOURCES or req.goal_trigger
                 or req.restart_resume or continues_after_limit(req))
 
 
@@ -331,8 +330,8 @@ def prepare_turn(
     # turn predates attribution" instead of granting both the benefit of
     # the doubt.
     stamp_schema(user_msg)
-    # System-internal triggers — job_followup auto-notification,
-    # merge prompt assembly — write a user-role node so the LLM
+    # System-internal triggers — job_followup auto-notification, failed
+    # checks of a pull request — write a user-role node so the LLM
     # treats it as a turn, but they're NOT chats the human typed.
     # Mark display="runtime" so the chat panel renders them as a
     # quiet system marker (transparent surface, robot avatar) rather

@@ -20,4 +20,6 @@ def test_restart_resume_continues_without_a_message():
 
 def test_followups_and_goal_triggers_stay_hidden():
     assert is_runtime_prompt(_request(source="job_followup"))
+    assert is_runtime_prompt(_request(source="pull_request_checks"))
+    assert not is_runtime_prompt(_request(source="scheduler"))
     assert is_runtime_prompt(_request(goal_trigger=True))
