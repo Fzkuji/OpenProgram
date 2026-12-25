@@ -10,6 +10,7 @@ from types import SimpleNamespace
 import pytest
 from fastapi.testclient import TestClient
 
+from openprogram.host.language import speaking
 from openprogram.host.machines.remote import ABSENT, ChangedThere, RemoteStat
 from openprogram.interfaces.server.websocket_actions.files import remote
 from openprogram.interfaces.server.websocket_actions.turn_files import hunk as review
@@ -107,9 +108,9 @@ def place(request, tmp_path, monkeypatch, web_app, as_owner):
     def write(text: str) -> str:
         return tool("write", content=text)
 
-    def document(text: str, revision: str, key: str = ""):
+    def document(text: str, revision: str, key: str = "", language: str = "en"):
         return client.put("/api/documents/content", params={"project_id": "p1", "path": "f.txt"}, content=text.encode(),
-                          headers={"X-Baseline-Revision": revision, "Idempotency-Key": key or uuid.uuid4().hex, "X-Document-Text": "true"})
+                          headers={"X-Baseline-Revision": revision, "Idempotency-Key": key or uuid.uuid4().hex, "X-Document-Text": "true", "Accept-Language": language})
 
     def revert(hunk: dict) -> dict:
         if machine is None:
@@ -171,14 +172,35 @@ def test_a_file_in_an_unknown_encoding(place, monkeypatch):
     place.put(raw)
     refused = place.document("x\n", digest(raw))
     assert refused.status_code == 422 and refused.json()["error"] == "NOT_STORABLE"
+    assert refused.json()["message"] == "The encoding of this file is not known, so the change cannot be saved in it."
     # Another program changed it: that is what the answer says, not the encoding.
     assert place.document("x\n", digest(b"earlier")).status_code == 409
     assert place.get() == raw
     assert "in UTF-8" in place.write("é\n")
 
 
-@pytest.mark.parametrize("raw, hunk, after", [
-    (b"a\nb\r\nc\n", {"old_lines": ["b"], "new_lines": ["b\r"], "new_start": 2}, b"a\nb\nc\n"),
+@pytest.mark.parametrize("old, new, english, chinese", [
+    ("中文", "😀", "The encoding big5 has no code for: 😀 (U+1F600).", "编码 big5 中没有这些字符：😀 (U+1F600)。"),
+    # In code page 936 the bytes of these two characters are valid UTF-8.
+    ("中文", "学习", "Stored in cp936 (GBK), this text would be read as another one the next time.",
+     "以 cp936 (GBK) 存储后，此文本下次会被读成另一段文本。"),
+], ids=["a character it lacks", "another text"])
+def test_a_refusal_is_in_the_persons_language_in_the_window_and_in_review(place, monkeypatch, old, new, english, chinese):
+    monkeypatch.setattr(text_encoding, "_FALLBACK", "cp936")
+    start = "# coding: big5\n" if "big5" in english else ""
+    raw = f"{start}{old}\n".encode("big5" if start else "cp936")
+    place.put(raw)
+    hunk = {"old_lines": [new], "new_lines": [old], "new_start": 2 if start else 1}
+    for language, said in (("en", english), ("zh", chinese)):
+        refused = place.document(f"{start}{new}\n", digest(raw), language=language)
+        assert refused.status_code == 422 and refused.json()["message"] == said
+        with speaking(language):
+            answer = place.revert(hunk)
+        assert answer["error_code"] == "NOT_STORABLE" and answer["error"] == said
+    assert place.get() == raw
+
+
+@pytest.mark.parametrize("raw, hunk, after", [    (b"a\nb\r\nc\n", {"old_lines": ["b"], "new_lines": ["b\r"], "new_start": 2}, b"a\nb\nc\n"),
     (b"a\r\nb\r\n", {"old_lines": ["a", "b"], "new_lines": ["a\r", "b\r"], "new_start": 1}, b"a\nb\n"),
     (codecs.BOM_UTF8 + b"a\n", {"old_lines": ["a"], "new_lines": ["\ufeffa"], "new_start": 1}, b"a\n"),
     ("café\nnew\n".encode("cp1252"), {"old_lines": ["café", "à"], "new_lines": ["café", "new"], "new_start": 1},

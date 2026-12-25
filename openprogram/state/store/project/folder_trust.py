@@ -810,12 +810,12 @@ def record_there(machine_id: str, folder: str, computer: str) -> tuple[str, Opti
 
 def _is_text(there: Text, sha256: str) -> bool:
     """Whether the file holds the text of this ``project_files.text_sha256``. A skill's keeps its byte order mark."""
-    from openprogram.state.files.text_encoding import decoded
+    from openprogram.state.files.text_encoding import text_of
     from openprogram.state.safeguards.project_files import text_sha256
 
     if there.size > len(there.data):
         return False
-    texts = [decoded(there.data)]
+    texts = [text_of(there.data)]
     if there.data.startswith(b"\xef\xbb\xbf"):
         texts.append(f"\ufeff{texts[0]}")
     return sha256 in map(text_sha256, texts)

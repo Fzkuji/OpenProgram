@@ -30,7 +30,7 @@ from openprogram.runtime.commands.loader import load_user, user_commands_dir
 from openprogram.runtime.commands.own_names import is_own
 from openprogram.state import paths, settings
 from openprogram.state.files.private import PrivateAtomicWriteError, _private_atomic_update
-from openprogram.state.files.text_encoding import decoded, text_or_none
+from openprogram.state.files.text_encoding import text_of, text_or_none
 from openprogram.state.user import output_style
 
 from . import plugin_packages
@@ -648,7 +648,7 @@ class Instructions:
             raise NotImported("link", f"{path} is a link to another file; add the text there yourself", path=str(path))
 
         def change(raw: bytes | None) -> bytes:
-            lines = decoded(raw or b"")
+            lines = text_of(raw or b"")
             new = update(lines)
             if new == lines:
                 return raw or b""

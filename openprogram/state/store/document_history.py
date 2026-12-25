@@ -365,7 +365,7 @@ class DocumentHistory:
                 try:
                     content = as_the_file(content, current)
                 except UnwritableText as exc:
-                    raise DocumentHistoryError(str(exc), "NOT_STORABLE") from exc
+                    raise DocumentHistoryError(exc.for_person(), "NOT_STORABLE") from exc
                 if len(content) > MAX_BYTES:
                     raise DocumentHistoryError(tr("In its encoding this text is larger than 64 MiB.",
                                                   "按文件的编码存储时，此文本超过 64 MiB。"), "NOT_STORABLE")

@@ -149,7 +149,9 @@
 <tbody>
 <tr><th scope="row">是不是文本</th><td>前 8 KiB 中没有 NUL 字符；有 UTF-16 或 UTF-32 标记时先按它解码</td></tr>
 <tr><th scope="row">新文本的换行符</th><td>文件不含 CR 时按给出的文本写入；只有一种换行符时用于全文。有几种时，第一处差异之前和最后一处差异之后的行保留各自的换行符；两者之间，相同的行保留原来的，新的行采用同一位置那一行的。<code translate="no">write</code> 的结果写明保留了哪种换行符</td></tr>
-<tr><th scope="row">编码</th><td>人的保存沿用读到文本时的编码。编码中没有的字符，或编码未知的文件，回答 <code translate="no">NOT_STORABLE</code>。只由文本声明的编码随声明一起去掉：不含声明的新文本以 UTF-8 存储。字节符合几种代码页、存储结果又不同时，agent 的编辑也会被拒绝。<code translate="no">write</code> 用 UTF-8 替换编码未知的文件，并写明这一点</td></tr>
+<tr><th scope="row">编码</th><td>文件的字节只由 <code translate="no">file_text</code> 判断：页面、工具和 Review 直接用它，指令文件和技能通过 <code translate="no">text_of</code> 用它。修改保持文件的编码。文本声明了另一种编码时，按那种编码存储；去掉了唯一说明编码的声明时，以 UTF-8 存储；工具会写明新的编码。文件有字节顺序标记时，只有声明发生变化才算数</td></tr>
+<tr><th scope="row">写入的文本能原样读回</th><td><code translate="no">FileText.encoded</code> 用 <code translate="no">file_text</code> 读取自己的结果；如果读到的不是交给它的文本，就在写入任何内容之前抛出 <code translate="no">UnwritableText</code>。因此在代码页为 1252 的系统上，按中文读取的 GBK 文本删到只剩几个字符时会被拒绝，因为它会被读成西文文本</td></tr>
+<tr><th scope="row">拒绝</th><td>编码中没有的字符、会被读成另一段文本的内容、编码未知的文件。<code translate="no">UnwritableText</code> 的消息写给模型；<code translate="no">UnwritableText.for_person</code> 给出写给人的句子，在文档窗口中（错误码 <code translate="no">NOT_STORABLE</code>）和 Review 中使用。字节符合几种代码页、存储结果又不同时，agent 的编辑也会被拒绝。<code translate="no">write</code> 用 UTF-8 替换编码未知的文件，并写明这一点</td></tr>
 <tr><th scope="row">通过 HTTP 读取</th><td>带 <code translate="no">text=true</code> 时，内容、历史和附件路由以 UTF-8 给出文本，<code translate="no">X-Document-Encoding</code> 写明它的编码，无法按原样存回时为 <code translate="no">unknown</code>。其他文件没有这个响应头。修订始终是文件本身的修订。<code translate="no">X-Document-Text: true</code> 表示保存的是整篇新文本</td></tr>
 <tr><th scope="row">在页面中</th><td>页面不查看任何字节。它只请求一次；文件名可能是文本时带 <code translate="no">text=true</code>（<code translate="no">describeFileFormat</code>）。文本是类型为 <code translate="no">text/plain</code> 的 Blob，来自读取，或由编辑器以字符串交出，SVG 画布也是如此；其他 Blob 是完整的文件。<code translate="no">snapshot.encoding</code> 是文件的编码；为 <code translate="no">unknown</code> 时文本没有编辑器</td></tr>
 <tr><th scope="row">发送两次的保存</th><td>先查幂等键，它覆盖发送的内容，所以第二次的回答与第一次相同。其他机器不保存幂等键：文件已经是这份文本时视为已保存</td></tr>

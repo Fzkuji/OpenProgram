@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import asyncio
+import codecs
+import itertools
 import sys
 
 import pytest
@@ -305,9 +307,84 @@ def test_a_reader_of_chinese_gets_chinese_text_on_a_western_system(tmp_path, cod
     monkeypatch.setattr(text_encoding, "reads_simplified_chinese", lambda: True)
     path, text = tmp_path / "a.txt", "第一行：你好，世界。\r\nend\r\n"
     path.write_bytes(text.encode("gb18030"))
+    assert text_encoding.read_text(path) == text.replace("\r\n", "\n")  # An AGENTS.md reads as the tools show it.
     assert "你好，世界" in read_file(str(path)) and "gb18030" in read_file(str(path)).splitlines()[0]
     assert "Edited" in _call(edit, file_path=str(path), old_string="世界", new_string="中国")
     assert path.read_bytes() == text.replace("世界", "中国").encode("gb18030")
+
+
+@pytest.mark.parametrize("change", [
+    lambda path, old, new: _call(edit, file_path=str(path), old_string=old, new_string=new),
+    lambda path, old, new: _patch(path, f"-{old}", f"+{new}"),
+], ids=["edit", "apply_patch"])
+def test_an_emoji_in_chinese_text_on_a_western_system_does_not_change_how_it_is_read(tmp_path, code_page, monkeypatch, change):
+    code_page("cp1252")
+    monkeypatch.setattr(text_encoding, "reads_simplified_chinese", lambda: True)
+    path = tmp_path / "a.txt"
+    path.write_bytes("中文笔记\r\nend\r\n".encode("gb18030"))
+    assert "in gb18030" in change(path, "end", "😀😀")
+    assert "in gb18030" in change(path, "😀😀", "再写一行")
+    assert path.read_bytes() == "中文笔记\r\n再写一行\r\n".encode("gb18030")
+    # Too few characters are left to tell Chinese from the code page.
+    before = path.read_bytes()
+    refused = _call(edit, file_path=str(path), old_string="中文笔记\n再写一行", new_string="中文")
+    assert refused.startswith("Error: ") and "would be read as another text" in refused
+    assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize("page", ["cp1252", "cp936", "cp932", "cp950", "cp1251", "utf-8"])
+@pytest.mark.parametrize("chinese", [False, True], ids=["", "reads chinese"])
+def test_what_is_written_is_read_back(tmp_path, code_page, monkeypatch, page, chinese):
+    code_page(page)
+    monkeypatch.setattr(text_encoding, "reads_simplified_chinese", lambda: chinese)
+    files = {"gb18030": ["第一行：你好，世界。\r\nend\r\n", "字符𠮷和㐀，都是汉字。\n", "中文\n"], "cp932": ["これは日本語です。\r\nend\r\n"],
+             "cp1252": ["un café, déjà vu\r\nend\r\n", "price 5 €\n"], "cp950": ["這是繁體中文的文件。\r\n"], "cp949": ["한국어 문서입니다.\r\n"],
+             "cp1251": ["Это русский текст.\r\n"], "cp1256": ["مرحبا\n"], "utf-8": ["héllo 中\r\n"], "utf-8-sig": ["héllo 中\r\n"],
+             "utf-16": ["héllo 中\r\n"], "utf-32": ["héllo 中\n"]}
+    accepted = 0
+    for encoding, texts in files.items():
+        for body, start in itertools.product(texts, ("", f"# coding: {encoding}\n")):
+            data = (start + body).encode(encoding)
+            try:
+                file = text_encoding.file_text(data)
+            except text_encoding.UndecodableText:
+                continue
+            text = file.text
+            news = [text, "", body, text[:1], text[:2], text[:len(text) // 2], text[-3:], "".join(filter(str.isascii, text)),
+                    *(text + added for added in ("😀", "😀😀😀", "é", "新", "新的文字", "\ufeff", "\x85", "\ue000", "\0")),
+                    *(f"# coding: {name}\n{body}" for name in ("gbk", "utf-8", "latin-1", "shift_jis", "big5"))]
+            for new, write in itertools.product(news, (
+                    file.encoded, lambda new: text_encoding.as_the_file(new, data),
+                    lambda new: text_encoding.rewritten(tmp_path / "a.txt", data, new)[0])):
+                try:
+                    stored = write(new)
+                except text_encoding.UnwritableText:
+                    continue
+                stored = stored if isinstance(stored, bytes) else stored.encode()
+                again = text_encoding.file_text(stored)
+                assert text_encoding.with_lf(again.text) == text_encoding.with_lf(new), (encoding, start, new)
+                accepted += 1
+    assert accepted > 500
+
+
+def test_an_encoding_goes_with_the_declaration_that_states_it(tmp_path, code_page):
+    path = tmp_path / "a.py"
+    path.write_bytes("# coding: big5\nx = '中文'\n".encode("big5"))
+    assert "in utf-8, while the file was in big5" in _call(edit, file_path=str(path), old_string="# coding: big5\n", new_string="")
+    assert path.read_bytes() == "x = '中文'\n".encode()
+    # A byte order mark states UTF-16, until the text declares another encoding.
+    start = codecs.BOM_UTF16_LE
+    path.write_bytes(start + "# coding: utf-8\nx = '中文'\n".encode("utf-16-le"))
+    assert "Edited" in _call(edit, file_path=str(path), old_string="x", new_string="y")
+    assert path.read_bytes() == start + "# coding: utf-8\ny = '中文'\n".encode("utf-16-le")
+    assert "in gbk, while the file was in utf-16-le" in write_file(str(path), "# coding: gbk\ny = '中文'\n")
+    assert path.read_bytes() == "# coding: gbk\ny = '中文'\n".encode("gbk")
+    # The declaration is within the first 4096 bytes of GBK, though not of the same text in UTF-8.
+    path = tmp_path / "a.html"
+    page = "<!--" + "中" * 900 + '--><meta charset="gbk">\nend\n'
+    path.write_bytes(page.encode("gbk"))
+    assert "Edited" in _call(edit, file_path=str(path), old_string="end", new_string="ende")
+    assert path.read_bytes() == page.replace("end", "ende").encode("gbk")
 
 
 @pytest.mark.parametrize("data", [
