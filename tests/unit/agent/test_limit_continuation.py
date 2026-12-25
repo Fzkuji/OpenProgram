@@ -209,6 +209,7 @@ def test_a_cancel_and_the_setting_keep_it_from_starting_and_asking_starts_it(wor
     ({"background": True, "speaker_id": "runtime/always_on"}, "check_in"),
     ({"source": "cli"}, "one_shot"),
     ({"source": "api"}, "one_shot"),
+    ({"source": "mesh"}, "one_shot"),
 ])
 def test_a_turn_something_else_goes_on_with_says_so(world, request_fields, why):
     reply = _limit(world, **request_fields)
