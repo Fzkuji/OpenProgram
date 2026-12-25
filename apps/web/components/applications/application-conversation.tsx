@@ -47,6 +47,7 @@ export interface ConversationMessage {
   role: "user" | "assistant";
   text: string;
   status?: string;
+  /** `status` is the state of the call (lib/chat/transcript/model/call-state.ts). */
   tools: { tool: string; status: string; input: string }[];
 }
 
@@ -80,7 +81,8 @@ export function conversationFeed(sessionId: string): { messages: ConversationMes
       role: row.role,
       text: row.content || "",
       status: row.status,
-      tools: (row.tools ?? []).map((call) => ({ tool: call.tool, status: call.status, input: toolInput(call.input || "") })),
+      tools: (row.blocks ?? []).flatMap(({ type, tool, state, input }) =>
+        type === "tool" ? [{ tool: tool ?? "", status: state ?? "unknown", input: toolInput(input || "") }] : []),
     });
   }
   return { messages: messages.slice(-FEED_LIMIT), running: Boolean(state.runningTasks[sessionId]) };

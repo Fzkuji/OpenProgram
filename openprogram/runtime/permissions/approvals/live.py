@@ -13,8 +13,9 @@ from __future__ import annotations
 import logging
 import threading
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import Any, Callable, Mapping, Optional, Sequence
+from typing import Any, Callable, Iterator, Mapping, Optional, Sequence
 
 _log = logging.getLogger(__name__)
 
@@ -40,10 +41,12 @@ class LiveOwner:
 
 @dataclass(frozen=True)
 class LiveDecision:
-    """``allow`` (with the scope picked), ``deny``, or ``cancelled`` (Stop or timeout)."""
+    """``allow`` (with the scope picked), ``deny`` (with what the person said about it), or
+    ``cancelled`` (Stop or timeout)."""
 
     outcome: str
     scope: str = "once"
+    note: str = ""
 
     @property
     def allowed(self) -> bool:
@@ -66,6 +69,7 @@ def ask_live_approval(
     timeout: Optional[float] = None,
     ended: Optional[Callable[[], bool]] = None,
     allowed_now: Optional[Callable[[], bool]] = None,
+    call: Optional[tuple[str, str]] = None,
 ) -> LiveDecision:
     """Open an approval wait, show it, and block until it is settled.
 
@@ -80,6 +84,8 @@ def ask_live_approval(
     allowance for the session also opens for writing: the card shows both above
     what is asked. ``ended`` says the request is gone (the agent stopped, or
     withdrew it): the card is taken back and the wait ends ``cancelled``.
+    ``call`` is the call the agent asks about, by the id of its reply and its
+    own id there: it is recorded as waiting while the wait is open.
     """
     from openprogram.runtime.execution.waits import WaitStatus
 
@@ -107,17 +113,48 @@ def ask_live_approval(
                 _log.debug("live approval mode check failed", exc_info=True)
         return False
 
-    status, answer = _live_wait(owner, "approval", request, {"allowed_scopes": scopes},
-                                publish=publish, cancel_event=cancel_event, timeout=timeout,
-                                ended=gone if (ended is not None or allowed_now is not None) else None)
+    with _call_waits(owner, call, "approval"):
+        status, answer = _live_wait(owner, "approval", request, {"allowed_scopes": scopes},
+                                    publish=publish, cancel_event=cancel_event, timeout=timeout,
+                                    ended=gone if (ended is not None or allowed_now is not None) else None)
     if granted and status is WaitStatus.CANCELLED:
         return LiveDecision("allow", "once")
     if status is WaitStatus.RESOLVED:
         answer = answer if isinstance(answer, Mapping) else {}
         return LiveDecision("allow", str(answer.get("scope") or "once"))
     if status is WaitStatus.DECLINED:
-        return LiveDecision("deny")
+        return LiveDecision("deny", note=answer.strip() if isinstance(answer, str) else "")
     return LiveDecision("cancelled")
+
+
+@contextmanager
+def _call_waits(owner: LiveOwner, call: Optional[tuple[str, str]], kind: str) -> Iterator[None]:
+    """The call an outside agent asks about waits while this is open, and runs from then on. One
+    without a card, or that the agent did not name, has nothing to record, and one that ended
+    with its reply meanwhile stays as it ended."""
+    from openprogram.state.store.session.record_nodes import calls_named
+    from openprogram.state.store.session.record_turns import start_call, suspend_call
+
+    def record(step: Callable[[Any, int], None]) -> None:
+        if call is None or not all(call):
+            return
+        from openprogram.runtime.context.session_database import default_db
+
+        def write(w: Any) -> None:
+            for n in calls_named(w, *call)[-1:]:
+                if w.sql("SELECT 1 FROM node WHERE n=? AND ended IS NULL", (n,)).fetchone():
+                    step(w, n)
+
+        try:
+            default_db().write_turn(owner.session_id, call[0], write)
+        except Exception:  # noqa: BLE001 - the person is asked all the same
+            _log.warning("the wait of call %s was not recorded", call[1], exc_info=True)
+
+    record(lambda w, n: suspend_call(w, n, kind))
+    try:
+        yield
+    finally:
+        record(lambda w, n: start_call(w, n, {}))
 
 
 @dataclass(frozen=True)
@@ -137,16 +174,18 @@ def ask_live_questions(
     cancel_event: Optional[threading.Event] = None,
     timeout: Optional[float] = None,
     ended: Optional[Callable[[], bool]] = None,
+    call: Optional[tuple[str, str]] = None,
 ) -> LiveAnswer:
     """Ask the person an outside agent's questions (``runtime.ask``'s shape: prompt, options,
     multi, allow_custom) on the same card OpenProgram's own agent asks with, and block until
-    they answer."""
+    they answer. ``call`` is as in :func:`ask_live_approval`."""
     from openprogram.runtime.execution.waits import WaitStatus
 
     request = {"prompt": "", "options": [], "multi": False, "allow_custom": False, "detail": "",
                "schema": {}, "questions": [dict(question) for question in questions]}
-    status, answer = _live_wait(owner, "ask_many", request, {}, publish=publish,
-                                cancel_event=cancel_event, timeout=timeout, ended=ended)
+    with _call_waits(owner, call, "ask_many"):
+        status, answer = _live_wait(owner, "ask_many", request, {}, publish=publish,
+                                    cancel_event=cancel_event, timeout=timeout, ended=ended)
     if status is WaitStatus.RESOLVED:
         return LiveAnswer("answered", answer if isinstance(answer, list) else [])
     if status is WaitStatus.DECLINED:

@@ -18,14 +18,14 @@ let view;
 afterEach(async () => { await view?.unmount(); view = undefined; });
 
 const step = (tool, input, more = {}) => h(FunctionStep, {
-  key: tool, block: { type: "tool", tool, input: JSON.stringify(input), tool_call_id: tool, result: "ok", ...more },
+  key: tool, block: { type: "tool", tool, input: JSON.stringify(input), tool_call_id: tool, state: "done", result: "ok", ...more },
 });
 
 test("steps are sentences, a failure says so, and one click brings the details back", async () => {
   view = await render(h(ExecutionStrip, { label: "3 steps", defaultOpen: true },
     step("bash", { command: "pandoc letter.md -o letter.pdf --toc" }),
     step("write", { file_path: "/work/notes.md", content: "secret draft" }),
-    step("web_fetch", { url: "https://example.com/a" }, { is_error: true, result: "ECONNRESET" })));
+    step("web_fetch", { url: "https://example.com/a" }, { state: "failed", result: "ECONNRESET" })));
   if (!view.container.querySelector(".tl-body, [data-open='1']")) await view.act(() => view.container.querySelector(".tl-toggle").click());
   const text = () => view.container.textContent;
   assert.match(text(), /Ran a command on the computer/);

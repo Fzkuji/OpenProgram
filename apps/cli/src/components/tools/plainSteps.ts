@@ -23,16 +23,11 @@ const block = (call: ToolCall): AssistantBlock => ({
   input: call.input,
   tool_call_id: call.id,
   result: call.result,
-  is_error: call.status === 'error',
+  state: call.state,
+  reason: call.reason,
 });
 
 export function plainSteps(calls: ToolCall[]): { sentence: string; failed: number; running: boolean } {
-  const running = calls.filter((call) => call.status === 'running').map((call) => call.id);
-  const { label, failed } = summarizeToolGroup(calls.map(block), {
-    text: tr,
-    plain: true,
-    active: running.length > 0,
-    runningIds: new Set(running),
-  });
-  return { sentence: label, failed, running: running.length > 0 };
+  const { label, failed } = summarizeToolGroup(calls.map(block), { text: tr, plain: true });
+  return { sentence: label, failed, running: calls.some((call) => call.state === 'running') };
 }

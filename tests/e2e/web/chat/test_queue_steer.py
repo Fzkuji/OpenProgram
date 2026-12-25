@@ -18,7 +18,7 @@ import {createRoot} from 'react-dom/client';
 import {QueryClient,QueryClientProvider} from '@tanstack/react-query';
 import {MessageRow} from './components/chat/messages/list/rows/message-rows';
 import {useSessionStore,selectRow} from './lib/session-store';
-import {withToolBodies} from './lib/chat/transcript/model/turn-rows';
+import {withCallStates} from './lib/chat/transcript/model/turn-rows';
 import {publishedTurn} from './tests/_support/published-turn.mjs';
 window.fetch=async()=>new Response('{}',{headers:{'content-type':'application/json'}});
 const sid='steer-test',uid='turn',rid='turn_reply';
@@ -33,7 +33,7 @@ function App(){const ids=useSessionStore(s=>s.messageOrder[sid]);return <>{ids?.
 createRoot(document.getElementById('root')).render(<QueryClientProvider client={new QueryClient()}><App/></QueryClientProvider>);
 window.reply=()=>{const reply=selectRow(sid,rid)(useSessionStore.getState());return {content:reply.content,blocks:reply.blocks};};
 // A read: the rows the server sends for what was stored.
-window.applyDrawn=rows=>useSessionStore.getState().applyRead(sid,rows.map(withToolBodies));
+window.applyDrawn=rows=>useSessionStore.getState().applyRead(sid,rows.map(withCallStates));
 '''
     bundle=tmp_path/'steer.js'
     subprocess.run(['node','-e',"require('esbuild').buildSync({stdin:{contents:process.argv[3],resolveDir:process.argv[1],loader:'tsx'},bundle:true,format:'iife',platform:'browser',jsx:'automatic',loader:{'.css':'css'},outfile:process.argv[2],tsconfig:process.argv[1]+'/tsconfig.json'});",str(WEB),str(bundle),entry],cwd=ROOT,check=True,capture_output=True)

@@ -290,17 +290,17 @@ function glide(seen: Seen[], view: DOMRect, ms: number, more: [HTMLElement, stri
 function phaseOf(message: ChatMsg, text: Translate): string {
   const retry = message.retryStatus;
   if (retry) return `retrying:${retry.attempt}:${retry.maxAttempts ?? ""}`;
-  const tools = message.tools ?? [];
-  for (let at = tools.length - 1; at >= 0; at -= 1) {
-    const call = tools[at];
-    if (call.status !== "running" || call.tool === "agent") continue;
-    let input: unknown = call.input;
-    try { input = JSON.parse(call.input); } catch { /* the raw text */ }
+  const blocks = message.blocks ?? [];
+  for (let at = blocks.length - 1; at >= 0; at -= 1) {
+    const { state, tool = "", input: given = "" } = blocks[at];
+    if (state !== "running" || tool === "agent") continue;
+    let input: unknown = given;
+    try { input = JSON.parse(given); } catch { /* the raw text */ }
     const command = input && typeof input === "object" ? (input as { command?: unknown; cmd?: unknown }).command ?? (input as { cmd?: unknown }).cmd : undefined;
     const flat = (words: string) => words.replace(/\s+/g, " ").trim().slice(0, 200);
-    return typeof command === "string" && command.trim() ? `command:${flat(command)}` : `step:${flat(stepTitle(call.tool, call.input, text))}`;
+    return typeof command === "string" && command.trim() ? `command:${flat(command)}` : `step:${flat(stepTitle(tool, given, text))}`;
   }
-  const last = message.blocks?.at(-1);
+  const last = blocks.at(-1);
   return last?.type === "text" && last.text?.trim() ? "writing" : "thinking";
 }
 

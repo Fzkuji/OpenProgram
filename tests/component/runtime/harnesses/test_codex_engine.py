@@ -237,8 +237,34 @@ def test_an_approval_request_waits_for_the_person(codex, monkeypatch, outcome, s
     assert asked[0]["detail"] == "needs write"
     answer = next(row for row in codex.log("in") if row.get("id") == 1000)
     assert answer["result"] == {"decision": decision}
+    assert asked[0]["call"] == ("m1_reply", "c1")
     start = codex.log("in", "thread/start")[0]["params"]
     assert start["approvalPolicy"] == "untrusted" and start["sandbox"] == "read-only"
+
+
+@pytest.mark.parametrize("outcome,status,ended", [
+    ("deny", "declined", ("not_started", "APPROVAL_DENIED")),
+    ("deny", "completed", ("completed", None)),       # the person refused a part of a command that ran
+    ("cancelled", "declined", ("not_started", None)),  # a Stop is no refusal
+])
+def test_codex_says_whether_a_command_ran(codex, monkeypatch, outcome, status, ended):
+    from openprogram.runtime.permissions.approvals import live
+
+    cancel = threading.Event()
+
+    def ask(_owner, **_kwargs):
+        if outcome == "cancelled":
+            cancel.set()
+        return live.LiveDecision(outcome)
+
+    monkeypatch.setattr(live, "ask_live_approval", ask)
+    monkeypatch.setattr(live, "live_owner_from", lambda *_a: object())
+    end = {"send": {"method": "item/completed", "params": {"item": _item(
+        "commandExecution", "c1", command="rm -rf build", status=status)}}}
+    codex.script([[*APPROVAL[:2], end]])
+    _, frames, _ = _run(_request(mode="ask"), cancel=cancel)
+    [result] = [event for event in _events(frames) if event["type"] == "tool_result"]
+    assert (result["outcome"], result.get("stored_details", {}).get("reason_code")) == ended
 
 
 def test_codex_requests_nobody_takes_are_refused(codex):

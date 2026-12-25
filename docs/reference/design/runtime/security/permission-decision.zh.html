@@ -105,7 +105,7 @@
 <dl class="pairs">
 <dt><code translate="no">Refusal</code></dt><dd><code translate="no">layer</code>、<code translate="no">code</code>、<code translate="no">what</code>（用平实语言描述调用）、<code translate="no">why</code>（原因，引用规则或点名模式）、<code translate="no">change</code>（Owner 在哪里改）</dd>
 <dt><code translate="no">Refused</code></dt><dd>工具代码抛出的异常；包裹 <code translate="no">Refusal</code>，只能经本模块的构造函数创建。<code translate="no">programs/_host/runtime.py</code> 的 <code translate="no">_execute_bound</code>、<code translate="no">_gated_execute</code> 和 agent 循环把它转成标准结果，所以 <code translate="no">AgentTool</code> 调用不会抛出它；直接用 Python 调用工具实现会抛出。</dd>
-<dt>结果 <code translate="no">details</code></dt><dd><code translate="no">denied: true</code>、<code translate="no">reason_code</code>、<code translate="no">layer</code>、<code translate="no">rule</code>、<code translate="no">mode</code>、<code translate="no">outcome: "not_started"</code>、<code translate="no">execution_started: false</code>。现有工具行显示这段文字。</dd>
+<dt>结果 <code translate="no">details</code></dt><dd><code translate="no">denied: true</code>、<code translate="no">reason_code</code>、<code translate="no">layer</code>、<code translate="no">rule</code>、<code translate="no">mode</code>、<code translate="no">outcome: "not_started"</code>、<code translate="no">execution_started: false</code>；被拒绝批准的调用还有 <code translate="no">person_note</code>，即用户拒绝时写的话。现有工具行显示这段文字。</dd>
 </dl>
 <p class="note">下表 why 和 change 的内容就是发给模型的英文原文或其所指位置。</p>
 
@@ -126,6 +126,7 @@
 <tr><th scope="row"><code translate="no">PLAN_MODE_DENY</code></th><td>mode</td><td><code translate="no">the conversation is in Plan mode, which only reads</code></td><td>消息框底部的模式选择器</td></tr>
 <tr><th scope="row"><code translate="no">TOOL_UNAVAILABLE</code></th><td>setting</td><td><code translate="no">&lt;why this turn cannot use it&gt;</code>. 不是审批：对话这个纪元的工具数组保留着、但这一轮用不了的工具（没有渠道、没人回答、memory 关闭）。消息旁的一节列出它们，见缓存前缀设计</td><td>不用它，换别的办法</td></tr>
 <tr><th scope="row"><code translate="no">APPROVAL_DENIED</code></th><td>mode 或 rule</td><td><code translate="no">you declined it</code>，有附言时带上</td><td>再次询问，或更改模式</td></tr>
+<tr><th scope="row"><a href="../../integrations/harness-engines.zh.html">第三方智能体</a>的调用： <code translate="no">AGENT_DENIED</code>、<code translate="no">RULE_DENY</code>、<code translate="no">PLAN_READ_ONLY</code> 和 <code translate="no">NO_ONE_TO_APPROVE</code></th><td>mode 或 rule</td><td><code translate="no">the permissions of this conversation do not allow it</code></td><td>消息框底部的模式选择器</td></tr>
 <tr><th scope="row"><code translate="no">AUTO_CLASSIFIER_*</code>、<code translate="no">AUTO_HISTORY_UNAVAILABLE</code></th><td>mode</td><td><code translate="no">Auto review &lt;blocked / could not run&gt;: &lt;reason&gt;</code></td><td>模式选择器，或 allow 规则</td></tr>
 <tr><th scope="row"><code translate="no">SANDBOX_*</code> 及沙箱策略</th><td>sandbox</td><td><code translate="no">Sandbox is on and &lt;path or network&gt; is outside it</code></td><td>该对话的 Sandbox 开关，或沙箱设置</td></tr>
 <tr><th scope="row"><code translate="no">HOOK_DENIED</code></th><td>hook</td><td><code translate="no">hook "&lt;name&gt;" blocked it: &lt;message&gt;</code>（未命名时为 <code translate="no">a hook blocked it</code>）</td><td>设置中的 Hooks</td></tr>

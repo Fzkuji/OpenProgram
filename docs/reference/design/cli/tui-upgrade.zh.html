@@ -29,6 +29,7 @@
 <thead class="sr"><tr><th scope="col">工具</th><th scope="col">显示什么</th></tr></thead>
 <tbody>
 <tr><th scope="row">所有工具</th><td>运行中显示动态盲文微调器（<code translate="no">⠋</code>–<code translate="no">⠏</code>），完成 <code translate="no">●</code>、出错 <code translate="no">✗</code>，使用主题工具颜色；粗体工具名，括号里是作用参数，耗时 &ge; 1 秒时附带时长标记（<code translate="no">(2s)</code>），内容在 <code translate="no">⎿</code> 下。其他 provider 的名字（<code translate="no">Bash</code>、<code translate="no">MultiEdit</code>、<code translate="no">TodoWrite</code>、<code translate="no">Task</code>）映射到同一套渲染</td></tr>
+<tr><th scope="row">排队、等待或未运行的调用</th><td>弱色的 <code translate="no">●</code>，输出之前是网页所用的 <code translate="no">call-state.ts</code> 表中该状态的文字，例如“等待审批”“未获允许”。被拒绝的调用只显示该文字和用户写的话</td></tr>
 <tr><th scope="row">bash</th><td>输出折叠到 3 行，然后 <code translate="no">… +N lines (ctrl+o to expand)</code>；帧是预览时 N 取服务端给的完整输出行数。只隐藏一行时直接显示这一行</td></tr>
 <tr><th scope="row">read、grep、glob、list</th><td>一行：<code translate="no">Read 52 lines</code>、<code translate="no">Found 8 files</code>、<code translate="no">Found 3 matches</code>、<code translate="no">No matches</code>；内容只在展开时显示</td></tr>
 <tr><th scope="row">edit、apply_patch、write</th><td><code translate="no">Added X lines, removed Y lines</code> 加 diff：整行绿/红底色、排除前导缩进的行内词级高亮、至少 3 位宽且标注 <code translate="no">noSelect</code> 的行号边栏（拖拽复制不带行号和符号）、三行上下文、折叠段显示 <code translate="no">⋮</code>，超过 12 行才折叠。行号在结果到达时读一次被编辑的文件得到；文件不在本机时不显示行号，不给错的</td></tr>

@@ -47,8 +47,8 @@ def test_a_reply_that_did_not_mark_its_responses_has_no_rounds():
     ({"result": "no", "is_error": True}, "failed", True),
     ({"result": None, "outcome": "cancelled"}, "stopped", False),
     ({"result": "cut", "is_error": True, "outcome": "cancelled"}, "stopped", True),
-    ({"result": "not run", "is_error": True, "outcome": "not_started"}, "stopped", True),
-    ({"result": "cut", "is_error": True, "outcome": "interrupted"}, "interrupted", True),
+    ({"result": "not run", "is_error": True, "outcome": "not_started"}, "not_run", True),
+    ({"result": "cut", "is_error": True, "outcome": "interrupted"}, "unknown", True),
 ])
 def test_the_status_of_a_recorded_call(facts, status, error):
     [view] = parts.calls_of(reply([{**call("c1"), **facts}]))
@@ -70,9 +70,9 @@ def test_a_call_node_tells_what_the_tool_did_and_what_the_model_saw():
 
 
 @pytest.mark.parametrize(("stored", "status"), [
-    ("pending", "running"), ("streaming", "running"), ("paused", "running"), ("cancelling", "running"),
-    ("reconciliation_required", "running"), ("completed", "done"), (None, "done"), ("error", "failed"),
-    ("cancelled", "stopped"), ("interrupted", "interrupted"),
+    ("pending", "queued"), ("streaming", "running"), ("paused", "waiting"), ("cancelling", "running"),
+    ("reconciliation_required", "waiting"), ("completed", "done"), (None, "done"), ("error", "failed"),
+    ("cancelled", "stopped"), ("interrupted", "unknown"),
 ])
 def test_the_status_of_a_call_node(stored, status):
     node = Call(role="code", name="report", metadata={"tool_call_id": "c1", "status": stored})

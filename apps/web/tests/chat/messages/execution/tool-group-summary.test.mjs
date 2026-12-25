@@ -7,13 +7,14 @@ import {
   parsePatch,
   summarizeToolGroup,
 } from '../../../../components/chat/messages/execution/tool-group-summary.ts';
+import { callNote } from '../../../../lib/chat/transcript/model/call-state.ts';
 import { rememberMachineNames } from '../../../../lib/computer-use/computer-use-call.ts';
 
 const en = (english) => english;
 const zh = (_english, chinese) => chinese;
 let seq = 0;
 const tool = (name, args, extra = {}) => ({
-  type: 'tool', tool: name, tool_call_id: `c${++seq}`, input: JSON.stringify(args), ...extra,
+  type: 'tool', tool: name, tool_call_id: `c${++seq}`, input: JSON.stringify(args), state: 'done', ...extra,
 });
 const lines = (n) => Array.from({ length: n }, (_, i) => `line ${i}`).join('\n') + '\n';
 
@@ -64,16 +65,14 @@ test('a long search pattern is quoted and cut to 24 characters', () => {
 });
 
 test('the call in progress moves to the end in the present tense', () => {
-  const run = tool('bash', { command: 'npm test' });
-  const blocks = [run, tool('read', { file_path: '/p/a.ts' }), tool('read', { file_path: '/p/b.ts' })];
-  const options = { active: true, runningIds: new Set([run.tool_call_id]) };
-  assert.equal(summarizeToolGroup(blocks, { text: en, ...options }).label, 'Read 2 files, running a command…');
-  assert.equal(summarizeToolGroup(blocks, { text: zh, ...options }).label, '读取了 2 个文件，正在运行命令…');
-  // Not active: everything settles to the past tense in first-occurrence order.
-  assert.equal(summarizeToolGroup(blocks, { text: en, runningIds: options.runningIds }).label,
-    'Ran a command, read 2 files');
-  const edit = tool('edit', { file_path: '/p/turn-files-chips.tsx', old_string: 'a', new_string: 'b' });
-  assert.equal(summarizeToolGroup([edit], { text: en, active: true, runningIds: new Set([edit.tool_call_id]) }).label,
+  const run = tool('bash', { command: 'npm test' }, { state: 'running' });
+  const reads = [tool('read', { file_path: '/p/a.ts' }), tool('read', { file_path: '/p/b.ts' })];
+  assert.equal(summarizeToolGroup([run, ...reads], { text: en }).label, 'Read 2 files, running a command…');
+  assert.equal(summarizeToolGroup([run, ...reads], { text: zh }).label, '读取了 2 个文件，正在运行命令…');
+  // Over: everything settles to the past tense in first-occurrence order.
+  assert.equal(summarizeToolGroup([{ ...run, state: 'done' }, ...reads], { text: en }).label, 'Ran a command, read 2 files');
+  const edit = tool('edit', { file_path: '/p/turn-files-chips.tsx', old_string: 'a', new_string: 'b' }, { state: 'running' });
+  assert.equal(summarizeToolGroup([edit], { text: en }).label,
     'Editing turn-files-chips.tsx…');
 });
 
@@ -84,12 +83,33 @@ test('thinking appears only when the group has nothing else', () => {
   assert.equal(summarizeToolGroup(thinking, { text: zh, active: true }).label, '思考中…');
 });
 
-test('failures are counted, cancellations are not, and failed writes stay out of the badge', () => {
+test('a call that has not run is said by its state, never by what it would do', () => {
+  const said = (...blocks) => { const { label, failed, added } = summarizeToolGroup(blocks, { text: en }); return [label, failed, added]; };
+  const run = (extra) => tool('bash', { command: 'mkdir a' }, extra);
+  const waits = run({ state: 'waiting', reason: 'approval' });
+  const write = tool('write', { file_path: '/p/a.txt', content: 'x' }, { state: 'queued' });
+  assert.deepEqual(said(waits), ['1 step waits for approval', 0, null]);
+  assert.deepEqual(said(waits, write), ['1 step waits for approval, 1 queued', 0, null]);
+  assert.equal(summarizeToolGroup([waits, write], { text: zh }).label, '1 个步骤等待审批，1 个排队中');
+  assert.deepEqual(said(run(), waits, waits, run({ state: 'running' })), ['2 steps wait for approval, running a command…', 0, null]);
+  assert.deepEqual(said(tool('ask_user_question', {}, { state: 'waiting', reason: 'answer' })), ['Asking a question…', 0, null]);
+  // Declined and refused calls are no failures, and a declined write is not where a file begins.
+  const declined = { is_error: true, state: 'not_run', reason: 'declined', note: 'use rg' };
+  assert.deepEqual(said(run(declined), run({ state: 'not_run', reason: 'blocked' }), run({ state: 'not_run' })),
+    ['1 declined, 1 not allowed, 1 not run', 0, null]);
+  assert.deepEqual(said({ ...write, ...declined }, { ...write, state: 'done' }), ['Created a.txt, 1 declined', 0, 1]);
+  assert.equal(callNote(declined, en), 'Declined: use rg');
+  assert.equal(callNote(declined, zh), '已拒绝：use rg');
+  assert.equal(callNote({ state: 'not_run', reason: 'a later reason' }, en), 'Not run');
+  assert.equal(callNote({ state: 'failed' }, en), undefined);
+});
+
+test('failures are counted, calls cut off are not, and failed writes stay out of the badge', () => {
   const blocks = [
     tool('edit', { file_path: '/p/app.tsx', old_string: 'x\ny\nz', new_string: 'X\nY\nZ' }, { result: 'Edited /p/app.tsx (1 replacement)' }),
-    tool('bash', { command: 'a' }, { is_error: true }),
-    tool('bash', { command: 'b' }, { is_error: true, outcome: 'cancelled' }),
-    tool('edit', { file_path: '/p/other.tsx', old_string: 'a', new_string: 'b' }, { is_error: true }),
+    tool('bash', { command: 'a' }, { state: 'failed' }),
+    tool('bash', { command: 'b' }, { state: 'stopped' }),
+    tool('edit', { file_path: '/p/other.tsx', old_string: 'a', new_string: 'b' }, { state: 'failed' }),
   ];
   const summary = summarizeToolGroup(blocks, { text: en });
   assert.equal(summary.label, 'Edited 2 files, ran 2 commands');
@@ -270,17 +290,6 @@ test('a group over several targets says what it operated', () => {
   rememberMachineNames([]);
 });
 
-test('a coded computer_use failure counts as failed, behind its target header too', () => {
-  const failed = (result, extra = {}) => summarizeToolGroup([tool('computer_use', { type: 'screen', device: 'lab', action: 'tap' },
-    { result, ...extra })], { text: en }).failed;
-  assert.equal(failed('[device="lab", type="screen"]\nUNKNOWN_ACTION: lab screen has no action \'tap\'.'), 1);
-  assert.equal(failed('SCREEN_BUSY: another agent has been operating lab screen for 60 s; nothing was sent.'), 1);
-  assert.equal(failed('Error: step 1 (click) failed: no such point.'), 1);
-  assert.equal(failed('[device="lab", type="screen"]\nDone: click.'), 0);
-  // A stored flag decides where there is one.
-  assert.equal(failed('PERMISSION_MISSING: grant Accessibility.', { is_error: false }), 0);
-});
-
 test('task bookkeeping calls say nothing; a stored todo call keeps its phrase', () => {
   const blocks = [
     tool('task_start', { title: 'Fold the agent list', steps: ['look', 'edit'] }),
@@ -295,13 +304,11 @@ test('task bookkeeping calls say nothing; a stored todo call keeps its phrase', 
 });
 
 test('the live phrase is the call in progress, in the present tense, and empty when none runs', () => {
-  const edit = tool('edit', { file_path: '/p/agent-list.module.css', old_string: 'a', new_string: 'b' });
+  const edit = tool('edit', { file_path: '/p/agent-list.module.css', old_string: 'a', new_string: 'b' }, { state: 'running' });
   const blocks = [tool('read', { file_path: '/p/list-row.css' }), tool('task_step', { next: true }), edit];
-  const running = { active: true, runningIds: new Set([edit.tool_call_id]) };
-  assert.equal(livePhrase(blocks, { text: en, ...running }), 'editing agent-list.module.css');
-  assert.equal(livePhrase(blocks, { text: zh, ...running }), '正在修改 agent-list.module.css');
-  assert.equal(livePhrase(blocks, { text: en }), '');
-  assert.equal(livePhrase(blocks, { text: en, active: false, runningIds: running.runningIds }), '');
+  assert.equal(livePhrase(blocks, { text: en }), 'editing agent-list.module.css');
+  assert.equal(livePhrase(blocks, { text: zh }), '正在修改 agent-list.module.css');
+  assert.equal(livePhrase(blocks.slice(0, 2), { text: en }), '');
 });
 
 test('an MCP tool reads as its words, with its server before a one-word tool', () => {
@@ -313,5 +320,5 @@ test('a translation is named by its document', () => {
   const block = tool('translate_document', { file_path: '/p/report.docx', language: 'German' });
   assert.equal(summarizeToolGroup([block], { text: en }).label, 'Translated report.docx');
   assert.equal(summarizeToolGroup([block], { text: zh, plain: true }).label, '翻译了 report.docx');
-  assert.match(summarizeToolGroup([block], { text: en, active: true, runningIds: new Set([block.tool_call_id]) }).label, /translating report\.docx/i);
+  assert.match(summarizeToolGroup([{ ...block, state: 'running' }], { text: en }).label, /translating report\.docx/i);
 });

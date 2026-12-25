@@ -212,6 +212,7 @@ class ClaudeTurn:
         self.streamed: set[str] = set()
         self.current_message: Optional[str] = None
         self.open_cards: dict[str, dict] = {}
+        self.refused: dict[str, Any] = {}  # why a call was not let run, by its id (``permissions.refusal``)
         self.records: dict = {}
         self.reused = False
         self.live: Optional[client.Live] = None
@@ -277,12 +278,18 @@ class ClaudeTurn:
         block = self.open_cards.pop(call_id, None)
         if block is None:
             return
-        from openprogram.runtime.conversation.event_parsing import STORED_RESULT_KEY, shorten
+        from openprogram.runtime.conversation.event_parsing import STORED_DETAILS_KEY, STORED_RESULT_KEY, shorten
+        refused = self.refused.pop(call_id, None)
+        if refused is not None:
+            result, is_error, outcome = result or refused.text, True, "not_started"
         shown = shorten(result)
         event = {"type": "tool_result", "tool": block["tool"], "result": shown, "is_error": is_error,
                  "outcome": outcome, "tool_call_id": call_id}
         if shown != result:
             event[STORED_RESULT_KEY] = result
+        if refused is not None:
+            from openprogram.runtime.permissions.refusal import details
+            event[STORED_DETAILS_KEY] = details(refused)
         self.tool_calls.append({"id": call_id, "tool_call_id": call_id, "tool": block["tool"],
                                 "input": block["input"], "result": shown, "is_error": is_error, "outcome": outcome})
         self._emit(event)
@@ -1133,18 +1140,22 @@ class ClaudeTurn:
             return
         tool = str(request.get("tool_name") or "tool")
         arguments = request.get("input") if isinstance(request.get("input"), dict) else {}
+        # Its card's id, as the Agent SDK's protocol names it.
+        call_id = str(request.get("tool_use_id") or "")
         deny = {"behavior": "deny", "message": "The person declined this."}
         from openprogram.runtime.harnesses import host_tools
         if host_tools.current() is not None and host_tools.is_own(tool):
             self.process.respond(request_id, {"behavior": "allow", "updatedInput": arguments})
             return  # decided when the call arrives, on the command it runs
+        from openprogram.runtime.permissions import refusal
         from openprogram.runtime.permissions.approvals.live import ask_live_approval, live_owner_from
         owner = live_owner_from(self.execution_context, self.req.session_id, HARNESS_ID)
         if owner is None:
+            self.refused[call_id] = refusal.outside_agent(tool, arguments, "NO_ONE_TO_APPROVE")
             self.process.respond(request_id, deny)
             return
         if tool == "AskUserQuestion" and isinstance(arguments.get("questions"), list):
-            self._ask_questions(owner, request_id, arguments)
+            self._ask_questions(owner, request_id, call_id, arguments)
             return
         suggestions = request.get("permission_suggestions") or []
         from openprogram.state.store.session.external_import.claude_code import tool_name
@@ -1159,11 +1170,12 @@ class ClaudeTurn:
             # account, Bypass not allowed at launch) or was changed mid-turn: the
             # mode chosen here answers, not the person.
             from openprogram.runtime.harnesses.permissions import allowed_now, live_verdict
-            verdict, _why = live_verdict(self.req, tool=shown_tool, arguments=arguments)
+            verdict, why = live_verdict(self.req, tool=shown_tool, arguments=arguments)
             if verdict == "allow":
                 self.process.respond(request_id, {"behavior": "allow", "updatedInput": arguments})
                 return
             if verdict == "deny":
+                self.refused[call_id] = refusal.outside_agent(shown_tool, arguments, why)
                 self.process.respond(request_id, {"behavior": "deny",
                                                   "message": "A permission rule denies this."})
                 return
@@ -1174,7 +1186,7 @@ class ClaudeTurn:
             allowed_scopes=("once", "session") if suggestions else ("once",),
             risk_level="high" if tool in ("Bash", "PowerShell") else "medium",
             publish=self.on_event, cancel_event=self.cancel_event, ended=self._gone(request_id),
-            allowed_now=mode_allows,
+            allowed_now=mode_allows, call=(self.assistant_msg_id, call_id),
         )
         if self._taken_back(request_id):
             return  # Claude Code took it back: an answer now would only interrupt what it went on with
@@ -1186,6 +1198,8 @@ class ClaudeTurn:
             if tool == "ExitPlanMode":
                 self._leave_plan()
         else:
+            if decision.outcome == "deny":
+                self.refused[call_id] = refusal.declined(shown_tool, shown_arguments, note=decision.note)
             self.process.respond(request_id, {**deny, "interrupt": decision.outcome != "deny"})
 
 
@@ -1220,7 +1234,7 @@ class ClaudeTurn:
         process = self.process
         return lambda: process is None or not process.alive or request_id in process.withdrawn
 
-    def _ask_questions(self, owner, request_id: str, arguments: dict) -> None:
+    def _ask_questions(self, owner, request_id: str, call_id: str, arguments: dict) -> None:
         """Claude Code's questions on OpenProgram's question card; the answers go back
         as the tool's ``answers`` (question text → the picked labels, comma-joined)."""
         from openprogram.runtime.permissions.approvals.live import ask_live_questions
@@ -1233,7 +1247,7 @@ class ClaudeTurn:
         asked = [q for q in arguments["questions"] if isinstance(q, dict) and q.get("question")]
         reply = ask_live_questions(owner, [_card_question(q) for q in asked],
                                    publish=self.on_event, cancel_event=self.cancel_event,
-                                   ended=self._gone(request_id))
+                                   ended=self._gone(request_id), call=(self.assistant_msg_id, call_id))
         if self._taken_back(request_id):
             return  # taken back by Claude Code: nothing to answer
         if reply.outcome == "answered":

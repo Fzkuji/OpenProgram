@@ -287,16 +287,15 @@ test("a turn that follows one the view does not hold is not drawn as the newest"
   assert.equal(out.turnsPastWindow, 0);
 });
 
-test("one more call of a running reply takes its place in the list and its body from the block", () => {
+test("a call of a running reply has its state, sent or read from its block", () => {
   const block = (id, fields = {}) => ({ type: "tool", tool: "lookup", tool_call_id: id, id, input: "{}", ...fields });
-  const start = view(row("r", { status: "running", blocks: [block("a", { result: "one" })], tools: [{ id: "a", tool: "lookup", input: "{}", result: "one" }] }));
-  const place = (list, item, index) => ({ kind: "item_upsert", turnId: "t", rowId: "r", list, item, index });
+  const start = view(row("r", { status: "running", blocks: [block("a", { state: "done", result: "one" })] }));
+  const place = (item, index, list = "blocks") => ({ kind: "item_upsert", turnId: "t", rowId: "r", list, item, index });
+  const states = (out) => out.rows.r.blocks.map((item) => item.state);
   const begun = applyTranscriptChanges(start, [
-    place("blocks", block("b"), 1), place("tools", { id: "b", tool: "lookup", status: "running" }, 1)], context(["t"]));
-  assert.deepEqual(begun.rows.r.tools.map((tool) => [tool.id, tool.input, tool.result]), [["a", "{}", "one"], ["b", "{}", undefined]]);
-  const ended = applyTranscriptChanges(begun, [
-    place("blocks", block("b", { result: "two" }), 1), place("tools", { id: "b", tool: "lookup", status: "done" }, 1)], context(["t"]));
-  assert.deepEqual(ended.rows.r.tools.map((tool) => [tool.id, tool.status, tool.result]), [["a", undefined, "one"], ["b", "done", "two"]]);
-  const missed = applyTranscriptChanges(start, [place("tools", { id: "c", tool: "lookup" }, 2)], context(["t"]));
-  assert.deepEqual(missed.effects, [{ kind: "read_turn", turnId: "t" }]);
+    place(block("b", { state: "waiting", reason: "approval" }), 1), place(block("c"), 2),
+    place({ id: "b", tool: "lookup", status: "running" }, 7, "tools")], context(["t"]));
+  assert.deepEqual(states(begun), ["done", "waiting", "running"]);
+  assert.deepEqual(begun.effects, [], "the second list of the calls is not read");
+  assert.deepEqual(states(applyTranscriptChanges(begun, [place(block("c", { result: "two" }), 2)], context(["t"]))), ["done", "waiting", "done"]);
 });

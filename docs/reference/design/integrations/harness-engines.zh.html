@@ -137,6 +137,12 @@
 </ul>
 <p>活动中的 Goal 作为说明跟在每条消息后面发给代理（<code translate="no">handoff.with_outside_notes</code>，轮次时机 <code translate="no">outside_notes</code>）。代理没有 Goal 工具，在回复最后一行报告状态。</p>
 <p>授权卡片在请求内容上方显示代理给出的理由；Codex 的补丁还写明本对话内允许后会一并开放写入的文件夹。代理退出，或者自己了结了请求（在 Codex App 里打断、Claude Code 撤回请求），卡片随即撤回。</p>
+<p>请求指明它的调用：Codex 用 <code translate="no">itemId</code>，ACP 用 <code translate="no">toolCallId</code>，Claude Code 用 <code translate="no">tool_use_id</code>。该调用随后与 OpenProgram 自己的调用有相同的<a href="../runtime/session/conversation-record.zh.html">状态</a>：</p>
+<ul>
+<li><code translate="no">live.py</code> 在卡片打开之前把它记录为等待中，在卡片有了结果之后记录为运行中。</li>
+<li>被拒绝的调用以结局 <code translate="no">not_started</code> 和<a href="../runtime/security/permission-decision.zh.html#refusal-contract">拒绝</a>的 details 结束，不论智能体自己用什么词。由用户拒绝时，对话显示<em>已拒绝</em>；由模式、规则或智能体自身拒绝时，显示<em>未获允许</em>。</li>
+<li>命令是否运行以 Codex 自己的词为准。未以 <code translate="no">declined</code> 结束的命令已经运行，用户拒绝的只是其中一部分。因对话轮被停止而以 <code translate="no">declined</code> 结束的命令显示<em>未运行</em>。</li>
+</ul>
 
 <h2 id="threads">线程、机器与切换</h2>
 <table class="stack fixed">
@@ -415,7 +421,8 @@
 
 <h2 id="status">实现状态</h2>
 <p>Codex 已能运行对话，用它自己的模型或 OpenProgram 的模型；Codex App 的对话双向同步。DeepSeek Harness 通过 ACP 运行对话，它 App 里的对话接着各自的会话聊。Gemini CLI 通过 ACP 运行对话，用它自己的登录或模型服务里的密钥；已用模拟的 ACP 服务验证，还没在登录了的 Gemini CLI 上验证。</p>
-<p>Claude Code 用用户自己的登录运行对话，Claude App 和终端里的对话接着各自的会话聊。</p>
+<p>Claude Code 用用户自己的登录运行对话，Claude App 和终端里的对话接着各自的会话聊。权限请求带有 <code translate="no">tool_use_id</code> 这一点依据 Agent SDK 的协议，尚未在真实请求中看到；没有它时，询问用户期间该调用显示为运行中。</p>
+<p>外部智能体调用 <a href="#host-tools">OpenProgram 自己的工具</a>时，该调用在其命令等待审批期间显示为运行中，被拒绝时显示为失败。</p>
 <p>Antigravity 在用户自己的 App 里运行对话，已在登录了的 App 上验证；也能无头运行 agy，用模拟的 <code translate="no">agy</code> 验证过：测试电脑上没装 agy。</p>
 <p>Cursor 的 CLI 和 Hermes 能运行对话，用模拟程序验证过：测试电脑上 <code translate="no">cursor-agent</code> 没登录，Hermes 没装。</p>
 <p>在其他机器上运行的智能体用 <code translate="no">wsl.exe</code>、<code translate="no">ssh</code> 和智能体的替身验证过，还没有用真实的发行版、主机或登录验证。</p>

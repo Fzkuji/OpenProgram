@@ -71,8 +71,8 @@ test("a provider-executed web_search reads as one Searched the web line; a funct
 
 test("the group summary counts provider searches as web searches", () => {
   const blocks = [
-    { type: "tool", tool: "web_search", tool_call_id: "p1", provider_executed: true, input: "{\"query\":\"a\"}", result: "completed" },
-    { type: "tool", tool: "web_search", tool_call_id: "p2", provider_executed: true, input: "{\"query\":\"b\"}", result: "completed" },
+    { type: "tool", tool: "web_search", tool_call_id: "p1", provider_executed: true, state: "done", input: "{\"query\":\"a\"}", result: "completed" },
+    { type: "tool", tool: "web_search", tool_call_id: "p2", provider_executed: true, state: "done", input: "{\"query\":\"b\"}", result: "completed" },
   ];
   assert.equal(summarizeToolGroup(blocks, { text: en }).label, "Searched the web 2 times");
 });

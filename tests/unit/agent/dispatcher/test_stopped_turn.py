@@ -282,6 +282,8 @@ def test_a_call_that_never_started_gets_a_not_run_result(db) -> None:
 
     assert blocks[2]["result"] == NOT_RUN_TEXT and blocks[2]["outcome"] == "not_started"
     assert stopped_reply_interruption(blocks)["cut_tools"] is True
+    refused = {"type": "tool", "result": "[blocked by mode] bash did not run", "is_error": True, "outcome": "not_started"}
+    assert stopped_reply_interruption([refused])["cut_tools"] is False      # it was over before the stop
     db.merge_node_metadata("c1", "u1_reply", {"extra": json.dumps({"blocks": blocks})})
     graph = SessionNodeWriter(db, "c1").load()
     ids = [n.id for n in sorted(graph.nodes.values(), key=lambda n: n.created_at or 0) if n.id != "ROOT"]

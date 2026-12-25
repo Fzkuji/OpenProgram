@@ -148,16 +148,19 @@ class CursorTurn:
         self.open_cards[call_id] = block
         self._emit({"type": "tool_use", "tool": tool, "input": shown, "tool_call_id": call_id})
 
-    def _end_card(self, call_id: str, result: str, is_error: bool = False, outcome: str = "success") -> None:
+    def _end_card(self, call_id: str, result: str, is_error: bool = False, outcome: str = "success",
+                  details: Optional[dict] = None) -> None:
         block = self.open_cards.pop(call_id, None)
         if block is None:
             return
-        from openprogram.runtime.conversation.event_parsing import STORED_RESULT_KEY, shorten
+        from openprogram.runtime.conversation.event_parsing import STORED_DETAILS_KEY, STORED_RESULT_KEY, shorten
         shown = shorten(result)
         event = {"type": "tool_result", "tool": block["tool"], "result": shown, "is_error": is_error,
                  "outcome": outcome, "tool_call_id": call_id}
         if shown != result:
             event[STORED_RESULT_KEY] = result
+        if details is not None:
+            event[STORED_DETAILS_KEY] = details
         self.tool_calls.append({"id": call_id, "tool_call_id": call_id, "tool": block["tool"],
                                 "input": block["input"], "result": shown, "is_error": is_error, "outcome": outcome})
         self._emit(event)
@@ -397,10 +400,13 @@ class CursorTurn:
         if call_id not in self.open_cards:
             self._start_card(call_id, tool, arguments)  # its start was not written
         result, is_error, refused = _result(kind, body.get("result"))
+        outcome, details = "error" if is_error else "success", None
         if refused and not self.force:
+            from openprogram.runtime.permissions import refusal
             result = f"{REFUSED_NOTE}\n\n{result}".strip()
+            outcome, details = "not_started", refusal.details(refusal.outside_agent(tool, arguments, "AGENT_DENIED"))
         _, _, shown = named_call(CURSOR, name, args, result)
-        self._end_card(call_id, shown or "", is_error, "error" if is_error else "success")
+        self._end_card(call_id, shown or "", is_error, outcome, details)
 
     def _remember(self, db, *, seen: bool) -> None:
         try:

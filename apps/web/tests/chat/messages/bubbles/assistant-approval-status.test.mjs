@@ -48,7 +48,7 @@ await build({
       a.path.includes('disclosure-motion') ? 'import {createElement} from "react"; export const MotionDrawer=({open,children})=>createElement("div",{"data-motion-drawer":String(!!open)},children);' :
       a.path.includes('lib/utils') ? 'export const cn=(...xs)=>xs.filter(Boolean).join(" ");' :
       a.path.includes('thinking-status') ? 'import {createElement} from "react"; export const ThinkingStatus=()=>createElement("span",{className:"thinking-status"}); export const OperationDivider=({label})=>createElement("div",{className:"compaction-live-bar"},label);' :
-      'import {createElement} from "react"; export const Avatar=()=>null, AgentAvatarById=()=>null, CredentialNotices=()=>null, ModelSwitchNotice=()=>null, BackgroundExitStep=()=>null, UserBubble=()=>null, AttachCard=()=>null, ExecutionStrip=({children,streaming,status})=>createElement("section",{"data-active":String(!!streaming)},status,children), livePhrase=()=>"", summarizeToolGroup=()=>({label:"",failed:0,added:null,removed:null}), FunctionStep=()=>null, ProviderSearchStep=()=>null, StepRow=()=>null, SubAgentStep=()=>null, SubAgentStrip=()=>null, StepExpansionScope=({children})=>children, useOpenText=(text)=>text, RestartStep=()=>null, toolOutcome=b=>b.outcome, ThinkingStep=({text})=>text, MessageActions=()=>null, MessageTimestamp=()=>null, RuntimeBlock=()=>null, TurnFilesChips=()=>null;'
+      'import {createElement} from "react"; export const Avatar=()=>null, AgentAvatarById=()=>null, CredentialNotices=()=>null, ModelSwitchNotice=()=>null, BackgroundExitStep=()=>null, UserBubble=()=>null, AttachCard=()=>null, ExecutionStrip=({children,streaming,status})=>createElement("section",{"data-active":String(!!streaming)},status,children), livePhrase=()=>"", summarizeToolGroup=()=>({label:"",failed:0,added:null,removed:null}), FunctionStep=()=>null, ProviderSearchStep=()=>null, StepRow=()=>null, SubAgentStep=()=>null, SubAgentStrip=()=>null, StepExpansionScope=({children})=>children, useOpenText=(text)=>text, RestartStep=()=>null, ThinkingStep=({text})=>text, MessageActions=()=>null, MessageTimestamp=()=>null, RuntimeBlock=()=>null, TurnFilesChips=()=>null;'
     }));
   }}],
 });
@@ -128,8 +128,7 @@ test('only the original empty reply placeholder has the new logo', () => {
   globalThis.approvalState={currentSessionId:'s1',pendingDecisions:[],executionUpdateOrders:{}};
   const activeTool=renderToStaticMarkup(createElement(AssistantBubble,{msg:{
     id:'m1',role:'assistant',rowKind:'assistant',status:'running',content:'Update',
-    tools:[{id:'t1',tool:'search',status:'running'}],
-    blocks:[{type:'text',text:'Update'},{type:'tool',tool:'search',tool_call_id:'t1'}],
+    blocks:[{type:'text',text:'Update'},{type:'tool',tool:'search',tool_call_id:'t1',state:'running'}],
   }}));
   assert.doesNotMatch(activeTool, /class="thinking-status"/);
   for (const status of ['done','error','cancelled','interrupted']) {
@@ -141,8 +140,7 @@ test('only the original empty reply placeholder has the new logo', () => {
 test('live tools suppress motion alongside text and retry keeps its status label', () => {
   globalThis.approvalState={currentSessionId:'s1',pendingDecisions:[],executionUpdateOrders:{}};
   const msg={id:'m1',role:'assistant',rowKind:'assistant',status:'running',content:'Update',
-    tools:[{id:'t1',tool:'search',status:'running'}],
-    blocks:[{type:'tool',tool:'search',tool_call_id:'t1'},{type:'text',text:'Update'}]};
+    blocks:[{type:'tool',tool:'search',tool_call_id:'t1',state:'running'},{type:'text',text:'Update'}]};
   const html=renderToStaticMarkup(createElement(AssistantBubble,{msg}));
   assert.doesNotMatch(html, /class="thinking-status"/);
   assert.doesNotMatch(html, /class="thinking-status"/);
@@ -157,7 +155,7 @@ test('live tools suppress motion alongside text and retry keeps its status label
   // The reply ends in a tool group: its row carries the tag and its
   // timeline ends with the retry row; no row of its own.
   const inGroup=renderToStaticMarkup(createElement(AssistantBubble,{msg:{...msg,content:'',
-    blocks:[{type:'tool',tool:'search',tool_call_id:'t1'}],retryStatus:{attempt:3,reason:'network_wait',delayMs:20000}}}));
+    blocks:[{type:'tool',tool:'search',tool_call_id:'t1',state:'running'}],retryStatus:{attempt:3,reason:'network_wait',delayMs:20000}}}));
   assert.match(inGroup,/<section data-active="false"><span class="retry-tag">network_wait<\/span><span class="retry-step">network_wait<\/span><\/section>/);
   assert.doesNotMatch(inGroup,/retry-strip/);
   // A finished reply shows no retry.

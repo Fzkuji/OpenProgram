@@ -491,7 +491,7 @@ def _question_action(harness, action: str, question_id: str, **payload):
         command_payload = {
             "wait_id": question.id,
             "generation": question.wait_generation,
-            "reason": None,
+            "reason": payload.get("reason"),
         }
     else:
         raise AssertionError(f"unsupported question action: {action}")

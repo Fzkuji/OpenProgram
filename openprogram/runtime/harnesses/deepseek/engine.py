@@ -146,6 +146,7 @@ class DshTurn:
         self.message_ids: list[str] = []
         self.last_message: Optional[str] = None
         self.open_cards: dict[str, dict] = {}
+        self.refused: dict[str, Any] = {}  # why a call was not let run, by its id (``permissions.refusal``)
         #: The kind of each tool call, by id, from the update that named it.
         self.kinds: dict[str, str] = {}
         self.server: Optional[AppServer] = None
@@ -198,12 +199,18 @@ class DshTurn:
         block = self.open_cards.pop(call_id, None)
         if block is None:
             return
-        from openprogram.runtime.conversation.event_parsing import STORED_RESULT_KEY, shorten
+        from openprogram.runtime.conversation.event_parsing import STORED_DETAILS_KEY, STORED_RESULT_KEY, shorten
+        refused = self.refused.pop(call_id, None)
+        if refused is not None:
+            result, is_error, outcome = result or refused.text, True, "not_started"
         shown = shorten(result)
         event = {"type": "tool_result", "tool": block["tool"], "result": shown, "is_error": is_error,
                  "outcome": outcome, "tool_call_id": call_id}
         if shown != result:
             event[STORED_RESULT_KEY] = result
+        if refused is not None:
+            from openprogram.runtime.permissions.refusal import details
+            event[STORED_DETAILS_KEY] = details(refused)
         self.tool_calls.append({"id": call_id, "tool_call_id": call_id, "tool": block["tool"],
                                 "input": block["input"], "result": shown, "is_error": is_error, "outcome": outcome})
         self._emit(event)
@@ -621,7 +628,8 @@ class DshTurn:
         assert self.server is not None
         params = message.get("params") or {}
         call = params.get("toolCall") if isinstance(params.get("toolCall"), dict) else {}
-        card = self.open_cards.get(str(call.get("toolCallId") or "")) or {}
+        call_id = str(call.get("toolCallId") or "")
+        card = self.open_cards.get(call_id) or {}
         allow = {"outcome": {"outcome": "selected", "optionId": _option(params, "allow_once", "allow-once")}}
         reject = {"outcome": {"outcome": "selected", "optionId": _option(params, "reject_once", "reject-once")}}
         from openprogram.runtime.harnesses.permissions import (
@@ -634,11 +642,12 @@ class DshTurn:
             tool = known or "tool"
         said = call.get("rawInput") if isinstance(call.get("rawInput"), dict) else {}
         arguments = {**_loads(card.get("input") or {}), **said}
-        kind = str(call.get("kind") or self.kinds.get(str(call.get("toolCallId") or "")) or "")
+        kind = str(call.get("kind") or self.kinds.get(call_id) or "")
         if self.titles_commands and kind == "execute" and "command" not in arguments:
             arguments["command"] = tool
+        from openprogram.runtime.permissions import refusal
         # The mode chosen now: one changed while the turn runs decides this request.
-        verdict, _reason = evaluate_harness_permission(
+        verdict, reason = evaluate_harness_permission(
             current_request(self.req), tool=tool, arguments=arguments, kind=kind,
         )
         from openprogram.runtime.harnesses import host_tools
@@ -648,11 +657,13 @@ class DshTurn:
             self.server.respond(message["id"], allow)
             return
         if verdict == "deny":
+            self.refused[call_id] = refusal.outside_agent(tool, arguments, reason)
             self.server.respond(message["id"], reject)
             return
         from openprogram.runtime.permissions.approvals.live import ask_live_approval, live_owner_from
         owner = live_owner_from(self.execution_context, self.req.session_id, self.harness_id)
         if owner is None:
+            self.refused[call_id] = refusal.outside_agent(tool, arguments, "NO_ONE_TO_APPROVE")
             self.server.respond(message["id"], reject)
             return
         decision = ask_live_approval(
@@ -661,10 +672,12 @@ class DshTurn:
             publish=self.on_event, cancel_event=self.cancel_event,
             ended=lambda server=self.server: server is None or not server.alive,
             allowed_now=allowed_now(self.req, tool=tool, arguments=arguments, kind=kind),
+            call=(self.assistant_msg_id, call_id),
         )
         if decision.allowed:
             self.server.respond(message["id"], allow)
         elif decision.outcome == "deny":
+            self.refused[call_id] = refusal.declined(tool, arguments, note=decision.note)
             self.server.respond(message["id"], reject)
         else:
             self.server.respond(message["id"], {"outcome": {"outcome": "cancelled"}})

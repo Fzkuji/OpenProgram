@@ -25,21 +25,23 @@ test("persisted summaries and direct file tools create the surface", () => {
     removed: 0,
   }), true);
   assert.equal(shouldRenderTurnFiles(undefined, [
-    { type: "tool", tool: "apply_patch", is_error: false },
+    { type: "tool", tool: "apply_patch", state: "done" },
   ]), true);
 });
 
 test("failed direct writes remain distinguishable from empty turns", () => {
   assert.equal(allFileWritesFailed([
-    { type: "tool", tool: "edit", is_error: true },
+    { type: "tool", tool: "edit", state: "failed" },
   ]), true);
   assert.equal(allFileWritesFailed([
-    { type: "tool", tool: "edit", is_error: false },
+    { type: "tool", tool: "edit", state: "done" },
   ]), false);
   assert.equal(fileWriteState(undefined), "none");
   assert.equal(fileWriteState([
-    { type: "tool", tool: "write", is_error: false },
+    { type: "tool", tool: "write", state: "done" },
   ]), "attempted");
+  // A write that was declined or waits is no file change, and none that failed.
+  for (const state of ["not_run", "waiting"]) assert.equal(fileWriteState([{ type: "tool", tool: "write", state }]), "none");
 });
 
 test("legacy load state distinguishes empty success, failure, and retry", () => {

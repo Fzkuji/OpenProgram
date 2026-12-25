@@ -66,7 +66,7 @@ def test_it_reads_the_reply_still_being_written_and_what_its_tools_returned(tmp_
     assert reply[0] == "First the tests."
     assert reply[1].startswith('[tool call] bash {"command": "pytest -q"} -> start xxx') and reply[1].endswith("3 failed")
     assert len(reply[1]) < 800
-    assert reply[2] == '[tool call] read {"path": "a.py"} -> still running'
+    assert reply[2] == '[tool call] read {"path": "a.py"} -> running'
 
 
 def test_a_long_working_reply_keeps_what_it_did_last():

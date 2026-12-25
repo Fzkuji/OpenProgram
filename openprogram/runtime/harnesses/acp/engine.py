@@ -247,7 +247,7 @@ class AcpTurn(GeminiTurn):
                    if isinstance(o, dict) and o.get("optionId") and o.get("name")]
         allowing = [o for o in choices if o.get("kind") == "allow_once"]
         if len(allowing) > 1 and call.get("kind") in (None, "", "other"):
-            self._ask_choice(message, str(call.get("title") or self.label), choices)
+            self._ask_choice(message, call_id, str(call.get("title") or self.label), choices)
             return
         if not allowing:
             always = next((o for o in choices if o.get("kind") == "allow_always"), None)
@@ -261,7 +261,7 @@ class AcpTurn(GeminiTurn):
                 {key: value for key, value in call.items() if key != "rawInput"})}}}
         DshTurn._answer(self, message)
 
-    def _ask_choice(self, message: dict, question: str, choices: list[dict]) -> None:
+    def _ask_choice(self, message: dict, call_id: str, question: str, choices: list[dict]) -> None:
         """Put a request with several choices to the person as a question; no answer is
         ``cancelled``. No permission mode picks one for them."""
         from openprogram.runtime.permissions.approvals.live import ask_live_questions, live_owner_from
@@ -277,6 +277,7 @@ class AcpTurn(GeminiTurn):
                      "multi": False, "allow_custom": False}],
             publish=self.on_event, cancel_event=self.cancel_event,
             ended=lambda server=self.server: server is None or not server.alive,
+            call=(self.assistant_msg_id, call_id),
         )
         answer = reply.value[0] if reply.outcome == "answered" and reply.value else None
         picked = answer[0] if isinstance(answer, list) and answer else answer

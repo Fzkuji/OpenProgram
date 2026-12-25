@@ -41,7 +41,7 @@ import {QueryClient,QueryClientProvider} from '@tanstack/react-query';
 import {MessageRow} from './components/chat/messages/list/rows/message-rows';
 import {GoalDetails} from './components/chat/badges/goal-chip';
 import {useSessionStore} from './lib/session-store';
-import {withToolBodies} from './lib/chat/transcript/model/turn-rows';
+import {withCallStates} from './lib/chat/transcript/model/turn-rows';
 import {DetailPanel} from './components/right-sidebar/detail-panel';
 localStorage.setItem('agentic_locale','zh');
 const root=createRoot(document.getElementById('mount'));
@@ -50,7 +50,7 @@ useSessionStore.setState({currentSessionId:'s',pendingDecisions:[],executionUpda
 // The verifier's reply in each state, as a read of the stored row sends it.
 const READS=READS_JSON;
 window.show=(mode)=>{
- useSessionStore.getState().applyRead('s',[withToolBodies(READS[mode])]);
+ useSessionStore.getState().applyRead('s',[withCallStates(READS[mode])]);
  root.render(<QueryClientProvider client={query}><div id="transcript"><MessageRow key={mode==='history'?'history':'live'} id="verify" sessionIdOverride="s"/></div><DetailPanel/></QueryClientProvider>);
 };
 window.historyCard=()=>root.render(<GoalDetails sessionId="s" historical goal={{goal_id:'old',version:3,status:'achieved',text:'Original completed objective',checklist:[{text:'Original todo',done:true}]}}/>);

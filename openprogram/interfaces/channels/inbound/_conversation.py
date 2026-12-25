@@ -30,9 +30,10 @@ import time
 import uuid
 from typing import Callable, Iterator, Optional, Sequence
 
-from openprogram.host.language import tr
+from openprogram.host.language import current, tr
 from openprogram.runtime.events import emit_ws_frame as _emit_ws_frame
 from openprogram.state import disk_room
+from openprogram.state.messages.call_state import WORDS, state_of_call
 from openprogram.runtime.agent_registry import manager as _agents
 from openprogram.interfaces.channels.delivery import _format
 from openprogram.interfaces.channels import bindings as _bindings
@@ -798,6 +799,7 @@ def _run_turn_core(
     # None 时所有 streaming-edit 逻辑跳过, 保持旧行为.
     progress_handle = None
     progress_lines: list[str] = []
+    state_words = WORDS[current()]
     last_edit_ts: list[float] = [0.0]
 
     if progress_stream:
@@ -898,12 +900,12 @@ def _run_turn_core(
             _maybe_edit("\n".join(progress_lines))
         elif ev_type == "tool_result":
             tool_name = ev.get("tool") or "?"
-            is_err = bool(ev.get("is_error"))
-            marker = "✗" if is_err else "✓"
-            # 把最近一个 "⚙ {tool_name}" 改成 "✓/✗ {tool_name}"
+            state = state_of_call("done", ev.get("outcome"), bool(ev.get("is_error")))["state"]
+            line = {"done": f"✓ {tool_name}", "failed": f"✗ {tool_name}"}.get(state, f"– {tool_name} ({state_words[state]})")
+            # 把最近一个 "⚙ {tool_name}" 改成 "✓/✗ {tool_name}"; 其他结束状态写在名称后面
             for i in range(len(progress_lines) - 1, -1, -1):
                 if progress_lines[i] == f"⚙ {tool_name}":
-                    progress_lines[i] = f"{marker} {tool_name}"
+                    progress_lines[i] = line
                     break
             _maybe_edit("\n".join(progress_lines))
 

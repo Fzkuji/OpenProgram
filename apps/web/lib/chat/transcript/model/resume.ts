@@ -5,8 +5,8 @@
  *  is only named in it, and a reply that went on is sent from the part the
  *  client has. */
 import { isSettled } from "./row-status.ts";
-import type { AssistantBlock, ChatMsg, ChatToolCall } from "./rows.ts";
-import { withToolBodies } from "./turn-rows.ts";
+import type { AssistantBlock, ChatMsg } from "./rows.ts";
+import { withCallStates } from "./turn-rows.ts";
 import type { HeldReply, Row, Since, Turn } from "./wire-types.generated.ts";
 
 /** What the rows around a row say of it: an answer names all of it. */
@@ -40,8 +40,7 @@ function goneOn(row: Row, held: ChatMsg): ChatMsg | undefined {
   const { kept, ...fields } = row;
   if (!kept) return undefined;
   const had = held.blocks ?? [];
-  const hadTools = held.tools ?? [];
-  if (had.length < kept.blocks || hadTools.length < kept.tools) return undefined;
+  if (had.length < kept.blocks) return undefined;
   const sent = (row.blocks ?? []) as AssistantBlock[];
   const blocks = [...had.slice(0, kept.blocks), ...sent];
   if (kept.text) {
@@ -50,17 +49,12 @@ function goneOn(row: Row, held: ChatMsg): ChatMsg | undefined {
     blocks[kept.blocks] = { ...sent[0], text: before.slice(0, kept.text) + (sent[0].text ?? "") };
   }
   const next = { ...fields, blocks } as unknown as ChatMsg;
-  const tools = next.tools ? [...hadTools.slice(0, kept.tools), ...next.tools] : undefined;
-  if (tools) next.tools = tools;
-  for (const change of kept.changed) {
-    blocks[change.index] = change.block as AssistantBlock;
-    if (tools && change.toolIndex !== undefined) tools[change.toolIndex] = change.tool as unknown as ChatToolCall;
-  }
+  for (const change of kept.changed) blocks[change.index] = change.block as AssistantBlock;
   for (const field of ["content", "thinking"] as const) {
     const length = kept[field];
     if (length) next[field] = (held[field] ?? "").slice(0, length) + (next[field] ?? "");
   }
-  return withToolBodies(next);
+  return withCallStates(next);
 }
 
 function asBefore(row: Row, held: ChatMsg): ChatMsg {

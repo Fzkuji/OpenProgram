@@ -145,7 +145,7 @@ def test_app_control_safe_point_waits_before_tool_effect_and_resumes_once(
             {
                 "message": {
                     "role": "assistant",
-                    "content": [],
+                    "content": [{"type": "toolCall", "id": "gui-call", "name": "computer_use", "arguments": args}],
                     "api": "fake",
                     "provider": "fake",
                     "model": "fake",
