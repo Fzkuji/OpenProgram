@@ -533,11 +533,24 @@ enum TelegramRich {
         return .pageBlockParagraph(.init(text: .textPlain(.init(text: toggleTitle))))
     }
 
+    /// Why a reply failed: the sentence as it is, and the raw error in a line that unfolds.
+    private static func failure(_ block: [String: Any]) -> [Api.PageBlock] {
+        func plain(_ text: String) -> Api.RichText {
+            return .textPlain(.init(text: text))
+        }
+        var made: [Api.PageBlock] = [.pageBlockParagraph(.init(text: plain((block["text"] as? String) ?? "")))]
+        let detail = TelegramToolWords.truncate((block["detail"] as? String) ?? "", limit: TelegramToolResult.step)
+        if !detail.isEmpty {
+            made.append(.pageBlockDetails(.init(flags: 0, blocks: [.pageBlockPreformatted(.init(text: plain(detail), language: ""))], title: plain(self.isChinese ? "错误详情" : "Error details"))))
+        }
+        return made
+    }
+
     /// A reply with its thinking and its tool calls, in the order they came:
     /// what stands together is Telegram's line of thinking while it goes on,
     /// and one line that unfolds once it is done.
     static func format(_ markdown: String, blocks: [[String: Any]], running: Bool = false, thinkingContext: ThinkingContext? = nil) -> Formatted {
-        guard blocks.contains(where: { ["thinking", "tool"].contains(($0["type"] as? String) ?? "") }), let context = self.context else {
+        guard blocks.contains(where: { ["thinking", "tool", "failure"].contains(($0["type"] as? String) ?? "") }), let context = self.context else {
             return self.format(markdown)
         }
         var page: [Api.PageBlock] = []
@@ -580,6 +593,10 @@ enum TelegramRich {
                 if index == lastNonTextIndex {
                     pendingHasLastNonText = true
                 }
+            case "failure":
+                flushGroup()
+                hasText = true
+                page += self.failure(block)
             default:
                 break
             }

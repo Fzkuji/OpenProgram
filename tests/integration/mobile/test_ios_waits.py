@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import pytest
 
+from openprogram.runtime.permissions.approvals.card_text import card_fields
 from tests.integration.mobile.test_ios_send import (  # noqa: F401
     Phone,
     Worker,
@@ -119,6 +120,18 @@ def test_the_arguments_of_an_approval_are_shown_once(connect):  # noqa: F811
 ])
 def test_an_approval_reads_as_lines_and_not_as_json(connect, fields, said):  # noqa: F811
     wait = Asked(connect, kind="approval", **fields)
+    assert wait.text == "\n".join(said)
+
+
+@pytest.mark.parametrize(("language", "said"), [
+    ("en", ["Run this command outside the sandbox?", "Needs the network", "curl x"]),
+    ("zh-Hans", ["\u5141\u8bb8\u5728\u6c99\u7bb1\u5916\u6267\u884c\u8fd9\u6761\u547d\u4ee4\uff1f", "Needs the network", "curl x"])])
+def test_an_approval_asks_the_question_of_the_computer(connect, language, said):  # noqa: F811
+    asked = {"tool": "bash:sandbox-escalation",
+             "args": {"command": "curl x", "sandbox_permissions": "require_escalated", "justification": "Needs the network"}}
+    words = card_fields(asked)
+    words.pop("options"), words.pop("options_zh")
+    wait = Asked(lambda answer: connect(answer, language=language), kind="approval", **asked, **words)
     assert wait.text == "\n".join(said)
 
 

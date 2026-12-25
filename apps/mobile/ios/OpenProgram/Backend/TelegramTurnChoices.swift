@@ -367,8 +367,7 @@ extension TelegramWorld {
             default: break
             }
         }
-        // A code is one word; a sentence is for the person.
-        return ([answer["message"], answer["detail"]].compactMap { $0 as? String } + codes).first { $0.contains(" ") }
+        return AppLanguage.reason(answer)
     }
 
     // MARK: Reading

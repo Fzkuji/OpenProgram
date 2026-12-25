@@ -10,7 +10,8 @@
 <tbody>
 <tr><th scope="row">Web page, desktop App</th><td>The cookie <code translate="no">agentic_locale</code>, written by the head script on every load and by a change; <code translate="no">language</code> on the first WebSocket frame, and <code translate="no">client_language</code> after a change</td></tr>
 <tr><th scope="row">Terminal interface</th><td><code translate="no">Accept-Language</code> with every request and the WebSocket handshake; <code translate="no">language</code> on the first command after a change</td></tr>
-<tr><th scope="row">Phone App, any HTTP client</th><td><code translate="no">Accept-Language</code></td></tr>
+<tr><th scope="row">Phone App</th><td><code translate="no">Accept-Language</code>, the language the App is set to, with every request and the WebSocket handshake (<code translate="no">ComputerReach.request</code>); <code translate="no">client_language</code> after a change</td></tr>
+<tr><th scope="row">Any other HTTP client</th><td><code translate="no">Accept-Language</code></td></tr>
 <tr><th scope="row">Command line</th><td>Decided once at the start: English unless stdout is a terminal that can show Chinese and no JSON is asked for; else <code translate="no">OPENPROGRAM_LANG</code>, the setting <code translate="no">interface.language</code>, the system</td></tr>
 <tr><th scope="row">Chat channel</th><td>The text of the message. A command or a word or two keeps the language seen last in the chat; after a restart the title of its conversation tells it; then the setting</td></tr>
 <tr><th scope="row">Another computer</th><td>The same header or field, forwarded with the request</td></tr>
@@ -100,4 +101,3 @@
 
 <h2>Implementation status</h2>
 <p>Implemented as described. An error thrown in the code of a client is not reported, and some of them are shown in English. In English only: log lines, texts for models, JSON, the plain chat, <code translate="no">openprogram setup</code>, and the answers of the commands the <a href="../../../interfaces/cli.html#language">command line page</a> does not name.</p>
-<p>Not implemented: the phone App still shows a refused message from a Chinese table of its own in <code translate="no">TelegramWorld.swift</code>, not the generated <code translate="no">messageZh</code>.</p>

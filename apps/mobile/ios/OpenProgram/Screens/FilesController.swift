@@ -147,9 +147,9 @@ func makeFilesController(context: AccountContext, world: TelegramWorld, projectI
                     if respType == "timeout" {
                         err = zh ? "请求超时" : "Request timed out"
                     } else if respType == "operation_error" {
-                        err = (data["message"] as? String) ?? (data["code"] as? String) ?? (zh ? "请求失败" : "Request failed")
+                        err = AppLanguage.reason(data) ?? (data["code"] as? String) ?? (zh ? "请求失败" : "Request failed")
                     } else {
-                        err = data["error"] as? String
+                        err = AppLanguage.read(data, "error")
                     }
                     let next = err?.isEmpty ?? true ? (data["next_cursor"] as? String).flatMap { $0.isEmpty ? nil : $0 } : nil
                     DispatchQueue.main.async {

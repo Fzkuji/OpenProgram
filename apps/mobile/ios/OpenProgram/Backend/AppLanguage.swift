@@ -19,6 +19,27 @@ enum AppLanguage {
         return self.code.map { $0.hasPrefix("zh") } ?? self.phoneReadsChinese
     }
 
+    /// The language as a request names it to a computer.
+    static var name: String {
+        return self.isChinese ? "zh" : "en"
+    }
+
+    /// What a computer sent as `key`, in the reader's language: its Chinese
+    /// stands beside the English, as `key_zh` in a frame and `keyZh` in a row
+    /// of a chat. Nil: it sent no text.
+    static func read(_ data: [String: Any], _ key: String) -> String? {
+        let keys = self.isChinese ? [key + "_zh", key + "Zh", key] : [key]
+        return keys.compactMap { data[$0] as? String }.first(where: { !$0.isEmpty })
+    }
+
+    /// Why a computer refused something, as it says it to a person. A code,
+    /// which is one word, is no reason.
+    static func reason(_ answer: [String: Any]) -> String? {
+        return ["message", "error", "detail"].compactMap { self.read(answer, $0) }.first(where: { text in
+            text.contains(" ") || text.contains(where: { !$0.isASCII })
+        })
+    }
+
     /// Names one after another, as the language writes a list.
     static func list(_ names: [String]) -> String {
         return names.joined(separator: self.isChinese ? "、" : ", ")

@@ -31,7 +31,8 @@ _SAID: dict[str, tuple[str, str]] = {
 }
 #: What :func:`headline` reads of a stored reply, in its order.
 _KEPT = ("error_reason", "error_cause", "error_retry_after_s", "error_detail")
-_UNSAID = ("This reply could not be completed.", "本次回复未能完成。")
+#: Of a failed reply without a headline. ``scripts/generators/wire_types.py`` writes it for the phone App.
+UNSAID = ("This reply could not be completed.", "本次回复未能完成。")
 
 #: A provider names the tool and the place in its schema only in the text of its refusal.
 _REJECTED_TOOL = re.compile(
@@ -72,7 +73,7 @@ def words_of(reply: Mapping[str, Any], text: Any) -> tuple[Any, Any]:
     if reply.get("status") not in ("error", "failed") and reply.get("type") != "error":
         return text, text
     kept = {**reply, "error_detail": reply.get("error_detail") or text}
-    return headline(*map(kept.get, _KEPT)) or _UNSAID
+    return headline(*map(kept.get, _KEPT)) or UNSAID
 
 
-__all__ = ["headline", "headline_fields", "words_of"]
+__all__ = ["UNSAID", "headline", "headline_fields", "words_of"]

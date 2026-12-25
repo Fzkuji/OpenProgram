@@ -52,8 +52,8 @@ extension TelegramWorld {
                     completion(zh ? "电脑没有确认这次修改，请查看对话后再试。" : "The computer did not confirm the change. Look at the chat before you try again.")
                     return
                 }
-                if let error = answer["error"] ?? answer["detail"] {
-                    completion(zh ? "消息没有修改：\(error)" : "The message was not changed: \(error)")
+                if answer["error"] != nil || answer["detail"] != nil {
+                    completion(AppLanguage.reason(answer).map { (zh ? "消息没有修改：" : "The message was not changed: ") + $0 } ?? (zh ? "消息没有修改。" : "The message was not changed."))
                     return
                 }
                 completion(nil)

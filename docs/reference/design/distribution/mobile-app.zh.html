@@ -77,7 +77,7 @@
 <tr><th scope="row">从手机发出的文件</th><td>Telegram 把它分段上传到 App 里的服务端，再发一条指明它的消息；服务端把内容随消息交给电脑。电脑回答每个文件存在哪里，从此 Telegram 就按这个位置认这个文件</td></tr>
 <tr><th scope="row">一条回复</th><td>智能体的机器人发来的消息。它的 Markdown 走 Telegram 转换器，换行与空行和电脑上的聊天一致。标题、列表、表格和代码是 Telegram 的富文本消息；连在一起的思考与工具调用，进行中是 Telegram 的思考行（带流光，工具因为等用户而没有返回时写“等待中”），完成后是一行可展开的条目：步骤是一份清单，每次工具调用可以单独展开</td></tr>
 <tr><th scope="row">展开后的过程</th><td>思考的语言和 App 的语言不同时，它上方有一个 Telegram 自己的按钮“翻译”，调用 <code translate="no">POST /api/chat/translate-thinking</code>（带缓存与演示模式回退），之后按钮变为“显示原文”。翻译不了时弹出提示说明原因。语言相同时没有按钮。工具收到的参数和返回的结果都先显示前 1,500 个字符；“显示更多”也是这种按钮，每次增加 16,000 个，结果里会话行没有的部分用 <code translate="no">get_full_tool_output</code> 从电脑读取</td></tr>
-<tr><th scope="row">失败的回复</th><td>末尾是警告符号和电脑给出的失败说明，没有说明时是原文</td></tr>
+<tr><th scope="row">失败的回复</th><td>末尾是警告符号和电脑给出的失败说明，没有说明时是“本次回复未能完成。”原文在下面，折叠为“错误详情”，不出现在列表、搜索和复制的文字里</td></tr>
 <tr><th scope="row">回复里的链接</th><td>网址按 Telegram 的方式打开；电脑上的路径打开<a href="#chat">那个文件</a></td></tr>
 <tr><th scope="row">正在写的回复</th><td>Telegram 的机器人草稿：文字原地变长，格式就是它成为消息后的格式，带 Telegram 的停止按钮，按下就取消电脑上的运行。停下的草稿留在原处（Telegram 的 keep-on-stop），直到电脑为它存下的那条消息接替这一行</td></tr>
 <tr><th scope="row">回复某一条消息</th><td>被回复的文字作为<a href="#chat">引用</a>放在新写的文字上方一起发出</td></tr>
@@ -93,14 +93,14 @@
 <tr><th scope="row">聊天列表的一行</th><td>交给 Telegram 的已读位置是用户写的最后一条，而不是对话的最后一条：聊天列表会拿这一行的消息和它两头比较。这一行和它那条消息所在的话题一起回答，Telegram 自己的回答也是这样带的，所以不用先打开项目，这一行就有对勾和第一个话题</td></tr>
 <tr><th scope="row">已配对的电脑</th><td>设置 → 设备。这部手机是当前会话，每台电脑是一个会话，全部同时使用。一行说明这台电脑是否已连接、经由哪条路径；它的页面还有版本、需要更新的原因和它的 OpenProgram 设置。“添加电脑”扫电脑的配对码</td></tr>
 <tr><th scope="row">移除一台电脑</th><td>先询问，并说明它的对话、随它一起离开的相连电脑和仍在等待它的消息。能连上时会在电脑上吊销手机的凭证，并删除手机为它保存的内容，包括图片和文件</td></tr>
-<tr><th scope="row">权限审批与提问</th><td>以 Telegram 机器人消息配原生内联键盘（<code translate="no">replyInlineMarkup</code> 与 <code translate="no">messages.getBotCallbackAnswer</code>）渲染：点击允许一次、本对话允许、始终允许、选项或拒绝会通过 <code translate="no">execution.wait.answer</code> / <code translate="no">execution.wait.decline</code> 回传，并以“正在发送…”替换按钮。几个问题<a href="#chat">依次提问</a>。Worker 以 <code translate="no">generation</code> 读取等待的代次；仅在这两条命令中，也接受已发布版本使用的字段名 <code translate="no">wait_generation</code></td></tr>
+<tr><th scope="row">权限审批与提问</th><td>以 Telegram 机器人消息配原生内联键盘（<code translate="no">replyInlineMarkup</code> 与 <code translate="no">messages.getBotCallbackAnswer</code>）渲染：点击允许一次、允许此对话、始终允许、选项或拒绝会通过 <code translate="no">execution.wait.answer</code> / <code translate="no">execution.wait.decline</code> 回传，并以“正在发送…”替换按钮。几个问题<a href="#chat">依次提问</a>。Worker 以 <code translate="no">generation</code> 读取等待的代次；仅在这两条命令中，也接受已发布版本使用的字段名 <code translate="no">wait_generation</code></td></tr>
 <tr><th scope="row">回答的结果</th><td><code translate="no">execution.command.updated</code> 按 <code translate="no">command_id</code> 对应到该命令并报告 accepted 或 applied 后，才显示为已处理。被拒绝或 30 秒内没有结果时，按钮连同原因一起恢复；电脑上已不再等待的请求显示为已结束，不带按钮。重新连接后，未得到结果的命令以同一 id 再次发送。这些命令和消息的字段来自生成的 <code translate="no">Wire</code> 类型（<a href="../ui/transcript-model/wire.zh.html#frame-definition">定义</a>）。</td></tr>
 <tr><th scope="row">对话设置、改动与文件</th><td>从话题/项目资料页或机器人命令（<code translate="no">/settings</code>、<code translate="no">/changes</code>、<code translate="no">/files</code>）推入 Telegram 原生 <code translate="no">ItemListController</code> 页面：切换执行器、模型、智能体、思考强度、权限与开关，查看工作区 Diff 与项目文件。由命令开始的对话叫“新会话”，不用命令当名字。OpenProgram 全局设置从 设置 → OpenProgram 设置 进入</td></tr>
 <tr><th scope="row">分享与导出</th><td><code translate="no">/share</code>、<code translate="no">/export</code> 和对话设置的最后两行：系统提示框询问<a href="../ui/share-by-link.zh.html">链接</a>包含什么、谁可以打开、有效期和密码，地址或导出的文件交给系统分享菜单</td></tr>
 <tr><th scope="row">文件或差异</th><td>文件夹和文件用 Telegram 的同一种行，互相对齐：文件夹通向下一级，文件在右侧写出大小。文本、Markdown、PDF 和 Office 文件在 Telegram 的浏览器里打开，其他文件用系统的查看器打开，和 Telegram 打开文档的方式一样（<code translate="no">ComputerFiles</code>）。文件保留原来的名字：任何类型的文本都以 <code translate="no">text/plain</code> 交给浏览器（<code translate="no">BrowserUI.patch</code>）。改动的差异也在这个浏览器里，显示为一个代码块。</td></tr>
 <tr><th scope="row">在对话设置里做的选择</th><td>立即显示，电脑的回答里写着这个值才保留（<code translate="no">TelegramWorld.choose</code>）。电脑拒绝，或者没有及时回答时，恢复原来的值，提示框说明原因。电脑没有连接时什么都不改，提示框也会说明。App 不认识的权限模式显示它自己的名字，还没有读到的显示“未知”</td></tr>
 <tr><th scope="row">对话设置里的列表</th><td>立即打开，先显示 Telegram 的加载标志，电脑回答多少就显示多少：各个提供商的模型读到一个显示一个。思考强度列出“默认”和这个对话的模型支持的级别</td></tr>
-<tr><th scope="row">语言</th><td>设置 → 语言 列出英文和简体中文；语言下载由 App 用自带的文案回答。系统是中文的手机一开始就是中文。App 自己的界面、回答和提示的文字跟随同一个选择（<code translate="no">AppLanguage</code>）</td></tr>
+<tr><th scope="row">语言</th><td>设置 → 语言 列出英文和简体中文；语言下载由 App 用自带的文案回答。系统是中文的手机一开始就是中文。App 自己的界面、回答和提示的文字跟随同一个选择（<code translate="no">AppLanguage</code>），并<a href="../ui/reader-language.zh.html">告诉电脑</a>，电脑的句子也用这种语言</td></tr>
 <tr><th scope="row">链接打开方式</th><td>设置 → 隐私与安全：链接在 App 内还是在浏览器里打开，以及按另一种方式打开的网站。由手机保存（<code translate="no">TelegramBrowserSettings</code>）</td></tr>
 </tbody>
 </table>
@@ -163,7 +163,7 @@
 <table class="stack fixed">
 <thead><tr><th scope="col">种类</th><th scope="col">它的消息</th></tr></thead>
 <tbody>
-<tr><th scope="row">审批</th><td>标题用回复里步骤的说法，如“修改 auth.py”“运行命令”，命令要离开沙箱时也写在标题里。下面逐行写出请求的内容，每行有名称：路径、目录、修改前和修改后、完整的命令（<code translate="no">TelegramApproval</code>）。App 没有名称的字段用它自己的名字。内容不当作 Markdown 解析，电脑重复发来的只显示一次。一开始显示前 16,000 个字符，余下的写出字数，用“显示更多”看完</td></tr>
+<tr><th scope="row">审批</th><td>标题是电脑给出的问题（<code translate="no">prompt</code>、<code translate="no">prompt_zh</code>）。1.16.1 及更早的电脑没有两种语言的问题，这时标题用回复里步骤的说法，如“修改 auth.py”“运行命令”，命令要离开沙箱时也写在标题里。下面是电脑给出的理由，并逐行写出请求的内容，每行有名称：路径、目录、修改前和修改后、完整的命令（<code translate="no">TelegramApproval</code>）。App 没有名称的字段用它自己的名字。内容不当作 Markdown 解析，电脑重复发来的只显示一次。一开始显示前 16,000 个字符，余下的写出字数，用“显示更多”看完</td></tr>
 <tr><th scope="row">提问</th><td>选项是按钮；可以多选时是勾选项和“提交”。只有一个等待中的问题接受文字时，发送的消息就是它的答案</td></tr>
 <tr><th scope="row">几个问题、表单</th><td>在同一条消息里依次提问，可以回到上一题，可省略的字段可以不填。答案一起发出，类型和各字段一致</td></tr>
 <tr><th scope="row">受保护的表单</th><td>写明是哪个页面或命令在询问，带“填写”按钮。按钮打开系统自己的提示框（<code translate="no">SecureFormAlert</code>），其中的内容发到 <code translate="no">POST /api/execution/wait/secure-input</code>，不进入任何消息。这期间发到聊天里的消息交给 agent</td></tr>
