@@ -143,8 +143,8 @@ def match_rule(rules, tool_name: str, args: dict, *, shell: str | None = None,
     by an allow rule (``rule.allowed_by``).
     A deny or ask rule for a command holds when any command its text may run
     is one the rule names (``rule.holds_for``).
-    ``shell`` is ``"powershell"`` or ``"cmd"`` when an outside agent runs the
-    command there, whatever shell OpenProgram's own commands run in, and
+    ``shell`` is ``"posix"``, ``"powershell"`` or ``"cmd"`` when an outside agent runs
+    the command there, whatever shell OpenProgram's own commands run in, and
     ``"windows"`` when it may run in any shell of Windows.
     ``session_id`` is the conversation whose own allow rule for a website
     answers an ask rule for that site (``site_rules``).

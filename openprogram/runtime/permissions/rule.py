@@ -439,9 +439,9 @@ def holds_for(pattern: str, args: dict, shell: str | None = None) -> bool | None
 def _commands(args: dict, shell: str | None = None) -> list[command_text.Command] | None:
     """What a call's command text runs for certain, in every shell it may run in; ``None`` when that is not known.
 
-    ``shell`` is the one an outside agent runs it in; ``"windows"``, when it does not say, is read as PowerShell."""
+    ``shell`` is the one an outside agent runs it in, ``"windows"`` when it does not say."""
     text = str(args.get("command") or "")
-    read = [command_text.commands(text, name.replace("windows", "powershell")) for name in ((shell,) if shell else _own_shells())]
+    read = [command_text.commands(text, name) for name in _shells(shell)]
     return None if None in read else [command for commands in read for command in commands]
 
 
@@ -464,17 +464,20 @@ def _covers(pattern: str, command: command_text.Command) -> bool:
     return command.argv[first:end] == named[0].argv and all(command.literal[first:end])
 
 
-def _reads(args: dict):
-    """The test whether a command of the call only reads. Nothing counts as reading in a folder outside the working directory."""
-    folder = args.get("workdir")
-    inside = not folder or command_acts.stays_inside(str(folder))
+def _reads(args: dict, commands: list[command_text.Command]):
+    """The test whether one of the ``commands`` of a call only reads. None does when the call
+    enters a folder outside the working directory or one with a repository of its own."""
+    start = str(args.get("workdir") or "")
+    inside = all(command_acts.stays_inside([start, *(
+        command.argv[-1] for command in commands if command.shell == shell and command.name == "cd" and len(command.argv) > 1
+    )]) for shell in {command.shell for command in commands})
     return lambda command: inside and command_acts.only_reads(command)
 
 
 def command_only_reads(args: dict, shell: str | None = None) -> bool:
     """Whether every command of a call's text only reads."""
     commands = _commands(args, shell)
-    return bool(commands) and all(map(_reads(args), commands))
+    return bool(commands) and all(map(_reads(args, commands), commands))
 
 
 def files_named(args: dict, shell: str | None = None) -> Iterator[tuple[str, str]]:
@@ -492,9 +495,9 @@ def allowed_by(allow: Iterable[str], args: dict, shell: str | None = None) -> li
     if whole is not None:
         return [whole]
     used: dict[str, None] = {}
-    commands = _commands(args, shell) if patterns else None
-    reads = _reads(args)
-    for command in commands or ():
+    commands = (_commands(args, shell) if patterns else None) or []
+    reads = _reads(args, commands)
+    for command in commands:
         covering = next((raw for raw, pattern in patterns.items() if _covers(pattern, command)), None)
         if covering is not None:
             used[covering] = None
@@ -513,7 +516,7 @@ def rules_for_yes(tool_name: str, args: dict, allow: Iterable[str] = ()) -> list
     if commands is None:
         patterns = [_literal(str(args.get("command") or "").strip())]
     else:
-        reads = _reads(args)
+        reads = _reads(args, commands)
         held = [pattern for raw in allow if (pattern := parse_rule(raw).pattern) is not None]
         asking = [command for command in commands
                   if not reads(command) and not any(_covers(pattern, command) for pattern in held)]

@@ -28,7 +28,7 @@ def project(monkeypatch, tmp_path):
 
 def asks(command: str, *allow: str, shell: str | None = None) -> bool:
     call = {"command": command}
-    if shell is None and safe_call("bash", call):
+    if safe_call("bash", call, shell):
         return False
     return match_rule(PermissionRules(allow=[f"bash({rule})" for rule in allow]), "bash", call, shell=shell)[0] != "allow"
 
@@ -66,6 +66,13 @@ def test_a_text_that_only_reads_is_not_asked_about(command):
 def test_a_folder_elsewhere_is_no_place_that_only_reads(project):
     assert safe_call("bash", {"command": "git status", "workdir": "sub"})
     assert not safe_call("bash", {"command": "git status", "workdir": str(project.parent)})
+    assert safe_call("bash", {"command": "cd .. && ls", "workdir": "sub"})
+    # A repository among the files of this one: its configuration names programs for ``git status``.
+    (project / "sub" / "bare").mkdir(parents=True)
+    (project / "sub" / "bare" / "HEAD").touch()
+    for command in ("cd sub/bare && git status", "cd sub && cd bare && git status"):
+        assert not safe_call("bash", {"command": command})
+    assert not safe_call("bash", {"command": "git status", "workdir": "sub/bare"})
 
 
 def test_every_command_needs_its_own_rule():
@@ -77,6 +84,10 @@ def test_every_command_needs_its_own_rule():
     # ``cmd`` splits a word at ``=``, and a typographic quote ends a string in PowerShell.
     assert asks("mark=x ls", "ls:*", shell="cmd")
     assert asks("echo '\u2019; mark ;\u2018'", "echo:*", shell="powershell")
+    # An agent that names no shell on Windows may run it in any: text to one, a command to another.
+    for command in ("echo 'a & mark'", 'echo "a\\" "; mark #"'):
+        assert not asks(command, shell="powershell") and asks(command, "echo:*", shell="windows")
+    assert not asks("ls a && git status", "ls:*", "git status", shell="windows")
 
 
 @pytest.mark.parametrize("command,rules", [

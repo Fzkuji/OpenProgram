@@ -32,6 +32,7 @@ import binascii
 import json
 import logging
 import re
+from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 from typing import Any, Mapping, Optional
 
@@ -294,8 +295,6 @@ def _decide(namespaced: str, req, args: dict):
     return permission_decision(agent_tool, req, args)
 
 
-#: How long a view's call waits for its approval before it is refused.
-APPROVAL_TIMEOUT_SECONDS = 300.0
 _PRODUCER = "mcp_app"
 
 
@@ -307,7 +306,7 @@ def _ask_approval(session_id: str, server: str, namespaced: str, args: dict) -> 
     asks a live approval on it (``permissions.approvals.live``): the same
     ``question.asked`` card, answered through ``execution.wait.answer``. The
     execution ends with the answer. Returns ``allow``, ``deny`` or
-    ``cancelled`` (timeout). "This conversation" and "always" are kept as
+    ``cancelled`` (the wait was closed). "This conversation" and "always" are kept as
     the rules the card names, as a turn's card does it.
     """
     from openprogram.runtime.events import emit_ws_frame
@@ -339,7 +338,7 @@ def _ask_approval(session_id: str, server: str, namespaced: str, args: dict) -> 
             reason="\n\n".join(filter(None, (f"The {server} view in this conversation asks to run it.",
                                             kept_text(namespaced, kept)))),
             allowed_scopes=("once", "session", "always") if kept else ("once",),
-            publish=emit_ws_frame, timeout=APPROVAL_TIMEOUT_SECONDS,
+            publish=emit_ws_frame,
         )
         outcome = decision.outcome
         if decision.allowed:
@@ -394,11 +393,17 @@ async def call_from_app(session_id: str, server: str, tool_name: str,
         text = verdict.refusal.text if verdict.refusal is not None else f"{namespaced} is not allowed here"
         raise AppCallRefused("permission_denied", text)
     if verdict.outcome != "allow":
-        answer = await asyncio.to_thread(_ask_approval, session_id, server, namespaced, arguments)
+        # A thread of its own: cards nobody answers would hold those the Worker shares.
+        thread = ThreadPoolExecutor(1)
+        try:
+            answer = await asyncio.get_running_loop().run_in_executor(
+                thread, _ask_approval, session_id, server, namespaced, arguments)
+        finally:
+            thread.shutdown(wait=False)
         if answer == "deny":
             raise AppCallRefused("user_declined", f"{namespaced} did not run: the person declined it.")
         if answer != "allow":
-            raise AppCallRefused("approval_timeout", f"{namespaced} did not run: nobody answered its approval.")
+            raise AppCallRefused("approval_cancelled", f"{namespaced} did not run: its approval was closed unanswered.")
     try:
         result = await client.call_tool(tool_name, arguments)
     except Exception as exc:  # noqa: BLE001 — the server's failure goes back to the view

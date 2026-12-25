@@ -89,7 +89,7 @@ object-src 'none'; form-action 'none'; frame-ancestors 'self'</code></pre>
 <li>a tool not on that server</li>
 <li>a tool without <code translate="no">"app"</code> visibility</li>
 <li>a <code translate="no">deny</code> verdict</li>
-<li>an <code translate="no">ask</code> or <code translate="no">auto</code> verdict the user declines, or leaves for 5 minutes</li>
+<li>an <code translate="no">ask</code> or <code translate="no">auto</code> verdict the user declines; the card has no time limit</li>
 </ol>
 <p>The verdict comes from <code translate="no">permission_decision</code> with the conversation's mode and merged rules, the same function model calls use; a session or always answer is saved as a rule the same way. A refusal returns an <code translate="no">isError</code> result naming the reason. <code translate="no">read_for_app</code> reads only from the view's server and refuses an empty or over-long URI and contents over 2 MiB.</p>
 <h3 id="verified">Verified in Chrome</h3>

@@ -63,7 +63,7 @@
 <li><strong>语法</strong>（<code translate="no">command_text.py</code>）：只有整段文本都由单词、带引号的字符串、<code translate="no">$NAME</code>、分隔符 <code translate="no">&amp;&amp; || ; | &amp;</code> 与行尾、输出重定向组成时才拆开，并按实际运行它的 shell 读取。</li>
 <li><strong>读不懂的文本</strong>：语法列出的是能读懂的内容。含有其他内容的文本只能由写着完整原文的规则放行。读取前不做任何规范化。</li>
 <li><strong>读取类程序</strong>（<code translate="no">command_acts.py</code>）：没有任何选项会写文件或启动程序的程序。<code translate="no">git</code> 和 <code translate="no">rg</code> 在表里写明接受哪些选项。</li>
-<li><strong>不算读取的</strong>：<code translate="no">cd</code> 只在工作目录内算读取，因为别处的仓库可以指定由 <code translate="no">git status</code> 启动的程序。网络路径不算读取，因为打开它会登录。这个答案不是档案里的 <code translate="no">reads_only</code>：工具循环会让带有它的调用并行运行。</li>
+<li><strong>不算读取的</strong>：调用进入工作目录之外的文件夹，或进入自带仓库的文件夹时，其中的命令都不算读取，因为另一个仓库可以指定由 <code translate="no">git status</code> 启动的程序。网络路径不算读取，因为打开它会登录。这个答案不是档案里的 <code translate="no">reads_only</code>：工具循环会让带有它的调用并行运行。</li>
 <li><strong>放行</strong>（<code translate="no">rule.allowed_by</code>）：每条命令要么只读取，要么匹配一条 allow 规则。写入文件的重定向只由精确规则覆盖。从管道读取的命令，只有写着整条管道原文的精确规则才覆盖它。</li>
 <li><strong>同意保存为什么规则</strong>（<code translate="no">policy.kept_rules</code>）：仍会询问的每条命令一条规则。全是字面量的命令按单词保存，其他的按原文保存，从管道读取的按整条管道保存，少数程序（<code translate="no">mkdir</code>、<code translate="no">git commit</code>、<code translate="no">npm test</code> 等）按名称保存。通配字符写成 <code translate="no">[*]</code>，所以保存的规则只匹配这一段文本。</li>
 <li><strong>卡片</strong>写明这些规则，等待记录保存它们，最后写入的正是它们。</li>

@@ -123,10 +123,10 @@ def _needed_by_rules(rules: Any, names: tuple[str, ...]) -> bool:
 
 
 def command_shell_of(tool: str, kind: str = "") -> str | None:
-    """The Windows shell an outside agent's command runs in, or None for the host shell.
+    """The shell an outside agent's command runs in, or None for the host shell.
 
-    Its PowerShell or cmd tool does not run where OpenProgram's own commands
-    do, which may be Git Bash. A tool that names no shell (``run_command``, a
+    A tool named after its shell does not run where OpenProgram's own commands
+    do, which may be another one. A tool that names no shell (``run_command``, a
     call of ACP kind ``execute``) is ``"windows"`` on Windows, where the
     agent may use any: Gemini CLI, for one, runs its commands in PowerShell.
     """
@@ -135,8 +135,10 @@ def command_shell_of(tool: str, kind: str = "") -> str | None:
         return "powershell"
     if raw == "cmd":
         return "cmd"
-    if os.name != "nt" or raw in ("bash", "sh", "zsh") or _known_name(tool, kind) != "bash":
+    if os.name != "nt" or _known_name(tool, kind) != "bash":
         return None
+    if raw in ("bash", "sh", "zsh"):
+        return "posix"
     return "windows"
 
 

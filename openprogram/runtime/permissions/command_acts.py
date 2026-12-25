@@ -57,7 +57,7 @@ def only_reads(command: Command) -> bool:
     if any(not exact and re.search(r"(?<!\$)\{", word) for word, exact in zip(words, command.literal[1:])):
         return False  # Braces make other words of this one.
     if command.name == "cd":
-        return len(words) == 1 and command.literal[1] and not words[0].startswith("-") and stays_inside(words[0])
+        return len(words) == 1 and command.literal[1] and not words[0].startswith("-")
     if _opens_files(command) or command.name in _TELL or (command.shell == "powershell" and command.name in _POWERSHELL_TELL):
         return command.name not in _OPTIONS or _options_accepted(command)
     return False
@@ -82,12 +82,20 @@ def _options_accepted(command: Command) -> bool:
         for word, known in zip(words, exact))
 
 
-def stays_inside(folder: str) -> bool:
-    """Whether ``folder`` lies in the conversation's working directory. A repository elsewhere
-    names in its own configuration programs that ``git status`` starts."""
-    base = os.path.realpath(_working_directory())
-    found = os.path.realpath(os.path.join(base, drive_path(folder)))
-    return found == base or found.startswith(base + os.sep)
+def stays_inside(folders: Iterable[str]) -> bool:
+    """Whether ``folders``, entered one after the other, lie in the conversation's working directory and
+    in no repository below it. Another repository, also one kept among the files of this one, names in
+    its own configuration programs that ``git status`` starts."""
+    from openprogram.runtime.permissions.policy import _files_are_remote
+    base = folder = os.path.realpath(_working_directory())
+    for entered in folders:
+        at = folder = os.path.realpath(os.path.join(folder, drive_path(entered)))
+        while at != base:
+            if at == os.path.dirname(at) or _files_are_remote() or os.path.lexists(os.path.join(at, ".git")) \
+                    or os.path.isfile(os.path.join(at, "HEAD")):
+                return False
+            at = os.path.dirname(at)
+    return True
 
 
 def _working_directory() -> str:
@@ -199,7 +207,7 @@ for _names, _arguments, _act in (
     ("git", rf"restore (?!(?:.* )?(?:--staged|-S)(?: |$))(?:.* )?{_ALL_FILES}", _WORK),
     ("git", r"clean\b(?!.* (?:-\w*n|--dry-run)).* (?:-\w*f|--force)", _WORK._replace(deletes=True)),
     ("git", r"rm\b|branch\b.* (?:-\w*[dD]|--delete)", _ONE_BY_ONE),
-    ("terraform tofu", r"(?:.* )?-?destroy(?: |$)", _DATA),
+    ("terraform tofu", r"(?!plan )(?:.* )?-?destroy(?: |$)", _DATA),
     ("kubectl", r"(?:.* )?delete(?: |$)", _DATA),
     ("docker podman", r"(?:system prune|volume (?:rm|prune))\b", _DATA),
     ("php artisan", r"(?:.* )?migrate:(?:fresh|reset|refresh)\b", _DATA),

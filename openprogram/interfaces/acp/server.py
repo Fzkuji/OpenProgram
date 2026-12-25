@@ -113,8 +113,6 @@ _REJECT_ONCE = "reject_once"
 _FOLLOW_POLL_S = 0.1
 # How long a cancelled prompt waits for its execution to stop.
 _CANCEL_GRACE_S = 30.0
-# The permission request's limit when the wait carries no expiry.
-_PERMISSION_TIMEOUT_S = 600.0
 # How long a suspended execution may sit with no open wait (an answer being
 # applied takes far less) before the prompt reports it stuck.
 _STALL_S = 10.0
@@ -784,8 +782,7 @@ class ACPServer:
         tool = data.get("tool") or "?"
         expires_at = data.get("expires_at")
         timeout = (max(1.0, float(expires_at) - time.time())
-                   if isinstance(expires_at, (int, float)) and expires_at > 0
-                   else _PERMISSION_TIMEOUT_S)
+                   if isinstance(expires_at, (int, float)) and expires_at > 0 else None)
         # Kept for longer only where the wait allows it: the store refuses any other scope.
         scopes = {_ALLOW_ONCE: "once"}
         if "always" in (data.get("allowed_scopes") or ()):
@@ -812,7 +809,7 @@ class ACPServer:
             }, timeout=timeout)
         except Exception:
             # The client does not take permission requests, answered with
-            # an error, did not answer in time or hung up: the operation is
+            # an error, let the wait's own time limit pass or hung up: the operation is
             # declined, so the turn goes on without it instead of waiting.
             _log.warning("ACP permission request for %s not answered; declining",
                          tool, exc_info=True)
